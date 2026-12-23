@@ -25,10 +25,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-use self::protocol::InitializeParams;
-use crate::session_worker::{
-    ClientSessionCapabilities, PendingPermissionRegistry, SessionCommand, SessionHandle,
-};
+use self::protocol::{AcpClientCapabilities, InitializeParams};
+use crate::client_rpc::{CLIENT_RPC_ID_PREFIX, PendingClientRpcRegistry};
+use crate::session_worker::{PendingPermissionRegistry, SessionCommand, SessionHandle};
 use crate::writer::{OutboundWriter, run_writer_loop};
 use crate::{AcpServerConfig, AcpSession, AcpSessionRequest};
 
@@ -53,13 +52,15 @@ where
         writer: outbound,
         output_closed: output_closed.clone(),
         attachment_max_bytes: config.attachment_max_bytes,
+        proxy_client_capabilities: config.proxy_client_capabilities,
         session_store: config.session_store,
         plugin_lifecycle_rx: config.plugin_lifecycle_rx,
         factory,
         sessions: HashMap::new(),
         closing_tasks: HashMap::new(),
         permissions: Arc::new(PendingPermissionRegistry::new()),
-        client_session_caps: ClientSessionCapabilities::default(),
+        client_rpc: Arc::new(PendingClientRpcRegistry::new()),
+        client_caps: AcpClientCapabilities::default(),
     };
     let (server_res, writer_res) =
         tokio::join!(server.run(), run_writer_loop(writer, out_rx, output_closed),);
@@ -77,13 +78,15 @@ struct Server<R, F> {
     writer: OutboundWriter,
     output_closed: CancellationToken,
     attachment_max_bytes: usize,
+    proxy_client_capabilities: bool,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
     factory: F,
     sessions: HashMap<String, SessionHandle>,
     closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
     permissions: Arc<PendingPermissionRegistry>,
-    client_session_caps: ClientSessionCapabilities,
+    client_rpc: Arc<PendingClientRpcRegistry>,
+    client_caps: AcpClientCapabilities,
 }
 
 impl<R, F, Fut> Server<R, F>
@@ -150,6 +153,7 @@ where
             handles.append(&mut closing);
         }
         _ = join_all(handles).await;
+        self.client_rpc.cancel_all();
 
         if let Some(id) = shutdown_id {
             _ = self.writer.send_result(id, json!({})).await?;
@@ -159,7 +163,7 @@ where
 
     async fn handle_line(&mut self, line: &str) -> Result<DispatchOutcome> {
         if ox_jsonrpc::is_response_frame(line) {
-            self.handle_permission_response(line);
+            self.handle_client_response(line);
             return Ok(DispatchOutcome::Continue);
         }
 
@@ -236,9 +240,20 @@ where
         Ok(DispatchOutcome::Continue)
     }
 
-    fn handle_permission_response(&self, line: &str) {
+    fn handle_client_response(&self, line: &str) {
         match serde_json::from_str::<RpcResponse>(line) {
             Ok(resp) => {
+                if resp
+                    .id
+                    .as_str()
+                    .is_some_and(|id_str| id_str.starts_with(CLIENT_RPC_ID_PREFIX))
+                {
+                    let id = resp.id.clone();
+                    if !self.client_rpc.resolve(resp) {
+                        tracing::debug!(id = %id, "ignoring unmatched client RPC response");
+                    }
+                    return;
+                }
                 if let Some(id_str) = resp.id.as_str()
                     && let Some(pending) = self.permissions.take(id_str)
                 {
@@ -249,9 +264,9 @@ where
                         pending.record_session_decision(decision);
                     }
                     pending.respond(decision);
-                } else {
-                    tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
+                    return;
                 }
+                tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
             }
             Err(err) => {
                 tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
@@ -264,13 +279,8 @@ where
             && !raw_params.is_null()
             && let Ok(parsed) = serde_json::from_value::<InitializeParams>(raw_params)
             && let Some(caps) = parsed.client_capabilities
-            && let Some(session) = caps.session
         {
-            self.client_session_caps = ClientSessionCapabilities {
-                compaction: session.compaction.unwrap_or(false),
-                notices: session.notices.unwrap_or(false),
-                team: session.team.unwrap_or(false),
-            };
+            self.client_caps = AcpClientCapabilities::from_raw(&caps);
         }
 
         if let Some(id) = id {
@@ -295,6 +305,10 @@ where
                 "agentCapabilities": {
                     "loadSession": self.session_store.is_some(),
                     "sessionCapabilities": session_capabilities,
+                    "mcpCapabilities": {
+                        "http": true,
+                        "sse": false,
+                    },
                     "promptCapabilities": {
                         "embeddedContext": true,
                         "image": true,

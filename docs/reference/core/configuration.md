@@ -118,7 +118,7 @@ Package roots follow these rules:
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across bundled packages, explicit `package_roots`, and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
-- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, `sandbox`, or `package_roots` (setting any of these returns a configuration error).
+- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, or `acp` (setting any of these returns a configuration error).
 
 ## Example
 
@@ -371,6 +371,17 @@ Optional TUI statusline layout style, segment configuration, context usage thres
 
 Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings] for action names and chord syntax.
 
+## ACP
+
+### `[acp]`
+
+Optional frontend settings for `ox acp` (cannot be overridden by `package_roots`). See [ACP] for capability negotiation details.
+
+| Field                       | Type      | Default | Description                                                                                         |
+| --------------------------- | --------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `proxy_client_capabilities` | `boolean` | `true`  | Proxy `fs/*` and `terminal/*` tool calls through the ACP client when advertised during `initialize` |
+
+[ACP]: ../extensions/acp.md
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert
 [Command Hooks]: ../extensions/hooks.md#configuration

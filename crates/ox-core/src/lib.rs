@@ -10,6 +10,7 @@ pub mod config;
 pub mod context;
 pub mod diagnostics;
 pub mod doctor;
+pub mod elicitation;
 pub mod frontmatter;
 pub mod hooks;
 pub mod mailbox;

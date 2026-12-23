@@ -180,6 +180,9 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
                 as Arc<dyn ox_core::agent::PermissionHandler>,
             subagent_permission_handler: Arc::clone(&subagent_handler)
                 as Arc<dyn ox_core::agent::PermissionHandler>,
+            tool_overrides: Vec::new(),
+            elicitation_handler: None,
+            mcp_servers: Vec::new(),
         })
         .await
         .expect("create_session should succeed");
@@ -1929,6 +1932,7 @@ fn test_resolved_runtime() -> ResolvedRuntime {
         active_profile: None,
         extensions: WorkspaceExtensions::default(),
         tui: RawTuiConfig::default(),
+        acp: toml::Table::new(),
         subagent: SubagentRuntimeConfig::default(),
     }
 }
@@ -2517,6 +2521,9 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
             cwd: None,
             permission_handler: Arc::new(AllowAllPermissionHandler),
             subagent_permission_handler: Arc::new(AllowAllPermissionHandler),
+            tool_overrides: Vec::new(),
+            elicitation_handler: None,
+            mcp_servers: Vec::new(),
         })
         .await
         .expect("create session-a");
@@ -2526,6 +2533,9 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
             cwd: None,
             permission_handler: Arc::new(AllowAllPermissionHandler),
             subagent_permission_handler: Arc::new(AllowAllPermissionHandler),
+            tool_overrides: Vec::new(),
+            elicitation_handler: None,
+            mcp_servers: Vec::new(),
         })
         .await
         .expect("create session-b");

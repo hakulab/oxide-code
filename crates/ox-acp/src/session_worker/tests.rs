@@ -81,6 +81,7 @@ fn make_worker(
         in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
         writer: outbound,
         permissions: Arc::clone(&permissions),
+        client_rpc: Arc::new(crate::client_rpc::PendingClientRpcRegistry::new()),
         session_store,
         _session_lease: None,
         client_session_caps: ClientSessionCapabilities {

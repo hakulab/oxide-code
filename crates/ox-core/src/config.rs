@@ -210,6 +210,10 @@ pub struct Config {
     /// the TUI frontend.
     #[serde(default)]
     pub keybindings: toml::Table,
+    /// Opaque layered ACP configuration table (`[acp]` in `config.toml`), decoded by the ACP
+    /// frontend.
+    #[serde(default)]
+    pub acp: toml::Table,
     /// Optional list of declarative package root directories contributing config, skills, prompts,
     /// hooks, plugins, themes, or instructions.
     #[serde(default)]

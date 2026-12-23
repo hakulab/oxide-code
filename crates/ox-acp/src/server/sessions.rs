@@ -8,11 +8,13 @@ use anyhow::Result;
 use futures_util::future::join_all;
 use jiff::Timestamp;
 use ox_core::commands::HeadlessCommandCatalog;
+use ox_core::elicitation::ElicitationHandler;
 use ox_core::message::Message;
 use ox_core::session::{
     ForkPoint, SessionError, SessionLease, SessionListCursor, SessionRecord, SessionStore,
     generate_session_id,
 };
+use ox_core::tools::Tool;
 use ox_jsonrpc::RpcError;
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
@@ -23,15 +25,21 @@ use tokio::task::JoinHandle;
 use super::Server;
 use super::protocol::{
     SessionCancelParams, SessionInfo, SessionListParams, SessionListResult, SessionLoadParams,
-    SessionNewParams,
+    SessionNewParams, parse_mcp_servers,
 };
 use super::replay::replay_session_history;
+use crate::client_rpc::ClientRpcHandle;
 use crate::commands::{AvailableCommand, build_session_commands};
 use crate::config::{build_config_options, build_mode_state};
-use crate::permissions::permission_channel;
+use crate::elicitation::AcpElicitationHandler;
+use crate::permissions::{PendingAcpPermission, permission_channel};
+use crate::proxy_fs::{AcpEditTool, AcpReadTool, AcpWriteTool, ProxiedFileTracker};
+use crate::proxy_terminal::{
+    AcpBashOutputTool, AcpBashStopTool, AcpBashTool, ProxiedTerminalRegistry,
+};
 use crate::session_worker::{SessionCommand, SessionWorkerInit, spawn_session_worker};
 use crate::writer::WriteStatus;
-use crate::{AcpSession, AcpSessionRequest};
+use crate::{AcpMcpServer, AcpSession, AcpSessionRequest};
 
 const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
 const DEFAULT_SESSION_LIST_PAGE_SIZE: usize = 50;
@@ -69,16 +77,17 @@ where
             _ = self.writer.send_error(id, err).await?;
             return Ok(());
         }
+        let mcp_servers = match parse_mcp_servers(parsed.mcp_servers) {
+            Ok(servers) => servers,
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
+        };
 
         let session_id = generate_session_id();
-        let (permission_handler, permission_rx) = permission_channel();
-        let subagent_permission_handler = permission_handler.for_subagent();
-        let req = AcpSessionRequest {
-            session_id: session_id.clone(),
-            cwd: parsed.cwd,
-            permission_handler,
-            subagent_permission_handler,
-        };
+        let (req, permission_rx, terminal_registry) =
+            self.build_session_request(session_id.clone(), parsed.cwd, mcp_servers);
         let mut session = match (self.factory)(req).await {
             Ok(session) => session,
             Err(err) => {
@@ -92,6 +101,7 @@ where
                 return Ok(());
             }
         };
+        attach_terminal_shutdown(&mut session, terminal_registry);
 
         let session_lease = if let Some(store) = self.session_store.clone() {
             let model = session.agent().config().model.clone();
@@ -262,6 +272,13 @@ where
             _ = self.writer.send_error(id, err).await?;
             return Ok(());
         }
+        let mcp_servers = match parse_mcp_servers(parsed.mcp_servers) {
+            Ok(servers) => servers,
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
+        };
 
         self.await_closing_session(&parsed.session_id).await;
 
@@ -278,14 +295,8 @@ where
             let persisted = PathBuf::from(&forked.working_dir);
             persisted.is_dir().then_some(persisted)
         });
-        let (permission_handler, permission_rx) = permission_channel();
-        let subagent_permission_handler = permission_handler.for_subagent();
-        let req = AcpSessionRequest {
-            session_id: forked.id.clone(),
-            cwd,
-            permission_handler,
-            subagent_permission_handler,
-        };
+        let (req, permission_rx, terminal_registry) =
+            self.build_session_request(forked.id.clone(), cwd, mcp_servers);
         let mut session = match (self.factory)(req).await {
             Ok(session) => session,
             Err(err) => {
@@ -306,6 +317,7 @@ where
                 return Ok(());
             }
         };
+        attach_terminal_shutdown(&mut session, terminal_registry);
 
         if cwd_override {
             update_forked_working_dir(&store, &forked, session.agent().workdir());
@@ -405,6 +417,13 @@ where
             _ = self.writer.send_error(id, err).await?;
             return Ok(());
         }
+        let mcp_servers = match parse_mcp_servers(parsed.mcp_servers) {
+            Ok(servers) => servers,
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
+        };
 
         if let Err(err) = ensure_persisted_session_exists(&store, &parsed.session_id) {
             _ = self.writer.send_error(id, err).await?;
@@ -425,16 +444,9 @@ where
             let persisted = PathBuf::from(&record.working_dir);
             persisted.is_dir().then_some(persisted)
         });
-        let (permission_handler, permission_rx) = permission_channel();
-        let subagent_permission_handler = permission_handler.for_subagent();
-        let mut session = match (self.factory)(AcpSessionRequest {
-            session_id: parsed.session_id.clone(),
-            cwd,
-            permission_handler,
-            subagent_permission_handler,
-        })
-        .await
-        {
+        let (req, permission_rx, terminal_registry) =
+            self.build_session_request(parsed.session_id.clone(), cwd, mcp_servers);
+        let mut session = match (self.factory)(req).await {
             Ok(session) => session,
             Err(err) => {
                 let err = crate::internal_error(format!("failed to create agent: {err:#}"));
@@ -442,6 +454,7 @@ where
                 return Ok(());
             }
         };
+        attach_terminal_shutdown(&mut session, terminal_registry);
 
         let Some(session_lease) = self
             .acquire_session_lease(&store, &parsed.session_id, id.clone(), false)
@@ -572,11 +585,96 @@ where
             command_catalog,
             writer: self.writer.clone(),
             permissions: Arc::clone(&self.permissions),
+            client_rpc: Arc::clone(&self.client_rpc),
             session_store: self.session_store.clone(),
             session_lease,
-            client_session_caps: self.client_session_caps,
+            client_session_caps: self.client_caps.session,
         });
         self.sessions.insert(session_id, handle);
+    }
+
+    fn build_session_request(
+        &self,
+        session_id: String,
+        cwd: Option<PathBuf>,
+        mcp_servers: Vec<AcpMcpServer>,
+    ) -> (
+        AcpSessionRequest,
+        mpsc::UnboundedReceiver<PendingAcpPermission>,
+        Option<Arc<ProxiedTerminalRegistry>>,
+    ) {
+        let (permission_handler, permission_rx) = permission_channel();
+        let subagent_permission_handler = permission_handler.for_subagent();
+        let effective = self
+            .client_caps
+            .effective_for_proxying(self.proxy_client_capabilities);
+        let rpc = ClientRpcHandle::new(
+            session_id.clone(),
+            self.writer.clone(),
+            Arc::clone(&self.client_rpc),
+        );
+
+        let mut tool_overrides: Vec<Arc<dyn Tool>> = Vec::new();
+        if effective.fs.read_text_file || effective.fs.write_text_file {
+            let tracker = Arc::new(ProxiedFileTracker::new());
+            if effective.fs.read_text_file {
+                tool_overrides.push(Arc::new(AcpReadTool::new(
+                    rpc.clone(),
+                    Arc::clone(&tracker),
+                )));
+            }
+            if effective.fs.write_text_file {
+                tool_overrides.push(Arc::new(AcpWriteTool::new(
+                    rpc.clone(),
+                    Arc::clone(&tracker),
+                    effective.fs.read_text_file,
+                )));
+            }
+            if effective.fs.read_text_file && effective.fs.write_text_file {
+                tool_overrides.push(Arc::new(AcpEditTool::new(rpc.clone(), tracker)));
+            }
+        }
+
+        let terminal_registry = if effective.terminal {
+            let registry = Arc::new(ProxiedTerminalRegistry::new(rpc.clone()));
+            tool_overrides.push(Arc::new(AcpBashTool::new(
+                rpc.clone(),
+                Arc::clone(&registry),
+            )));
+            tool_overrides.push(Arc::new(AcpBashOutputTool::new(
+                rpc.clone(),
+                Arc::clone(&registry),
+            )));
+            tool_overrides.push(Arc::new(AcpBashStopTool::new(
+                rpc.clone(),
+                Arc::clone(&registry),
+            )));
+            Some(registry)
+        } else {
+            None
+        };
+
+        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> =
+            if effective.elicitation.form || effective.elicitation.url {
+                Some(Arc::new(AcpElicitationHandler::new(
+                    rpc,
+                    effective.elicitation.form,
+                    effective.elicitation.url,
+                )))
+            } else {
+                None
+            };
+
+        let req = AcpSessionRequest {
+            session_id,
+            cwd,
+            permission_handler,
+            subagent_permission_handler,
+            tool_overrides,
+            elicitation_handler,
+            mcp_servers,
+        };
+        (req, permission_rx, terminal_registry)
     }
 
     fn retire_task(&mut self, session_id: String, join: JoinHandle<()>) {
@@ -617,6 +715,17 @@ where
             )
             .await?;
         Ok(())
+    }
+}
+
+fn attach_terminal_shutdown(
+    session: &mut AcpSession,
+    terminal_registry: Option<Arc<ProxiedTerminalRegistry>>,
+) {
+    if let Some(registry) = terminal_registry {
+        session.push_on_shutdown(move || async move {
+            registry.release_all().await;
+        });
     }
 }
 

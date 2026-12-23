@@ -40,24 +40,43 @@ Pass `--config <path>` or `--model <id>` inside `"args"` when you need to overri
 
 Persistence-backed session methods (`session/list`, `session/load`, `session/resume`, and `session/fork`) return `-32601` under `--no-session`.
 
-| Method                                 | Direction       | Description                                                                                                                                                           |
-| -------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                           | Client → Server | Returns `protocolVersion`, `agentInfo`, `agentCapabilities`, and `authMethods`                                                                                        |
-| `session/new`                          | Client → Server | Creates a session with an optional `cwd` and returns `{ sessionId, modes, configOptions }`                                                                            |
-| `session/list`                         | Client → Server | Lists persisted sessions ordered by recency with optional `cwd` filtering and cursor pagination                                                                       |
-| `session/load`                         | Client → Server | Loads a persisted session by `sessionId`, replays history via `session/update`, and returns `{ modes, configOptions }`                                                |
-| `session/resume`                       | Client → Server | Reopens a persisted session by `sessionId` without replaying history and returns `{ modes, configOptions }`                                                           |
-| `session/fork`                         | Client → Server | Forks a persisted session into a new session with copied history, optional `cwd`, and no history replay, returning `{ sessionId, modes, configOptions }`              |
-| `session/close`                        | Client → Server | Cancels active and queued prompts, shuts down background subagents, runs `SessionEnd` hooks, and releases in-memory state while keeping persisted records intact      |
-| `session/set_mode`                     | Client → Server | Updates the active session mode (`auto`, `plan`, `manual`, `yolo`)                                                                                                    |
-| `session/set_config_option`            | Client → Server | Updates `mode`, `model`, or `thought_level` and returns `{ configOptions }`                                                                                           |
-| `session/prompt`                       | Client → Server | Runs or queues a prompt turn on the target session, streams `session/update`, and returns `stopReason` and optional `usage`                                           |
-| `_session/steering`                    | Client → Server | Injects a mid-turn steering message (`queue` or `interrupt`) into an active prompt turn                                                                               |
-| `session/cancel`                       | Client → Server | Cancels the session's active and queued prompts, or acknowledges an idle session                                                                                      |
-| `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a single active or queued prompt matching `params.requestId` or `params.id` (no-op when unmatched)                                                            |
-| `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                             |
-| `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                                         |
-| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), steering injections, usage, mode, config option, available commands, compaction, and team updates |
+| Method                                 | Direction       | Description                                                                                                                                                               |
+| -------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                           | Client → Server | Returns `protocolVersion`, `agentInfo`, `agentCapabilities`, and `authMethods`                                                                                            |
+| `session/new`                          | Client → Server | Creates a session with optional `cwd` and `mcpServers` and returns `{ sessionId, modes, configOptions }`                                                                  |
+| `session/list`                         | Client → Server | Lists persisted sessions ordered by recency with optional `cwd` filtering and cursor pagination                                                                           |
+| `session/load`                         | Client → Server | Loads a persisted session by `sessionId` with optional `cwd` and `mcpServers`, replays history via `session/update`, and returns `{ modes, configOptions }`               |
+| `session/resume`                       | Client → Server | Reopens a persisted session by `sessionId` with optional `cwd` and `mcpServers` without replaying history and returns `{ modes, configOptions }`                          |
+| `session/fork`                         | Client → Server | Forks a persisted session into a new session with copied history, optional `cwd` and `mcpServers`, and no history replay, returning `{ sessionId, modes, configOptions }` |
+| `session/close`                        | Client → Server | Cancels active and queued prompts, shuts down background subagents, releases proxied terminals and session MCP servers, runs `SessionEnd` hooks, and releases state       |
+| `session/set_mode`                     | Client → Server | Updates the active session mode (`auto`, `plan`, `manual`, `yolo`)                                                                                                        |
+| `session/set_config_option`            | Client → Server | Updates `mode`, `model`, or `thought_level` and returns `{ configOptions }`                                                                                               |
+| `session/prompt`                       | Client → Server | Runs or queues a prompt turn on the target session, streams `session/update`, and returns `stopReason` and optional `usage`                                               |
+| `_session/steering`                    | Client → Server | Injects a mid-turn steering message (`queue` or `interrupt`) into an active prompt turn                                                                                   |
+| `session/cancel`                       | Client → Server | Cancels the session's active and queued prompts, or acknowledges an idle session                                                                                          |
+| `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a single active or queued prompt matching `params.requestId` or `params.id` (no-op when unmatched)                                                                |
+| `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                                 |
+| `fs/read_text_file`                    | Server → Client | Reads file contents through the client when `clientCapabilities.fs.readTextFile` is negotiated                                                                            |
+| `fs/write_text_file`                   | Server → Client | Writes file contents through the client when `clientCapabilities.fs.writeTextFile` is negotiated                                                                          |
+| `terminal/create`                      | Server → Client | Spawns a shell command in a client-managed terminal when `clientCapabilities.terminal` is negotiated                                                                      |
+| `terminal/wait_for_exit`               | Server → Client | Waits for a client-managed terminal command to exit                                                                                                                       |
+| `terminal/output`                      | Server → Client | Reads buffered output and exit status from a client-managed terminal                                                                                                      |
+| `terminal/kill`                        | Server → Client | Terminates a running client-managed terminal                                                                                                                              |
+| `terminal/release`                     | Server → Client | Releases client terminal resources after completion, stop, or session teardown                                                                                            |
+| `elicitation/create`                   | Server → Client | Requests structured form input from the user on behalf of the `ask_user` tool when `clientCapabilities.elicitation` is negotiated                                         |
+| `session/request_permission`           | Server → Client | Requests per-call or per-session approval for tool calls and `exit_plan_mode` transitions from the ACP client                                                             |
+| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle (with locations and diffs), steering injections, usage, mode, config option, available commands, compaction, and team updates     |
+
+## Client Capabilities and Proxying
+
+During `initialize`, `ox acp` advertises `agentCapabilities.mcpCapabilities = { "http": true, "sse": false }` and inspects `clientCapabilities` to enable client-first capability proxying per session:
+
+- **Filesystem (`clientCapabilities.fs`)**: When `fs.readTextFile` is `true`, `read` routes through `fs/read_text_file`. When `fs.writeTextFile` is `true`, `write` routes through `fs/write_text_file` and emits structured `diff` updates. When both `fs.readTextFile` and `fs.writeTextFile` are `true`, `edit` routes through `fs/read_text_file` and `fs/write_text_file` with read-before-edit tracking, BOM and CRLF preservation, and structured `diff` updates. Partial capabilities override only the supported tools while leaving unsupported tools on local `ox-plugin-tools`.
+- **Terminal (`clientCapabilities.terminal`)**: When `terminal` is `true`, `bash`, `bash_output`, and `bash_stop` route through `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, and `terminal/release`. Foreground commands auto-promote to background after 120 seconds when `timeout_secs` is omitted, and lingering terminals are killed and released on `session/close` or `shutdown`.
+- **Elicitation (`clientCapabilities.elicitation`)**: When the client advertises elicitation form support, `ox acp` registers the read-only `ask_user` tool backed by `elicitation/create`, validating flat primitive JSON Schemas before sending prompts to the client.
+- **Session-scoped `mcpServers`**: `session/new`, `session/load`, `session/resume`, and `session/fork` accept an optional `mcpServers` array of `stdio` and `http` servers (`sse`, unknown transports, invalid names or endpoints, and duplicate names return `-32602`). When non-empty, `ox acp` spawns a session-scoped `ox-plugin-mcp` instance, layers its tools ahead of colliding workspace MCP server namespaces, and shuts it down when the session closes.
+
+To keep `read`, `write`, `edit`, and `bash` executing locally through `ox-plugin-tools` even when the client advertises `fs` or `terminal` capabilities, set `[acp].proxy_client_capabilities = false` in [ACP Configuration]. Elicitation remains governed by `clientCapabilities.elicitation`.
 
 ## Concurrent Sessions, Queueing, and Steering
 
@@ -129,6 +148,7 @@ Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbo
 - `max_turn_requests`: agent reached `--max-turns`.
 - `cancelled`: cancelled by `session/cancel`, `session/close`, `$/cancel_request`, `$/cancelRequest`, `shutdown`, or client EOF.
 
+[ACP Configuration]: ../core/configuration.md#acp
 [Compaction]: ../core/compaction.md
 [Configuration]: ../core/configuration.md#modelsname
 [Hooks]: hooks.md

@@ -3,6 +3,7 @@
 use std::str::FromStr as _;
 use std::sync::OnceLock;
 
+use anyhow::Context as _;
 use ox_core::agent::Agent;
 use ox_core::catalog::ModelCatalog;
 use ox_core::client::{ReasoningEffort, format_reasoning_effort_unsupported};
@@ -10,9 +11,43 @@ use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::permissions::{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _, SpawnError};
 use ox_jsonrpc::RpcError;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::AcpSession;
+
+const fn default_proxy_client_capabilities() -> bool {
+    true
+}
+
+/// Frontend configuration decoded from `[acp]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcpConfig {
+    /// When `true` (default), route `fs/*` and `terminal/*` tool calls through the ACP client
+    /// when the client advertises the corresponding capabilities during `initialize`.
+    #[serde(default = "default_proxy_client_capabilities")]
+    pub proxy_client_capabilities: bool,
+}
+
+impl Default for AcpConfig {
+    fn default() -> Self {
+        Self {
+            proxy_client_capabilities: true,
+        }
+    }
+}
+
+impl AcpConfig {
+    /// Decodes an [`AcpConfig`] from the layered `[acp]` TOML table.
+    pub fn from_table(table: &toml::Table) -> anyhow::Result<Self> {
+        if table.is_empty() {
+            return Ok(Self::default());
+        }
+        toml::Value::Table(table.clone())
+            .try_into()
+            .context("invalid [acp] configuration")
+    }
+}
 
 const CONFIG_ID_MODE: &str = "mode";
 pub(crate) const CONFIG_ID_MODEL: &str = "model";
@@ -756,5 +791,20 @@ mod tests {
             BTreeMap::new(),
             catalog,
         ))
+    }
+
+    #[test]
+    fn acp_config_from_table_defaults_and_rejects_unknown_fields() {
+        let empty = toml::Table::new();
+        let default_cfg = super::AcpConfig::from_table(&empty).expect("empty table");
+        assert!(default_cfg.proxy_client_capabilities);
+
+        let disabled: toml::Table =
+            toml::from_str("proxy_client_capabilities = false\n").expect("parse");
+        let cfg = super::AcpConfig::from_table(&disabled).expect("disabled");
+        assert!(!cfg.proxy_client_capabilities);
+
+        let unknown: toml::Table = toml::from_str("unknown_key = true\n").expect("parse");
+        assert!(super::AcpConfig::from_table(&unknown).is_err());
     }
 }

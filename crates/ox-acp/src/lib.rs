@@ -3,36 +3,49 @@
 //! Speaks newline-delimited JSON-RPC 2.0 over stdio and bridges ACP sessions onto
 //! [`ox_core::agent::Agent`].
 
+mod client_rpc;
 mod commands;
 mod config;
+mod elicitation;
 mod permissions;
 mod prompt;
+mod proxy_fs;
+mod proxy_terminal;
 mod server;
 mod session_worker;
 mod updates;
 mod writer;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::diagnostics::format_internal_bug_hint;
 use ox_core::doctor::DoctorRunner;
+use ox_core::elicitation::ElicitationHandler;
 use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
+use ox_core::tools::Tool;
 use ox_jsonrpc::RpcError;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
+
+pub use config::AcpConfig;
 
 /// Configuration for the ACP JSON-RPC 2.0 stdio server.
 pub struct AcpServerConfig {
     /// Maximum decoded byte size allowed for inline or file-backed prompt attachments.
     pub attachment_max_bytes: usize,
+    /// When `true` (default), route `fs/*` and `terminal/*` tools through client capabilities
+    /// advertised during `initialize`.
+    pub proxy_client_capabilities: bool,
     /// Optional SQLite session store enabling persisted sessions and `session/list`,
     /// `session/load`, `session/resume`, and `session/fork`.
     pub session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -47,9 +60,17 @@ impl AcpServerConfig {
     pub const fn new(attachment_max_bytes: usize) -> Self {
         Self {
             attachment_max_bytes,
+            proxy_client_capabilities: true,
             session_store: None,
             plugin_lifecycle_rx: None,
         }
+    }
+
+    /// Enables or disables client-first proxying for `fs/*` and `terminal/*` capabilities.
+    #[must_use]
+    pub const fn with_proxy_client_capabilities(mut self, enabled: bool) -> Self {
+        self.proxy_client_capabilities = enabled;
+        self
     }
 
     /// Attaches a persistent [`SessionStore`], enabling `loadSession` and `session/list`,
@@ -72,6 +93,72 @@ impl AcpServerConfig {
     }
 }
 
+/// Validated session-scoped MCP server entry supplied by an ACP client in `session/new` or
+/// `session/load`.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AcpMcpServer {
+    /// Local stdio MCP server spawned as a child process.
+    Stdio {
+        /// Unique MCP server namespace name.
+        name: String,
+        /// Executable path or command name.
+        command: String,
+        /// Command-line arguments passed to `command`.
+        args: Vec<String>,
+        /// Extra environment variables passed to the server (redacted in [`fmt::Debug`]).
+        env: BTreeMap<String, String>,
+    },
+    /// Streamable HTTP MCP server endpoint.
+    Http {
+        /// Unique MCP server namespace name.
+        name: String,
+        /// HTTP(S) endpoint URL.
+        url: String,
+        /// Extra HTTP headers attached to requests (redacted in [`fmt::Debug`]).
+        headers: BTreeMap<String, String>,
+    },
+}
+
+impl AcpMcpServer {
+    /// Returns the validated MCP server namespace name.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Stdio { name, .. } | Self::Http { name, .. } => name,
+        }
+    }
+}
+
+impl fmt::Debug for AcpMcpServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => {
+                let redacted_env: BTreeMap<&str, &str> =
+                    env.keys().map(|k| (k.as_str(), "[REDACTED]")).collect();
+                f.debug_struct("Stdio")
+                    .field("name", name)
+                    .field("command", command)
+                    .field("args", args)
+                    .field("env", &redacted_env)
+                    .finish()
+            }
+            Self::Http { name, url, headers } => {
+                let redacted_headers: BTreeMap<&str, &str> =
+                    headers.keys().map(|k| (k.as_str(), "[REDACTED]")).collect();
+                f.debug_struct("Http")
+                    .field("name", name)
+                    .field("url", url)
+                    .field("headers", &redacted_headers)
+                    .finish()
+            }
+        }
+    }
+}
+
 /// Inputs supplied to the `session/new`, `session/load`, `session/resume`, and `session/fork`
 /// factory callback.
 pub struct AcpSessionRequest {
@@ -84,11 +171,19 @@ pub struct AcpSessionRequest {
     /// Permission handler bridging background subagent tool approval requests back over ACP stdio
     /// with session-scoped lifetime.
     pub subagent_permission_handler: Arc<dyn PermissionHandler>,
+    /// Session-scoped tool overrides (for example client-proxied `read`, `write`, `edit`, `bash`,
+    /// `bash_output`, and `bash_stop`) layered ahead of workspace plugins.
+    pub tool_overrides: Vec<Arc<dyn Tool>>,
+    /// Optional frontend elicitation handler bridging `elicitation/create` to the ACP client.
+    pub elicitation_handler: Option<Arc<dyn ElicitationHandler>>,
+    /// Validated session-scoped MCP servers supplied by the ACP client.
+    pub mcp_servers: Vec<AcpMcpServer>,
 }
 
 type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;
 type PluginManifestRefreshCallback =
     Box<dyn FnMut(&mut Agent, &str, Option<Vec<PromptSection>>) + Send>;
+type ShutdownCallback = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 type DropCallback = Box<dyn FnOnce() + Send>;
 
 /// Cached per-session [`Agent`], optional model resolver, and lifecycle callbacks.
@@ -102,6 +197,7 @@ pub struct AcpSession {
     team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     on_model_change: Option<ModelChangeCallback>,
     on_plugin_manifest_refresh: Option<PluginManifestRefreshCallback>,
+    on_shutdown: Vec<ShutdownCallback>,
     on_drop: Option<DropCallback>,
 }
 
@@ -118,6 +214,7 @@ impl AcpSession {
             team_event_rx: None,
             on_model_change: None,
             on_plugin_manifest_refresh: None,
+            on_shutdown: Vec::new(),
             on_drop: None,
         }
     }
@@ -184,6 +281,17 @@ impl AcpSession {
         self
     }
 
+    /// Registers an asynchronous teardown hook invoked when this session closes or shuts down.
+    #[must_use]
+    pub fn with_on_shutdown<F, Fut>(mut self, on_shutdown: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.push_on_shutdown(on_shutdown);
+        self
+    }
+
     /// Sets a callback invoked when this session is dropped.
     #[must_use]
     pub fn with_on_drop<F>(mut self, on_drop: F) -> Self
@@ -192,6 +300,22 @@ impl AcpSession {
     {
         self.on_drop = Some(Box::new(on_drop));
         self
+    }
+
+    pub(crate) fn push_on_shutdown<F, Fut>(&mut self, on_shutdown: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        self.on_shutdown
+            .push(Box::new(move || Box::pin(on_shutdown())));
+    }
+
+    pub(crate) async fn run_shutdown(&mut self) {
+        let callbacks = std::mem::take(&mut self.on_shutdown);
+        for callback in callbacks {
+            callback().await;
+        }
     }
 
     pub(crate) fn notify_model_change(&mut self, target: &ResolvedModelTarget) {

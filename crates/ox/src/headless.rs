@@ -1528,6 +1528,7 @@ mod tests {
                 active_profile: None,
                 extensions: WorkspaceExtensions::default(),
                 tui: RawTuiConfig::default(),
+                acp: toml::Table::new(),
                 subagent: SubagentRuntimeConfig::default(),
             },
             wire,
