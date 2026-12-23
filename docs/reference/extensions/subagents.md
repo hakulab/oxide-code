@@ -127,6 +127,10 @@ Return values and error handling:
 - **Background success**: Returns immediately with the assigned agent name.
 - **Errors**: Schema or argument validation failures fail as invalid tool arguments. Unknown profiles, missing providers, wire errors, runtime failures, and depth-limit errors return recoverable tool error output so the parent model can adjust.
 
+### Foreground Progress
+
+Foreground `invoke_subagent` runs emit throttled single-line progress updates reporting the child's current turn and activity: thinking, responding, compacting, or the active tool name. In the interactive TUI, these updates appear inline on the `invoke_subagent` header row while it runs without adding extra lines. In [ACP], they stream as `in_progress` `tool_call_update` notifications.
+
 ## Background Execution and Live Preview
 
 ### Runtime Behavior
@@ -143,6 +147,7 @@ Return values and error handling:
 - **Opening live preview**: Press `Down` from the last line of the composer to focus the strip, or click any row to open its fullscreen live preview.
 - **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
 
+[ACP]: acp.md#streaming-updates
 [Configuration]: ../core/configuration.md#modelsname
 [configuration loading order]: ../core/configuration.md#directory-layout-and-layering
 [Keybindings]: ../tui/keybindings.md#task-preview

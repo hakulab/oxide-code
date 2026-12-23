@@ -1,11 +1,12 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::Value;
+use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentEvent, RunContext, append_system_context};
@@ -20,10 +21,19 @@ use crate::permissions::{
 use crate::session::cleanup_staged_file_snapshots;
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
-    EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, Tool, ToolError, ToolOutput,
-    execute_load_tool_schemas_filtered, exit_plan_mode_spec, load_tool_schemas_spec,
+    EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, Tool, ToolContext, ToolError, ToolOutput,
+    ToolProgressSink, execute_load_tool_schemas_filtered, exit_plan_mode_spec,
+    load_tool_schemas_spec,
 };
 use crate::{CANCELLED_BY_USER_MESSAGE, cancelled_or_pending};
+
+struct ProgressGuard(Arc<Mutex<Option<WeakUnboundedSender<AgentEvent>>>>);
+
+impl Drop for ProgressGuard {
+    fn drop(&mut self) {
+        *lock_unpoisoned(&self.0) = None;
+    }
+}
 
 struct PreparedToolCall<'a> {
     id: &'a str,
@@ -318,7 +328,17 @@ async fn run_single_tool(
             None => ctx.runtime.tool_ctx.clone(),
         };
         let result = match &call.tool {
-            Some(tool) => tool.execute(&tool_ctx, arguments.clone()).await,
+            Some(tool) => {
+                execute_registered_tool(
+                    ctx,
+                    tool.as_ref(),
+                    tool_ctx,
+                    tool_call_id,
+                    name,
+                    arguments.clone(),
+                )
+                .await
+            }
             None => Err(ToolError::NotFound(name.to_owned())),
         };
         let mut out = match result {
@@ -508,6 +528,38 @@ async fn ingest_and_cleanup_file_snapshots(
         cleanup_staged_file_snapshots(&file_changes);
     })
     .await;
+}
+
+async fn execute_registered_tool(
+    ctx: &RunContext,
+    tool: &dyn Tool,
+    tool_ctx: ToolContext,
+    tool_call_id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<ToolOutput, ToolError> {
+    // Hold a weak sender inside a mutex so a retained sink cannot keep the agent stream open and
+    // ProgressGuard::drop strictly serializes against late sends from background workers.
+    let sender = Arc::new(Mutex::new(Some(ctx.tx.downgrade())));
+    let _progress_guard = ProgressGuard(Arc::clone(&sender));
+    let call_id = tool_call_id.to_owned();
+    let tool_name = name.to_owned();
+    let progress_sink = ToolProgressSink::new(move |raw_detail| {
+        let guard = lock_unpoisoned(&sender);
+        let Some(tx) = guard.as_ref().and_then(WeakUnboundedSender::upgrade) else {
+            return;
+        };
+        let Some(detail) = ox_protocol::display::sanitize_single_line(raw_detail) else {
+            return;
+        };
+        _ = tx.send(AgentEvent::ToolProgress {
+            call_id: call_id.clone(),
+            name: tool_name.clone(),
+            detail,
+        });
+    });
+    let tool_ctx = tool_ctx.with_progress(progress_sink);
+    tool.execute(&tool_ctx, arguments).await
 }
 
 fn record_explicit_skill_load(

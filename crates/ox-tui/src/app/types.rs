@@ -57,7 +57,8 @@ pub(super) struct CopiedCodeBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCallStatus {
-    Running,
+    /// Optional sanitized single-line live progress detail while the tool runs.
+    Running(Option<String>),
     Ok(String),
     Error(String),
 }

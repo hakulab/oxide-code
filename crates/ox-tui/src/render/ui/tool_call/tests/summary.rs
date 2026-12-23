@@ -747,7 +747,7 @@ fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_wid
 #[test]
 fn render_tool_call_summarizes_running_args_with_elapsed_duration_at_constrained_widths() {
     let search_args = r#"{"owner":"acme","query":"hello world search","limit":10}"#;
-    let running_status = ToolCallStatus::Running;
+    let running_status = ToolCallStatus::Running(None);
     let started_at = Instant::now();
     let running_now = started_at + Duration::from_millis(3200);
     let running_call = ToolCallView {

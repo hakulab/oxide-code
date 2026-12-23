@@ -637,6 +637,7 @@ async fn drive_turn_stream(
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolCallStart { .. }
+            | AgentEvent::ToolProgress { .. }
             | AgentEvent::ToolResult { .. }
             | AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringRejected { .. }

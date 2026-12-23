@@ -26,7 +26,7 @@ use crate::test_support::{
     TEST_MODEL_ALT, error_turn, events_turn, find_tool_result, hook_response, mock_hook_command,
     test_manifest, test_provider_config, text_turn, text_turn_with_usage, tool_call_turn,
 };
-use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolError};
+use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolError, ToolOutput};
 
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
@@ -2141,6 +2141,470 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
     assert_eq!(switched_uncataloged.text, "switched-uncataloged-ok");
 }
 
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_tracks_multiturn_transitions_and_silent_turns() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::with_throttle(sink, Duration::ZERO);
+
+    tracker.emit_initial();
+    tracker.observe(&AgentEvent::ThinkingDelta("plan".into()));
+    tracker.observe(&AgentEvent::TurnUsage(Usage::default()));
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "grep".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "grep".into(),
+        content: "hits".into(),
+        is_error: false,
+        display: None,
+    });
+    tracker.observe(&AgentEvent::TurnUsage(Usage::default()));
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "read".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c2".into(),
+        name: "read".into(),
+        content: "body".into(),
+        is_error: false,
+        display: None,
+    });
+    tracker.observe(&AgentEvent::Compacting {
+        attempt: 1,
+        max_attempts: 3,
+    });
+    tracker.observe(&AgentEvent::TextDelta("answer".into()));
+
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![
+            "turn 1 · thinking",
+            "turn 1 · grep",
+            "turn 2 · read",
+            "turn 3 · compacting",
+            "turn 3 · responding",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_keeps_multi_tool_batch_on_same_turn() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::with_throttle(sink, Duration::ZERO);
+
+    tracker.emit_initial();
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "grep".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "grep".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "read".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c2".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    tracker.observe(&AgentEvent::TextDelta("summary".into()));
+
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![
+            "turn 1 · thinking",
+            "turn 1 · grep",
+            "turn 1 · read",
+            "turn 2 · responding",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_ignores_empty_text_and_thinking_deltas() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::with_throttle(sink, Duration::ZERO);
+
+    tracker.observe(&AgentEvent::ThinkingDelta(String::new()));
+    tracker.observe(&AgentEvent::TextDelta(String::new()));
+    assert!(recorded.lock().expect("lock recorded").is_empty());
+
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "grep".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "grep".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    tracker.observe(&AgentEvent::ThinkingDelta(String::new()));
+    tracker.observe(&AgentEvent::TextDelta(String::new()));
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "read".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c2".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    tracker.observe(&AgentEvent::TextDelta("done".into()));
+
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec!["turn 1 · grep", "turn 1 · read", "turn 2 · responding"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_clamps_long_tool_names_and_ignores_nested_tool_progress() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::with_throttle(sink, Duration::ZERO);
+
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "mcp__very_long_server_name__extremely_verbose_tool_identifier".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "   \n\t  ".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tracker.observe(&AgentEvent::ToolProgress {
+        call_id: "nested".into(),
+        name: INVOKE_SUBAGENT_TOOL_NAME.into(),
+        detail: "turn 1 · nested".into(),
+    });
+
+    let emitted = recorded.lock().expect("lock recorded").clone();
+    assert_eq!(emitted.len(), 2);
+    assert_eq!(emitted[0].chars().count(), MAX_PROGRESS_DETAIL_CHARS);
+    assert!(emitted[0].starts_with("turn 1 · mcp__"));
+    assert!(emitted[0].ends_with("..."));
+    assert_eq!(emitted[1], "turn 1 · tool");
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_deduplicates_repeated_and_reverted_updates_within_throttle_window() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::new(sink);
+
+    tracker.emit_initial();
+    tracker.observe(&AgentEvent::ThinkingDelta("still thinking".into()));
+    assert!(tracker.next_flush_deadline().is_none());
+
+    tokio::time::advance(Duration::from_millis(50)).await;
+    tracker.observe(&AgentEvent::TextDelta("draft".into()));
+    assert!(tracker.next_flush_deadline().is_some());
+
+    tokio::time::advance(Duration::from_millis(30)).await;
+    tracker.observe(&AgentEvent::ThinkingDelta("back to thinking".into()));
+    assert!(tracker.next_flush_deadline().is_none());
+
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.flush_pending();
+
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec!["turn 1 · thinking"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_coalesces_bursts_on_trailing_edge_and_cancels_on_terminal_events() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::new(sink);
+
+    let started = tokio::time::Instant::now();
+    tracker.emit_initial();
+    tokio::time::advance(Duration::from_millis(20)).await;
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "grep".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tokio::time::advance(Duration::from_millis(30)).await;
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "read".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec!["turn 1 · thinking"]
+    );
+
+    let deadline = tracker
+        .next_flush_deadline()
+        .expect("coalesced update should schedule flush deadline");
+    assert_eq!(deadline, started + DEFAULT_PROGRESS_THROTTLE);
+    tokio::time::sleep_until(deadline).await;
+    tracker.flush_pending();
+    assert!(tracker.next_flush_deadline().is_none());
+
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec!["turn 1 · thinking", "turn 1 · read"]
+    );
+
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.observe(&AgentEvent::TextDelta("answering".into()));
+    assert!(tracker.next_flush_deadline().is_none());
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec!["turn 1 · thinking", "turn 1 · read", "turn 1 · responding"]
+    );
+
+    for (label, terminal) in [
+        (
+            "done",
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            },
+        ),
+        ("error", AgentEvent::Error("boom".into())),
+        (
+            "prompt_rejected",
+            AgentEvent::PromptRejected {
+                reason: "blocked".into(),
+            },
+        ),
+    ] {
+        tokio::time::advance(Duration::from_millis(10)).await;
+        tracker.observe(&AgentEvent::ThinkingDelta("pending".into()));
+        assert!(
+            tracker.next_flush_deadline().is_some(),
+            "{label}: expected pending flush before terminal event"
+        );
+        tracker.observe(&terminal);
+        assert!(
+            tracker.next_flush_deadline().is_none(),
+            "{label}: terminal event must cancel pending flush"
+        );
+        tracker.flush_pending();
+        assert_eq!(
+            *recorded.lock().expect("lock recorded"),
+            vec!["turn 1 · thinking", "turn 1 · read", "turn 1 · responding"],
+            "{label}: cancelled pending update must not emit on flush"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_schedules_trailing_thinking_when_last_in_flight_tool_finishes() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::new(sink);
+
+    tracker.emit_initial();
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "grep".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "read".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec!["turn 1 · thinking", "turn 1 · grep", "turn 1 · read"]
+    );
+
+    tokio::time::advance(Duration::from_millis(500)).await;
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "grep".into(),
+        content: "hits".into(),
+        is_error: false,
+        display: None,
+    });
+    assert!(tracker.next_flush_deadline().is_none());
+
+    let finished_at = tokio::time::Instant::now();
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c2".into(),
+        name: "read".into(),
+        content: "body".into(),
+        is_error: false,
+        display: None,
+    });
+    let deadline = tracker
+        .next_flush_deadline()
+        .expect("last ToolResult should schedule trailing thinking update");
+    assert_eq!(deadline, finished_at + DEFAULT_PROGRESS_THROTTLE);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec!["turn 1 · thinking", "turn 1 · grep", "turn 1 · read"]
+    );
+
+    tokio::time::sleep_until(deadline).await;
+    tracker.flush_pending();
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![
+            "turn 1 · thinking",
+            "turn 1 · grep",
+            "turn 1 · read",
+            "turn 2 · thinking",
+        ]
+    );
+
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.observe(&AgentEvent::ThinkingDelta("planning next step".into()));
+    assert!(tracker.next_flush_deadline().is_none());
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![
+            "turn 1 · thinking",
+            "turn 1 · grep",
+            "turn 1 · read",
+            "turn 2 · thinking",
+        ]
+    );
+
+    tracker.observe(&AgentEvent::TextDelta("answer".into()));
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![
+            "turn 1 · thinking",
+            "turn 1 · grep",
+            "turn 1 · read",
+            "turn 2 · thinking",
+            "turn 2 · responding",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn invoke_subagent_emits_live_tool_progress_on_parent_stream() {
+    let dir = tempdir().expect("create tempdir");
+    let child_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("child_c1", "grep", json!({})),
+        text_turn_with_usage("child answer", 10, 5),
+    ]));
+    let mut child_tools = ToolRegistry::new();
+    child_tools.register(Arc::new(DelayedTool {
+        name: "grep",
+        delay: Duration::from_millis(200),
+    }));
+    let spawner = AgentSpawner::new(child_wire, Arc::new(child_tools), TEST_MODEL);
+
+    let parent_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "parent_sub",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({ "prompt": "inspect codebase" }),
+        ),
+        text_turn_with_usage("parent final", 20, 10),
+    ]));
+    let mut parent_tools = ToolRegistry::new();
+    parent_tools.register(Arc::new(InvokeSubagentTool::new(spawner)));
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.session_mode = SessionMode::Yolo;
+    let parent = Agent::new(
+        parent_wire,
+        Arc::new(parent_tools),
+        ToolContext::new(dir.path()),
+        cfg,
+    );
+
+    let events: Vec<AgentEvent> = parent
+        .run(
+            vec![Message::user("delegate search")],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    let start_idx = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                AgentEvent::ToolCallStart { id, name, .. }
+                    if id == "parent_sub" && name == INVOKE_SUBAGENT_TOOL_NAME
+            )
+        })
+        .expect("parent ToolCallStart should be emitted");
+    let result_idx = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                AgentEvent::ToolResult { call_id, name, content, is_error: false, .. }
+                    if call_id == "parent_sub"
+                        && name == INVOKE_SUBAGENT_TOOL_NAME
+                        && content == "child answer"
+            )
+        })
+        .expect("parent ToolResult should be emitted");
+
+    let progress_details: Vec<&str> = events[start_idx + 1..result_idx]
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolProgress {
+                call_id,
+                name,
+                detail,
+            } => {
+                assert_eq!(call_id, "parent_sub");
+                assert_eq!(name, INVOKE_SUBAGENT_TOOL_NAME);
+                Some(detail.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress_details, vec!["turn 1 · thinking", "turn 1 · grep"]);
+    assert!(
+        !events[result_idx + 1..]
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ToolProgress { .. })),
+        "no ToolProgress may appear after ToolResult"
+    );
+}
+
 fn stub_registry(names: &[&'static str]) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for name in names {
@@ -2557,5 +3021,41 @@ impl ModelResolver for MapResolver {
                 catalog_model: None,
             }),
         }
+    }
+}
+
+fn recording_progress_sink() -> (ToolProgressSink, Arc<Mutex<Vec<String>>>) {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_ref = Arc::clone(&recorded);
+    let sink = ToolProgressSink::new(move |detail| {
+        recorded_ref
+            .lock()
+            .expect("lock recorded")
+            .push(detail.to_owned());
+    });
+    (sink, recorded)
+}
+
+struct DelayedTool {
+    name: &'static str,
+    delay: Duration,
+}
+
+#[async_trait]
+impl Tool for DelayedTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.to_owned(),
+            description: "delayed test tool".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        tokio::time::sleep(self.delay).await;
+        Ok(ToolOutput::ok("found match"))
     }
 }

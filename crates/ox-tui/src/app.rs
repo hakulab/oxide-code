@@ -1102,7 +1102,7 @@ impl App {
                 matches!(
                     entry,
                     TranscriptEntry::ToolCall {
-                        status: ToolCallStatus::Running,
+                        status: ToolCallStatus::Running(_),
                         ..
                     }
                 )

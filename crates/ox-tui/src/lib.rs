@@ -16,9 +16,8 @@ pub(crate) mod test_support;
 mod transcript;
 
 use std::borrow::Cow;
-use std::iter::Peekable;
-use std::str::Chars;
 
+use ox_protocol::display::skip_ansi_escape;
 use unicode_width::UnicodeWidthStr as _;
 
 pub use app::{App, ModePolicySummary};
@@ -56,53 +55,6 @@ pub mod preview_support {
 
 pub(crate) const fn pluralize<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
     if count == 1 { singular } else { plural }
-}
-
-/// Consumes the remainder of an ANSI escape sequence immediately after `'\x1b'`.
-pub(crate) fn skip_ansi_escape(chars: &mut Peekable<Chars<'_>>) {
-    match chars.peek().copied() {
-        // CSI sequence: ESC '[' parameter / intermediate bytes until 0x40..=0x7E
-        Some('[') => {
-            _ = chars.next();
-            for next in chars.by_ref() {
-                if ('@'..='~').contains(&next) {
-                    break;
-                }
-            }
-        }
-        // OSC sequence: ESC ']' payload terminated by BEL or ST (ESC '\')
-        Some(']') => {
-            _ = chars.next();
-            let mut prev_esc = false;
-            for next in chars.by_ref() {
-                if next == '\x07' || (prev_esc && next == '\\') {
-                    break;
-                }
-                prev_esc = next == '\x1b';
-            }
-        }
-        // DCS / SOS / PM / APC string sequences: ESC P / X / ^ / _ terminated by ST (ESC '\')
-        Some('P' | 'X' | '^' | '_') => {
-            _ = chars.next();
-            let mut prev_esc = false;
-            for next in chars.by_ref() {
-                if prev_esc && next == '\\' {
-                    break;
-                }
-                prev_esc = next == '\x1b';
-            }
-        }
-        // Character set designation: ESC ( / ) / * / + followed by one byte
-        Some('(' | ')' | '*' | '+') => {
-            _ = chars.next();
-            _ = chars.next();
-        }
-        // Standard two-byte escape sequence
-        Some(_) => {
-            _ = chars.next();
-        }
-        None => {}
-    }
 }
 
 pub(crate) fn expand_tabs(line: &str) -> Cow<'_, str> {

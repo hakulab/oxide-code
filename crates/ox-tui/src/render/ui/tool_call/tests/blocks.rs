@@ -77,7 +77,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
     assert_eq!(line_text(&err_out[1]), "   │ permission denied");
     assert_eq!(err_out[1].spans[1].style, theme.tool.error);
 
-    let running_status = ToolCallStatus::Running;
+    let running_status = ToolCallStatus::Running(None);
     let mut run_out = Vec::new();
     render_tool_call(
         &mut run_out,
@@ -370,7 +370,7 @@ fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_cus
     let statuses = [
         ("ok", ToolCallStatus::Ok("line 1\nline 2".into())),
         ("error", ToolCallStatus::Error("boom".into())),
-        ("running", ToolCallStatus::Running),
+        ("running", ToolCallStatus::Running(None)),
     ];
 
     for (case_name, glyphs, ascii) in &glyph_cases {
@@ -393,10 +393,10 @@ fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_cus
             let icon = match status {
                 ToolCallStatus::Ok(_) => glyphs.tool_ok.as_str(),
                 ToolCallStatus::Error(_) => glyphs.tool_error.as_str(),
-                ToolCallStatus::Running => running_glyph,
+                ToolCallStatus::Running(_) => running_glyph,
             };
 
-            let (arguments, summary) = if matches!(status, ToolCallStatus::Running) {
+            let (arguments, summary) = if matches!(status, ToolCallStatus::Running(_)) {
                 (r#"{"args":["--workspace"],"cmd":"cargo test"}"#, None)
             } else {
                 (r#"{"cmd":"cargo test"}"#, Some("cargo test"))

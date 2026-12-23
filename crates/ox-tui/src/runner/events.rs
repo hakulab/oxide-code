@@ -446,6 +446,7 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
 
         AgentEvent::TextDelta(_)
         | AgentEvent::ThinkingDelta(_)
+        | AgentEvent::ToolProgress { .. }
         | AgentEvent::SteeringRejected { .. }
         | AgentEvent::Compacting { .. }
         | AgentEvent::CompactionFailed { .. }

@@ -181,6 +181,7 @@ impl SideChatState {
                 AgentEvent::TextDelta(_)
                 | AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
+                | AgentEvent::ToolProgress { .. }
                 | AgentEvent::ToolResult { .. },
             ) => unreachable!("streaming events handled above"),
         }

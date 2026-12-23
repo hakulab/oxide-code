@@ -1,7 +1,7 @@
 //! Core tool trait, execution context, and tool registry.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -94,6 +94,31 @@ impl ToolOutput {
     }
 }
 
+/// Callback sink used by long-running tools to emit concise single-line progress updates.
+#[derive(Clone)]
+pub struct ToolProgressSink(Arc<dyn Fn(&str) + Send + Sync>);
+
+impl ToolProgressSink {
+    /// Creates a new progress sink backed by `f`.
+    pub fn new<F>(f: F) -> Self
+    where
+        F: Fn(&str) + Send + Sync + 'static,
+    {
+        Self(Arc::new(f))
+    }
+
+    /// Reports a progress detail string to the backing callback.
+    pub fn report(&self, detail: &str) {
+        (self.0)(detail);
+    }
+}
+
+impl fmt::Debug for ToolProgressSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ToolProgressSink(..)")
+    }
+}
+
 /// Shared execution context passed to every tool invocation.
 #[derive(Debug, Clone)]
 pub struct ToolContext {
@@ -108,6 +133,8 @@ pub struct ToolContext {
     /// Identifier of the calling agent (for example `"root"`, `"subagent-1"`, or
     /// `"teammate:reviewer"`), if any.
     pub agent_id: Option<String>,
+    /// Optional live progress sink for reporting concise status updates during execution.
+    pub progress: Option<ToolProgressSink>,
 }
 
 impl ToolContext {
@@ -119,6 +146,7 @@ impl ToolContext {
             cancel: CancellationToken::new(),
             session_id: None,
             agent_id: None,
+            progress: None,
         }
     }
 
@@ -148,6 +176,20 @@ impl ToolContext {
     pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
         self.agent_id = Some(agent_id.into());
         self
+    }
+
+    /// Returns a copy of this context bound to `progress`.
+    #[must_use]
+    pub fn with_progress(mut self, progress: ToolProgressSink) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    /// Reports a live progress update when a [`ToolProgressSink`] is attached.
+    pub fn report_progress(&self, detail: &str) {
+        if let Some(progress) = &self.progress {
+            progress.report(detail);
+        }
     }
 
     /// Resolves `path` against `self.cwd` when relative, or returns it as-is when absolute.
@@ -475,11 +517,38 @@ pub fn execute_load_tool_schemas_filtered(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
     use crate::test_support::StubTool;
+
+    #[test]
+    fn tool_context_progress_sink_reports_and_clones() {
+        let empty_ctx = ToolContext::new("/workspace");
+        empty_ctx.report_progress("ignored without sink");
+
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let recorded_ref = Arc::clone(&recorded);
+        let sink = ToolProgressSink::new(move |detail| {
+            recorded_ref
+                .lock()
+                .expect("lock recorded")
+                .push(detail.to_owned());
+        });
+        let ctx = empty_ctx.with_progress(sink);
+        let cloned_ctx = ctx.clone();
+
+        ctx.report_progress("turn 1 · thinking");
+        cloned_ctx.report_progress("turn 1 · grep");
+
+        assert_eq!(
+            *recorded.lock().expect("lock recorded"),
+            vec!["turn 1 · thinking".to_owned(), "turn 1 · grep".to_owned()]
+        );
+    }
 
     #[test]
     fn registry_lists_registered_tools_in_deterministic_order() {
