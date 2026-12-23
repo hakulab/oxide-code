@@ -515,11 +515,14 @@ const fn u64_to_f64(value: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
+    use tempfile::tempdir;
 
     use super::{
-        SessionContextSnapshot, effective_context_tokens, format_context_breakdown_markdown,
+        PromptTokenBreakdown, SessionContextSnapshot, compute_agent_context_metadata,
+        effective_context_tokens, format_context_breakdown_markdown,
     };
-    use crate::test_support::{TEST_MODEL, TEST_PROVIDER};
+    use crate::agent::AgentConfig;
+    use crate::test_support::{AgentTestBuilder, TEST_MODEL, TEST_PROVIDER};
 
     #[test]
     fn known_window_reconciles_local_exact_and_signed_provider_deltas() {
@@ -1100,6 +1103,71 @@ mod tests {
 
             assert_eq!(actual_line, expected_line, "case `{label}`");
         }
+    }
+
+    #[test]
+    fn compute_agent_context_metadata_resolves_prompt_breakdown() {
+        let dir = tempdir().expect("create tempdir");
+        let explicit = PromptTokenBreakdown {
+            instructions_tokens: 300,
+            skills_tokens: 120,
+            mcp_index_tokens: 80,
+            total_tokens: 500,
+        };
+        let cases = [
+            (
+                "missing system clears stale breakdown",
+                None,
+                Some(explicit),
+                PromptTokenBreakdown::default(),
+            ),
+            (
+                "system without breakdown estimates instructions",
+                Some("abcd1234"),
+                None,
+                PromptTokenBreakdown {
+                    instructions_tokens: 2,
+                    skills_tokens: 0,
+                    mcp_index_tokens: 0,
+                    total_tokens: 2,
+                },
+            ),
+            (
+                "system with breakdown preserves explicit breakdown",
+                Some("abcd1234"),
+                Some(explicit),
+                explicit,
+            ),
+        ];
+
+        for (label, system, system_breakdown, expected) in cases {
+            let mut cfg = AgentConfig::new(TEST_MODEL);
+            cfg.system = system.map(str::to_owned);
+            cfg.system_breakdown = system_breakdown;
+            let agent = AgentTestBuilder::new(dir.path()).config(cfg).build();
+
+            let meta = compute_agent_context_metadata(&agent);
+
+            assert_eq!(meta.prompt_breakdown, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn header_omits_provider_when_absent_and_formats_prompt_cache_hit_ratio() {
+        let snapshot = SessionContextSnapshot {
+            provider: None,
+            session_input_tokens: 2_000,
+            session_cache_read_tokens: 6_000,
+            session_cache_write_tokens: 2_000,
+            ..base_snapshot()
+        };
+
+        let out = format_context_breakdown_markdown(&snapshot);
+
+        assert!(out.starts_with(&format!("**Model**: `{TEST_MODEL}`\n")));
+        assert!(
+            out.contains("**Prompt cache**: 60.0% hit (6.0K read, 2.0K write, 2.0K uncached)\n")
+        );
     }
 
     fn base_snapshot() -> SessionContextSnapshot {

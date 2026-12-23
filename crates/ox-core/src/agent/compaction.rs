@@ -382,7 +382,14 @@ async fn run_compaction_cancellable(
     tokio::select! {
         biased;
         () = crate::cancelled_or_pending(cancel) => None,
-        result = run_compaction(runtime, config, pinned_skills, messages, trigger, focus) => Some(result),
+        result = run_compaction(
+            runtime,
+            config,
+            pinned_skills,
+            messages,
+            trigger,
+            focus,
+        ) => Some(result),
     }
 }
 

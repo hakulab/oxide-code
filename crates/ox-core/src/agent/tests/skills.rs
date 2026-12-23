@@ -827,7 +827,7 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
 
     let mut cfg = auto_compact_config(true, 80);
     cfg.system = Some("initial-sys".into());
-    cfg.pinned_skills = vec!["rust-files".into()];
+    cfg.pinned_skills = vec!["rust-files".into(), "read-tool".into()];
     cfg.session_mode = SessionMode::Yolo;
 
     let agent = AgentTestBuilder::new(dir.path())
@@ -837,6 +837,96 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
         .build()
         .with_skills(skills)
         .with_plugins(plugins);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user(format_skill_block("rust-files", "Follow clippy lints."))
+                    .with_loaded_skills(vec!["rust-files".into(), "read-tool".into()]),
+                Message::assistant("earlier reply"),
+                Message::user("restore skill file"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    for req in &requests {
+        let system = req.system.as_deref().expect("system prompt");
+        assert!(system.contains("initial-sys"));
+        assert!(system.contains(r#"<skill name="read-tool">"#));
+        assert!(!system.contains(r#"<skill name="rust-files">"#));
+    }
+
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 1);
+    let (content, is_error) = tool_results[0];
+    assert!(!is_error, "unexpected write error: {content}");
+
+    let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
+    assert!(
+        summary.contains(r#"<skill name="rust-files">"#),
+        "expected rust-files in summary, got:\n{summary}"
+    );
+    assert!(summary.contains("Follow clippy lints."));
+    assert!(!summary.contains(r#"<skill name="read-tool">"#));
+}
+
+#[tokio::test]
+async fn auto_compaction_with_refresher_injects_restored_pinned_skill_and_excludes_from_active_skills()
+ {
+    let dir = tempdir().expect("create tempdir");
+    let skills_root = dir.path().join("skills");
+    let skills = write_test_skills(&skills_root);
+    let rust_skill_path = skills_root.join("rust-files/SKILL.md");
+    let saved_skill_body = std::fs::read_to_string(&rust_skill_path).expect("read rust-files");
+    std::fs::remove_file(&rust_skill_path).expect("remove rust-files to make it unreadable");
+
+    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
+    let restore_turn = events_turn([
+        ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "write".into(),
+            arguments: json!({
+                "path": "skills/rust-files/SKILL.md",
+                "content": saved_skill_body,
+            }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ]);
+    let wire = Arc::new(ScriptedWire::from_turns([restore_turn, text_turn("done")]));
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.system = Some("initial-sys".into());
+    cfg.pinned_skills = vec!["rust-files".into()];
+    cfg.session_mode = SessionMode::Yolo;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills)
+        .with_plugins(plugins)
+        .with_system_refresher(Arc::new(|_| (Some("refreshed-sys".into()), None)));
 
     let events: Vec<AgentEvent> = agent
         .run(
@@ -859,44 +949,21 @@ async fn auto_compaction_without_refresher_preserves_restored_pinned_skill_in_ac
         }
     )));
 
+    let tool_results = tool_results_from_events(&events);
+    assert_eq!(tool_results.len(), 1);
+    let (content, is_error) = tool_results[0];
+    assert!(!is_error, "unexpected write error: {content}");
+
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].system.as_deref(), Some("initial-sys"));
-    assert_eq!(requests[1].system.as_deref(), Some("initial-sys"));
-
-    let tool_results = tool_results_from_events(&events);
-    assert_eq!(tool_results.len(), 1);
-    assert!(
-        !tool_results[0].1,
-        "unexpected write error: {}",
-        tool_results[0].0
-    );
+    let refreshed_system = requests[1].system.as_deref().expect("refreshed system");
+    assert!(refreshed_system.contains("refreshed-sys"));
+    assert!(refreshed_system.contains(r#"<skill name="rust-files">"#));
+    assert!(refreshed_system.contains("Follow clippy lints."));
 
     let summary = extract_prior_summary(&requests[1].messages).expect("post-compaction summary");
-    assert!(
-        summary.contains(r#"<skill name="rust-files">"#),
-        "expected rust-files in summary, got:\n{summary}"
-    );
-    assert!(summary.contains("Follow clippy lints."));
-}
-
-fn high_usage_read_turn(path: &str) -> ScriptedTurn {
-    events_turn([
-        ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "read".into(),
-            arguments: json!({ "path": path }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 9_000,
-            output_tokens: 500,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ])
+    assert!(!summary.contains(r#"<skill name="rust-files">"#));
 }
 
 #[tokio::test]
@@ -1095,4 +1162,23 @@ async fn run_and_collect(agent: &Agent, messages: Vec<Message>) -> (Vec<String>,
         other => panic!("expected AgentEvent::Done, got {other:?}"),
     };
     (tool_results, final_messages)
+}
+
+fn high_usage_read_turn(path: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "call_1".into(),
+            name: "read".into(),
+            arguments: json!({ "path": path }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }
