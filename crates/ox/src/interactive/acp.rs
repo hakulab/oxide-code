@@ -4,14 +4,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
-use anyhow::Result;
-use ox_acp::{AcpServerConfig, AcpSession, AcpSessionRequest};
+use anyhow::{Context as _, Result, bail};
+use ox_acp::{AcpConfig, AcpMcpServer, AcpServerConfig, AcpSession, AcpSessionRequest};
 use ox_core::agent::{Agent, AgentConfig, PermissionHandler, steering_channel};
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::ReasoningEffort;
 use ox_core::config::AgentProfile;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode;
+use ox_core::plugin::{PluginClient, PluginConfig};
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
@@ -20,6 +21,7 @@ use ox_core::subagent::{
 };
 use ox_core::tools::ToolRegistry;
 use ox_core::trust::TrustDecision;
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
@@ -32,10 +34,11 @@ use crate::runtime::{
 use crate::sessions::open_shared_session_store;
 use crate::workspace::{
     AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs, PluginChannels,
-    ResolveWorkspaceOptions, SessionContextUpdate, SubagentWiring, WorkspacePlugins,
-    WorkspaceRuntime, build_attachment_resolver, build_tool_registry,
-    collect_plugin_prompt_sections_by_plugin, discover_skills, flatten_plugin_prompt_sections,
-    resolve_workspace_trust, shutdown_plugins,
+    ResolveWorkspaceOptions, SessionContextUpdate, SessionToolOverlay, SubagentWiring,
+    WorkspacePlugins, WorkspaceRuntime, build_attachment_resolver,
+    build_tool_registry_with_overlay, collect_plugin_prompt_sections_by_plugin, discover_skills,
+    flatten_plugin_prompt_sections, resolve_official_plugin_binary, resolve_workspace_trust,
+    shutdown_plugins, spawn_single_plugin,
 };
 
 pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
@@ -48,6 +51,7 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         },
     )
     .await?;
+    let acp_config = AcpConfig::from_table(&ws.runtime.acp)?;
     let session_db = acp.session.session_db;
     let session_store = open_shared_session_store(!acp.session.no_session, session_db.clone())?;
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
@@ -62,8 +66,9 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         .await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
-    let mut server_config =
-        AcpServerConfig::new(attachment_max_bytes).with_plugin_lifecycle_rx(plugin_lifecycle_rx);
+    let mut server_config = AcpServerConfig::new(attachment_max_bytes)
+        .with_proxy_client_capabilities(acp_config.proxy_client_capabilities)
+        .with_plugin_lifecycle_rx(plugin_lifecycle_rx);
     if let Some(store) = &session_store {
         server_config = server_config.with_session_store(Arc::clone(store));
     }
@@ -128,6 +133,7 @@ struct WrapSessionInputs {
     plugin_refresher: AcpSessionPluginRefresher,
     team: Arc<TeamHandle>,
     team_event_rx: mpsc::UnboundedReceiver<TeamEvent>,
+    session_mcp_client: Option<Arc<PluginClient>>,
     is_trusted: bool,
     session_id: String,
 }
@@ -173,6 +179,10 @@ impl AcpSessionFactory {
         let prompt_sections =
             flatten_plugin_prompt_sections(&self.plugins.clients, &prompt_sections_by_plugin);
         let (mailbox, team, team_event_rx) = self.build_session_team();
+        let session_overlay = self
+            .build_session_overlay(req.mcp_servers, req.tool_overrides, req.elicitation_handler)
+            .await?;
+        let session_mcp_client = session_overlay.session_mcp_client.clone();
         let assembly = SessionAssembly {
             workdir,
             trust,
@@ -187,7 +197,8 @@ impl AcpSessionFactory {
         };
         let is_trusted = assembly.is_trusted();
 
-        let (tools, session_context) = self.build_session_tools(&assembly, &agent_cfg);
+        let (tools, session_context) =
+            self.build_session_tools(&assembly, &agent_cfg, &session_overlay);
         let agent = self.build_session_agent(
             &assembly,
             agent_cfg,
@@ -213,6 +224,7 @@ impl AcpSessionFactory {
                     host_callback: Arc::clone(&self.plugins.host_callback),
                     clients: self.plugins.clients.clone(),
                     cached_sections: prompt_sections_by_plugin,
+                    session_overlay,
                     explicit_system: self.explicit_system.clone(),
                 });
 
@@ -224,6 +236,7 @@ impl AcpSessionFactory {
             plugin_refresher,
             team: assembly.team,
             team_event_rx,
+            session_mcp_client,
             is_trusted,
             session_id: req.session_id,
         }))
@@ -350,17 +363,60 @@ impl AcpSessionFactory {
         (mailbox, team, team_event_rx)
     }
 
+    async fn build_session_overlay(
+        &self,
+        mcp_servers: Vec<AcpMcpServer>,
+        tool_overrides: Vec<Arc<dyn ox_core::tools::Tool>>,
+        elicitation_handler: Option<Arc<dyn ox_core::elicitation::ElicitationHandler>>,
+    ) -> Result<SessionToolOverlay> {
+        let overridden_mcp_servers: Vec<String> = mcp_servers
+            .iter()
+            .map(|server| server.name().to_owned())
+            .collect();
+        let session_mcp_client = if mcp_servers.is_empty() {
+            None
+        } else {
+            Some(self.spawn_session_mcp(&mcp_servers).await?)
+        };
+        Ok(SessionToolOverlay {
+            overridden_mcp_servers,
+            session_mcp_client,
+            tool_overrides,
+            elicitation_handler,
+        })
+    }
+
+    async fn spawn_session_mcp(&self, servers: &[AcpMcpServer]) -> Result<Arc<PluginClient>> {
+        let Some(binary_path) = resolve_official_plugin_binary("mcp") else {
+            bail!("ox-plugin-mcp binary not found; cannot start session-scoped MCP servers");
+        };
+        let plugin_cfg = PluginConfig {
+            name: "acp-session-mcp".to_owned(),
+            command: vec![binary_path.to_string_lossy().into_owned()],
+            enabled: Some(true),
+            timeout_ms: Some(0),
+            startup_timeout_ms: Some(0),
+            env: BTreeMap::new(),
+            config: build_session_mcp_plugin_config(servers),
+        };
+        spawn_single_plugin(&plugin_cfg, &self.plugins.host_callback, None)
+            .await
+            .context("failed to start session-scoped ox-plugin-mcp")
+    }
+
     fn build_session_tools(
         &self,
         assembly: &SessionAssembly,
         agent_cfg: &AgentConfig,
+        session_overlay: &SessionToolOverlay,
     ) -> (Arc<ToolRegistry>, SessionContextUpdate) {
         let is_trusted = assembly.is_trusted();
 
-        let (tools, spawner) = build_tool_registry(
+        let (tools, spawner) = build_tool_registry_with_overlay(
             &self.plugins.clients,
             &assembly.skills,
             self.ws.runtime.active_profile.as_ref(),
+            Some(session_overlay),
             SubagentWiring {
                 wire: &self.ws.wire,
                 wire_model: &self.ws.runtime.model.wire_model,
@@ -434,6 +490,7 @@ impl AcpSessionFactory {
             mut plugin_refresher,
             team,
             team_event_rx,
+            session_mcp_client,
             is_trusted,
             session_id,
         } = inputs;
@@ -475,6 +532,11 @@ impl AcpSessionFactory {
                 unregister_host_callback.unregister_session(&session_id);
             });
 
+        if let Some(mcp_client) = session_mcp_client {
+            session = session.with_on_shutdown(move || async move {
+                _ = mcp_client.shutdown().await;
+            });
+        }
         if let Some(provider) = self.ws.runtime.subagent.active_provider.clone() {
             session = session.with_provider(provider);
         }
@@ -484,4 +546,37 @@ impl AcpSessionFactory {
 
         session
     }
+}
+
+fn build_session_mcp_plugin_config(servers: &[AcpMcpServer]) -> Value {
+    let mut map = Map::with_capacity(servers.len());
+    for server in servers {
+        match server {
+            AcpMcpServer::Stdio {
+                name,
+                command,
+                args,
+                env,
+            } => {
+                map.insert(
+                    name.clone(),
+                    json!({
+                        "command": command,
+                        "args": args,
+                        "env": env,
+                    }),
+                );
+            }
+            AcpMcpServer::Http { name, url, headers } => {
+                map.insert(
+                    name.clone(),
+                    json!({
+                        "url": url,
+                        "headers": headers,
+                    }),
+                );
+            }
+        }
+    }
+    json!({ "servers": map })
 }

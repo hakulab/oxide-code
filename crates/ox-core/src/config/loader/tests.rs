@@ -584,6 +584,14 @@ fn package_root_rejects_scalar_overrides() {
             "config.toml",
             r#"package_roots = ["/tmp/nested"]"#,
         ),
+        (
+            "acp",
+            "config.toml",
+            indoc! {"
+                [acp]
+                proxy_client_capabilities = false
+            "},
+        ),
         ("theme", "config.d/01-bad.toml", r#"theme = "hijack""#),
     ];
 

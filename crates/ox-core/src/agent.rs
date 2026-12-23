@@ -48,6 +48,10 @@ pub use self::steering::{
     SteeringMessage, SteeringMode, SteeringOrigin, SteeringReceiver, SteeringSender,
     steering_channel,
 };
+pub use crate::elicitation::{
+    ASK_USER_TOOL_NAME, AskUserTool, ElicitationError, ElicitationHandler, ElicitationMode,
+    ElicitationOutcome, ElicitationRequest,
+};
 pub use crate::permissions::{PermissionRequest, SessionMode};
 pub use tokio_util::sync::CancellationToken;
 

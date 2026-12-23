@@ -12,6 +12,7 @@ use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
 use ox_core::config::{AgentProfile, AttachmentsConfig, SandboxConfig};
+use ox_core::elicitation::{AskUserTool, ElicitationHandler};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageTool};
 use ox_core::permissions::SessionMode;
@@ -528,7 +529,7 @@ pub(super) async fn spawn_plugins_best_effort(
     (clients, failed)
 }
 
-pub(super) async fn spawn_single_plugin(
+pub(crate) async fn spawn_single_plugin(
     plugin_cfg: &PluginConfig,
     callback: &Arc<WorkspaceHostCallback>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
@@ -568,15 +569,61 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) team: Option<Arc<TeamHandle>>,
 }
 
+/// Session-scoped tool overrides, MCP servers, and elicitation layered ahead of workspace plugins
+/// before profile allowlist and read-only filtering.
+#[derive(Default, Clone)]
+pub(crate) struct SessionToolOverlay {
+    pub(crate) overridden_mcp_servers: Vec<String>,
+    pub(crate) session_mcp_client: Option<Arc<PluginClient>>,
+    pub(crate) tool_overrides: Vec<Arc<dyn Tool>>,
+    pub(crate) elicitation_handler: Option<Arc<dyn ElicitationHandler>>,
+}
+
 pub(crate) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
     skills: &Arc<SkillRegistry>,
     active_profile: Option<&AgentProfile>,
     subagent: SubagentWiring<'_>,
 ) -> (Arc<ToolRegistry>, AgentSpawner) {
+    build_tool_registry_with_overlay(plugins, skills, active_profile, None, subagent)
+}
+
+pub(crate) fn build_tool_registry_with_overlay(
+    plugins: &[Arc<PluginClient>],
+    skills: &Arc<SkillRegistry>,
+    active_profile: Option<&AgentProfile>,
+    overlay: Option<&SessionToolOverlay>,
+    subagent: SubagentWiring<'_>,
+) -> (Arc<ToolRegistry>, AgentSpawner) {
     let mut raw_registry = ToolRegistry::new().with_subagent_only(true);
     for client in plugins {
         register_plugin_tools(&mut raw_registry, client);
+    }
+
+    if let Some(overlay) = overlay {
+        for server_name in &overlay.overridden_mcp_servers {
+            let prefix = format!("{server_name}__");
+            let colliding: Vec<String> = raw_registry
+                .specs()
+                .into_iter()
+                .map(|spec| spec.name)
+                .filter(|name| name.starts_with(&prefix))
+                .collect();
+            for name in colliding {
+                _ = raw_registry.remove(&name);
+            }
+        }
+        if let Some(mcp_client) = &overlay.session_mcp_client {
+            register_plugin_tools(&mut raw_registry, mcp_client);
+        }
+        for tool in &overlay.tool_overrides {
+            raw_registry.register(Arc::clone(tool));
+        }
+        if let Some(handler) = &overlay.elicitation_handler
+            && handler.supports_form()
+        {
+            raw_registry.register(Arc::new(AskUserTool::new(Arc::clone(handler))));
+        }
     }
 
     if !skills.is_empty() {
@@ -729,11 +776,15 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::stream;
     use indoc::indoc;
-    use ox_core::agent::DEFAULT_MAX_STOP_BLOCKS;
+    use ox_core::agent::{ASK_USER_TOOL_NAME, DEFAULT_MAX_STOP_BLOCKS};
+    use ox_core::catalog::ModelCatalog;
     use ox_core::client::{ClientError, EventStream, Request, Wire};
+    use ox_core::config::AgentProfile;
     use ox_core::hooks::HookRunner;
     use ox_core::plugin::{HostCallback, PluginConfig, PluginManifest};
     use ox_core::prompt::PromptSection;
+    use ox_core::skills::SkillRegistry;
+    use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
     use ox_core::test_support::{ScriptedPlugin, ScriptedReply, TEST_MODEL};
     use ox_core::trust::TrustDecision;
     use serde_json::{Value, json};
@@ -1650,6 +1701,103 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_before_profile_filter()
+     {
+        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
+        let skills = Arc::new(SkillRegistry::default());
+        let hooks = HookRunner::default();
+
+        let workspace_manifest = PluginManifest {
+            tools: vec![
+                stub_tool_def("read", "workspace-read"),
+                stub_tool_def("srv__tool", "workspace-srv-tool"),
+                stub_tool_def("other__tool", "workspace-other-tool"),
+            ],
+            ..PluginManifest::new("workspace-mcp", "0.1.0")
+        };
+        let workspace_plugin = Arc::new(
+            ScriptedPlugin::new(workspace_manifest)
+                .connect()
+                .await
+                .expect("connect ws"),
+        );
+
+        let session_manifest = PluginManifest {
+            tools: vec![stub_tool_def("srv__tool", "session-srv-tool")],
+            ..PluginManifest::new("acp-session-mcp", "0.1.0")
+        };
+        let session_plugin = Arc::new(
+            ScriptedPlugin::new(session_manifest)
+                .connect()
+                .await
+                .expect("connect session mcp"),
+        );
+
+        let overlay = super::SessionToolOverlay {
+            overridden_mcp_servers: vec!["srv".to_owned()],
+            session_mcp_client: Some(Arc::clone(&session_plugin)),
+            tool_overrides: vec![
+                Arc::new(NamedStubTool {
+                    name: "read",
+                    read_only: true,
+                }),
+                Arc::new(NamedStubTool {
+                    name: "write",
+                    read_only: false,
+                }),
+            ],
+            elicitation_handler: Some(Arc::new(StubFormHandler)),
+        };
+
+        let profile = AgentProfile {
+            read_only: true,
+            tools: Some(vec![
+                "read".to_owned(),
+                "srv__tool".to_owned(),
+                "other__tool".to_owned(),
+                ASK_USER_TOOL_NAME.to_owned(),
+            ]),
+            ..AgentProfile::default()
+        };
+
+        let resolver = stub_model_resolver(&wire);
+
+        let (tools, _spawner) = super::build_tool_registry_with_overlay(
+            &[Arc::clone(&workspace_plugin)],
+            &skills,
+            Some(&profile),
+            Some(&overlay),
+            SubagentWiring {
+                wire: &wire,
+                wire_model: TEST_MODEL,
+                max_turns: None,
+                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                trusted: Some(true),
+                hooks: &hooks,
+                model_resolver: resolver,
+                profiles: Arc::new(BTreeMap::new()),
+                permission_handler: None,
+                session_mode: None,
+                mailbox: None,
+                session_store: None,
+                team: None,
+            },
+        );
+
+        let read_tool = tools.get("read").expect("read present");
+        assert_eq!(read_tool.spec().description, "test");
+        let srv_tool = tools.get("srv__tool").expect("srv__tool replaced");
+        assert_eq!(srv_tool.spec().description, "session-srv-tool");
+        let other_tool = tools.get("other__tool").expect("other__tool preserved");
+        assert_eq!(other_tool.spec().description, "workspace-other-tool");
+        assert!(tools.get(ASK_USER_TOOL_NAME).is_some());
+        assert!(tools.get("write").is_none());
+
+        _ = session_plugin.shutdown().await;
+        _ = workspace_plugin.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_manifest() {
         let dir = TempDir::new().expect("create temp dir");
         let expected_cwd = dir.path().to_str().expect("utf8 temp dir").to_owned();
@@ -1825,6 +1973,87 @@ mod tests {
         async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
             Ok(Box::pin(stream::empty()))
         }
+    }
+
+    struct NamedStubTool {
+        name: &'static str,
+        read_only: bool,
+    }
+
+    #[async_trait]
+    impl ox_core::tools::Tool for NamedStubTool {
+        fn spec(&self) -> ox_core::message::ToolSpec {
+            ox_core::message::ToolSpec {
+                name: self.name.to_owned(),
+                description: "test".to_owned(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: self.read_only,
+                backgroundable: false,
+                subagent_only: false,
+                display_arg: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ox_core::tools::ToolContext,
+            _args: Value,
+        ) -> Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+            Ok(ox_core::tools::ToolOutput::ok(self.name))
+        }
+    }
+
+    struct StubFormHandler;
+
+    #[async_trait]
+    impl ox_core::agent::ElicitationHandler for StubFormHandler {
+        fn supports_form(&self) -> bool {
+            true
+        }
+
+        async fn elicit(
+            &self,
+            _request: ox_core::agent::ElicitationRequest,
+            _cancel: ox_core::agent::CancellationToken,
+        ) -> Result<ox_core::agent::ElicitationOutcome, ox_core::agent::ElicitationError> {
+            Ok(ox_core::agent::ElicitationOutcome::Decline)
+        }
+    }
+
+    fn stub_tool_def(name: &str, description: &str) -> ox_protocol::plugin::ToolDefinition {
+        ox_protocol::plugin::ToolDefinition {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    fn stub_model_resolver(wire: &Arc<dyn Wire>) -> Arc<ConfigModelResolver> {
+        Arc::new(ConfigModelResolver::new(
+            Arc::clone(wire),
+            None,
+            ResolvedModelTarget {
+                wire: Arc::clone(wire),
+                model: TEST_MODEL.to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                catalog_model: None,
+            },
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        ))
     }
 
     fn plugin_entry(name: &str) -> PluginConfig {

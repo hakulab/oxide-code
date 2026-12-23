@@ -30,15 +30,16 @@ use tokio::sync::mpsc;
 use self::callback::ReloadedRuntimeUpdate;
 pub(crate) use self::callback::{SessionContextUpdate, WorkspaceHostCallback};
 pub(crate) use self::plugins::{
-    PluginDiscoveryContext, SubagentWiring, build_attachment_resolver, build_tool_registry,
-    collect_plugin_prompt_sections, collect_plugin_prompt_sections_by_plugin,
-    flatten_plugin_prompt_sections, fold_configured_plugins, inject_tools_sandbox_config,
-    merge_inline_plugin_tables, resolve_effective_plugins, resolve_effective_plugins_with_ctx,
-    resolve_official_plugin_binary, shutdown_plugins,
+    PluginDiscoveryContext, SessionToolOverlay, SubagentWiring, build_attachment_resolver,
+    build_tool_registry, build_tool_registry_with_overlay, collect_plugin_prompt_sections,
+    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
+    fold_configured_plugins, inject_tools_sandbox_config, merge_inline_plugin_tables,
+    resolve_effective_plugins, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
+    shutdown_plugins, spawn_single_plugin,
 };
 use self::plugins::{
     PluginSpawnInputs, attach_optional_plugins, find_plugin_config, spawn_plugins_and_hooks,
-    spawn_plugins_best_effort, spawn_single_plugin,
+    spawn_plugins_best_effort,
 };
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
@@ -116,6 +117,7 @@ pub(crate) struct AcpSessionPluginRefresherInputs {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
     pub(crate) clients: Vec<Arc<PluginClient>>,
     pub(crate) cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
+    pub(crate) session_overlay: SessionToolOverlay,
     pub(crate) explicit_system: Option<String>,
 }
 
@@ -134,6 +136,7 @@ pub(crate) struct AcpSessionPluginRefresher {
     host_callback: Arc<WorkspaceHostCallback>,
     clients: Vec<Arc<PluginClient>>,
     cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
+    session_overlay: SessionToolOverlay,
     extension_hooks: Vec<ox_core::hooks::HookConfig>,
     instruction_files: Vec<PathBuf>,
     prompt_dirs: Vec<PathBuf>,
@@ -181,10 +184,11 @@ impl AcpSessionPluginRefresher {
         let hook_runner =
             HookRunner::new(self.extension_hooks.clone()).with_plugins(self.clients.clone());
         let live_wire = Arc::clone(agent.wire());
-        let (tools, spawner) = build_tool_registry(
+        let (tools, spawner) = build_tool_registry_with_overlay(
             &self.clients,
             &self.skills,
             self.active_profile.as_ref(),
+            Some(&self.session_overlay),
             SubagentWiring {
                 wire: &live_wire,
                 wire_model: &agent.config().model,
@@ -689,6 +693,7 @@ impl WorkspaceRuntime {
             host_callback: inputs.host_callback,
             clients: inputs.clients,
             cached_sections: inputs.cached_sections,
+            session_overlay: inputs.session_overlay,
             extension_hooks: self.runtime.extensions.hooks.clone(),
             instruction_files: self.runtime.extensions.instruction_files.clone(),
             prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
@@ -1141,6 +1146,7 @@ mod tests {
             host_callback: Arc::clone(&host_callback),
             clients: vec![Arc::clone(&dyn_client), Arc::clone(&static_client)],
             cached_sections,
+            session_overlay: super::SessionToolOverlay::default(),
             extension_hooks: Vec::new(),
             instruction_files: Vec::new(),
             prompt_dirs: Vec::new(),

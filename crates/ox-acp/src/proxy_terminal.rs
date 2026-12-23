@@ -1,0 +1,1068 @@
+//! ACP client-proxied terminal tools (`bash`, `bash_output`, `bash_stop`) backed by
+//! `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, and
+//! `terminal/release`.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use ox_core::agent::CancellationToken;
+use ox_core::message::ToolSpec;
+use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput};
+use ox_protocol::display::{ToolDisplay, sanitize_single_line};
+use ox_sys::sync::lock_unpoisoned;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::attach_display;
+use crate::client_rpc::{ClientRpcError, ClientRpcHandle, DEFAULT_CLIENT_RPC_TIMEOUT};
+
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
+const MAX_WAIT_SECS: u64 = 60;
+const MAX_OUTPUT_BYTES: usize = 32 * 1024;
+const CLEANUP_RPC_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TerminalExitStatus {
+    exit_code: Option<i64>,
+    signal: Option<String>,
+}
+
+impl TerminalExitStatus {
+    fn from_value(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        let exit_code = obj.get("exitCode").and_then(Value::as_i64);
+        let signal = obj.get("signal").and_then(Value::as_str).map(str::to_owned);
+        if exit_code.is_none() && signal.is_none() {
+            return None;
+        }
+        Some(Self { exit_code, signal })
+    }
+
+    const fn is_success(&self) -> bool {
+        matches!(self.exit_code, Some(0)) && self.signal.is_none()
+    }
+
+    fn summary(&self) -> String {
+        match (self.exit_code, &self.signal) {
+            (Some(code), _) => format!("exit code {code}"),
+            (None, Some(sig)) => format!("signal {sig}"),
+            (None, None) => "exited".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ProxiedTerminalEntry {
+    description: Option<String>,
+    finished: Option<TerminalExitStatus>,
+}
+
+/// Per-session registry of ACP client terminals created by `bash`, enabling `bash_output`,
+/// `bash_stop`, and deterministic `terminal/release` teardown on session close.
+pub(crate) struct ProxiedTerminalRegistry {
+    rpc: ClientRpcHandle,
+    terminals: Mutex<HashMap<String, ProxiedTerminalEntry>>,
+}
+
+impl ProxiedTerminalRegistry {
+    /// Creates a new empty registry backed by `rpc`.
+    pub(crate) fn new(rpc: ClientRpcHandle) -> Self {
+        Self {
+            rpc,
+            terminals: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) const fn rpc(&self) -> &ClientRpcHandle {
+        &self.rpc
+    }
+
+    fn insert(&self, terminal_id: String, description: Option<String>) {
+        lock_unpoisoned(&self.terminals).insert(
+            terminal_id,
+            ProxiedTerminalEntry {
+                description,
+                finished: None,
+            },
+        );
+    }
+
+    fn get(&self, terminal_id: &str) -> Option<ProxiedTerminalEntry> {
+        lock_unpoisoned(&self.terminals).get(terminal_id).cloned()
+    }
+
+    fn mark_finished(&self, terminal_id: &str, status: TerminalExitStatus) {
+        if let Some(entry) = lock_unpoisoned(&self.terminals).get_mut(terminal_id) {
+            entry.finished = Some(status);
+        }
+    }
+
+    fn remove(&self, terminal_id: &str) -> Option<ProxiedTerminalEntry> {
+        lock_unpoisoned(&self.terminals).remove(terminal_id)
+    }
+
+    async fn kill_best_effort(&self, terminal_id: &str) {
+        _ = self
+            .rpc
+            .call(
+                "terminal/kill",
+                json!({
+                    "sessionId": self.rpc.session_id(),
+                    "terminalId": terminal_id,
+                }),
+                &CancellationToken::new(),
+                Some(CLEANUP_RPC_TIMEOUT),
+            )
+            .await;
+    }
+
+    async fn release_best_effort(&self, terminal_id: &str) {
+        _ = self
+            .rpc
+            .call(
+                "terminal/release",
+                json!({
+                    "sessionId": self.rpc.session_id(),
+                    "terminalId": terminal_id,
+                }),
+                &CancellationToken::new(),
+                Some(CLEANUP_RPC_TIMEOUT),
+            )
+            .await;
+    }
+
+    async fn kill_and_release(&self, terminal_id: &str) {
+        self.remove(terminal_id);
+        self.kill_best_effort(terminal_id).await;
+        self.release_best_effort(terminal_id).await;
+    }
+
+    async fn release_tracked(&self, terminal_id: &str) {
+        self.remove(terminal_id);
+        self.release_best_effort(terminal_id).await;
+    }
+
+    /// Best-effort kills any still-running tracked terminals and releases all of them on the
+    /// ACP client.
+    pub(crate) async fn release_all(&self) {
+        let entries: Vec<(String, ProxiedTerminalEntry)> = {
+            let mut guard = lock_unpoisoned(&self.terminals);
+            guard.drain().collect()
+        };
+        for (terminal_id, entry) in entries {
+            if entry.finished.is_none() {
+                self.kill_best_effort(&terminal_id).await;
+            }
+            self.release_best_effort(&terminal_id).await;
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BashArgs {
+    command: String,
+    timeout_secs: Option<u64>,
+    #[serde(default)]
+    run_in_background: bool,
+    description: Option<String>,
+}
+
+/// Proxied `bash` tool forwarding shell commands to the ACP client's `terminal/*` methods.
+pub(crate) struct AcpBashTool {
+    registry: Arc<ProxiedTerminalRegistry>,
+    default_timeout: Duration,
+}
+
+impl AcpBashTool {
+    /// Creates a new proxied `bash` tool with the standard 120-second auto-background timeout.
+    pub(crate) const fn new(registry: Arc<ProxiedTerminalRegistry>) -> Self {
+        Self {
+            registry,
+            default_timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECS),
+        }
+    }
+
+    #[cfg(test)]
+    const fn with_default_timeout(mut self, timeout: Duration) -> Self {
+        self.default_timeout = timeout;
+        self
+    }
+}
+
+#[async_trait]
+impl Tool for AcpBashTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "bash".to_owned(),
+            description: "Execute a shell command via `sh -c` in the workspace directory."
+                .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "string",
+                        "description": "Shell command string to execute."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional hard timeout in seconds. When omitted, foreground commands automatically move to a background task after 120 seconds (background commands are unbounded unless specified)."
+                    },
+                    "run_in_background": {
+                        "type": "boolean",
+                        "description": "When true, run the command asynchronously in the background and return immediately with a task_id."
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Optional short description of the command shown in background task status."
+                    }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+            deferred: false,
+            read_only: false,
+            backgroundable: true,
+            subagent_only: false,
+            display_arg: Some("command".to_owned()),
+        }
+    }
+
+    fn supports_background(&self) -> bool {
+        true
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let args: BashArgs =
+            serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+        if args.timeout_secs == Some(0) {
+            return Err(ToolError::InvalidArgs(
+                "timeout_secs must be greater than 0".to_owned(),
+            ));
+        }
+
+        if ctx.cancel.is_cancelled() {
+            return Ok(format_cancelled_terminal(&args.command));
+        }
+
+        let rpc = self.registry.rpc();
+        let create_params = json!({
+            "sessionId": rpc.session_id(),
+            "command": "sh",
+            "args": ["-c", args.command],
+            "cwd": ctx.cwd.display().to_string(),
+            "outputByteLimit": MAX_OUTPUT_BYTES,
+        });
+        let created = rpc
+            .call(
+                "terminal/create",
+                create_params,
+                &ctx.cancel,
+                Some(DEFAULT_CLIENT_RPC_TIMEOUT),
+            )
+            .await
+            .map_err(map_terminal_rpc_error)?;
+
+        let Some(terminal_id) = created
+            .get("terminalId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        else {
+            return Err(ToolError::PreconditionFailed(
+                "client terminal/create response missing non-empty `terminalId`".to_owned(),
+            ));
+        };
+
+        self.registry
+            .insert(terminal_id.clone(), args.description.clone());
+
+        if args.run_in_background {
+            return Ok(format_background_started(
+                &terminal_id,
+                &args.command,
+                "Started background command.",
+            ));
+        }
+
+        self.await_foreground(ctx, &terminal_id, &args).await
+    }
+}
+
+enum WaitOutcome {
+    Exited(Result<Value, ClientRpcError>),
+    Detached,
+}
+
+impl AcpBashTool {
+    async fn await_foreground(
+        &self,
+        ctx: &ToolContext,
+        terminal_id: &str,
+        args: &BashArgs,
+    ) -> Result<ToolOutput, ToolError> {
+        let rpc = self.registry.rpc();
+        let wait_params = json!({
+            "sessionId": rpc.session_id(),
+            "terminalId": terminal_id,
+        });
+        let timeout_duration = args
+            .timeout_secs
+            .map_or(self.default_timeout, Duration::from_secs);
+        let wait_cancel = ctx.cancel.child_token();
+        let wait_fut = rpc.call(
+            "terminal/wait_for_exit",
+            wait_params,
+            &wait_cancel,
+            Some(timeout_duration),
+        );
+        tokio::pin!(wait_fut);
+
+        let outcome = tokio::select! {
+            biased;
+            () = ctx.detach.cancelled() => {
+                wait_cancel.cancel();
+                _ = wait_fut.await;
+                WaitOutcome::Detached
+            }
+            res = &mut wait_fut => WaitOutcome::Exited(res),
+        };
+
+        match outcome {
+            WaitOutcome::Detached => Ok(format_background_started(
+                terminal_id,
+                &args.command,
+                "Command moved to background.",
+            )),
+
+            WaitOutcome::Exited(Err(ClientRpcError::Cancelled)) => {
+                self.registry.kill_and_release(terminal_id).await;
+                Ok(format_cancelled_terminal(&args.command))
+            }
+
+            WaitOutcome::Exited(Err(ClientRpcError::Timeout(_))) => {
+                if let Some(explicit_secs) = args.timeout_secs {
+                    self.registry.kill_and_release(terminal_id).await;
+                    Err(ToolError::Timeout(explicit_secs))
+                } else {
+                    let secs = timeout_duration.as_secs().max(1);
+                    Ok(format_background_started(
+                        terminal_id,
+                        &args.command,
+                        &format!("Command still running after {secs}s; moved to background."),
+                    ))
+                }
+            }
+
+            WaitOutcome::Exited(Err(err)) => {
+                self.registry.kill_and_release(terminal_id).await;
+                Err(map_terminal_rpc_error(err))
+            }
+
+            WaitOutcome::Exited(Ok(wait_val)) => {
+                let wait_status = TerminalExitStatus::from_value(&wait_val);
+                let output_val = rpc
+                    .call(
+                        "terminal/output",
+                        json!({
+                            "sessionId": rpc.session_id(),
+                            "terminalId": terminal_id,
+                        }),
+                        &CancellationToken::new(),
+                        Some(DEFAULT_CLIENT_RPC_TIMEOUT),
+                    )
+                    .await;
+                self.registry.release_tracked(terminal_id).await;
+
+                let output_val = output_val.map_err(map_terminal_rpc_error)?;
+                Ok(format_completed_terminal(
+                    &args.command,
+                    &output_val,
+                    wait_status,
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BashOutputArgs {
+    task_id: String,
+    tail_lines: Option<usize>,
+    wait_secs: Option<u64>,
+}
+
+/// Proxied `bash_output` tool reading buffered output from an ACP background terminal.
+pub(crate) struct AcpBashOutputTool {
+    registry: Arc<ProxiedTerminalRegistry>,
+}
+
+impl AcpBashOutputTool {
+    /// Creates a new proxied `bash_output` tool.
+    pub(crate) const fn new(registry: Arc<ProxiedTerminalRegistry>) -> Self {
+        Self { registry }
+    }
+}
+
+#[async_trait]
+impl Tool for AcpBashOutputTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "bash_output".to_owned(),
+            description:
+                "Read buffered tail output, status, and exit code for a background bash task."
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Background task ID returned by `bash` with `run_in_background: true`."
+                    },
+                    "tail_lines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional maximum number of trailing lines to return."
+                    },
+                    "wait_secs": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": MAX_WAIT_SECS,
+                        "description": "Optional seconds to wait for the task to finish before reading (defaults to 0, non-blocking)."
+                    }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+            deferred: true,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: Some("task_id".to_owned()),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let args: BashOutputArgs =
+            serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+        let task_id = args.task_id.trim();
+        if task_id.is_empty() {
+            return Err(ToolError::InvalidArgs(
+                "task_id must not be empty".to_owned(),
+            ));
+        }
+        if args.tail_lines == Some(0) {
+            return Err(ToolError::InvalidArgs("tail_lines must be >= 1".to_owned()));
+        }
+        if let Some(wait_secs) = args.wait_secs
+            && wait_secs > MAX_WAIT_SECS
+        {
+            return Err(ToolError::InvalidArgs(format!(
+                "wait_secs must be <= {MAX_WAIT_SECS}"
+            )));
+        }
+
+        let Some(entry) = self.registry.get(task_id) else {
+            return Err(ToolError::PreconditionFailed(format!(
+                "unknown background task: {task_id}"
+            )));
+        };
+
+        let rpc = self.registry.rpc();
+        let mut waited_status = None;
+        if let Some(wait_secs) = args.wait_secs
+            && wait_secs > 0
+            && entry.finished.is_none()
+        {
+            let wait_res = rpc
+                .call(
+                    "terminal/wait_for_exit",
+                    json!({
+                        "sessionId": rpc.session_id(),
+                        "terminalId": task_id,
+                    }),
+                    &ctx.cancel,
+                    Some(Duration::from_secs(wait_secs)),
+                )
+                .await;
+            if let Ok(val) = wait_res
+                && let Some(status) = TerminalExitStatus::from_value(&val)
+            {
+                self.registry.mark_finished(task_id, status.clone());
+                waited_status = Some(status);
+            }
+        }
+
+        let output_val = rpc
+            .call(
+                "terminal/output",
+                json!({
+                    "sessionId": rpc.session_id(),
+                    "terminalId": task_id,
+                }),
+                &ctx.cancel,
+                Some(DEFAULT_CLIENT_RPC_TIMEOUT),
+            )
+            .await
+            .map_err(map_terminal_rpc_error)?;
+
+        let status = output_val
+            .get("exitStatus")
+            .and_then(TerminalExitStatus::from_value)
+            .or(waited_status)
+            .or(entry.finished);
+        if let Some(ref st) = status {
+            self.registry.mark_finished(task_id, st.clone());
+        }
+
+        Ok(format_bash_output_response(
+            task_id,
+            entry.description.as_deref(),
+            status.as_ref(),
+            &output_val,
+            args.tail_lines,
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BashStopArgs {
+    task_id: String,
+}
+
+/// Proxied `bash_stop` tool terminating and releasing an ACP background terminal.
+pub(crate) struct AcpBashStopTool {
+    registry: Arc<ProxiedTerminalRegistry>,
+}
+
+impl AcpBashStopTool {
+    /// Creates a new proxied `bash_stop` tool.
+    pub(crate) const fn new(registry: Arc<ProxiedTerminalRegistry>) -> Self {
+        Self { registry }
+    }
+}
+
+#[async_trait]
+impl Tool for AcpBashStopTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "bash_stop".to_owned(),
+            description: "Stop a running background bash task and terminate its process group."
+                .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Background task ID to stop."
+                    }
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+            deferred: true,
+            read_only: false,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: Some("task_id".to_owned()),
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let args: BashStopArgs =
+            serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+        let task_id = args.task_id.trim();
+        if task_id.is_empty() {
+            return Err(ToolError::InvalidArgs(
+                "task_id must not be empty".to_owned(),
+            ));
+        }
+
+        let Some(entry) = self.registry.get(task_id) else {
+            return Err(ToolError::PreconditionFailed(format!(
+                "unknown background task: {task_id}"
+            )));
+        };
+
+        let rpc = self.registry.rpc();
+        let mut kill_err = None;
+        if entry.finished.is_none() {
+            match rpc
+                .call(
+                    "terminal/kill",
+                    json!({
+                        "sessionId": rpc.session_id(),
+                        "terminalId": task_id,
+                    }),
+                    &ctx.cancel,
+                    Some(DEFAULT_CLIENT_RPC_TIMEOUT),
+                )
+                .await
+            {
+                Ok(_) => {}
+                Err(ClientRpcError::Cancelled) => {
+                    return Err(map_terminal_rpc_error(ClientRpcError::Cancelled));
+                }
+                Err(err) => {
+                    kill_err = Some(err);
+                }
+            }
+        }
+
+        self.registry.release_tracked(task_id).await;
+        if let Some(err) = kill_err {
+            return Err(map_terminal_rpc_error(err));
+        }
+
+        let display = ToolDisplay::default()
+            .with_summary(task_id.to_owned())
+            .with_preview("stopped");
+        Ok(attach_display(
+            ToolOutput::ok(format!("Stopped background task `{task_id}`.")),
+            &display,
+        ))
+    }
+}
+
+fn format_cancelled_terminal(command: &str) -> ToolOutput {
+    let mut display = ToolDisplay::default().with_preview("cancelled");
+    if let Some(summary) = sanitize_single_line(command) {
+        display = display.with_summary(summary);
+    }
+    attach_display(ToolOutput::error("[cancelled]"), &display)
+}
+
+fn format_background_started(terminal_id: &str, command: &str, headline: &str) -> ToolOutput {
+    let text = format!(
+        "{headline}\ntask_id: {terminal_id}\nUse `bash_output` with this task_id to check output or `bash_stop` to stop it."
+    );
+    let mut display = ToolDisplay::default().with_preview(format!("background ({terminal_id})"));
+    if let Some(summary) = sanitize_single_line(command) {
+        display = display.with_summary(summary);
+    }
+    attach_display(ToolOutput::ok(text), &display)
+}
+
+fn format_completed_terminal(
+    command: &str,
+    output_val: &Value,
+    wait_status: Option<TerminalExitStatus>,
+) -> ToolOutput {
+    let status = output_val
+        .get("exitStatus")
+        .and_then(TerminalExitStatus::from_value)
+        .or(wait_status);
+    let raw_output = output_val
+        .get("output")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let truncated = output_val
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let mut content = raw_output.to_owned();
+    if truncated {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str("[output truncated]");
+    }
+    let is_error = status.as_ref().is_some_and(|st| !st.is_success());
+    if is_error && let Some(st) = &status {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        _ = write!(content, "[{}]", st.summary());
+    }
+
+    let mut display = ToolDisplay::default();
+    if let Some(summary) = sanitize_single_line(command) {
+        display = display.with_summary(summary);
+    }
+    if let Some(st) = &status {
+        display = display.with_preview(st.summary());
+    }
+    let out = if is_error {
+        ToolOutput::error(content)
+    } else {
+        ToolOutput::ok(content)
+    };
+    attach_display(out, &display)
+}
+
+fn format_bash_output_response(
+    task_id: &str,
+    description: Option<&str>,
+    status: Option<&TerminalExitStatus>,
+    output_val: &Value,
+    tail_lines: Option<usize>,
+) -> ToolOutput {
+    let raw_output = output_val
+        .get("output")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let truncated = output_val
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sliced = slice_tail_lines(raw_output, tail_lines);
+
+    let mut text = String::new();
+    _ = writeln!(text, "task_id: {task_id}");
+    if let Some(desc) = description {
+        _ = writeln!(text, "description: {desc}");
+    }
+    match status {
+        Some(st) => _ = writeln!(text, "status: finished ({})", st.summary()),
+        None => _ = writeln!(text, "status: running"),
+    }
+    if !sliced.is_empty() {
+        _ = writeln!(text, "output:\n{sliced}");
+    }
+    if truncated {
+        _ = writeln!(text, "[output truncated]");
+    }
+    let preview = status.map_or_else(|| "running".to_owned(), TerminalExitStatus::summary);
+    let display = ToolDisplay::default()
+        .with_summary(task_id.to_owned())
+        .with_preview(preview);
+    attach_display(ToolOutput::ok(text.trim_end().to_owned()), &display)
+}
+
+fn slice_tail_lines(text: &str, tail_lines: Option<usize>) -> String {
+    let Some(limit) = tail_lines else {
+        return text.to_owned();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(limit);
+    lines[start..].join("\n")
+}
+
+fn map_terminal_rpc_error(err: ClientRpcError) -> ToolError {
+    match err {
+        ClientRpcError::Rpc(rpc) => ToolError::PreconditionFailed(rpc.message),
+        ClientRpcError::Timeout(dur) => ToolError::Timeout(dur.as_secs().max(1)),
+        ClientRpcError::Cancelled | ClientRpcError::Closed => {
+            ToolError::PreconditionFailed(err.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ox_core::agent::CancellationToken;
+    use ox_core::tools::{Tool as _, ToolContext, ToolError};
+    use ox_jsonrpc::{Response as RpcResponse, RpcError};
+    use serde_json::{Value, json};
+
+    use super::{
+        AcpBashOutputTool, AcpBashStopTool, AcpBashTool, ProxiedTerminalRegistry,
+        TerminalExitStatus, format_completed_terminal,
+    };
+    use crate::ACP_CANCEL_REQUEST_METHOD;
+    use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
+    use crate::writer::OutboundWriter;
+
+    #[test]
+    fn format_completed_terminal_handles_nonzero_exit_signal_and_truncation() {
+        let nonzero = format_completed_terminal(
+            "false",
+            &json!({ "output": "boom", "truncated": true, "exitStatus": { "exitCode": 2 } }),
+            None,
+        );
+        assert!(nonzero.is_error);
+        assert_eq!(nonzero.content, "boom\n[output truncated]\n[exit code 2]");
+
+        let signaled = format_completed_terminal(
+            "kill -9 $$",
+            &json!({ "output": "", "truncated": false }),
+            Some(TerminalExitStatus {
+                exit_code: None,
+                signal: Some("SIGKILL".to_owned()),
+            }),
+        );
+        assert!(signaled.is_error);
+        assert_eq!(signaled.content, "[signal SIGKILL]");
+    }
+
+    #[tokio::test]
+    async fn acp_bash_foreground_completes_and_releases_terminal() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc =
+            ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
+        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+        let bash = AcpBashTool::new(Arc::clone(&term_registry));
+        let ctx = ToolContext::new("/workspace");
+
+        let task =
+            tokio::spawn(async move { bash.execute(&ctx, json!({ "command": "echo hi" })).await });
+
+        let create =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("create")).expect("json");
+        assert_eq!(create["method"], "terminal/create");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            create["id"].clone(),
+            json!({ "terminalId": "term-1" }),
+        )));
+
+        let wait =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("wait")).expect("json");
+        assert_eq!(wait["method"], "terminal/wait_for_exit");
+        assert_eq!(wait["params"]["terminalId"], "term-1");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            wait["id"].clone(),
+            json!({ "exitCode": 0 }),
+        )));
+
+        let output =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("output")).expect("json");
+        assert_eq!(output["method"], "terminal/output");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            output["id"].clone(),
+            json!({ "output": "hi\n", "truncated": false, "exitStatus": { "exitCode": 0 } }),
+        )));
+
+        let release =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("release")).expect("json");
+        assert_eq!(release["method"], "terminal/release");
+        assert!(rpc_registry.resolve(RpcResponse::ok(release["id"].clone(), json!({}))));
+
+        let result = task.await.expect("join").expect("bash ok");
+        assert!(!result.is_error);
+        assert_eq!(result.content, "hi\n");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acp_bash_explicit_timeout_kills_and_releases() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc =
+            ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
+        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+
+        let bash_timeout = AcpBashTool::new(Arc::clone(&term_registry));
+        let ctx_timeout = ToolContext::new("/workspace");
+        let timeout_task = tokio::spawn(async move {
+            bash_timeout
+                .execute(
+                    &ctx_timeout,
+                    json!({ "command": "sleep 30", "timeout_secs": 3 }),
+                )
+                .await
+        });
+        let c1 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("c1")).expect("json");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            c1["id"].clone(),
+            json!({ "terminalId": "term-timeout" }),
+        )));
+        let w1 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("w1")).expect("json");
+        assert_eq!(w1["method"], "terminal/wait_for_exit");
+
+        tokio::time::advance(Duration::from_secs(3)).await;
+        let cancel_msg =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("cancel")).expect("json");
+        assert_eq!(cancel_msg["method"], ACP_CANCEL_REQUEST_METHOD);
+        let kill_msg =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("kill")).expect("json");
+        assert_eq!(kill_msg["method"], "terminal/kill");
+        assert!(rpc_registry.resolve(RpcResponse::ok(kill_msg["id"].clone(), json!({}))));
+        let rel_msg =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("rel")).expect("json");
+        assert_eq!(rel_msg["method"], "terminal/release");
+        assert!(rpc_registry.resolve(RpcResponse::ok(rel_msg["id"].clone(), json!({}))));
+        assert!(matches!(
+            timeout_task.await.expect("join"),
+            Err(ToolError::Timeout(3))
+        ));
+    }
+
+    #[tokio::test]
+    async fn acp_bash_detach_vs_cancel_behave_distinctly() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc =
+            ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
+        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+
+        // 1. ctx.detach promotes to background without killing, keeping the terminal tracked for
+        //    release_all.
+        let detach_token = CancellationToken::new();
+        let bash_detach = AcpBashTool::new(Arc::clone(&term_registry));
+        let ctx_detach = ToolContext::new("/workspace").with_detach(detach_token.clone());
+        let detach_task = tokio::spawn(async move {
+            bash_detach
+                .execute(&ctx_detach, json!({ "command": "sleep 60" }))
+                .await
+        });
+        let c2 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("c2")).expect("json");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            c2["id"].clone(),
+            json!({ "terminalId": "term-detach" }),
+        )));
+        let w2 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("w2")).expect("json");
+        assert_eq!(w2["method"], "terminal/wait_for_exit");
+        detach_token.cancel();
+        let detach_cancel =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("dc")).expect("json");
+        assert_eq!(detach_cancel["method"], ACP_CANCEL_REQUEST_METHOD);
+        let detached = detach_task.await.expect("join").expect("detach ok");
+        assert!(detached.content.contains("term-detach"));
+
+        // release_all kills and releases the detached terminal.
+        let release_all_task = tokio::spawn({
+            let reg = Arc::clone(&term_registry);
+            async move { reg.release_all().await }
+        });
+        let ra_kill =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("ra_kill")).expect("json");
+        assert_eq!(ra_kill["method"], "terminal/kill");
+        assert_eq!(ra_kill["params"]["terminalId"], "term-detach");
+        assert!(rpc_registry.resolve(RpcResponse::ok(ra_kill["id"].clone(), json!({}))));
+        let ra_rel =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("ra_rel")).expect("json");
+        assert_eq!(ra_rel["method"], "terminal/release");
+        assert!(rpc_registry.resolve(RpcResponse::ok(ra_rel["id"].clone(), json!({}))));
+        release_all_task.await.expect("join release_all");
+
+        // 3. ctx.cancel kills and releases the foreground terminal and returns [cancelled].
+        let cancel_token = CancellationToken::new();
+        let bash_cancel = AcpBashTool::new(Arc::clone(&term_registry));
+        let ctx_cancel = ToolContext::new("/workspace").with_cancel(cancel_token.clone());
+        let cancel_task = tokio::spawn(async move {
+            bash_cancel
+                .execute(&ctx_cancel, json!({ "command": "sleep 60" }))
+                .await
+        });
+        let c3 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("c3")).expect("json");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            c3["id"].clone(),
+            json!({ "terminalId": "term-cancel" }),
+        )));
+        let w3 = serde_json::from_str::<Value>(&out_rx.recv().await.expect("w3")).expect("json");
+        assert_eq!(w3["method"], "terminal/wait_for_exit");
+        cancel_token.cancel();
+        let cancel_notice =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("cn")).expect("json");
+        assert_eq!(cancel_notice["method"], ACP_CANCEL_REQUEST_METHOD);
+        let c_kill =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("ck")).expect("json");
+        assert_eq!(c_kill["method"], "terminal/kill");
+        assert!(rpc_registry.resolve(RpcResponse::ok(c_kill["id"].clone(), json!({}))));
+        let c_rel = serde_json::from_str::<Value>(&out_rx.recv().await.expect("cr")).expect("json");
+        assert_eq!(c_rel["method"], "terminal/release");
+        assert!(rpc_registry.resolve(RpcResponse::ok(c_rel["id"].clone(), json!({}))));
+        let cancelled_out = cancel_task.await.expect("join").expect("cancelled output");
+        assert!(cancelled_out.is_error);
+        assert_eq!(cancelled_out.content, "[cancelled]");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn acp_bash_background_auto_promotes_and_supports_output_and_stop_release_on_error() {
+        let (writer, mut out_rx, _closed) = OutboundWriter::channel();
+        let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc = ClientRpcHandle::new("session-bg".to_owned(), writer, Arc::clone(&rpc_registry));
+        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+        let bash = AcpBashTool::new(Arc::clone(&term_registry))
+            .with_default_timeout(Duration::from_millis(25));
+        let bash_output = AcpBashOutputTool::new(Arc::clone(&term_registry));
+        let bash_stop = AcpBashStopTool::new(Arc::clone(&term_registry));
+        let ctx = ToolContext::new("/workspace");
+
+        let bg_task = tokio::spawn({
+            let ctx = ctx.clone();
+            async move { bash.execute(&ctx, json!({ "command": "sleep 10" })).await }
+        });
+
+        let create =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("create")).expect("json");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            create["id"].clone(),
+            json!({ "terminalId": "term-bg" }),
+        )));
+        let wait =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("wait")).expect("json");
+        assert_eq!(wait["method"], "terminal/wait_for_exit");
+        tokio::time::advance(Duration::from_millis(25)).await;
+        let cancel =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("cancel")).expect("json");
+        assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
+
+        let promoted = bg_task.await.expect("join").expect("auto-background ok");
+        assert!(!promoted.is_error);
+        assert!(promoted.content.contains("term-bg"));
+
+        // bash_output with wait_secs uses waited_status even when terminal/output omits exitStatus.
+        let out_task = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                bash_output
+                    .execute(
+                        &ctx,
+                        json!({ "task_id": "term-bg", "tail_lines": 1, "wait_secs": 2 }),
+                    )
+                    .await
+            }
+        });
+        let out_wait =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("out_wait")).expect("json");
+        assert_eq!(out_wait["method"], "terminal/wait_for_exit");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            out_wait["id"].clone(),
+            json!({ "exitCode": 0 }),
+        )));
+        let out_req =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("out_req")).expect("json");
+        assert_eq!(out_req["method"], "terminal/output");
+        assert!(rpc_registry.resolve(RpcResponse::ok(
+            out_req["id"].clone(),
+            json!({ "output": "line1\nline2\n", "truncated": false }),
+        )));
+        let output_reply = out_task.await.expect("join").expect("output ok");
+        assert!(
+            output_reply
+                .content
+                .contains("status: finished (exit code 0)")
+        );
+        assert!(output_reply.content.contains("line2"));
+        assert!(!output_reply.content.contains("line1"));
+
+        // Register another running terminal and verify bash_stop still releases on kill RPC error.
+        term_registry.insert("term-err".to_owned(), None);
+        let stop_task = tokio::spawn(async move {
+            bash_stop
+                .execute(&ctx, json!({ "task_id": "term-err" }))
+                .await
+        });
+        let kill_req =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("kill")).expect("json");
+        assert_eq!(kill_req["method"], "terminal/kill");
+        assert!(rpc_registry.resolve(RpcResponse::err(
+            kill_req["id"].clone(),
+            RpcError::internal_error("process already gone"),
+        )));
+        let rel_req =
+            serde_json::from_str::<Value>(&out_rx.recv().await.expect("rel")).expect("json");
+        assert_eq!(rel_req["method"], "terminal/release");
+        assert!(rpc_registry.resolve(RpcResponse::ok(rel_req["id"].clone(), json!({}))));
+
+        let stop_err = stop_task
+            .await
+            .expect("join")
+            .expect_err("kill error must propagate after release");
+        assert!(
+            matches!(stop_err, ToolError::PreconditionFailed(msg) if msg.contains("process already gone"))
+        );
+        assert!(term_registry.get("term-err").is_none());
+    }
+}

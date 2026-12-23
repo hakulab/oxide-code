@@ -41,6 +41,7 @@ pub(crate) use self::wire::{
     record_and_write_tool_call_start, write_text_chunk, write_tool_call_result,
 };
 use crate::AcpSession;
+use crate::client_rpc::PendingClientRpcRegistry;
 use crate::config::{apply_config_option, apply_session_mode, build_config_options};
 use crate::permissions::PendingAcpPermission;
 use crate::updates::build_prompt_response_usage;
@@ -49,7 +50,7 @@ use crate::writer::{OutboundWriter, WriteStatus};
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Client-advertised session notification capabilities negotiated during `initialize`.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClientSessionCapabilities {
     pub(crate) compaction: bool,
     pub(crate) notices: bool,
@@ -142,6 +143,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) command_catalog: HeadlessCommandCatalog,
     pub(crate) writer: OutboundWriter,
     pub(crate) permissions: Arc<PendingPermissionRegistry>,
+    pub(crate) client_rpc: Arc<PendingClientRpcRegistry>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
@@ -169,6 +171,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
         writer: init.writer,
         permissions: init.permissions,
+        client_rpc: init.client_rpc,
         session_store: init.session_store,
         _session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
@@ -196,6 +199,7 @@ struct SessionWorker {
     in_flight_commands: Arc<InFlightCommandRegistry>,
     writer: OutboundWriter,
     permissions: Arc<PendingPermissionRegistry>,
+    client_rpc: Arc<PendingClientRpcRegistry>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     _session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
@@ -256,12 +260,7 @@ impl SessionWorker {
             }
         }
 
-        self.session_cancel.cancel();
-        self.shutdown_team().await;
-        self.permissions.deny_for_session(&self.session_id);
-        while let Ok(stale) = self.permission_rx.try_recv() {
-            stale.respond(PermissionDecision::Deny);
-        }
+        self.cleanup_session().await;
     }
 
     /// Drains immediately ready commands before starting the next queued prompt.
@@ -336,7 +335,7 @@ impl SessionWorker {
             SessionCommand::Close { id } => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
-                self.shutdown_team().await;
+                self.cleanup_session().await;
                 self.session.agent().run_session_end_hooks().await;
                 if let Some(id) = id {
                     _ = self.send_result(id, json!({})).await;
@@ -347,7 +346,7 @@ impl SessionWorker {
             SessionCommand::Shutdown => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
-                self.shutdown_team().await;
+                self.cleanup_session().await;
                 true
             }
         }
@@ -865,15 +864,14 @@ impl SessionWorker {
             }
 
             WorkerControl::OutputClosed => {
-                self.session_cancel.cancel();
-                self.shutdown_team().await;
+                self.cleanup_session().await;
                 true
             }
 
             WorkerControl::Close(close_id) => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
-                self.shutdown_team().await;
+                self.cleanup_session().await;
                 if self.session.agent().session_end_hook_count() == session_end_count_before {
                     self.session.agent().run_session_end_hooks().await;
                 }
@@ -886,9 +884,21 @@ impl SessionWorker {
             WorkerControl::Shutdown => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
-                self.shutdown_team().await;
+                self.cleanup_session().await;
                 true
             }
+        }
+    }
+
+    async fn cleanup_session(&mut self) {
+        self.session_cancel.cancel();
+        self.shutdown_team().await;
+        self.client_rpc.cancel_for_session(&self.session_id);
+        self.session.run_shutdown().await;
+        self.client_rpc.cancel_for_session(&self.session_id);
+        self.permissions.deny_for_session(&self.session_id);
+        while let Ok(stale) = self.permission_rx.try_recv() {
+            stale.respond(PermissionDecision::Deny);
         }
     }
 

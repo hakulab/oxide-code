@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
+use super::protocol::AcpClientCapabilities;
 use super::{DispatchOutcome, Server, parse_permission_decision};
+use crate::client_rpc::PendingClientRpcRegistry;
 use crate::permissions::permission_channel;
-use crate::session_worker::{
-    ClientSessionCapabilities, PendingPermissionRegistry, permission_options_for,
-};
+use crate::session_worker::{PendingPermissionRegistry, permission_options_for};
 use crate::writer::OutboundWriter;
 use crate::{AcpSession, AcpSessionRequest};
 
@@ -91,6 +91,7 @@ async fn session_new_preserves_factory_error_cause_chain() {
         writer: outbound,
         output_closed,
         attachment_max_bytes: 1024,
+        proxy_client_capabilities: true,
         session_store: None,
         plugin_lifecycle_rx: None,
         factory: |_req: AcpSessionRequest| {
@@ -99,7 +100,8 @@ async fn session_new_preserves_factory_error_cause_chain() {
         sessions: HashMap::new(),
         closing_tasks: HashMap::new(),
         permissions: Arc::new(PendingPermissionRegistry::new()),
-        client_session_caps: ClientSessionCapabilities::default(),
+        client_rpc: Arc::new(PendingClientRpcRegistry::new()),
+        client_caps: AcpClientCapabilities::default(),
     };
     let line = json!({
         "jsonrpc": "2.0",
@@ -182,7 +184,7 @@ async fn handle_permission_response_rejects_unoffered_option_ids() {
         "result": { "outcome": { "outcome": "selected", "optionId": "allow_always" } },
     })
     .to_string();
-    server.handle_permission_response(&reply);
+    server.handle_client_response(&reply);
 
     assert_eq!(
         unoffered_task.await.expect("join unoffered task"),
@@ -208,7 +210,7 @@ async fn handle_permission_response_rejects_unoffered_option_ids() {
         "result": { "outcome": { "outcome": "selected", "optionId": "allow_once" } },
     })
     .to_string();
-    server.handle_permission_response(&reply);
+    server.handle_client_response(&reply);
 
     assert_eq!(
         allowed_once_task.await.expect("join allow_once task"),
@@ -238,7 +240,7 @@ async fn handle_permission_response_rejects_unoffered_option_ids() {
         "result": { "outcome": { "outcome": "selected", "optionId": "allow_always" } },
     })
     .to_string();
-    server.handle_permission_response(&reply);
+    server.handle_client_response(&reply);
 
     assert_eq!(
         cacheable_task.await.expect("join cacheable task"),
@@ -277,6 +279,7 @@ async fn pipelined_close_and_resume_awaits_previous_worker_teardown() {
         writer: outbound,
         output_closed,
         attachment_max_bytes: 1024,
+        proxy_client_capabilities: true,
         session_store: Some(Arc::clone(&store)),
         plugin_lifecycle_rx: None,
         factory: {
@@ -304,7 +307,8 @@ async fn pipelined_close_and_resume_awaits_previous_worker_teardown() {
         sessions: HashMap::new(),
         closing_tasks: HashMap::new(),
         permissions: Arc::new(PendingPermissionRegistry::new()),
-        client_session_caps: ClientSessionCapabilities::default(),
+        client_rpc: Arc::new(PendingClientRpcRegistry::new()),
+        client_caps: AcpClientCapabilities::default(),
     };
 
     let request = |id: u64, method: &str| {
@@ -372,13 +376,15 @@ fn test_server() -> (
         writer: outbound,
         output_closed,
         attachment_max_bytes: 1024,
+        proxy_client_capabilities: true,
         session_store: None,
         plugin_lifecycle_rx: None,
         factory: dummy_factory as DummyFactory,
         sessions: HashMap::new(),
         closing_tasks: HashMap::new(),
         permissions: Arc::new(PendingPermissionRegistry::new()),
-        client_session_caps: ClientSessionCapabilities::default(),
+        client_rpc: Arc::new(PendingClientRpcRegistry::new()),
+        client_caps: AcpClientCapabilities::default(),
     };
     (server, out_rx)
 }
