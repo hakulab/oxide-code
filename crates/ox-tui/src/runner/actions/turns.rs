@@ -9,6 +9,7 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::compact::cancel_active_recap;
+use super::session::sync_peer_session_metadata;
 use crate::app::{App, SideChatState, TaskId, with_session_store};
 use crate::runner::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, BackgroundEvent, LoopContext, RunnerHost,
@@ -70,6 +71,18 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn: &mut ActiveTurn,
     host: &mut H,
 ) {
+    if app.session_id().is_none() && app.session_store().is_some() {
+        match host.ensure_session("Untitled", app.model(), app.cwd().unwrap_or(".")) {
+            Ok(Some(new_id)) => {
+                app.set_session_id(new_id.clone());
+                sync_peer_session_metadata(app, &new_id, Some("Untitled".to_owned()));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                app.push_system_message(format!("failed to create session: {err}"));
+            }
+        }
+    }
     let cancel = CancellationToken::new();
     app.set_active_steering(Some(tx.clone()));
     active_turn.steering = Some(tx);
@@ -322,7 +335,7 @@ pub(super) fn handle_side_list(app: &mut App) {
         return;
     };
     let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
-        app.push_system_message("Session persistence is disabled, cannot list side chats.");
+        app.push_system_message("No side chats for this session.");
         return;
     };
     let children = with_session_store(&store, |guard| guard.list_child_sessions(&current_id));

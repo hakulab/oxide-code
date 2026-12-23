@@ -25,7 +25,7 @@ When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PR
 | `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                        |
 | `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` when active) |
 
-Indexes on `sessions` back recency-ordered session listing, active / archived filtering, and child-session lookups.
+Indexes on `sessions` back recency-ordered session listing, active / archived filtering, and child-session lookups. New interactive sessions opened at startup, via `/clear`, or via `/archive` defer inserting a `sessions` row until the first turn is submitted, so exiting or switching via `/resume` before submitting leaves no empty session row behind.
 
 ### `messages`
 

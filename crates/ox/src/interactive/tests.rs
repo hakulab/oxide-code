@@ -1196,6 +1196,47 @@ fn attach_chat_session_loads_prior_history_into_app_and_agent() {
     assert!(ephemeral_agent.session().is_none());
 }
 
+#[test]
+fn attach_chat_session_defers_new_session_creation_until_first_turn() {
+    let dir = TempDir::new().expect("create temp dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    let new_mode = SessionArgs {
+        storage: crate::SessionStorageArgs {
+            session_db: Some(db_path),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .to_mode();
+
+    let (app, agent, title) = attach_chat_session(
+        App::new(TEST_MODEL),
+        AgentTestBuilder::new(dir.path()).build(),
+        Some(Arc::clone(&store)),
+        new_mode.as_ref(),
+        TEST_MODEL,
+        dir.path(),
+    )
+    .expect("attach_chat_session for new session should succeed");
+
+    assert_eq!(app.session_id(), None);
+    assert!(app.session_store().is_some());
+    assert!(agent.session().is_none());
+    assert_eq!(title, None);
+    let rows = store
+        .lock()
+        .expect("lock store")
+        .list_sessions(ox_core::session::SessionArchiveFilter::All)
+        .expect("list sessions");
+    assert!(
+        rows.is_empty(),
+        "new interactive session must not insert a SQLite row before the first turn"
+    );
+}
+
 #[tokio::test]
 async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
     let dir = TempDir::new().expect("create temp dir");

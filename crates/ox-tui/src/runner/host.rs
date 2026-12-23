@@ -4,10 +4,10 @@ use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use ox_core::agent::{
     Agent, AgentEventStream, CancellationToken, PreparedCompaction, RunOptions, SteeringReceiver,
@@ -21,7 +21,7 @@ use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 use ox_core::prompt::PromptSection;
-use ox_core::session::ForkPoint;
+use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
     SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
@@ -31,8 +31,8 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 
 use super::actions::{
-    persist_agent_turn_messages, rewind_agent_session, set_agent_reasoning_effort,
-    switch_agent_model, switch_agent_session,
+    ensure_agent_session, persist_agent_turn_messages, rewind_agent_session,
+    set_agent_reasoning_effort, switch_agent_model, switch_agent_session,
 };
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
@@ -217,6 +217,17 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn reset_context_fill(&mut self) {}
 
+    fn ensure_session(
+        &mut self,
+        _title: &str,
+        _model: &str,
+        _working_dir: &str,
+    ) -> std::result::Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn detach_session(&mut self) {}
+
     fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
 
     fn fork_session(
@@ -324,11 +335,22 @@ pub(super) trait RunnerHost<B: Backend> {
 
 pub(super) struct AgentHost {
     pub(super) agent: Agent,
+    pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(super) model_resolver: Option<Arc<ConfigModelResolver>>,
     pub(super) plugin_reloader: Option<Arc<dyn PluginReloader>>,
     pub(super) doctor_runner: Option<Arc<dyn DoctorRunner>>,
     pub(super) cwd: PathBuf,
     pub(super) keyboard_enhancement: bool,
+}
+
+impl AgentHost {
+    fn spawner(&self) -> AgentSpawner {
+        let spawner = AgentSpawner::from_agent(&self.agent);
+        match &self.session_store {
+            Some(store) => spawner.with_session_store(Arc::clone(store)),
+            None => spawner,
+        }
+    }
 }
 
 impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
@@ -376,7 +398,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             fire_hooks: false,
             ..SpawnSpec::new(prompt, self.cwd.clone())
         };
-        AgentSpawner::from_agent(&self.agent)
+        self.spawner()
             .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
             .map_err(|err| err.to_string())
     }
@@ -397,7 +419,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         prefix_len: usize,
         compacted: bool,
     ) -> std::result::Result<(), String> {
-        AgentSpawner::from_agent(&self.agent)
+        self.spawner()
             .persist_spawn_messages_with_compaction(session_id, messages, prefix_len, compacted)
             .map_err(|err| err.to_string())
     }
@@ -408,6 +430,25 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn reset_context_fill(&mut self) {
         self.agent.reset_context_fill();
+    }
+
+    fn ensure_session(
+        &mut self,
+        title: &str,
+        model: &str,
+        working_dir: &str,
+    ) -> std::result::Result<Option<String>, String> {
+        ensure_agent_session(
+            &mut self.agent,
+            self.session_store.as_ref(),
+            title,
+            model,
+            working_dir,
+        )
+    }
+
+    fn detach_session(&mut self) {
+        self.agent.clear_session();
     }
 
     fn open_editor(
@@ -424,16 +465,18 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         at: ForkPoint,
         title: Option<&str>,
     ) -> Result<Option<ForkedSession>> {
-        let Some((_, active_id)) = self.agent.session() else {
+        if self.session_store.is_none() {
             return Ok(None);
+        }
+        let Some(source_id) = source_id.or_else(|| self.agent.session().map(|(_, id)| id)) else {
+            return Err(anyhow!("nothing to fork yet, send a message first"));
         };
-        let source_id = source_id.unwrap_or(active_id);
-        let forked = AgentSpawner::from_agent(&self.agent).fork_session(source_id, at, title)?;
+        let forked = self.spawner().fork_session(source_id, at, title)?;
         Ok(Some(forked))
     }
 
     fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)> {
-        switch_agent_session(&mut self.agent, session_id)
+        switch_agent_session(&mut self.agent, self.session_store.as_ref(), session_id)
     }
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {

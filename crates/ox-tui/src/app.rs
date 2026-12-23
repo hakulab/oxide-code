@@ -825,6 +825,10 @@ impl App {
         self.session.session_id = Some(session_id.into());
     }
 
+    pub fn clear_session_id(&mut self) {
+        self.session.session_id = None;
+    }
+
     pub fn cwd(&self) -> Option<&str> {
         self.session.cwd.as_deref()
     }
