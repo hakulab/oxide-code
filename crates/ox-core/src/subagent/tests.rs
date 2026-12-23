@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures_util::StreamExt as _;
 use indoc::indoc;
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -2512,6 +2513,53 @@ async fn progress_tracker_schedules_trailing_thinking_when_last_in_flight_tool_f
             "turn 1 · read",
             "turn 2 · thinking",
             "turn 2 · responding",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn progress_tracker_keeps_monotonic_turn_after_trailing_thinking_flush_without_usage() {
+    let (sink, recorded) = recording_progress_sink();
+    let mut tracker = SubagentProgressTracker::new(sink);
+
+    tracker.emit_initial();
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c1".into(),
+        name: "grep".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.observe(&AgentEvent::ToolResult {
+        call_id: "c1".into(),
+        name: "grep".into(),
+        content: "hits".into(),
+        is_error: false,
+        display: None,
+    });
+
+    let deadline = tracker
+        .next_flush_deadline()
+        .expect("ToolResult should schedule trailing thinking update");
+    tokio::time::sleep_until(deadline).await;
+    tracker.flush_pending();
+
+    tokio::time::advance(DEFAULT_PROGRESS_THROTTLE).await;
+    tracker.observe(&AgentEvent::ToolCallStart {
+        id: "c2".into(),
+        name: "read".into(),
+        arguments: json!({}),
+        summary: None,
+    });
+
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![
+            "turn 1 · thinking",
+            "turn 1 · grep",
+            "turn 2 · thinking",
+            "turn 2 · read",
         ]
     );
 }

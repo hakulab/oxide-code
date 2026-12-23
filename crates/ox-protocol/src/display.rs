@@ -264,6 +264,56 @@ pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<St
     (Some(normalized), truncated)
 }
 
+/// Consumes the remainder of a 7-bit ANSI escape sequence immediately after `'\x1b'`.
+pub fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.peek().copied() {
+        Some('[') => {
+            _ = chars.next();
+            while let Some(&next) = chars.peek() {
+                if next == '\x1b' {
+                    break;
+                }
+                _ = chars.next();
+                if matches!(next, '@'..='~') {
+                    break;
+                }
+            }
+        }
+
+        Some(']') => {
+            _ = chars.next();
+            while let Some(next) = chars.next() {
+                if next == '\x07' {
+                    break;
+                }
+                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
+                    break;
+                }
+            }
+        }
+
+        Some('P' | 'X' | '^' | '_') => {
+            _ = chars.next();
+            while let Some(next) = chars.next() {
+                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
+                    break;
+                }
+            }
+        }
+
+        Some('(' | ')' | '*' | '+') => {
+            _ = chars.next();
+            _ = chars.next_if(|&next| !next.is_control() && !next.is_whitespace());
+        }
+
+        Some('0'..='~') => {
+            _ = chars.next();
+        }
+
+        Some(_) | None => {}
+    }
+}
+
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
 ///
 /// Strips `\r` from `\r\n` line endings and slices oversized single lines at a UTF-8 character
@@ -486,56 +536,6 @@ fn bound_diff_texts(
         (None, None)
     } else {
         (old_text, new_text)
-    }
-}
-
-/// Consumes the remainder of a 7-bit ANSI escape sequence immediately after `'\x1b'`.
-pub fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.peek().copied() {
-        Some('[') => {
-            _ = chars.next();
-            while let Some(&next) = chars.peek() {
-                if next == '\x1b' {
-                    break;
-                }
-                _ = chars.next();
-                if matches!(next, '@'..='~') {
-                    break;
-                }
-            }
-        }
-
-        Some(']') => {
-            _ = chars.next();
-            while let Some(next) = chars.next() {
-                if next == '\x07' {
-                    break;
-                }
-                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
-                    break;
-                }
-            }
-        }
-
-        Some('P' | 'X' | '^' | '_') => {
-            _ = chars.next();
-            while let Some(next) = chars.next() {
-                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
-                    break;
-                }
-            }
-        }
-
-        Some('(' | ')' | '*' | '+') => {
-            _ = chars.next();
-            _ = chars.next_if(|&next| !next.is_control() && !next.is_whitespace());
-        }
-
-        Some('0'..='~') => {
-            _ = chars.next();
-        }
-
-        Some(_) | None => {}
     }
 }
 

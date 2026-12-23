@@ -495,6 +495,38 @@ async fn check_tool_permission(
     }
 }
 
+async fn execute_registered_tool(
+    ctx: &RunContext,
+    tool: &dyn Tool,
+    tool_ctx: ToolContext,
+    tool_call_id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<ToolOutput, ToolError> {
+    // Hold a weak sender inside a mutex so a retained sink cannot keep the agent stream open and
+    // ProgressGuard::drop strictly serializes against late sends from background workers.
+    let sender = Arc::new(Mutex::new(Some(ctx.tx.downgrade())));
+    let _progress_guard = ProgressGuard(Arc::clone(&sender));
+    let call_id = tool_call_id.to_owned();
+    let tool_name = name.to_owned();
+    let progress_sink = ToolProgressSink::new(move |raw_detail| {
+        let guard = lock_unpoisoned(&sender);
+        let Some(tx) = guard.as_ref().and_then(WeakUnboundedSender::upgrade) else {
+            return;
+        };
+        let Some(detail) = ox_protocol::display::sanitize_single_line(raw_detail) else {
+            return;
+        };
+        _ = tx.send(AgentEvent::ToolProgress {
+            call_id: call_id.clone(),
+            name: tool_name.clone(),
+            detail,
+        });
+    });
+    let tool_ctx = tool_ctx.with_progress(progress_sink);
+    tool.execute(&tool_ctx, arguments).await
+}
+
 async fn ingest_and_cleanup_file_snapshots(
     ctx: &RunContext,
     tool_call_id: &str,
@@ -528,38 +560,6 @@ async fn ingest_and_cleanup_file_snapshots(
         cleanup_staged_file_snapshots(&file_changes);
     })
     .await;
-}
-
-async fn execute_registered_tool(
-    ctx: &RunContext,
-    tool: &dyn Tool,
-    tool_ctx: ToolContext,
-    tool_call_id: &str,
-    name: &str,
-    arguments: Value,
-) -> Result<ToolOutput, ToolError> {
-    // Hold a weak sender inside a mutex so a retained sink cannot keep the agent stream open and
-    // ProgressGuard::drop strictly serializes against late sends from background workers.
-    let sender = Arc::new(Mutex::new(Some(ctx.tx.downgrade())));
-    let _progress_guard = ProgressGuard(Arc::clone(&sender));
-    let call_id = tool_call_id.to_owned();
-    let tool_name = name.to_owned();
-    let progress_sink = ToolProgressSink::new(move |raw_detail| {
-        let guard = lock_unpoisoned(&sender);
-        let Some(tx) = guard.as_ref().and_then(WeakUnboundedSender::upgrade) else {
-            return;
-        };
-        let Some(detail) = ox_protocol::display::sanitize_single_line(raw_detail) else {
-            return;
-        };
-        _ = tx.send(AgentEvent::ToolProgress {
-            call_id: call_id.clone(),
-            name: tool_name.clone(),
-            detail,
-        });
-    });
-    let tool_ctx = tool_ctx.with_progress(progress_sink);
-    tool.execute(&tool_ctx, arguments).await
 }
 
 fn record_explicit_skill_load(

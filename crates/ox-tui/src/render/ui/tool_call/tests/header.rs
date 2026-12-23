@@ -448,13 +448,13 @@ fn running_tool_call_live_progress_renders_single_line_badge_sanitizes_and_suppo
     assert!(ascii_line.is_ascii(), "expected pure ASCII: {ascii_line:?}");
     assert_eq!(
         ascii_line,
-        ">  * invoke_subagent audit crate  turn 1 - read  2.4s"
+        ">  * invoke_subagent audit crate  turn 1 | read  2.4s"
     );
     assert!(
         ascii_out[0]
             .spans
             .iter()
-            .any(|span| span.content == "turn 1 - read" && span.style == running_style)
+            .any(|span| span.content == "turn 1 | read" && span.style == running_style)
     );
 
     let blank_status = ToolCallStatus::Running(Some("\x1b[31m   \n\t \x1b[0m".into()));

@@ -229,7 +229,7 @@ fn normalize_tool_call<'a>(
     icon: &str,
     ctx: ToolCallCtx<'_>,
 ) -> NormalizedToolCall<'a> {
-    let badge = resolve_badge(call, ctx.render.theme, ctx.ascii);
+    let badge = resolve_badge(call, ctx.render.theme, ctx.glyphs);
     let duration = effective_duration(call, ctx.now);
     let (target, args_overflow) =
         resolve_target_and_args(call, marker, icon, badge.as_ref(), duration.as_deref(), ctx);
@@ -292,17 +292,12 @@ fn normalize_tool_call<'a>(
 fn resolve_badge(
     call: ToolCallView<'_>,
     theme: &Theme,
-    ascii: bool,
+    glyphs: &TuiGlyphsConfig,
 ) -> Option<HeaderBadge<'static>> {
     let (is_error, style) = match call.status {
         ToolCallStatus::Running(live_progress) => {
             let detail = sanitize_single_line_text(live_progress.as_deref()?)?;
-            let label = if ascii {
-                // `SubagentProgressTracker` joins turn and activity with `" · "`.
-                detail.replace(" · ", " - ")
-            } else {
-                detail
-            };
+            let label = detail.replace(" · ", &glyphs.status_separator);
             return Some(HeaderBadge::Text(Cow::Owned(label), theme.tool.running));
         }
         ToolCallStatus::Ok(_) => (false, theme.chrome.muted),
