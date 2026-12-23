@@ -503,7 +503,9 @@ fn finish_turn(app: &mut App, active_turn: &mut ActiveTurn) {
     active_turn.stream = None;
     active_turn.steering = None;
     active_turn.cancel = None;
+    active_turn.detach = None;
     active_turn.clear_turn_metrics();
+    app.set_active_detach(None);
     app.restore_pending_steering();
     app.record_activity(Instant::now().into_std());
 }

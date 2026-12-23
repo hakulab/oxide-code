@@ -958,6 +958,7 @@ mod tests {
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
                 read_only: true,
+                backgroundable: false,
                 display_arg: None,
             }],
             prompt_sections: vec![PromptSection::new("dyn", "stale manifest fallback")],

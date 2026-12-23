@@ -8,14 +8,16 @@ use crossterm::event::{
 };
 use indoc::indoc;
 use ox_core::agent::{
-    AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
+    AgentEvent, AgentStopReason, DetachHandle, SteeringMessage, SteeringMode, steering_channel,
 };
 use ox_core::client::StopReason;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
-use ox_core::test_support::SessionSeed;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 
 use super::super::{
-    AppAction, AppStatus, FullscreenMode, QUIT_CONFIRM_WINDOW, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DETACH_CONFIRM_WINDOW, FullscreenMode, QUIT_CONFIRM_WINDOW,
+    ToolCallStatus, TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -2199,4 +2201,83 @@ fn history_slash_command_opens_search_and_clears_project_or_all() {
         crate::HistoryStore::open(&history_path).load_all(10),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn detach_task_double_press_ctrl_b_shows_urgent_notice_and_emits_action() {
+    let mut app = test_app();
+    let now = Instant::now();
+
+    // Without an armed detachable tool, Ctrl+B Ctrl+B does not show the detach notice or emit an action.
+    assert_eq!(app.handle_key_at(ctrl('b'), now), None);
+    assert!(app.notices().primary().is_none());
+    assert_eq!(
+        app.handle_key_at(ctrl('b'), now + Duration::from_millis(100)),
+        None
+    );
+
+    let detach = DetachHandle::new();
+    app.set_active_detach(Some(detach));
+    assert!(!app.can_detach_running_task());
+    assert_eq!(DETACH_CONFIRM_WINDOW, Duration::from_millis(2000));
+}
+
+#[test]
+fn exit_guard_warns_on_ctrl_c_and_confirms_on_quit_when_background_tasks_running() {
+    let mut app = test_app();
+    let now = Instant::now();
+
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "explorer-1".to_owned(),
+        description: "scan repository".to_owned(),
+        profile: Some("explorer".to_owned()),
+        model: TEST_MODEL.to_owned(),
+        lifecycle: SpawnLifecycle::OneShot,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("child-session-1".to_owned()),
+    }));
+    assert_eq!(app.active_task_count(), 1);
+
+    // First idle Ctrl+C warns about the running background task.
+    assert_eq!(app.handle_key_at(ctrl('c'), now), None);
+    let notice = app.notices().primary().expect("urgent quit notice");
+    assert!(notice.urgent);
+    assert_eq!(
+        notice.message,
+        "1 background task still running — press Ctrl+C again to cancel them and exit"
+    );
+
+    // /quit opens the 2-choice confirm overlay instead of quitting immediately.
+    let after_quit_cmd = {
+        type_text(&mut app, "/quit");
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(50))
+    };
+    assert_eq!(after_quit_cmd, None);
+    assert!(!app.should_quit());
+    assert!(app.overlay().is_some());
+
+    // Selecting "Stay" (Down + Enter) dismisses the overlay without quitting.
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Down), now + Duration::from_millis(100)),
+        None
+    );
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(150)),
+        None
+    );
+    assert!(!app.should_quit());
+    assert!(app.overlay().is_none());
+
+    // Re-open /quit and select "Cancel & exit" (Enter on first item).
+    type_text(&mut app, "/quit");
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(200)),
+        None
+    );
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(250)),
+        Some(AppAction::Quit)
+    );
+    assert!(app.should_quit());
 }

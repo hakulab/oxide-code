@@ -219,6 +219,7 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         messages: Vec<Message>,
         steering: SteeringReceiver,
         cancel: CancellationToken,
+        _detach: ox_core::agent::DetachHandle,
     ) -> AgentEventStream {
         (self.start_turn)(messages, steering, cancel)
     }

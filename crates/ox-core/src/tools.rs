@@ -128,6 +128,8 @@ pub struct ToolContext {
     pub trusted: Option<bool>,
     /// Cancellation token observed by long-running tools.
     pub cancel: CancellationToken,
+    /// Detach token signaled when the user promotes a foreground tool call to the background.
+    pub detach: CancellationToken,
     /// Active session identifier for the calling agent, if any.
     pub session_id: Option<String>,
     /// Identifier of the calling agent (for example `"root"`, `"subagent-1"`, or
@@ -144,6 +146,7 @@ impl ToolContext {
             cwd: cwd.into(),
             trusted: None,
             cancel: CancellationToken::new(),
+            detach: CancellationToken::new(),
             session_id: None,
             agent_id: None,
             progress: None,
@@ -161,6 +164,13 @@ impl ToolContext {
     #[must_use]
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Returns a copy of this context bound to `detach`.
+    #[must_use]
+    pub fn with_detach(mut self, detach: CancellationToken) -> Self {
+        self.detach = detach;
         self
     }
 
@@ -210,6 +220,12 @@ pub trait Tool: Send + Sync {
     /// after restart.
     fn is_available(&self) -> bool {
         true
+    }
+
+    /// Returns `true` when this tool can promote an active foreground execution to the background
+    /// upon [`ToolContext::detach`] cancellation.
+    fn supports_background(&self) -> bool {
+        false
     }
 
     /// Executes the tool with the given context and JSON arguments.
@@ -387,6 +403,7 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
         }),
         deferred: false,
         read_only: true,
+        backgroundable: false,
         display_arg: Some("names".to_owned()),
     }
 }
@@ -412,6 +429,7 @@ pub fn exit_plan_mode_spec() -> ToolSpec {
         }),
         deferred: false,
         read_only: true,
+        backgroundable: false,
         display_arg: Some("summary".to_owned()),
     }
 }

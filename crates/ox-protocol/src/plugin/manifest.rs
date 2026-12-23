@@ -118,6 +118,10 @@ pub struct PluginCapabilities {
     /// Whether the plugin emits `task/*` notifications and handles `task/cancel` requests.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background_tasks: bool,
+    /// Whether the plugin handles `task/detach` requests to promote foreground tool calls to
+    /// background tasks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_detach: bool,
     /// Whether the plugin implements `service/restart` for individual managed sub-services.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub service_restart: bool,
@@ -133,6 +137,7 @@ impl PluginCapabilities {
             && !self.dynamic_commands
             && !self.dynamic_prompt_sections
             && !self.background_tasks
+            && !self.task_detach
             && !self.service_restart
             && !self.permission_classifier
     }

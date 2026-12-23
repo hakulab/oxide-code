@@ -7,7 +7,10 @@ mod session;
 mod shell_clipboard;
 mod turns;
 
+use std::time::Duration;
+
 use anyhow::Result;
+use ox_core::message::Message;
 use ratatui::backend::Backend;
 
 #[cfg(test)]
@@ -63,10 +66,11 @@ use super::{
     ActiveBackgroundOp, ActiveTurn, EditorOutcome, LoopContext, LoopControl, RunnerHost,
     TurnPersistence, prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
 };
-use crate::app::{App, AppAction};
+use crate::app::{App, AppAction, BackgroundTaskRecord, TaskId, TaskKind, with_session_store};
 use crate::notices::{Notice, NoticeSeverity};
 
 pub(super) const MOUSE_CAPTURE_NOTICE_KEY: &str = "tui.mouse_capture";
+const QUIT_TASK_CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) async fn handle_app_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
@@ -157,6 +161,11 @@ where
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
         AppAction::SetMouseCapture(enabled) => handle_set_mouse_capture(ctx, enabled),
+        AppAction::DetachRunningTask => {
+            if let Some(detach) = &ctx.state.active_turn.detach {
+                _ = detach.request_detach();
+            }
+        }
         AppAction::InterruptTurn => {
             handle_interrupt_turn(
                 ctx.app,
@@ -166,7 +175,7 @@ where
             );
         }
         AppAction::Suspend => handle_suspend_action(ctx)?,
-        AppAction::Quit => return Ok(handle_quit_action(ctx)),
+        AppAction::Quit => return Ok(Box::pin(handle_quit_action(ctx)).await),
     }
 
     Ok(LoopControl::Continue)
@@ -221,6 +230,7 @@ fn handle_interrupt_turn(
 ) {
     prune_injected_peer_mail(app, active_turn);
     active_turn.cancel_and_clear();
+    app.set_active_detach(None);
     active_manual_compact.cancel_and_clear();
     app.clear_restarting_plugins();
     reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
@@ -238,9 +248,134 @@ where
     Ok(())
 }
 
-fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
+async fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
 ) -> LoopControl {
+    let running_summaries = collect_running_task_summaries(ctx.app.background_tasks());
+    let active_plugin_tasks: Vec<(String, String)> = ctx
+        .app
+        .background_tasks()
+        .iter()
+        .filter(|task| task.is_active())
+        .filter_map(|task| match &task.id {
+            TaskId::Plugin {
+                plugin_name,
+                task_id,
+            } => Some((plugin_name.clone(), task_id.clone())),
+            TaskId::Subagent(_) => None,
+        })
+        .collect();
+
     ctx.cancel_all_active();
+    ctx.app.set_active_detach(None);
+
+    if let Some(team) = ctx.app.team().cloned() {
+        _ = tokio::time::timeout(QUIT_TASK_CANCEL_TIMEOUT, team.shutdown_all()).await;
+    }
+
+    if !active_plugin_tasks.is_empty() {
+        let plugins = ctx.app.plugins().to_vec();
+        for (plugin_name, task_id) in active_plugin_tasks {
+            if let Some(client) = plugins
+                .iter()
+                .find(|client| client.manifest().name == plugin_name)
+            {
+                _ = tokio::time::timeout(QUIT_TASK_CANCEL_TIMEOUT, client.cancel_task(&task_id))
+                    .await;
+            }
+        }
+    }
+
+    if !running_summaries.is_empty()
+        && let (Some(store), Some(session_id)) = (ctx.app.session_store(), ctx.app.session_id())
+    {
+        let record = format_parent_cancellation_record(&running_summaries);
+        if let Err(err) = with_session_store(store, |guard| {
+            guard.append_message(session_id, &Message::user(record))
+        }) {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to append background task cancellation record to parent session"
+            );
+        }
+    }
+
     LoopControl::Break
+}
+
+pub(super) fn collect_running_task_summaries(records: &[BackgroundTaskRecord]) -> Vec<String> {
+    records
+        .iter()
+        .filter(|task| task.is_active())
+        .map(format_running_task_summary)
+        .collect()
+}
+
+fn format_running_task_summary(task: &BackgroundTaskRecord) -> String {
+    match (&task.id, &task.kind) {
+        (
+            TaskId::Subagent(name),
+            TaskKind::Subagent {
+                profile,
+                session_id,
+                ..
+            },
+        ) => {
+            let mut meta = Vec::new();
+            if let Some(profile) = profile.as_deref().filter(|p| !p.is_empty()) {
+                meta.push(format!("profile: {profile}"));
+            }
+            if let Some(session_id) = session_id.as_deref().filter(|id| !id.is_empty()) {
+                meta.push(format!("session: {session_id}"));
+            }
+            let summary = task.live_summary().filter(|s| !s.is_empty()).or_else(|| {
+                let trimmed = task.description.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            });
+            let meta_str = if meta.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", meta.join(", "))
+            };
+            match summary {
+                Some(summary) => format!("- Subagent `{name}`{meta_str}: {summary}"),
+                None => format!("- Subagent `{name}`{meta_str}"),
+            }
+        }
+        (
+            TaskId::Plugin { task_id, .. },
+            TaskKind::PluginTask {
+                kind, output_path, ..
+            },
+        ) => {
+            let kind_label = if kind.is_empty() {
+                "task"
+            } else {
+                kind.as_str()
+            };
+            let summary = if task.name.trim().is_empty() {
+                task.description.trim()
+            } else {
+                task.name.trim()
+            };
+            let log_suffix = output_path
+                .as_ref()
+                .map(|path| format!(" (output: {})", path.display()))
+                .unwrap_or_default();
+            if summary.is_empty() {
+                format!("- {kind_label} task `{task_id}`{log_suffix}")
+            } else {
+                format!("- {kind_label} task `{task_id}`: {summary}{log_suffix}")
+            }
+        }
+        _ => format!("- Task `{}`", task.name),
+    }
+}
+
+pub(super) fn format_parent_cancellation_record(summaries: &[String]) -> String {
+    let items = summaries.join("\n");
+    format!(
+        "Session exited while the following background tasks were running (cancelled on exit):\n{items}"
+    )
 }

@@ -12,12 +12,13 @@ use ox_sys::process::ProcessGroupChild;
 use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinSet;
 
 use super::{BackgroundTaskStore, TaskEntry, TaskRunStatus};
 use crate::BoundedLogWriter;
-use crate::bash::{DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, format_signal_summary};
+use crate::bash::{DRAIN_TIMEOUT, Termination, format_signal_summary};
 
 /// Minimum interval between throttled `task/output` notifications per stream.
 const OUTPUT_THROTTLE_INTERVAL: Duration = Duration::from_millis(100);
@@ -30,7 +31,9 @@ pub(super) struct BackgroundTaskRun {
     pub(super) task_id: String,
     pub(super) entry: Arc<TaskEntry>,
     pub(super) child: ProcessGroupChild,
-    pub(super) log_file: tokio::fs::File,
+    pub(super) stdout: Option<ChildStdout>,
+    pub(super) stderr: Option<ChildStderr>,
+    pub(super) log_writer: Arc<AsyncMutex<BoundedLogWriter>>,
     pub(super) timeout_secs: Option<u64>,
     pub(super) notifications: Option<NotificationSender>,
     pub(super) done_tx: watch::Sender<bool>,
@@ -42,36 +45,35 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
         task_id,
         entry,
         mut child,
-        log_file,
+        stdout,
+        stderr,
+        log_writer,
         timeout_secs,
         notifications,
         done_tx,
     } = run;
 
-    let stdout = child.take_stdout().expect("stdout piped");
-    let stderr = child.take_stderr().expect("stderr piped");
-    let log_writer = Arc::new(AsyncMutex::new(BoundedLogWriter::new(
-        log_file,
-        MAX_SPILL_BYTES,
-    )));
-
     let mut readers = JoinSet::new();
-    readers.spawn(read_background_stream(
-        stdout,
-        TaskOutputStream::Stdout,
-        task_id.clone(),
-        Arc::clone(&entry),
-        Arc::clone(&log_writer),
-        notifications.clone(),
-    ));
-    readers.spawn(read_background_stream(
-        stderr,
-        TaskOutputStream::Stderr,
-        task_id.clone(),
-        Arc::clone(&entry),
-        Arc::clone(&log_writer),
-        notifications.clone(),
-    ));
+    if let Some(stdout) = stdout {
+        readers.spawn(read_background_stream(
+            stdout,
+            TaskOutputStream::Stdout,
+            task_id.clone(),
+            Arc::clone(&entry),
+            Arc::clone(&log_writer),
+            notifications.clone(),
+        ));
+    }
+    if let Some(stderr) = stderr {
+        readers.spawn(read_background_stream(
+            stderr,
+            TaskOutputStream::Stderr,
+            task_id.clone(),
+            Arc::clone(&entry),
+            Arc::clone(&log_writer),
+            notifications.clone(),
+        ));
+    }
 
     let termination = tokio::select! {
         biased;
@@ -265,7 +267,7 @@ pub(super) fn drain_pending_utf8(pending: &mut Vec<u8>, flush_all: bool) -> Opti
     Some(output)
 }
 
-fn emit_task_output(
+pub(super) fn emit_task_output(
     notifications: Option<&NotificationSender>,
     task_id: &str,
     stream: TaskOutputStream,

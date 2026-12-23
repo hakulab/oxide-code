@@ -465,6 +465,7 @@ impl McpClient {
                     .as_ref()
                     .and_then(|annotations| annotations.read_only_hint)
                     .unwrap_or(false),
+                backgroundable: false,
                 display_arg: None,
             })
             .collect())

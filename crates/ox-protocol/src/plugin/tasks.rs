@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Plugin notification method emitted when a background task starts.
 pub const METHOD_TASK_STARTED: &str = "task/started";
@@ -15,6 +16,9 @@ pub const METHOD_TASK_FINISHED: &str = "task/finished";
 
 /// Host request method sent to cancel an active background task.
 pub const METHOD_TASK_CANCEL: &str = "task/cancel";
+
+/// Host request method sent to promote an in-flight foreground `tool/call` to a background task.
+pub const METHOD_TASK_DETACH: &str = "task/detach";
 
 /// Parameters for the `task/started` plugin notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,4 +107,20 @@ pub struct TaskCancelParams {
 pub struct TaskCancelResult {
     /// Whether an active task with the given identifier was found and cancelled.
     pub cancelled: bool,
+}
+
+/// Parameters for the `task/detach` host request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TaskDetachParams {
+    /// JSON-RPC request `id` of the in-flight `tool/call` to promote to background execution.
+    pub request_id: Value,
+}
+
+/// Result returned by a plugin in response to `task/detach`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TaskDetachResult {
+    /// Whether the in-flight `tool/call` was found and signaled to promote to the background.
+    pub detached: bool,
 }

@@ -1972,6 +1972,10 @@
       "service_restart": {
         "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
         "type": "boolean"
+      },
+      "task_detach": {
+        "description": "Whether the plugin handles `task/detach` requests to promote foreground tool calls to\nbackground tasks.",
+        "type": "boolean"
       }
     },
     "title": "PluginCapabilities",
@@ -2384,6 +2388,10 @@
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
+          },
+          "task_detach": {
+            "description": "Whether the plugin handles `task/detach` requests to promote foreground tool calls to\nbackground tasks.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -2647,6 +2655,10 @@
       "ToolDefinition": {
         "description": "Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.",
         "properties": {
+          "backgroundable": {
+            "description": "When `true`, foreground invocations of this tool can be promoted to background execution\nvia `task/detach`.",
+            "type": "boolean"
+          },
           "deferred": {
             "description": "When `true`, the full schema is omitted from model requests until explicitly loaded.",
             "type": "boolean"
@@ -3089,6 +3101,10 @@
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
+          },
+          "task_detach": {
+            "description": "Whether the plugin handles `task/detach` requests to promote foreground tool calls to\nbackground tasks.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -3243,6 +3259,10 @@
       "ToolDefinition": {
         "description": "Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.",
         "properties": {
+          "backgroundable": {
+            "description": "When `true`, foreground invocations of this tool can be promoted to background execution\nvia `task/detach`.",
+            "type": "boolean"
+          },
           "deferred": {
             "description": "When `true`, the full schema is omitted from model requests until explicitly loaded.",
             "type": "boolean"
@@ -4192,6 +4212,10 @@
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
+          },
+          "task_detach": {
+            "description": "Whether the plugin handles `task/detach` requests to promote foreground tool calls to\nbackground tasks.",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -4435,6 +4459,10 @@
       "ToolDefinition": {
         "description": "Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.",
         "properties": {
+          "backgroundable": {
+            "description": "When `true`, foreground invocations of this tool can be promoted to background execution\nvia `task/detach`.",
+            "type": "boolean"
+          },
           "deferred": {
             "description": "When `true`, the full schema is omitted from model requests until explicitly loaded.",
             "type": "boolean"
@@ -5171,6 +5199,31 @@
     "title": "TaskCancelResult",
     "type": "object"
   },
+  "TaskDetachParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `task/detach` host request.",
+    "properties": {
+      "request_id": {
+        "description": "JSON-RPC request `id` of the in-flight `tool/call` to promote to background execution."
+      }
+    },
+    "required": ["request_id"],
+    "title": "TaskDetachParams",
+    "type": "object"
+  },
+  "TaskDetachResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `task/detach`.",
+    "properties": {
+      "detached": {
+        "description": "Whether the in-flight `tool/call` was found and signaled to promote to the background.",
+        "type": "boolean"
+      }
+    },
+    "required": ["detached"],
+    "title": "TaskDetachResult",
+    "type": "object"
+  },
   "TaskFinalState": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Terminal state reported by a `task/finished` notification.",
@@ -5627,6 +5680,10 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.",
     "properties": {
+      "backgroundable": {
+        "description": "When `true`, foreground invocations of this tool can be promoted to background execution\nvia `task/detach`.",
+        "type": "boolean"
+      },
       "deferred": {
         "description": "When `true`, the full schema is omitted from model requests until explicitly loaded.",
         "type": "boolean"

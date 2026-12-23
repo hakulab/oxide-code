@@ -41,9 +41,9 @@ pub use self::manifest::{
     ServiceRestartParams, ServiceRestartResult, negotiate_protocol,
 };
 pub use self::tasks::{
-    METHOD_TASK_CANCEL, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
-    TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskOutputStream, TaskStartedParams,
+    METHOD_TASK_CANCEL, METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
+    METHOD_TASK_STARTED, TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
 };
 
 /// Wire-neutral reasoning effort level requested from a model.
@@ -322,6 +322,10 @@ pub struct ToolDefinition {
     /// When `true`, the tool does not modify state and stays available under `read_only` filtering.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// When `true`, foreground invocations of this tool can be promoted to background execution
+    /// via `task/detach`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backgroundable: bool,
     /// Optional argument key whose value summarizes a tool invocation in UI headers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_arg: Option<String>,

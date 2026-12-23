@@ -16,9 +16,10 @@ use tempfile::TempPath;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Command;
 use tokio::task::{AbortHandle, JoinHandle};
+use tokio_util::sync::CancellationToken;
 
 use crate::display::clamped_text_block;
-use crate::tasks::SpawnTaskRequest;
+use crate::tasks::{AdoptTaskRequest, SpawnTaskRequest, StartedTask};
 use crate::{
     BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext,
     ToolDisplay, ToolError, ToolOutput, parse_args, sanitize_single_line,
@@ -54,7 +55,7 @@ pub(crate) fn spec() -> ToolDefinition {
                 "timeout_secs": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional timeout in seconds (defaults to 120 for foreground commands, unbounded for background commands unless specified)."
+                    "description": "Optional hard timeout in seconds. When omitted, foreground commands automatically move to a background task after 120 seconds (background commands are unbounded unless specified)."
                 },
                 "run_in_background": {
                     "type": "boolean",
@@ -70,6 +71,7 @@ pub(crate) fn spec() -> ToolDefinition {
         }),
         deferred: false,
         read_only: false,
+        backgroundable: true,
         display_arg: Some("command".to_owned()),
     }
 }
@@ -94,9 +96,70 @@ pub(crate) fn build_shell_command(command: &str, cwd: &Path, session_id: Option<
     cmd
 }
 
+#[derive(Clone, Copy)]
+enum BackgroundStartReason {
+    Explicit,
+    ManualDetach,
+    AutoPromoted(u64),
+}
+
+fn format_background_started_output(
+    started: StartedTask,
+    reason: BackgroundStartReason,
+) -> ToolOutput {
+    let task_id = &started.task_id;
+    let output_path = started.output_path.display().to_string();
+    let (headline, preview) = match reason {
+        BackgroundStartReason::Explicit => (
+            format!("Started background bash task `{task_id}`."),
+            format!("background ({task_id})"),
+        ),
+        BackgroundStartReason::ManualDetach => (
+            format!("Moved bash command to background task `{task_id}`."),
+            format!("moved to background ({task_id})"),
+        ),
+        BackgroundStartReason::AutoPromoted(secs) => (
+            format!(
+                "Command exceeded the {secs}s foreground wait and was moved to background task `{task_id}`."
+            ),
+            format!("auto-backgrounded after {secs}s ({task_id})"),
+        ),
+    };
+    let content = formatdoc! {"
+        {headline}
+        output_path: {output_path}
+        Use `bash_output` to inspect output or `bash_stop` to terminate it."
+    };
+    let display = ToolDisplay::default()
+        .with_summary(started.label)
+        .with_preview(preview)
+        .with_block(DisplayBlock::Fields {
+            title: None,
+            fields: vec![
+                DisplayField {
+                    key: "task_id".to_owned(),
+                    value: started.task_id,
+                },
+                DisplayField {
+                    key: "output_path".to_owned(),
+                    value: output_path,
+                },
+            ],
+        });
+    ToolOutput::ok(content).with_display(display)
+}
+
 /// Runs a shell command in its own Unix process group rooted at `ctx.cwd`, terminating the entire
 /// process group on timeout, cancellation, or dropped execution.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+    execute_with_default_timeout(ctx, args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await
+}
+
+pub(crate) async fn execute_with_default_timeout(
+    ctx: &ToolContext,
+    args: Value,
+    default_timeout: Duration,
+) -> Result<ToolOutput, ToolError> {
     let args: BashArgs = parse_args(args)?;
 
     if args.timeout_secs == Some(0) {
@@ -127,77 +190,169 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
                 cancel: ctx.cancel.child_token(),
             })
             .await?;
-
-        let task_id = &started.task_id;
-        let output_path = started.output_path.display().to_string();
-        let content = formatdoc! {"
-            Started background bash task `{task_id}`.
-            output_path: {output_path}
-            Use `bash_output` to inspect output or `bash_stop` to terminate it."
-        };
-        let display = ToolDisplay::default()
-            .with_summary(started.label)
-            .with_preview(format!("background ({task_id})"))
-            .with_block(DisplayBlock::Fields {
-                title: None,
-                fields: vec![
-                    DisplayField {
-                        key: "task_id".to_owned(),
-                        value: started.task_id,
-                    },
-                    DisplayField {
-                        key: "output_path".to_owned(),
-                        value: output_path,
-                    },
-                ],
-            });
-        return Ok(ToolOutput::ok(content).with_display(display));
+        return Ok(format_background_started_output(
+            started,
+            BackgroundStartReason::Explicit,
+        ));
     }
 
-    let timeout_secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
+    execute_foreground(ctx, args, default_timeout).await
+}
+
+struct ForegroundReaders {
+    detach: CancellationToken,
+    stdout: ReaderTask<tokio::process::ChildStdout>,
+    stderr: ReaderTask<tokio::process::ChildStderr>,
+    guard: AbortReadersGuard,
+}
+
+impl ForegroundReaders {
+    fn spawn(child: &mut ProcessGroupChild) -> Self {
+        let stdout = child.take_stdout().expect("stdout piped");
+        let stderr = child.take_stderr().expect("stderr piped");
+        let detach = CancellationToken::new();
+        let stdout_task = ReaderTask::new(tokio::spawn(capture_stream(
+            stdout,
+            CaptureMode::Head,
+            detach.clone(),
+        )));
+        let stderr_task = ReaderTask::new(tokio::spawn(capture_stream(
+            stderr,
+            CaptureMode::Tail,
+            detach.clone(),
+        )));
+        let guard = AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
+        Self {
+            detach,
+            stdout: stdout_task,
+            stderr: stderr_task,
+            guard,
+        }
+    }
+
+    async fn wait_for_exit(
+        &mut self,
+        child: &mut ProcessGroupChild,
+    ) -> std::io::Result<ExitStatus> {
+        tokio::join!(self.stdout.wait(), self.stderr.wait());
+        let status = child.wait().await?;
+        self.guard.disarm();
+        Ok(status)
+    }
+
+    fn take_captures(self) -> std::io::Result<(StreamCapture, StreamCapture)> {
+        Ok((self.stdout.take_capture()?, self.stderr.take_capture()?))
+    }
+
+    async fn detach_all(
+        mut self,
+    ) -> (
+        (Option<tokio::process::ChildStdout>, StreamCapture),
+        (Option<tokio::process::ChildStderr>, StreamCapture),
+    ) {
+        self.detach.cancel();
+        let res = tokio::join!(self.stdout.detach(), self.stderr.detach());
+        self.guard.disarm();
+        res
+    }
+
+    async fn drain_all(mut self) -> (StreamCapture, StreamCapture) {
+        let res = tokio::join!(
+            self.stdout.drain(DRAIN_TIMEOUT),
+            self.stderr.drain(DRAIN_TIMEOUT),
+        );
+        self.guard.disarm();
+        res
+    }
+}
+
+async fn execute_foreground(
+    ctx: &ToolContext,
+    args: BashArgs,
+    default_timeout: Duration,
+) -> Result<ToolOutput, ToolError> {
+    let timeout_duration = args
+        .timeout_secs
+        .map_or(default_timeout, Duration::from_secs);
+    let timeout_display_secs = args
+        .timeout_secs
+        .unwrap_or_else(|| default_timeout.as_secs().max(1));
+
     let mut cmd = build_shell_command(&args.command, &ctx.cwd, ctx.session_id.as_deref());
     let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
+    let mut readers = ForegroundReaders::spawn(&mut child);
 
-    let stdout = child.take_stdout().expect("stdout piped");
-    let stderr = child.take_stderr().expect("stderr piped");
+    let sleep = tokio::time::sleep(timeout_duration);
+    tokio::pin!(sleep);
+    let mut detach_slots_exhausted = false;
 
-    let mut stdout_task = ReaderTask::new(tokio::spawn(capture_stream(stdout, CaptureMode::Head)));
-    let mut stderr_task = ReaderTask::new(tokio::spawn(capture_stream(stderr, CaptureMode::Tail)));
-
-    let mut readers_guard =
-        AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
-
-    let termination = tokio::select! {
-        biased;
-        () = ctx.cancel.cancelled() => Termination::Cancelled,
-        () = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
-            Termination::TimedOut(timeout_secs)
+    let termination = loop {
+        enum StopReason {
+            Cancelled,
+            ManualDetach,
+            TimedOut,
+            Exited(std::io::Result<ExitStatus>),
         }
-        res = async {
-            tokio::join!(stdout_task.wait(), stderr_task.wait());
-            let status = child.wait().await?;
-            readers_guard.disarm();
-            Ok::<_, std::io::Error>(status)
-        } => {
-            let status = res.map_err(ToolError::Io)?;
-            let stdout_capture = stdout_task.take_result().map_err(ToolError::Io)?;
-            let stderr_capture = stderr_task.take_result().map_err(ToolError::Io)?;
-            return Ok(build_tool_output(
-                &args.command,
-                stdout_capture,
-                stderr_capture,
-                Termination::from_exit_status(status),
-            ));
+
+        let stop = tokio::select! {
+            biased;
+            () = ctx.cancel.cancelled() => StopReason::Cancelled,
+            () = ctx.detach.cancelled(), if !detach_slots_exhausted => StopReason::ManualDetach,
+            () = &mut sleep => StopReason::TimedOut,
+            res = readers.wait_for_exit(&mut child) => StopReason::Exited(res),
+        };
+
+        match stop {
+            StopReason::Exited(res) => {
+                let status = res.map_err(ToolError::Io)?;
+                let (stdout_capture, stderr_capture) =
+                    readers.take_captures().map_err(ToolError::Io)?;
+                return Ok(build_tool_output(
+                    &args.command,
+                    stdout_capture,
+                    stderr_capture,
+                    Termination::from_exit_status(status),
+                ));
+            }
+            StopReason::Cancelled => break Termination::Cancelled,
+            StopReason::ManualDetach => {
+                let Ok(slot) = ctx.tasks.reserve_slot() else {
+                    detach_slots_exhausted = true;
+                    continue;
+                };
+                return adopt_foreground_process(
+                    ctx,
+                    slot,
+                    &args,
+                    args.timeout_secs,
+                    child,
+                    readers,
+                    BackgroundStartReason::ManualDetach,
+                )
+                .await;
+            }
+            StopReason::TimedOut => {
+                if args.timeout_secs.is_none()
+                    && let Ok(slot) = ctx.tasks.reserve_slot()
+                {
+                    return adopt_foreground_process(
+                        ctx,
+                        slot,
+                        &args,
+                        None,
+                        child,
+                        readers,
+                        BackgroundStartReason::AutoPromoted(timeout_display_secs),
+                    )
+                    .await;
+                }
+                break Termination::TimedOut(timeout_display_secs);
+            }
         }
     };
 
     child.terminate().await;
-
-    let (stdout_capture, stderr_capture) = tokio::join!(
-        stdout_task.drain(DRAIN_TIMEOUT),
-        stderr_task.drain(DRAIN_TIMEOUT),
-    );
-    readers_guard.disarm();
+    let (stdout_capture, stderr_capture) = readers.drain_all().await;
 
     Ok(build_tool_output(
         &args.command,
@@ -207,13 +362,68 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     ))
 }
 
-struct ReaderTask {
-    handle: Option<JoinHandle<std::io::Result<StreamCapture>>>,
-    output: Option<std::io::Result<StreamCapture>>,
+async fn adopt_foreground_process(
+    ctx: &ToolContext,
+    slot: crate::tasks::ActiveSlotGuard<'_>,
+    args: &BashArgs,
+    timeout_secs: Option<u64>,
+    child: ProcessGroupChild,
+    readers: ForegroundReaders,
+    reason: BackgroundStartReason,
+) -> Result<ToolOutput, ToolError> {
+    let ((stdout_reader, stdout_capture), (stderr_reader, stderr_capture)) =
+        readers.detach_all().await;
+    let started = ctx
+        .tasks
+        .adopt(
+            slot,
+            AdoptTaskRequest {
+                command: &args.command,
+                description: args.description.clone(),
+                timeout_secs,
+                agent_id: ctx.agent_id.clone(),
+                notifications: ctx.notifications.clone(),
+                child,
+                stdout: stdout_reader,
+                stderr: stderr_reader,
+                stdout_capture,
+                stderr_capture,
+            },
+        )
+        .await?;
+    Ok(format_background_started_output(started, reason))
 }
 
-impl ReaderTask {
-    fn new(handle: JoinHandle<std::io::Result<StreamCapture>>) -> Self {
+enum CaptureStop<R> {
+    Eof(StreamCapture),
+    Detached { reader: R, captured: StreamCapture },
+}
+
+impl<R> CaptureStop<R> {
+    fn into_capture(self) -> StreamCapture {
+        match self {
+            Self::Eof(capture)
+            | Self::Detached {
+                captured: capture, ..
+            } => capture,
+        }
+    }
+
+    fn into_detached(self) -> (Option<R>, StreamCapture) {
+        match self {
+            Self::Eof(capture) => (None, capture),
+            Self::Detached { reader, captured } => (Some(reader), captured),
+        }
+    }
+}
+
+struct ReaderTask<R> {
+    handle: Option<JoinHandle<std::io::Result<CaptureStop<R>>>>,
+    output: Option<std::io::Result<CaptureStop<R>>>,
+}
+
+impl<R> ReaderTask<R> {
+    fn new(handle: JoinHandle<std::io::Result<CaptureStop<R>>>) -> Self {
         Self {
             handle: Some(handle),
             output: None,
@@ -235,21 +445,38 @@ impl ReaderTask {
         }
     }
 
-    fn take_result(mut self) -> std::io::Result<StreamCapture> {
+    fn take_capture(mut self) -> std::io::Result<StreamCapture> {
         self.output
             .take()
-            .unwrap_or_else(|| Ok(StreamCapture::default()))
+            .unwrap_or_else(|| Ok(CaptureStop::Eof(StreamCapture::default())))
+            .map(CaptureStop::into_capture)
+    }
+
+    async fn detach(mut self) -> (Option<R>, StreamCapture) {
+        if let Some(output) = self.output.take() {
+            return match output {
+                Ok(stop) => stop.into_detached(),
+                Err(_) => (None, StreamCapture::default()),
+            };
+        }
+        let Some(handle) = self.handle.take() else {
+            return (None, StreamCapture::default());
+        };
+        match handle.await {
+            Ok(Ok(stop)) => stop.into_detached(),
+            Ok(Err(_)) | Err(_) => (None, StreamCapture::default()),
+        }
     }
 
     async fn drain(mut self, timeout: Duration) -> StreamCapture {
         if let Some(output) = self.output.take() {
-            return output.unwrap_or_default();
+            return output.map(CaptureStop::into_capture).unwrap_or_default();
         }
         let Some(mut handle) = self.handle.take() else {
             return StreamCapture::default();
         };
         match tokio::time::timeout(timeout, &mut handle).await {
-            Ok(Ok(Ok(capture))) => capture,
+            Ok(Ok(Ok(stop))) => stop.into_capture(),
             Ok(Ok(Err(_)) | Err(_)) => StreamCapture::default(),
             Err(_) => {
                 handle.abort();
@@ -294,19 +521,27 @@ fn join_to_io(err: tokio::task::JoinError) -> std::io::Error {
 }
 
 #[derive(Debug, Default)]
-struct StreamCapture {
-    bytes: Vec<u8>,
-    truncated: bool,
-    spill: Option<SpillFile>,
+pub(crate) struct StreamCapture {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
+    pub(crate) spill: Option<SpillFile>,
 }
 
 #[derive(Debug)]
-struct SpillFile {
+pub(crate) struct SpillFile {
     path: TempPath,
     capped: bool,
 }
 
 impl SpillFile {
+    pub(crate) fn path(&self) -> &Path {
+        self.path.as_ref()
+    }
+
+    pub(crate) const fn is_capped(&self) -> bool {
+        self.capped
+    }
+
     fn keep(self) -> Option<SpillResult> {
         let path = self.path.keep().ok()?;
         Some(SpillResult {
@@ -402,7 +637,8 @@ enum CaptureMode {
 async fn capture_stream<R: AsyncRead + Unpin>(
     mut reader: R,
     mode: CaptureMode,
-) -> std::io::Result<StreamCapture> {
+    reader_detach: CancellationToken,
+) -> std::io::Result<CaptureStop<R>> {
     let mut head_buf = Vec::new();
     let mut tail_buf = VecDeque::new();
     let mut spill = SpillWriter::new(MAX_SPILL_BYTES);
@@ -410,7 +646,24 @@ async fn capture_stream<R: AsyncRead + Unpin>(
     let mut chunk = vec![0u8; 8192];
 
     loop {
-        let n = reader.read(&mut chunk).await?;
+        let n = tokio::select! {
+            biased;
+            () = reader_detach.cancelled() => {
+                let bytes = match mode {
+                    CaptureMode::Head => head_buf,
+                    CaptureMode::Tail => Vec::from(tail_buf),
+                };
+                return Ok(CaptureStop::Detached {
+                    reader,
+                    captured: StreamCapture {
+                        bytes,
+                        truncated: total_seen > MAX_OUTPUT_BYTES,
+                        spill: spill.finish().await,
+                    },
+                });
+            }
+            res = reader.read(&mut chunk) => res?,
+        };
         if n == 0 {
             break;
         }
@@ -459,11 +712,11 @@ async fn capture_stream<R: AsyncRead + Unpin>(
         CaptureMode::Tail => Vec::from(tail_buf),
     };
 
-    Ok(StreamCapture {
+    Ok(CaptureStop::Eof(StreamCapture {
         bytes,
         truncated: total_seen > MAX_OUTPUT_BYTES,
         spill: spill.finish().await,
-    })
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -610,6 +610,7 @@ impl ox_core::tools::Tool for EchoBashTool {
             input_schema: serde_json::json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: Some("command".into()),
         }
     }

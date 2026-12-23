@@ -505,6 +505,7 @@ async fn handshake_transport(
             params: init_params,
             timeout: options.startup_timeout,
             cancel,
+            detach: None,
         })
         .await?;
     let manifest: PluginManifest = serde_json::from_value(init_result)?;

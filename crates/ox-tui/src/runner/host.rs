@@ -10,7 +10,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use ox_core::agent::{
-    Agent, AgentEventStream, CancellationToken, PreparedCompaction, RunOptions, SteeringReceiver,
+    Agent, AgentEventStream, CancellationToken, DetachHandle, PreparedCompaction, RunOptions,
+    SteeringReceiver,
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
@@ -181,6 +182,7 @@ pub(super) trait RunnerHost<B: Backend> {
         messages: Vec<Message>,
         steering: SteeringReceiver,
         cancel: CancellationToken,
+        detach: DetachHandle,
     ) -> AgentEventStream;
 
     fn start_ephemeral_fork(
@@ -359,12 +361,14 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         messages: Vec<Message>,
         steering: SteeringReceiver,
         cancel: CancellationToken,
+        detach: DetachHandle,
     ) -> AgentEventStream {
         self.agent.run(
             messages,
             RunOptions::default()
                 .with_steering(steering)
-                .with_cancel(cancel),
+                .with_cancel(cancel)
+                .with_detach(detach),
         )
     }
 

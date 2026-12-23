@@ -41,6 +41,7 @@ pub(crate) fn spec() -> ToolDefinition {
         }),
         deferred: false,
         read_only: false,
+        backgroundable: false,
         display_arg: Some("path".to_owned()),
     }
 }

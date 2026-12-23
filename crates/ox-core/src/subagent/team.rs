@@ -1,25 +1,32 @@
 //! Unified background subagent and persistent teammate orchestration built on [`AgentSpawner`]
 //! and [`AgentMailbox`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use futures_util::StreamExt as _;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
-use tokio::sync::{Notify, mpsc};
+use serde_json::Value;
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+use super::progress::{SubagentProgressTracker, next_event_with_progress};
 use super::{
-    AgentSpawner, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
+    AgentSpawner, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult,
+    SpawnRun, SpawnSpec,
 };
-use crate::agent::{AgentEvent, RunOptions, steering_channel};
+use crate::agent::{AgentEvent, AgentStopReason, RunOptions, steering_channel};
+use crate::client::Usage;
 use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
     ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME, SESSION_PEER_PREFIX, SendMessageTool,
 };
-use crate::message::Message;
+use crate::message::{ContentBlock, Message, Role};
+use crate::tools::ToolProgressSink;
+
+const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
 
 /// Lifecycle state of an agent managed by a [`TeamHandle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,11 +106,174 @@ pub struct TeamSpawnOptions {
     pub spawner_override: Option<AgentSpawner>,
 }
 
+/// Outcome of attempting to promote a foreground subagent to the background.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromoteOutcome {
+    /// Subagent was promoted to background execution and registered on the team.
+    Promoted {
+        /// Assigned unique agent name.
+        name: String,
+        /// Lazily created child session identifier, if a session store is attached.
+        session_id: Option<String>,
+    },
+    /// Subagent already finished before promotion could take effect; caller should await
+    /// [`ForegroundSubagentHandle::wait`] for the real result.
+    AlreadyFinished,
+}
+
+/// Handle to a foreground one-shot subagent managed by a [`TeamHandle`] that can either be awaited
+/// to completion or promoted to background execution.
+pub struct ForegroundSubagentHandle {
+    name: String,
+    cancel: CancellationToken,
+    agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
+    event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
+    spawner: AgentSpawner,
+    bridge: Arc<Mutex<ForegroundBridge>>,
+    result_rx: Option<oneshot::Receiver<Result<SpawnResult, SpawnError>>>,
+    promoted: bool,
+}
+
+impl ForegroundSubagentHandle {
+    /// Returns the assigned unique name of this subagent.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Signals cancellation to the running foreground subagent.
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    /// Awaits foreground completion and returns the subagent's final [`SpawnResult`].
+    pub async fn wait(&mut self) -> Result<SpawnResult, SpawnError> {
+        let Some(rx) = self.result_rx.take() else {
+            return Err(SpawnError::UnexpectedEnd);
+        };
+        rx.await.unwrap_or(Err(SpawnError::UnexpectedEnd))
+    }
+
+    /// Atomically promotes this running foreground subagent to background execution.
+    ///
+    /// If the subagent already finished before the lock was acquired, returns
+    /// [`PromoteOutcome::AlreadyFinished`] so the caller can await [`Self::wait`] without racing.
+    pub fn promote_to_background(&mut self, notify_peer: Option<String>) -> PromoteOutcome {
+        let mut bridge = lock_unpoisoned(&self.bridge);
+        if bridge.finished {
+            return PromoteOutcome::AlreadyFinished;
+        }
+        let BridgeMode::Foreground {
+            buffered_events,
+            parent_session_id,
+            title,
+            model,
+            cwd,
+            prompt,
+        } = &mut bridge.mode
+        else {
+            return PromoteOutcome::Promoted {
+                name: self.name.clone(),
+                session_id: match &bridge.mode {
+                    BridgeMode::Background { session_id, .. } => session_id.clone(),
+                    BridgeMode::Foreground { .. } => None,
+                },
+            };
+        };
+
+        let session_id = if self.spawner.session_store.is_some() {
+            let persistence = SpawnPersistence::PersistNew {
+                parent_session_id: parent_session_id.take(),
+                title: title.take(),
+            };
+            match self
+                .spawner
+                .resolve_session_id(&persistence, prompt, model, cwd)
+            {
+                Ok(id) => id,
+                Err(err) => {
+                    tracing::warn!(
+                        agent = %self.name,
+                        error = %err,
+                        "failed to lazily create child session for promoted subagent"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        let replay = std::mem::take(buffered_events);
+        bridge.mode = BridgeMode::Background {
+            session_id: session_id.clone(),
+            notify_peer,
+        };
+
+        {
+            let mut agents = lock_unpoisoned(&self.agents);
+            if let Some(entry) = agents.get_mut(&self.name) {
+                entry.is_foreground = false;
+                entry.snapshot.session_id.clone_from(&session_id);
+                emit_event(
+                    self.event_tx.as_ref(),
+                    TeamEvent::Spawned(entry.snapshot.clone()),
+                );
+            }
+        }
+
+        for event in replay {
+            emit_event(
+                self.event_tx.as_ref(),
+                TeamEvent::AgentEvent {
+                    name: self.name.clone(),
+                    event,
+                },
+            );
+        }
+
+        self.promoted = true;
+        PromoteOutcome::Promoted {
+            name: self.name.clone(),
+            session_id,
+        }
+    }
+}
+
+impl Drop for ForegroundSubagentHandle {
+    fn drop(&mut self) {
+        if !self.promoted {
+            self.cancel.cancel();
+        }
+    }
+}
+
+struct ForegroundBridge {
+    mode: BridgeMode,
+    finished: bool,
+}
+
+enum BridgeMode {
+    Foreground {
+        buffered_events: VecDeque<AgentEvent>,
+        parent_session_id: Option<String>,
+        title: Option<String>,
+        model: String,
+        cwd: PathBuf,
+        prompt: String,
+    },
+    Background {
+        session_id: Option<String>,
+        notify_peer: Option<String>,
+    },
+}
+
 struct AgentEntry {
     snapshot: TeammateSnapshot,
     cancel: CancellationToken,
     cancelled_individually: Arc<AtomicBool>,
     task: Option<JoinHandle<()>>,
+    is_foreground: bool,
 }
 
 impl AgentEntry {
@@ -177,18 +347,83 @@ impl TeamHandle {
     pub fn spawn_agent(
         &self,
         options: TeamSpawnOptions,
-        mut spec: SpawnSpec,
+        spec: SpawnSpec,
     ) -> Result<String, SpawnError> {
+        let prepared = self.prepare_spawn(options, spec, false)?;
+        let name = prepared.name.clone();
+        self.commit_spawn(prepared, None, None)?;
+        Ok(name)
+    }
+
+    /// Spawns a foreground one-shot subagent managed by this team so it can be promoted to
+    /// background execution via [`ForegroundSubagentHandle::promote_to_background`].
+    pub fn spawn_foreground(
+        &self,
+        options: TeamSpawnOptions,
+        mut spec: SpawnSpec,
+        progress: Option<ToolProgressSink>,
+    ) -> Result<ForegroundSubagentHandle, SpawnError> {
+        spec.lifecycle = SpawnLifecycle::OneShot;
+        spec.persistence = SpawnPersistence::Ephemeral;
+
+        let parent_session_id = spec.session_id.clone();
+        let title = options
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|desc| !desc.is_empty())
+            .map(str::to_owned);
+        let prompt_for_title = spec.prompt.clone();
+        let cwd_for_session = spec.cwd.clone();
+
+        let prepared = self.prepare_spawn(options, spec, true)?;
+        let bridge = Arc::new(Mutex::new(ForegroundBridge {
+            mode: BridgeMode::Foreground {
+                buffered_events: VecDeque::new(),
+                parent_session_id,
+                title,
+                model: prepared.initial_run.model.clone(),
+                cwd: cwd_for_session,
+                prompt: prompt_for_title,
+            },
+            finished: false,
+        }));
+        let (result_tx, result_rx) = oneshot::channel();
+        let handle = ForegroundSubagentHandle {
+            name: prepared.name.clone(),
+            cancel: prepared.cancel.clone(),
+            agents: Arc::clone(&self.agents),
+            event_tx: self.event_tx.clone(),
+            spawner: prepared.spawner.clone(),
+            bridge: Arc::clone(&bridge),
+            result_rx: Some(result_rx),
+            promoted: false,
+        };
+        let fg_state = ForegroundTaskState {
+            bridge,
+            result_tx: Some(result_tx),
+        };
+        self.commit_spawn(prepared, Some(fg_state), progress)?;
+        Ok(handle)
+    }
+
+    fn prepare_spawn(
+        &self,
+        options: TeamSpawnOptions,
+        mut spec: SpawnSpec,
+        is_foreground: bool,
+    ) -> Result<PreparedSpawn, SpawnError> {
         let lifecycle = spec.lifecycle;
-        let agent_cancel = self.cancel.child_token();
+        let cancel = self.cancel.child_token();
         let cancelled_individually = Arc::new(AtomicBool::new(false));
 
         let (name, previous_entry) = self.reserve_agent_slot(
             options.name,
             options.description.as_deref(),
             &spec,
-            agent_cancel.clone(),
+            cancel.clone(),
             Arc::clone(&cancelled_individually),
+            is_foreground,
         )?;
 
         spec.agent_id = Some(match lifecycle {
@@ -202,7 +437,7 @@ impl TeamHandle {
         let base_spawner = options
             .spawner_override
             .unwrap_or_else(|| read_unpoisoned(&self.spawner).clone());
-        let agent_spawner = match lifecycle {
+        let spawner = match lifecycle {
             SpawnLifecycle::OneShot => {
                 rebind_send_message_spawner(&base_spawner, &self.mailbox, &name)
             }
@@ -214,6 +449,11 @@ impl TeamHandle {
             SpawnContext::Fresh => 0,
             SpawnContext::Fork(history) => history.len(),
         };
+        let mut initial_messages = match &spec.context {
+            SpawnContext::Fresh => Vec::new(),
+            SpawnContext::Fork(history) => history.clone(),
+        };
+        initial_messages.push(Message::user(spec.prompt.clone()));
 
         let (steering_tx, steering_rx) = steering_channel();
         let notify = self.mailbox.register(name.clone(), steering_tx);
@@ -224,32 +464,65 @@ impl TeamHandle {
 
         let run_options = RunOptions::default()
             .with_steering(steering_rx)
-            .with_cancel(agent_cancel.clone());
-        let initial_run = match agent_spawner.spawn_stream(initial_spec, run_options) {
+            .with_cancel(cancel.clone());
+        let initial_run = match spawner.spawn_stream(initial_spec, run_options) {
             Ok(run) => run,
             Err(err) => {
                 self.mailbox.unregister(&name);
-                let mut agents = lock_unpoisoned(&self.agents);
-                if let Some(prev) = previous_entry {
-                    agents.insert(name, prev);
-                } else {
-                    agents.remove(&name);
-                }
+                self.rollback_slot(&name, previous_entry);
                 return Err(err);
             }
         };
 
+        Ok(PreparedSpawn {
+            name,
+            base_spec: spec,
+            spawner,
+            cancel,
+            cancelled_individually,
+            notify,
+            notify_peer: options.notify_peer,
+            initial_run,
+            initial_prefix_len,
+            initial_messages,
+            previous_entry,
+            is_foreground,
+        })
+    }
+
+    fn commit_spawn(
+        &self,
+        prepared: PreparedSpawn,
+        foreground: Option<ForegroundTaskState>,
+        progress: Option<ToolProgressSink>,
+    ) -> Result<(), SpawnError> {
+        let PreparedSpawn {
+            name,
+            base_spec,
+            spawner,
+            cancel,
+            cancelled_individually,
+            notify,
+            notify_peer,
+            initial_run,
+            initial_prefix_len,
+            initial_messages,
+            previous_entry,
+            is_foreground,
+        } = prepared;
+
         let context = AgentTaskContext {
             name: name.clone(),
-            base_spec: spec,
-            spawner: agent_spawner,
+            base_spec,
+            spawner,
             mailbox: Arc::clone(&self.mailbox),
-            cancel: agent_cancel,
+            cancel,
             cancelled_individually,
             agents: Arc::clone(&self.agents),
             notify,
             event_tx: self.event_tx.clone(),
-            notify_peer: options.notify_peer,
+            notify_peer,
+            foreground,
         };
 
         // Re-check cancellation while holding `agents` so a concurrent `shutdown_all` cannot miss
@@ -269,16 +542,26 @@ impl TeamHandle {
             let entry = agents
                 .get_mut(&name)
                 .expect("reserved agent entry must remain present until team shutdown");
-            entry
-                .snapshot
-                .session_id
-                .clone_from(&initial_run.session_id);
+            if !is_foreground {
+                entry
+                    .snapshot
+                    .session_id
+                    .clone_from(&initial_run.session_id);
+            }
             entry.snapshot.model.clone_from(&initial_run.model);
-            emit_event(
-                self.event_tx.as_ref(),
-                TeamEvent::Spawned(entry.snapshot.clone()),
-            );
-            let handle = tokio::spawn(run_agent_loop(context, initial_run, initial_prefix_len));
+            if !is_foreground {
+                emit_event(
+                    self.event_tx.as_ref(),
+                    TeamEvent::Spawned(entry.snapshot.clone()),
+                );
+            }
+            let handle = tokio::spawn(run_agent_loop(
+                context,
+                initial_run,
+                initial_prefix_len,
+                initial_messages,
+                progress,
+            ));
             entry.task = Some(handle);
         }
 
@@ -287,8 +570,16 @@ impl TeamHandle {
         {
             lock_unpoisoned(&self.retired_tasks).push(old_task);
         }
+        Ok(())
+    }
 
-        Ok(name)
+    fn rollback_slot(&self, name: &str, previous_entry: Option<AgentEntry>) {
+        let mut agents = lock_unpoisoned(&self.agents);
+        if let Some(prev) = previous_entry {
+            agents.insert(name.to_owned(), prev);
+        } else {
+            agents.remove(name);
+        }
     }
 
     fn reserve_agent_slot(
@@ -298,6 +589,7 @@ impl TeamHandle {
         spec: &SpawnSpec,
         cancel: CancellationToken,
         cancelled_individually: Arc<AtomicBool>,
+        is_foreground: bool,
     ) -> Result<(String, Option<AgentEntry>), SpawnError> {
         let description = description
             .map(str::trim)
@@ -356,6 +648,7 @@ impl TeamHandle {
                 cancel,
                 cancelled_individually,
                 task: None,
+                is_foreground,
             },
         );
         Ok((name, prev))
@@ -368,7 +661,7 @@ impl TeamHandle {
         let Some(entry) = agents.get(name) else {
             return false;
         };
-        if !entry.is_active() || entry.cancel.is_cancelled() {
+        if entry.is_foreground || !entry.is_active() || entry.cancel.is_cancelled() {
             return false;
         }
         entry.cancelled_individually.store(true, Ordering::Release);
@@ -379,9 +672,11 @@ impl TeamHandle {
     /// Returns `true` if at least one [`SpawnLifecycle::OneShot`] agent is still active.
     #[must_use]
     pub fn has_active_oneshot(&self) -> bool {
-        lock_unpoisoned(&self.agents)
-            .values()
-            .any(|entry| entry.snapshot.lifecycle == SpawnLifecycle::OneShot && entry.is_active())
+        lock_unpoisoned(&self.agents).values().any(|entry| {
+            !entry.is_foreground
+                && entry.snapshot.lifecycle == SpawnLifecycle::OneShot
+                && entry.is_active()
+        })
     }
 
     /// Returns a point-in-time snapshot of all agents in deterministic name order.
@@ -389,6 +684,7 @@ impl TeamHandle {
     pub fn snapshots(&self) -> Vec<TeammateSnapshot> {
         lock_unpoisoned(&self.agents)
             .values()
+            .filter(|entry| !entry.is_foreground)
             .map(|entry| entry.snapshot.clone())
             .collect()
     }
@@ -417,6 +713,26 @@ impl TeamHandle {
     }
 }
 
+struct PreparedSpawn {
+    name: String,
+    base_spec: SpawnSpec,
+    spawner: AgentSpawner,
+    cancel: CancellationToken,
+    cancelled_individually: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+    notify_peer: Option<String>,
+    initial_run: SpawnRun,
+    initial_prefix_len: usize,
+    initial_messages: Vec<Message>,
+    previous_entry: Option<AgentEntry>,
+    is_foreground: bool,
+}
+
+struct ForegroundTaskState {
+    bridge: Arc<Mutex<ForegroundBridge>>,
+    result_tx: Option<oneshot::Sender<Result<SpawnResult, SpawnError>>>,
+}
+
 struct AgentTaskContext {
     name: String,
     base_spec: SpawnSpec,
@@ -428,6 +744,46 @@ struct AgentTaskContext {
     notify: Arc<Notify>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     notify_peer: Option<String>,
+    foreground: Option<ForegroundTaskState>,
+}
+
+impl AgentTaskContext {
+    fn foreground_bridge(&self) -> Option<&Arc<Mutex<ForegroundBridge>>> {
+        self.foreground.as_ref().map(|fg| &fg.bridge)
+    }
+
+    fn effective_background_config(
+        &self,
+        initial_session_id: Option<&str>,
+    ) -> (Option<String>, Option<String>) {
+        if let Some(bridge) = self.foreground_bridge() {
+            let guard = lock_unpoisoned(bridge);
+            if let BridgeMode::Background {
+                session_id,
+                notify_peer,
+            } = &guard.mode
+            {
+                return (session_id.clone(), notify_peer.clone());
+            }
+        }
+        (
+            initial_session_id.map(str::to_owned),
+            self.notify_peer.clone(),
+        )
+    }
+
+    fn try_finish_foreground(&self) -> bool {
+        let Some(bridge) = self.foreground_bridge() else {
+            return false;
+        };
+        let mut guard = lock_unpoisoned(bridge);
+        if matches!(guard.mode, BridgeMode::Foreground { .. }) {
+            guard.finished = true;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 struct TeammateTeardownGuard<'a> {
@@ -444,27 +800,41 @@ impl<'a> TeammateTeardownGuard<'a> {
         self.armed = false;
         finish_teammate(self.ctx, final_state);
     }
+
+    fn finish_foreground(mut self) {
+        self.armed = false;
+        finish_foreground_agent(self.ctx);
+    }
 }
 
 impl Drop for TeammateTeardownGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            finish_teammate(
-                self.ctx,
-                TeammateState::Failed("teammate task panicked".to_owned()),
-            );
+            if self.ctx.try_finish_foreground() {
+                finish_foreground_agent(self.ctx);
+            } else {
+                finish_teammate(
+                    self.ctx,
+                    TeammateState::Failed("teammate task panicked".to_owned()),
+                );
+            }
         }
     }
 }
 
 enum TurnOutcome {
     Done {
+        reason: AgentStopReason,
         turns: usize,
+        usage: Usage,
         messages: Vec<Message>,
         compacted: bool,
         fallback_text: String,
     },
-    Cancelled,
+    Cancelled {
+        messages: Vec<Message>,
+        compacted: bool,
+    },
     Failed(String),
 }
 
@@ -507,15 +877,39 @@ fn build_teammate_spawner(
     spawner
 }
 
-async fn run_agent_loop(ctx: AgentTaskContext, mut current_run: SpawnRun, mut prefix_len: usize) {
-    let guard = TeammateTeardownGuard::new(&ctx);
-    let session_id = current_run.session_id.clone();
+async fn run_agent_loop(
+    mut ctx: AgentTaskContext,
+    mut current_run: SpawnRun,
+    mut prefix_len: usize,
+    mut current_messages: Vec<Message>,
+    progress: Option<ToolProgressSink>,
+) {
+    let initial_session_id = current_run.session_id.clone();
+    let mut progress_tracker = progress.map(SubagentProgressTracker::started);
     let mut last_assistant_message: Option<String> = None;
 
+    let mut result_tx = ctx.foreground.as_mut().and_then(|fg| fg.result_tx.take());
+    let guard = TeammateTeardownGuard::new(&ctx);
+
     let (final_state, oneshot_notification) = loop {
-        let (outcome, steering_injected) =
-            drive_turn_stream(current_run, &ctx.name, &ctx.cancel, ctx.event_tx.as_ref()).await;
+        let (outcome, steering_injected) = drive_turn_stream(
+            current_run,
+            &ctx.name,
+            &ctx.cancel,
+            ctx.event_tx.as_ref(),
+            ctx.foreground_bridge(),
+            &mut progress_tracker,
+            current_messages,
+        )
+        .await;
         ctx.mailbox.prune_inbox_prefix(&ctx.name, steering_injected);
+
+        if ctx.try_finish_foreground() {
+            complete_foreground_turn(&ctx, guard, outcome, result_tx.take()).await;
+            return;
+        }
+
+        let (session_id, _) = ctx.effective_background_config(initial_session_id.as_deref());
 
         let (messages, turn_text) = match outcome {
             TurnOutcome::Done {
@@ -523,6 +917,7 @@ async fn run_agent_loop(ctx: AgentTaskContext, mut current_run: SpawnRun, mut pr
                 messages,
                 compacted,
                 fallback_text,
+                ..
             } => {
                 if let Err(err) = ctx.spawner.persist_spawn_messages_with_compaction(
                     session_id.as_deref(),
@@ -540,7 +935,19 @@ async fn run_agent_loop(ctx: AgentTaskContext, mut current_run: SpawnRun, mut pr
                 }
                 (messages, text)
             }
-            TurnOutcome::Cancelled => break (cancelled_state(&ctx), None),
+            TurnOutcome::Cancelled {
+                messages,
+                compacted,
+            } => {
+                flush_cancelled_messages(
+                    &ctx,
+                    session_id.as_deref(),
+                    &messages,
+                    prefix_len,
+                    compacted,
+                );
+                break (cancelled_state(&ctx), None);
+            }
             TurnOutcome::Failed(err) => {
                 break (TeammateState::Failed(err.clone()), Some(Err(err)));
             }
@@ -555,9 +962,10 @@ async fn run_agent_loop(ctx: AgentTaskContext, mut current_run: SpawnRun, mut pr
         }
 
         match next_persistent_run(&ctx, messages, session_id.as_deref()).await {
-            Ok(Some((run, next_prefix))) => {
+            Ok(Some((run, next_prefix, next_messages))) => {
                 current_run = run;
                 prefix_len = next_prefix;
+                current_messages = next_messages;
             }
             Ok(None) => break (cancelled_state(&ctx), None),
             Err(err) => {
@@ -567,15 +975,200 @@ async fn run_agent_loop(ctx: AgentTaskContext, mut current_run: SpawnRun, mut pr
         }
     };
 
+    let (session_id, notify_peer) = ctx.effective_background_config(initial_session_id.as_deref());
     finalize_agent(
         &ctx,
         guard,
         final_state,
         session_id.as_deref(),
+        notify_peer.as_deref(),
         last_assistant_message,
         oneshot_notification,
     )
     .await;
+}
+
+fn flush_cancelled_messages(
+    ctx: &AgentTaskContext,
+    session_id: Option<&str>,
+    messages: &[Message],
+    prefix_len: usize,
+    compacted: bool,
+) {
+    if let Err(err) = ctx
+        .spawner
+        .persist_spawn_messages_with_compaction(session_id, messages, prefix_len, compacted)
+    {
+        tracing::warn!(
+            agent = %ctx.name,
+            session_id = ?session_id,
+            error = %err,
+            "failed to flush cancelled subagent messages"
+        );
+    }
+}
+
+async fn complete_foreground_turn(
+    ctx: &AgentTaskContext,
+    guard: TeammateTeardownGuard<'_>,
+    outcome: TurnOutcome,
+    result_tx: Option<oneshot::Sender<Result<SpawnResult, SpawnError>>>,
+) {
+    let mut last_assistant_message = None;
+    let spawn_result = match outcome {
+        TurnOutcome::Done {
+            reason,
+            turns,
+            usage,
+            messages,
+            fallback_text,
+            ..
+        } => {
+            let text = super::extract_final_assistant_text(&messages).unwrap_or(fallback_text);
+            if !text.is_empty() {
+                last_assistant_message = Some(text.clone());
+            }
+            Ok(SpawnResult {
+                text,
+                usage,
+                turns,
+                stop_reason: reason,
+                messages: Vec::new(),
+                session_id: None,
+            })
+        }
+        TurnOutcome::Cancelled { .. } => Err(SpawnError::AgentError(
+            crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+        )),
+        TurnOutcome::Failed(err) => Err(SpawnError::AgentError(err)),
+    };
+    if let Some(tx) = result_tx {
+        _ = tx.send(spawn_result);
+    }
+    if ctx.base_spec.fire_hooks {
+        let effective_trust = ctx.base_spec.trusted.or(ctx.spawner.trusted);
+        let hook_session_id = ctx
+            .base_spec
+            .session_id
+            .as_deref()
+            .or(ctx.spawner.session_id.as_deref());
+        ctx.spawner
+            .run_subagent_stop_hook(
+                &ctx.base_spec.cwd,
+                effective_trust,
+                hook_session_id,
+                last_assistant_message,
+            )
+            .await;
+    }
+    guard.finish_foreground();
+}
+
+struct PartialMessageTracker {
+    messages: Vec<Message>,
+    pending_text: String,
+    pending_tool_calls: Vec<(String, String, Value)>,
+    pending_tool_results: Vec<ContentBlock>,
+}
+
+impl PartialMessageTracker {
+    fn new(initial_messages: Vec<Message>) -> Self {
+        Self {
+            messages: initial_messages,
+            pending_text: String::new(),
+            pending_tool_calls: Vec::new(),
+            pending_tool_results: Vec::new(),
+        }
+    }
+
+    fn flush_completed_tool_batch(&mut self) {
+        if self.pending_tool_calls.is_empty() && self.pending_tool_results.is_empty() {
+            return;
+        }
+        let completed_ids: std::collections::HashSet<&str> = self
+            .pending_tool_results
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult { call_id, .. } => Some(call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut assistant_blocks = Vec::new();
+        if !self.pending_text.is_empty() {
+            assistant_blocks.push(ContentBlock::Text {
+                text: std::mem::take(&mut self.pending_text),
+            });
+        }
+        for (id, name, arguments) in self.pending_tool_calls.drain(..) {
+            if completed_ids.contains(id.as_str()) {
+                assistant_blocks.push(ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    thought_signature: None,
+                });
+            }
+        }
+        if !assistant_blocks.is_empty() {
+            self.messages
+                .push(Message::new(Role::Assistant, assistant_blocks));
+        }
+        if !self.pending_tool_results.is_empty() {
+            let results = std::mem::take(&mut self.pending_tool_results);
+            self.messages.push(Message::new(Role::User, results));
+        }
+    }
+
+    fn observe(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::TextDelta(delta) => {
+                if !self.pending_tool_results.is_empty() || !self.pending_tool_calls.is_empty() {
+                    self.flush_completed_tool_batch();
+                }
+                self.pending_text.push_str(delta);
+            }
+            AgentEvent::ToolCallStart {
+                id,
+                name,
+                arguments,
+                ..
+            } => {
+                self.pending_tool_calls
+                    .push((id.clone(), name.clone(), arguments.clone()));
+            }
+            AgentEvent::ToolResult {
+                call_id,
+                content,
+                is_error,
+                ..
+            } => {
+                self.pending_tool_results.push(ContentBlock::ToolResult {
+                    call_id: call_id.clone(),
+                    content: content.clone(),
+                    is_error: *is_error,
+                });
+            }
+            AgentEvent::SteeringInjected { message, .. } => {
+                self.flush_completed_tool_batch();
+                self.messages.push(message.clone());
+            }
+            AgentEvent::Compacted { messages, .. } => {
+                self.pending_text.clear();
+                self.pending_tool_calls.clear();
+                self.pending_tool_results.clear();
+                self.messages.clone_from(messages);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_cancelled(mut self) -> Vec<Message> {
+        self.flush_completed_tool_batch();
+        if !self.pending_text.trim().is_empty() {
+            self.messages.push(Message::assistant(self.pending_text));
+        }
+        self.messages
+    }
 }
 
 async fn drive_turn_stream(
@@ -583,32 +1176,39 @@ async fn drive_turn_stream(
     name: &str,
     cancel: &CancellationToken,
     event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
+    foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
+    progress: &mut Option<SubagentProgressTracker>,
+    initial_messages: Vec<Message>,
 ) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
     let mut compacted = false;
+    let mut usage = Usage::default();
     let mut fallback_text = String::new();
+    let mut tracker = PartialMessageTracker::new(initial_messages);
 
-    while let Some(event) = run.stream.next().await {
-        if let Some(tx) = event_tx {
-            _ = tx.send(TeamEvent::AgentEvent {
-                name: name.to_owned(),
-                event: event.clone(),
-            });
-        }
+    while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
+        forward_stream_event(name, &event, event_tx, foreground_bridge, progress);
+        tracker.observe(&event);
 
         match event {
             AgentEvent::TextDelta(delta) => fallback_text.push_str(&delta),
+
+            AgentEvent::TurnUsage(turn_usage) => usage += turn_usage,
 
             AgentEvent::SteeringInjected { .. } => steering_injected += 1,
 
             AgentEvent::Compacted { .. } => compacted = true,
 
             AgentEvent::Done {
-                turns, messages, ..
+                reason,
+                turns,
+                messages,
             } => {
                 return (
                     TurnOutcome::Done {
+                        reason,
                         turns,
+                        usage,
                         messages,
                         compacted,
                         fallback_text,
@@ -619,7 +1219,10 @@ async fn drive_turn_stream(
 
             AgentEvent::PromptRejected { reason } => {
                 let outcome = if cancel.is_cancelled() {
-                    TurnOutcome::Cancelled
+                    TurnOutcome::Cancelled {
+                        messages: tracker.finish_cancelled(),
+                        compacted,
+                    }
                 } else {
                     TurnOutcome::Failed(format!("Blocked by hook: {reason}"))
                 };
@@ -628,7 +1231,10 @@ async fn drive_turn_stream(
 
             AgentEvent::Error(err) => {
                 let outcome = if cancel.is_cancelled() {
-                    TurnOutcome::Cancelled
+                    TurnOutcome::Cancelled {
+                        messages: tracker.finish_cancelled(),
+                        compacted,
+                    }
                 } else {
                     TurnOutcome::Failed(err)
                 };
@@ -639,7 +1245,6 @@ async fn drive_turn_stream(
             | AgentEvent::ToolCallStart { .. }
             | AgentEvent::ToolProgress { .. }
             | AgentEvent::ToolResult { .. }
-            | AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringRejected { .. }
             | AgentEvent::Compacting { .. }
             | AgentEvent::CompactionFailed { .. }
@@ -649,11 +1254,62 @@ async fn drive_turn_stream(
     }
 
     let outcome = if cancel.is_cancelled() {
-        TurnOutcome::Cancelled
+        TurnOutcome::Cancelled {
+            messages: tracker.finish_cancelled(),
+            compacted,
+        }
     } else {
         TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
     };
     (outcome, steering_injected)
+}
+
+fn forward_stream_event(
+    name: &str,
+    event: &AgentEvent,
+    event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
+    foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
+    progress: &mut Option<SubagentProgressTracker>,
+) {
+    let still_foreground = if let Some(bridge) = foreground_bridge {
+        let mut guard = lock_unpoisoned(bridge);
+        match &mut guard.mode {
+            BridgeMode::Foreground {
+                buffered_events, ..
+            } => {
+                if buffered_events.len() >= MAX_PROMOTION_EVENT_BUFFER {
+                    _ = buffered_events.pop_front();
+                }
+                buffered_events.push_back(event.clone());
+                true
+            }
+            BridgeMode::Background { .. } => {
+                if let Some(tx) = event_tx {
+                    _ = tx.send(TeamEvent::AgentEvent {
+                        name: name.to_owned(),
+                        event: event.clone(),
+                    });
+                }
+                false
+            }
+        }
+    } else {
+        if let Some(tx) = event_tx {
+            _ = tx.send(TeamEvent::AgentEvent {
+                name: name.to_owned(),
+                event: event.clone(),
+            });
+        }
+        false
+    };
+
+    if still_foreground {
+        if let Some(tracker) = progress.as_mut() {
+            tracker.observe(event);
+        }
+    } else {
+        *progress = None;
+    }
 }
 
 fn add_turns(agents: &Mutex<BTreeMap<String, AgentEntry>>, name: &str, turns: usize) {
@@ -676,7 +1332,7 @@ async fn next_persistent_run(
     ctx: &AgentTaskContext,
     messages: Vec<Message>,
     session_id: Option<&str>,
-) -> Result<Option<(SpawnRun, usize)>, SpawnError> {
+) -> Result<Option<(SpawnRun, usize, Vec<Message>)>, SpawnError> {
     let mut pending = ctx.mailbox.drain_inbox(&ctx.name);
     if pending.is_empty() {
         let Some(arrived) = wait_for_mail(ctx).await else {
@@ -690,6 +1346,8 @@ async fn next_persistent_run(
 
     let prompt = PeerMessage::format_messages_for_agent(&pending);
     let prefix_len = messages.len();
+    let mut next_messages = messages.clone();
+    next_messages.push(Message::user(prompt.clone()));
 
     let mut next_spec = ctx.base_spec.clone();
     next_spec.prompt = prompt;
@@ -705,7 +1363,7 @@ async fn next_persistent_run(
         .with_steering(steering_rx)
         .with_cancel(ctx.cancel.clone());
     let run = ctx.spawner.spawn_stream(next_spec, options)?;
-    Ok(Some((run, prefix_len)))
+    Ok(Some((run, prefix_len, next_messages)))
 }
 
 async fn wait_for_mail(ctx: &AgentTaskContext) -> Option<Vec<PeerMessage>> {
@@ -730,6 +1388,7 @@ async fn finalize_agent(
     guard: TeammateTeardownGuard<'_>,
     final_state: TeammateState,
     session_id: Option<&str>,
+    notify_peer: Option<&str>,
     last_assistant_message: Option<String>,
     oneshot_notification: Option<Result<String, String>>,
 ) {
@@ -748,7 +1407,7 @@ async fn finalize_agent(
             .await;
     }
     if ctx.base_spec.lifecycle == SpawnLifecycle::OneShot
-        && let Some(peer) = &ctx.notify_peer
+        && let Some(peer) = notify_peer
         && let Some(outcome) = oneshot_notification
     {
         let name = &ctx.name;
@@ -762,6 +1421,11 @@ async fn finalize_agent(
         _ = ctx.mailbox.send(name, peer, body);
     }
     guard.finish(final_state);
+}
+
+fn finish_foreground_agent(ctx: &AgentTaskContext) {
+    ctx.mailbox.unregister(&ctx.name);
+    _ = lock_unpoisoned(&ctx.agents).remove(&ctx.name);
 }
 
 fn finish_teammate(ctx: &AgentTaskContext, final_state: TeammateState) {

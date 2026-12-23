@@ -408,6 +408,7 @@ mod tests {
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
                 read_only: true,
+                backgroundable: false,
                 display_arg: None,
             }],
             commands: vec![PluginCommand {

@@ -354,3 +354,108 @@ async fn bash_exposes_ox_session_id_only_when_present() {
         bg_output.content
     );
 }
+
+#[tokio::test]
+async fn bash_manual_detach_adopts_running_process_and_preserves_buffered_output() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let detach = tokio_util::sync::CancellationToken::new();
+    let ctx = ToolContext::new(dir.path()).with_detach(detach.clone());
+
+    let detach_trigger = detach.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        detach_trigger.cancel();
+    });
+
+    let promoted = execute(
+        &ctx,
+        json!({
+            "command": "printf 'before-detach\\n'; sleep 0.4; printf 'after-detach\\n'"
+        }),
+    )
+    .await
+    .expect("detached bash");
+
+    assert!(!promoted.is_error, "unexpected error: {}", promoted.content);
+    assert!(
+        promoted
+            .content
+            .contains("Moved bash command to background task"),
+        "unexpected content: {}",
+        promoted.content
+    );
+    let task_id = display_field(&promoted, "task_id");
+    let output_path = display_field(&promoted, "output_path");
+
+    let bg_output =
+        crate::tasks::execute_output(&ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
+            .await
+            .expect("wait for adopted bash task");
+    let log_contents = fs::read_to_string(output_path).expect("read adopted log");
+    fs::remove_file(output_path).expect("remove adopted log");
+
+    assert!(!bg_output.is_error);
+    assert!(
+        bg_output.content.contains("before-detach"),
+        "missing pre-detach stdout: {}",
+        bg_output.content
+    );
+    assert!(
+        bg_output.content.contains("after-detach"),
+        "missing post-detach stdout: {}",
+        bg_output.content
+    );
+    assert!(log_contents.contains("before-detach"));
+    assert!(log_contents.contains("after-detach"));
+}
+
+#[tokio::test]
+async fn bash_default_timeout_auto_promotes_while_explicit_timeout_hard_kills() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = ToolContext::new(dir.path());
+
+    let promoted = execute_with_default_timeout(
+        &ctx,
+        json!({
+            "command": "printf 'early\\n'; sleep 0.35; printf 'late\\n'"
+        }),
+        Duration::from_millis(120),
+    )
+    .await
+    .expect("auto-promoted bash");
+
+    assert!(!promoted.is_error, "unexpected error: {}", promoted.content);
+    assert!(
+        promoted.content.contains("moved to background task"),
+        "expected auto-promote message, got: {}",
+        promoted.content
+    );
+    let task_id = display_field(&promoted, "task_id");
+    let output_path = display_field(&promoted, "output_path");
+
+    let bg_output =
+        crate::tasks::execute_output(&ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
+            .await
+            .expect("wait for auto-promoted bash task");
+    fs::remove_file(output_path).expect("remove auto-promoted log");
+
+    assert!(!bg_output.is_error);
+    assert!(bg_output.content.contains("early"));
+    assert!(bg_output.content.contains("late"));
+
+    let timed_out = execute(
+        &ctx,
+        json!({
+            "command": "sleep 5",
+            "timeout_secs": 1
+        }),
+    )
+    .await
+    .expect("explicit timeout bash");
+    assert!(timed_out.is_error);
+    assert!(
+        timed_out.content.contains("timed out after 1s"),
+        "expected hard timeout error, got: {}",
+        timed_out.content
+    );
+}

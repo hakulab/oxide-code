@@ -1,6 +1,6 @@
 use ox_core::agent::{
-    Agent, AgentEvent, CancellationToken, SteeringMessage, SteeringMode, SteeringReceiver,
-    SteeringSender, steering_channel,
+    Agent, AgentEvent, CancellationToken, DetachHandle, SteeringMessage, SteeringMode,
+    SteeringReceiver, SteeringSender, steering_channel,
 };
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
@@ -126,14 +126,17 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
         }
     }
     let cancel = CancellationToken::new();
+    let detach = DetachHandle::new();
     app.set_active_steering(Some(tx.clone()));
+    app.set_active_detach(Some(detach.clone()));
     active_turn.steering = Some(tx);
     active_turn.cancel = Some(cancel.clone());
+    active_turn.detach = Some(detach.clone());
     active_turn.peer_steering_injected = 0;
     active_turn.compacted = false;
     active_turn.active_tool_calls.clear();
     active_turn.reset_model_turn();
-    active_turn.stream = Some(host.start_turn(messages, rx, cancel));
+    active_turn.stream = Some(host.start_turn(messages, rx, cancel, detach));
 }
 
 pub(in crate::runner) fn persist_agent_turn_messages(

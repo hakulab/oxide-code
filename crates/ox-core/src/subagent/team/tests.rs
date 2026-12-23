@@ -10,11 +10,11 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::*;
-use crate::client::{ClientError, EventStream, Request, Wire};
+use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
-use crate::session::SessionStore;
+use crate::session::{SessionArchiveFilter, SessionStore};
 use crate::test_support::{
     RoutingWire, ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, find_tool_result,
     mock_hook_command, text_turn_with_usage, tool_call_turn,
@@ -852,6 +852,250 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
     assert_eq!(
         spawned_models.get("fallback").map(String::as_str),
         Some(TEST_MODEL)
+    );
+
+    _ = team.shutdown().await;
+}
+
+struct PromoteGatedWire {
+    started: Arc<tokio::sync::Notify>,
+    gate: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Wire for PromoteGatedWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        let started = Arc::clone(&self.started);
+        let gate = Arc::clone(&self.gate);
+        let s = stream::unfold(0u8, move |step| {
+            let started = Arc::clone(&started);
+            let gate = Arc::clone(&gate);
+            async move {
+                match step {
+                    0 => {
+                        started.notify_one();
+                        Some((Ok(ResponseEvent::TextDelta("working...".into())), 1))
+                    }
+                    1 => {
+                        gate.notified().await;
+                        Some((Ok(ResponseEvent::TextDelta(" done!".into())), 2))
+                    }
+                    2 => Some((Ok(ResponseEvent::Done(StopReason::EndTurn)), 3)),
+                    _ => None,
+                }
+            }
+        });
+        Ok(Box::pin(s))
+    }
+}
+
+struct StreamingThenHangingWire {
+    started: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Wire for StreamingThenHangingWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        let started = Arc::clone(&self.started);
+        let s = stream::unfold(0u8, move |step| {
+            let started = Arc::clone(&started);
+            async move {
+                if step == 0 {
+                    started.notify_one();
+                    Some((
+                        Ok(ResponseEvent::TextDelta("partial findings so far".into())),
+                        1,
+                    ))
+                } else {
+                    std::future::pending::<()>().await;
+                    None
+                }
+            }
+        });
+        Ok(Box::pin(s))
+    }
+}
+
+#[tokio::test]
+async fn foreground_subagent_promotes_to_background_and_lazily_persists_session() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory session store"),
+    ));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::new(tokio::sync::Notify::new());
+
+    let wire: Arc<dyn Wire> = Arc::new(PromoteGatedWire {
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    });
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let team = TeamHandle::new(spawner).with_event_sender(event_tx);
+
+    let (root_tx, _root_rx) = crate::agent::steering_channel();
+    _ = team.mailbox().register(ROOT_PEER_ID.to_owned(), root_tx);
+
+    let mut handle = team
+        .spawn_foreground(
+            TeamSpawnOptions {
+                description: Some("investigate".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("check status", dir.path()),
+            None,
+        )
+        .expect("spawn foreground");
+
+    started.notified().await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    assert_eq!(team.snapshots(), Vec::new());
+    assert!(event_rx.try_recv().is_err());
+
+    let promoted = handle.promote_to_background(Some(ROOT_PEER_ID.to_owned()));
+    let (name, session_id) = match promoted {
+        PromoteOutcome::Promoted { name, session_id } => (name, session_id),
+        PromoteOutcome::AlreadyFinished => panic!("expected promotion while gated"),
+    };
+    let session_id = session_id.expect("lazy child session should be created on promotion");
+    assert_eq!(team.snapshots().len(), 1);
+    assert_eq!(team.snapshots()[0].name, name);
+
+    gate.notify_one();
+    let done = wait_for_snapshot(&team, &name, |s| s.state == TeammateState::Completed).await;
+    assert_eq!(done.session_id.as_deref(), Some(session_id.as_str()));
+
+    let mut saw_spawned = false;
+    let mut saw_replayed_working = false;
+    while let Ok(event) = event_rx.try_recv() {
+        match event {
+            TeamEvent::Spawned(snap) if snap.name == name => saw_spawned = true,
+            TeamEvent::AgentEvent {
+                name: ev_name,
+                event: AgentEvent::TextDelta(text),
+            } if ev_name == name && text == "working..." => saw_replayed_working = true,
+            _ => {}
+        }
+    }
+    assert!(saw_spawned, "expected TeamEvent::Spawned on promotion");
+    assert!(
+        saw_replayed_working,
+        "expected buffered pre-promotion TextDelta to be replayed"
+    );
+
+    let saved = store
+        .lock()
+        .unwrap()
+        .load_active_messages(&session_id)
+        .expect("load promoted child session messages");
+    assert!(
+        saved.len() >= 2,
+        "expected prompt + assistant response persisted in child session, got {saved:?}"
+    );
+
+    let inbox = team.mailbox().drain_inbox(ROOT_PEER_ID);
+    assert_eq!(inbox.len(), 1);
+    assert!(inbox[0].body.contains("working... done!"));
+
+    _ = team.shutdown().await;
+}
+
+#[tokio::test]
+async fn foreground_subagent_promote_after_finish_is_race_free_and_leaves_no_session() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory session store"),
+    ));
+    let wire = ScriptedWire::from_turns([text_turn_with_usage("instant answer", 4, 2)]);
+    let spawner = AgentSpawner::new(Arc::new(wire), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+    let team = TeamHandle::new(spawner);
+
+    let mut handle = team
+        .spawn_foreground(
+            TeamSpawnOptions::default(),
+            SpawnSpec::new("quick task", dir.path()),
+            None,
+        )
+        .expect("spawn foreground");
+
+    // Wait briefly so the scripted turn finishes before we attempt promotion.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        handle.promote_to_background(Some(ROOT_PEER_ID.to_owned())),
+        PromoteOutcome::AlreadyFinished
+    );
+
+    let result = handle.wait().await.expect("wait for real result");
+    assert_eq!(result.text, "instant answer");
+    assert_eq!(team.snapshots(), Vec::new());
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .list_sessions(SessionArchiveFilter::All)
+            .expect("list sessions")
+            .is_empty(),
+        "non-promoted foreground subagent must not create a session row"
+    );
+
+    _ = team.shutdown().await;
+}
+
+#[tokio::test]
+async fn cancelled_background_subagent_flushes_partial_progress_to_session_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory session store"),
+    ));
+    let started = Arc::new(tokio::sync::Notify::new());
+
+    let wire: Arc<dyn Wire> = Arc::new(StreamingThenHangingWire {
+        started: Arc::clone(&started),
+    });
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+    let team = TeamHandle::new(spawner);
+
+    let mut spec = SpawnSpec::new("long research", dir.path());
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: None,
+        title: Some("research".to_owned()),
+    };
+    let name = team
+        .spawn_agent(TeamSpawnOptions::default(), spec)
+        .expect("spawn persisted background subagent");
+
+    started.notified().await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(team.cancel_agent(&name));
+
+    let cancelled = wait_for_snapshot(&team, &name, |s| s.state == TeammateState::Cancelled).await;
+    let session_id = cancelled.session_id.expect("persisted session id");
+    let saved = store
+        .lock()
+        .unwrap()
+        .load_active_messages(&session_id)
+        .expect("load cancelled child session messages");
+    assert_eq!(
+        saved.len(),
+        2,
+        "expected user prompt + flushed partial assistant text"
+    );
+    let text: String = saved[1]
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        text.contains("partial findings so far"),
+        "expected partial progress flushed on cancel, got {:?}",
+        saved[1]
     );
 
     _ = team.shutdown().await;

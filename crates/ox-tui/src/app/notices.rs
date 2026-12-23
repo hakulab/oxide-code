@@ -4,14 +4,16 @@ use std::time::{Duration, Instant};
 
 use super::App;
 use super::types::{
-    CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, CopiedCodeBlock, FullscreenMode,
-    FullscreenNotice, PendingQuit, QUIT_CONFIRM_WINDOW, QuitConfirmKey,
+    CODE_BLOCK_COPIED_TTL, CodeBlockId, CodeBlockSurface, CopiedCodeBlock, DETACH_CONFIRM_WINDOW,
+    FullscreenMode, FullscreenNotice, PendingQuit, QUIT_CONFIRM_WINDOW, QuitConfirmKey,
 };
+use crate::input::keymap::KeyChord;
 use crate::notices::{
     DEFAULT_TOAST_DURATION, Notice, NoticeAction, NoticeCenter, NoticeLifetime, NoticeSeverity,
 };
 
 const QUIT_PENDING_NOTICE_KEY: &str = "quit.pending";
+const DETACH_PENDING_NOTICE_KEY: &str = "detach.pending";
 
 impl App {
     #[must_use]
@@ -52,16 +54,47 @@ impl App {
 
     pub(super) fn arm_pending_quit(&mut self, key: QuitConfirmKey, now: Instant) {
         self.pending_quit = Some(PendingQuit { key, armed_at: now });
-        self.notices.upsert_at(
-            Notice::new(
-                QUIT_PENDING_NOTICE_KEY,
-                NoticeSeverity::Warn,
-                key.hint_text(),
+        let active_tasks = self.active_task_count();
+        let message = if active_tasks > 0 {
+            let noun = if active_tasks == 1 { "task" } else { "tasks" };
+            let key_label = match key {
+                QuitConfirmKey::CtrlC => "Ctrl+C",
+                QuitConfirmKey::CtrlD => "Ctrl+D",
+            };
+            format!(
+                "{active_tasks} background {noun} still running — press {key_label} again to cancel them and exit"
             )
-            .with_urgent(true)
-            .transient_until(now + QUIT_CONFIRM_WINDOW),
+        } else {
+            key.hint_text().to_owned()
+        };
+        self.notices.upsert_at(
+            Notice::new(QUIT_PENDING_NOTICE_KEY, NoticeSeverity::Warn, message)
+                .with_urgent(true)
+                .transient_until(now + QUIT_CONFIRM_WINDOW),
             now,
         );
+    }
+
+    pub(super) fn arm_pending_detach_notice(&mut self, chord: KeyChord, now: Instant) {
+        self.notices.upsert_at(
+            Notice::new(
+                DETACH_PENDING_NOTICE_KEY,
+                NoticeSeverity::Info,
+                format!("Press {chord} again to move running task to background"),
+            )
+            .with_urgent(true)
+            .transient_until(now + DETACH_CONFIRM_WINDOW),
+            now,
+        );
+    }
+
+    pub(super) fn clear_pending_detach_notice_at(&mut self, now: Instant) -> bool {
+        self.notices.remove_at(DETACH_PENDING_NOTICE_KEY, now)
+    }
+
+    pub(super) fn clear_pending_chord_at(&mut self, now: Instant) {
+        self.pending_chord = None;
+        _ = self.clear_pending_detach_notice_at(now);
     }
 
     #[must_use]
@@ -228,6 +261,9 @@ impl App {
             self.next_notice_expiry(),
             self.quit_confirm_remaining(now)
                 .map(|remaining| now + remaining),
+            self.pending_chord
+                .as_ref()
+                .map(|pending| pending.started_at + pending.timeout),
             self.copied_code_block_expiry(),
             self.permission_guard_expiry(),
         ]
@@ -238,10 +274,26 @@ impl App {
 
     pub(crate) fn expire_transients(&mut self, now: Instant) -> bool {
         let expired_quit = self.expire_pending_quit(now);
+        let expired_chord = self.expire_pending_detach_chord(now);
         let expired_notices = self.prune_expired_notices(now);
         let expired_copied = self.expire_copied_code_block(now);
         let expired_permission_guard = self.expire_permission_guard(now);
-        expired_quit || expired_notices || expired_copied || expired_permission_guard
+        expired_quit
+            || expired_chord
+            || expired_notices
+            || expired_copied
+            || expired_permission_guard
+    }
+
+    fn expire_pending_detach_chord(&mut self, now: Instant) -> bool {
+        let expired = self.pending_chord.as_ref().is_some_and(|pending| {
+            pending.fallback.is_none()
+                && now.saturating_duration_since(pending.started_at) >= pending.timeout
+        });
+        if expired {
+            self.clear_pending_chord_at(now);
+        }
+        expired
     }
 
     pub(super) fn handle_notice_bar_click(&mut self, now: Instant) {

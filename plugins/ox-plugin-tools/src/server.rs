@@ -1,6 +1,7 @@
 //! Concurrent NDJSON-RPC 2.0 server loop with `$/cancelRequest` support.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -9,9 +10,10 @@ use ox_jsonrpc::{
     parse_params, serve_ndjson_concurrent,
 };
 use ox_protocol::plugin::{
-    InitializeParams, METHOD_TASK_CANCEL, PluginCapabilities, PluginManifest, TaskCancelParams,
-    TaskCancelResult, ToolCallParams,
+    InitializeParams, METHOD_TASK_CANCEL, METHOD_TASK_DETACH, PluginCapabilities, PluginManifest,
+    TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult, ToolCallParams,
 };
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -24,6 +26,19 @@ use crate::{
 const PLUGIN_NAME: &str = "ox-plugin-tools";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
+type DetachMap = Arc<StdMutex<HashMap<String, CancellationToken>>>;
+
+struct DetachEntryGuard {
+    key: String,
+    map: DetachMap,
+}
+
+impl Drop for DetachEntryGuard {
+    fn drop(&mut self) {
+        _ = lock_unpoisoned(&self.map).remove(&self.key);
+    }
+}
+
 /// Serves concurrent NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
 pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
 where
@@ -32,6 +47,7 @@ where
 {
     let file_tracker = Arc::new(FileTracker::new());
     let task_store = Arc::new(BackgroundTaskStore::new());
+    let detach_tokens: DetachMap = Arc::new(StdMutex::new(HashMap::new()));
     let dispatch_tasks = Arc::clone(&task_store);
 
     let result = serve_ndjson_concurrent(
@@ -39,7 +55,14 @@ where
         writer,
         SHUTDOWN_DRAIN_TIMEOUT,
         move |req, cancel, notifications| {
-            dispatch_request(req, cancel, notifications, &file_tracker, &dispatch_tasks)
+            dispatch_request(
+                req,
+                cancel,
+                notifications,
+                &file_tracker,
+                &dispatch_tasks,
+                &detach_tokens,
+            )
         },
     )
     .await;
@@ -54,6 +77,7 @@ fn dispatch_request(
     notifications: &NotificationSender,
     file_tracker: &Arc<FileTracker>,
     task_store: &Arc<BackgroundTaskStore>,
+    detach_tokens: &DetachMap,
 ) -> ConcurrentAction {
     let id = req
         .id
@@ -66,11 +90,19 @@ fn dispatch_request(
             Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
         },
 
-        "tool/call" => {
-            dispatch_tool_call(id, params, file_tracker, task_store, notifications, cancel)
-        }
+        "tool/call" => dispatch_tool_call(
+            id,
+            params,
+            file_tracker,
+            task_store,
+            detach_tokens,
+            notifications,
+            cancel,
+        ),
 
         METHOD_TASK_CANCEL => dispatch_task_cancel(id, params, task_store),
+
+        METHOD_TASK_DETACH => dispatch_task_detach(id, params, detach_tokens),
 
         "shutdown" => {
             task_store.cancel_all();
@@ -90,6 +122,7 @@ fn plugin_manifest() -> PluginManifest {
         capabilities: PluginCapabilities {
             cancellation: true,
             background_tasks: true,
+            task_detach: true,
             ..PluginCapabilities::default()
         },
         tools: vec![
@@ -111,6 +144,7 @@ fn dispatch_tool_call(
     params: Value,
     file_tracker: &Arc<FileTracker>,
     task_store: &Arc<BackgroundTaskStore>,
+    detach_tokens: &DetachMap,
     notifications: &NotificationSender,
     cancel: CancellationToken,
 ) -> ConcurrentAction {
@@ -147,7 +181,20 @@ fn dispatch_tool_call(
     let session_id = parsed.session_id;
     let agent_id = parsed.agent_id;
 
+    let detach = CancellationToken::new();
+    let detach_guard = if tool_name == "bash" {
+        let key = id.to_string();
+        lock_unpoisoned(detach_tokens).insert(key.clone(), detach.clone());
+        Some(DetachEntryGuard {
+            key,
+            map: Arc::clone(detach_tokens),
+        })
+    } else {
+        None
+    };
+
     ConcurrentAction::Spawn(Box::pin(async move {
+        let _detach_guard = detach_guard;
         let ctx = ToolContext {
             cwd,
             session_id,
@@ -156,6 +203,7 @@ fn dispatch_tool_call(
             tasks: task_store,
             notifications: Some(notifications),
             cancel: cancel.clone(),
+            detach,
         };
         let error_display = error_display_for_call(&tool_name, &tool_args);
         let result = dispatch_tool(&tool_name, &ctx, tool_args).await;
@@ -202,6 +250,23 @@ fn dispatch_task_cancel(
         );
         Response::ok_serialize(id, &TaskCancelResult { cancelled })
     }))
+}
+
+fn dispatch_task_detach(id: Value, params: Value, detach_tokens: &DetachMap) -> ConcurrentAction {
+    let parsed: TaskDetachParams = match parse_params(METHOD_TASK_DETACH, params) {
+        Ok(parsed) => parsed,
+        Err(err) => return ConcurrentAction::Reply(Response::err(id, err)),
+    };
+
+    let key = parsed.request_id.to_string();
+    let token = lock_unpoisoned(detach_tokens).get(&key).cloned();
+    let detached = if let Some(token) = token {
+        token.cancel();
+        true
+    } else {
+        false
+    };
+    ConcurrentAction::Reply(Response::ok_serialize(id, &TaskDetachResult { detached }))
 }
 
 fn is_known_tool(name: &str) -> bool {

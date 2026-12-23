@@ -11,17 +11,21 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use ox_jsonrpc::NotificationSender;
-use ox_protocol::plugin::{METHOD_TASK_STARTED, TaskFinalState, TaskStartedParams};
+use ox_protocol::plugin::{
+    METHOD_TASK_STARTED, TaskFinalState, TaskOutputStream, TaskStartedParams,
+};
 use ox_sys::process::ProcessGroupChild;
 use ox_sys::sync::lock_unpoisoned;
-use tokio::sync::watch;
+use tokio::io::AsyncReadExt as _;
+use tokio::process::{ChildStderr, ChildStdout};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use self::runner::{BackgroundTaskRun, emit_notification, run_background_task};
+use self::runner::{BackgroundTaskRun, emit_notification, emit_task_output, run_background_task};
 pub(crate) use self::tools::{execute_output, execute_stop, output_spec, stop_spec};
-use crate::bash::build_shell_command;
-use crate::{ToolError, sanitize_single_line};
+use crate::bash::{MAX_SPILL_BYTES, StreamCapture, build_shell_command};
+use crate::{BoundedLogWriter, ToolError, sanitize_single_line};
 
 /// Maximum number of concurrently running background bash tasks.
 pub(crate) const MAX_CONCURRENT_TASKS: usize = 16;
@@ -64,6 +68,20 @@ pub(crate) struct SpawnTaskRequest<'a> {
     pub(crate) agent_id: Option<String>,
     pub(crate) notifications: Option<NotificationSender>,
     pub(crate) cancel: CancellationToken,
+}
+
+/// Parameters for adopting an already-running foreground bash process as a background task.
+pub(crate) struct AdoptTaskRequest<'a> {
+    pub(crate) command: &'a str,
+    pub(crate) description: Option<String>,
+    pub(crate) timeout_secs: Option<u64>,
+    pub(crate) agent_id: Option<String>,
+    pub(crate) notifications: Option<NotificationSender>,
+    pub(crate) child: ProcessGroupChild,
+    pub(crate) stdout: Option<ChildStdout>,
+    pub(crate) stderr: Option<ChildStderr>,
+    pub(crate) stdout_capture: StreamCapture,
+    pub(crate) stderr_capture: StreamCapture,
 }
 
 /// In-memory store managing background bash tasks, their process groups, tail buffers, and
@@ -142,10 +160,16 @@ impl BackgroundTaskStore {
             return Err(ToolError::Cancelled);
         }
         let mut cmd = build_shell_command(req.command, req.cwd, req.session_id.as_deref());
-        let child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
+        let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
+        let stdout = child.take_stdout();
+        let stderr = child.take_stderr();
 
         let (std_file, output_path) = tmp_log.keep().map_err(|err| ToolError::Io(err.error))?;
         let log_file = tokio::fs::File::from_std(std_file);
+        let log_writer = Arc::new(AsyncMutex::new(BoundedLogWriter::new(
+            log_file,
+            MAX_SPILL_BYTES,
+        )));
 
         let label = build_task_label(req.command, req.description.as_deref());
         let (done_tx, done_rx) = watch::channel(false);
@@ -178,7 +202,9 @@ impl BackgroundTaskStore {
             task_id: task_id.clone(),
             entry: Arc::clone(&entry),
             child,
-            log_file,
+            stdout,
+            stderr,
+            log_writer,
             timeout_secs: req.timeout_secs,
             notifications: req.notifications.clone(),
             done_tx,
@@ -192,6 +218,117 @@ impl BackgroundTaskStore {
                 METHOD_TASK_STARTED,
                 &started_params,
             );
+            let handle = tokio::spawn(run_background_task(run));
+            inner.handles.insert(task_id.clone(), handle);
+        }
+        slot.disarm();
+
+        Ok(StartedTask {
+            task_id,
+            output_path,
+            label,
+        })
+    }
+
+    /// Adopts an already-running foreground shell process into the background task store using a
+    /// pre-reserved slot, copying buffered foreground output into the task log and tail buffers.
+    pub(crate) async fn adopt(
+        self: &Arc<Self>,
+        mut slot: ActiveSlotGuard<'_>,
+        req: AdoptTaskRequest<'_>,
+    ) -> Result<StartedTask, ToolError> {
+        let task_id = format!("bash-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
+        let tmp_log = create_task_log_file(&task_id).await?;
+        let (std_file, output_path) = tmp_log.keep().map_err(|err| ToolError::Io(err.error))?;
+        let log_file = tokio::fs::File::from_std(std_file);
+        let log_writer = Arc::new(AsyncMutex::new(BoundedLogWriter::new(
+            log_file,
+            MAX_SPILL_BYTES,
+        )));
+
+        let mut stdout_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES);
+        let mut stderr_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES);
+        let mut log_capped = false;
+
+        let initial_stdout = seed_stream_capture(
+            &req.stdout_capture,
+            &log_writer,
+            &mut stdout_tail,
+            &mut log_capped,
+        )
+        .await;
+        let initial_stderr = seed_stream_capture(
+            &req.stderr_capture,
+            &log_writer,
+            &mut stderr_tail,
+            &mut log_capped,
+        )
+        .await;
+        log_writer.lock().await.flush().await;
+
+        let label = build_task_label(req.command, req.description.as_deref());
+        let (done_tx, done_rx) = watch::channel(false);
+
+        let entry = Arc::new(TaskEntry {
+            output_path: output_path.clone(),
+            cancel: CancellationToken::new(),
+            done_rx,
+            state: StdMutex::new(TaskState {
+                status: TaskRunStatus::Running,
+                stdout_tail,
+                stderr_tail,
+                log_capped,
+                started_at: Instant::now(),
+                finished_at: None,
+            }),
+        });
+
+        let started_params = TaskStartedParams {
+            task_id: task_id.clone(),
+            kind: "bash".to_owned(),
+            label: label.clone(),
+            description: req.description,
+            output_path: Some(output_path.clone()),
+            agent_id: req.agent_id,
+        };
+
+        let run = BackgroundTaskRun {
+            store: Arc::clone(self),
+            task_id: task_id.clone(),
+            entry: Arc::clone(&entry),
+            child: req.child,
+            stdout: req.stdout,
+            stderr: req.stderr,
+            log_writer,
+            timeout_secs: req.timeout_secs,
+            notifications: req.notifications.clone(),
+            done_tx,
+        };
+
+        {
+            let mut inner = lock_unpoisoned(&self.inner);
+            inner.tasks.insert(task_id.clone(), entry);
+            emit_notification(
+                req.notifications.as_ref(),
+                METHOD_TASK_STARTED,
+                &started_params,
+            );
+            if !initial_stdout.is_empty() {
+                emit_task_output(
+                    req.notifications.as_ref(),
+                    &task_id,
+                    TaskOutputStream::Stdout,
+                    initial_stdout,
+                );
+            }
+            if !initial_stderr.is_empty() {
+                emit_task_output(
+                    req.notifications.as_ref(),
+                    &task_id,
+                    TaskOutputStream::Stderr,
+                    initial_stderr,
+                );
+            }
             let handle = tokio::spawn(run_background_task(run));
             inner.handles.insert(task_id.clone(), handle);
         }
@@ -287,7 +424,7 @@ impl BackgroundTaskStore {
         }
     }
 
-    fn reserve_slot(&self) -> Result<ActiveSlotGuard<'_>, ToolError> {
+    pub(crate) fn reserve_slot(&self) -> Result<ActiveSlotGuard<'_>, ToolError> {
         let mut inner = lock_unpoisoned(&self.inner);
         if inner.running_count >= MAX_CONCURRENT_TASKS {
             return Err(ToolError::PreconditionFailed(format!(
@@ -320,9 +457,46 @@ impl BackgroundTaskStore {
     }
 }
 
-struct ActiveSlotGuard<'a> {
+pub(crate) struct ActiveSlotGuard<'a> {
     store: &'a BackgroundTaskStore,
     armed: bool,
+}
+
+async fn seed_stream_capture(
+    capture: &StreamCapture,
+    log_writer: &Arc<AsyncMutex<BoundedLogWriter>>,
+    tail: &mut TailRingBuffer,
+    log_capped: &mut bool,
+) -> String {
+    if let Some(spill) = &capture.spill
+        && let Ok(mut file) = tokio::fs::File::open(spill.path()).await
+    {
+        let mut buf = vec![0u8; 8192];
+        while let Ok(n) = file.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            let slice = &buf[..n];
+            if log_writer.lock().await.write_chunk(slice).await {
+                *log_capped = true;
+            }
+            tail.push(slice);
+        }
+        if spill.is_capped() {
+            *log_capped = true;
+        }
+        return tail.to_lossy_string();
+    }
+
+    if !capture.bytes.is_empty() {
+        if log_writer.lock().await.write_chunk(&capture.bytes).await {
+            *log_capped = true;
+        }
+        tail.push(&capture.bytes);
+        return tail.to_lossy_string();
+    }
+
+    String::new()
 }
 
 impl ActiveSlotGuard<'_> {

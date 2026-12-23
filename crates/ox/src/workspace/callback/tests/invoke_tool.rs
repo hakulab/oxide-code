@@ -1011,6 +1011,7 @@ impl Tool for StubTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1042,6 +1043,7 @@ impl Tool for CountingTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1063,6 +1065,7 @@ impl Tool for MutatingEchoTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1124,6 +1127,7 @@ impl Tool for ConfigurableStubTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: self.read_only,
+            backgroundable: false,
             display_arg: None,
         }
     }

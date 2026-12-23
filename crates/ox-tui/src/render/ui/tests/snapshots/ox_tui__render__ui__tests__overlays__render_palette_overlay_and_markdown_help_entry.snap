@@ -3,10 +3,10 @@ source: crates/ox-tui/src/render/ui/tests/overlays.rs
 expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_filter\", empty_filter),])"
 ---
 === default ===
-│ toggle-mouse-capture │ (unbound)                      │ Toggle terminal mouse capture… │
 │ select-model         │ Alt+M                          │ Switch active model            │
 │ cycle-effort         │ Alt+T                          │ Cycle reasoning effort level   │
 │ cycle-session-mode   │ Shift+Tab                      │ Cycle session mode (Auto -> P… │
+│ detach-task          │ Ctrl+B Ctrl+B                  │ Move running foreground task … │
 │ dismiss-overlay      │ Esc                            │ Dismiss overlay                │
 │ suspend              │ Ctrl+Z                         │ Suspend TUI to background      │
 │ interrupt            │ Ctrl+C                         │ Dismiss overlay, interrupt tu… │
@@ -29,7 +29,6 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 ──────────────────────────────────────────────────────────────────────────────────────────
 
 === empty_filter ===
-│ open-rewind          │ Esc Esc                        │ Rewind conversation to an ear… │
 │ clear-screen         │ Ctrl+L                         │ Clear screen (keep recent tur… │
 │ toggle-expand        │ Ctrl+O                         │ Toggle expanded thinking and … │
 │ toggle-side-chat     │ Alt+S                          │ Toggle or switch focus to the… │
@@ -38,6 +37,7 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │ select-model         │ Alt+M                          │ Switch active model            │
 │ cycle-effort         │ Alt+T                          │ Cycle reasoning effort level   │
 │ cycle-session-mode   │ Shift+Tab                      │ Cycle session mode (Auto -> P… │
+│ detach-task          │ Ctrl+B Ctrl+B                  │ Move running foreground task … │
 │ dismiss-overlay      │ Esc                            │ Dismiss overlay                │
 │ suspend              │ Ctrl+Z                         │ Suspend TUI to background      │
 │ interrupt            │ Ctrl+C                         │ Dismiss overlay, interrupt tu… │

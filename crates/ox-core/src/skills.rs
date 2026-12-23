@@ -431,6 +431,7 @@ impl Tool for LoadSkillTool {
             }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: Some("name".into()),
         }
     }

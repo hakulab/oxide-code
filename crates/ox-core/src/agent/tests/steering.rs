@@ -1400,6 +1400,7 @@ impl crate::tools::Tool for BlockingTool {
             input_schema: json!({ "type": "object", "properties": {} }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1429,6 +1430,7 @@ impl crate::tools::Tool for GatedTool {
             input_schema: json!({ "type": "object", "properties": {} }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }

@@ -2826,6 +2826,7 @@ async fn setup_plugin_agent(
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        backgroundable: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -3093,6 +3094,7 @@ impl Tool for DelayedTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: None,
         }
     }

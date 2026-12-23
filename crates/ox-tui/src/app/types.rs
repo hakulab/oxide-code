@@ -32,6 +32,8 @@ pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
 
 pub const QUIT_CONFIRM_WINDOW: Duration = Duration::from_millis(2000);
 
+pub const DETACH_CONFIRM_WINDOW: Duration = Duration::from_millis(2000);
+
 pub const CODE_BLOCK_COPIED_TTL: Duration = Duration::from_secs(2);
 
 pub const PERMISSION_TYPING_RECENCY: Duration = Duration::from_millis(1000);
@@ -295,6 +297,7 @@ pub enum AppAction {
     SetReasoningEffort(ReasoningEffort),
     SetSessionMode(SessionMode),
     SetMouseCapture(bool),
+    DetachRunningTask,
     InterruptTurn,
     Suspend,
     Quit,
@@ -325,7 +328,9 @@ pub(super) struct PendingQuit {
 pub(super) struct PendingChord {
     pub(super) chords: Vec<KeyChord>,
     pub(super) started_at: Instant,
+    pub(super) timeout: Duration,
     pub(super) fallback: Option<CommandId>,
+    pub(super) is_detach_confirm: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -614,6 +619,7 @@ pub(super) enum OverlayKind {
     PermissionConfirm {
         guard_until: Option<Instant>,
     },
+    QuitRunningTasksConfirm,
     PluginInspector,
     DoctorInspector,
     ContextBreakdown,

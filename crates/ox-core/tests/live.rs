@@ -53,6 +53,7 @@ async fn live_tool_call_roundtrip() {
         }),
         deferred: false,
         read_only: false,
+        backgroundable: false,
         display_arg: None,
     };
 

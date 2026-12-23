@@ -48,6 +48,14 @@ impl Tool for PluginTool {
         self.client.has_tool(&self.fallback_spec.name)
     }
 
+    fn supports_background(&self) -> bool {
+        self.client.negotiated_protocol().capabilities.task_detach
+            && self
+                .client
+                .tool_definition(&self.fallback_spec.name)
+                .is_some_and(|spec| spec.backgroundable)
+    }
+
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
         if !self.client.has_tool(&self.fallback_spec.name) {
             return Err(ToolError::NotFound(self.fallback_spec.name.clone()));
@@ -57,6 +65,7 @@ impl Tool for PluginTool {
             cwd: Some(ctx.cwd.as_path()),
             trusted: ctx.trusted,
             cancel: Some(&ctx.cancel),
+            detach: self.supports_background().then_some(&ctx.detach),
             session_id: ctx.session_id.as_deref(),
             agent_id: ctx.agent_id.as_deref(),
         };

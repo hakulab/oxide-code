@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use ox_core::agent::{AgentEventStream, CancellationToken, SteeringSender};
+use ox_core::agent::{AgentEventStream, CancellationToken, DetachHandle, SteeringSender};
 use ox_core::compaction::CompactionError;
 use ox_core::hooks::{HookInput, PromptWaitKind};
 use ox_core::plugin::{
@@ -83,6 +83,7 @@ pub(super) struct ActiveTurn {
     pub(super) stream: Option<AgentEventStream>,
     pub(super) steering: Option<SteeringSender>,
     pub(super) cancel: Option<CancellationToken>,
+    pub(super) detach: Option<DetachHandle>,
     pub(super) active_tool_calls: HashSet<String>,
     pub(super) model_turn_started_at: Option<Instant>,
     pub(super) peer_steering_injected: usize,
@@ -96,6 +97,7 @@ impl ActiveTurn {
         }
         self.stream = None;
         self.steering = None;
+        self.detach = None;
         self.clear_turn_metrics();
     }
 

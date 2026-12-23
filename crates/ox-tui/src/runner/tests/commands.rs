@@ -20,10 +20,13 @@ use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
-    PluginError, PluginManifest,
+    PluginError, PluginManifest, PluginTaskEvent, TaskStartedParams,
 };
 use ox_core::session::{SessionArchiveFilter, SessionStore};
-use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+use ox_core::subagent::{
+    ConfigModelResolver, ResolvedModelTarget, SpawnLifecycle, TeamEvent, TeammateSnapshot,
+    TeammateState,
+};
 use ox_core::test_support::{
     GrandchildMode, RestartPluginFixture, ScriptedWire, SessionSeed, TEST_MODEL, TEST_MODEL_ALT,
     TEST_PROVIDER, assert_process_exits, grandchild_command, wait_for_pid_file,
@@ -2091,6 +2094,7 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         _messages: Vec<ox_core::message::Message>,
         _steering: ox_core::agent::SteeringReceiver,
         _cancel: ox_core::agent::CancellationToken,
+        _detach: ox_core::agent::DetachHandle,
     ) -> ox_core::agent::AgentEventStream {
         Box::pin(futures_util::stream::empty())
     }
@@ -2224,4 +2228,93 @@ fn push_command_events(events: &mut Vec<io::Result<crossterm::event::Event>>, li
             crossterm::event::KeyCode::Enter,
         ))));
     }
+}
+
+#[tokio::test]
+async fn quit_with_running_background_tasks_appends_cancellation_record_to_parent_session() {
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("parent-session", "Parent", TEST_MODEL, ".")
+            .expect("create parent session");
+        guard
+            .append_message("parent-session", &Message::user("start background work"))
+            .expect("append initial user msg");
+    }
+
+    let mut app = App::new(TEST_MODEL)
+        .with_session_store(Arc::clone(&store))
+        .with_session_id("parent-session");
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "reviewer-1".to_owned(),
+        description: "audit diff".to_owned(),
+        profile: Some("reviewer".to_owned()),
+        model: TEST_MODEL.to_owned(),
+        lifecycle: SpawnLifecycle::OneShot,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("child-session-99".to_owned()),
+    }));
+    app.apply_plugin_task_event(PluginTaskEvent::Started {
+        plugin_name: "ox-plugin-tools".to_owned(),
+        params: TaskStartedParams {
+            task_id: "bash-7".to_owned(),
+            kind: "bash".to_owned(),
+            label: "cargo test --workspace".to_owned(),
+            description: None,
+            output_path: Some(std::path::PathBuf::from("/tmp/ox-bash-7.log")),
+            agent_id: Some("root".to_owned()),
+        },
+    });
+
+    // Trigger /quit, then confirm "Cancel & exit" with Enter.
+    let mut events = Vec::new();
+    push_command_events(&mut events, &["/quit"]);
+    events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+        crossterm::event::KeyCode::Enter,
+    ))));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+    let mut ev_stream = futures_util::stream::iter(events);
+    let mut sig_stream = futures_util::stream::pending();
+    let host = TestHost::default();
+
+    super::super::run_loop(
+        &mut terminal,
+        &mut app,
+        &mut ev_stream,
+        &mut sig_stream,
+        host,
+    )
+    .await
+    .expect("run_loop exits cleanly after confirming quit");
+
+    let saved = store
+        .lock()
+        .unwrap()
+        .load_active_messages("parent-session")
+        .expect("load parent session");
+    assert_eq!(
+        saved.len(),
+        2,
+        "expected initial prompt + cancellation record"
+    );
+    let record: String = saved[1]
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        record.contains("reviewer-1")
+            && record.contains("child-session-99")
+            && record.contains("bash-7")
+            && record.contains("/tmp/ox-bash-7.log"),
+        "expected structured cancellation record, got:\n{record}"
+    );
 }

@@ -13,6 +13,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::message::ContentBlock;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 
+use super::types::DETACH_CONFIRM_WINDOW;
 use super::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode,
     MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind, PendingChord,
@@ -81,7 +82,7 @@ impl App {
     }
 
     fn handle_paste_with_remote_at(&mut self, text: String, is_remote: bool, now: Instant) {
-        self.pending_chord = None;
+        self.clear_pending_chord_at(now);
         self.cancel_mouse_gesture();
         _ = self.clear_pending_quit_at(now);
         match self.focus_target() {
@@ -240,22 +241,21 @@ impl App {
 
         match self.keymap.resolve(&key) {
             Some(CommandId::Quit) => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 _ = self.clear_pending_quit_at(now);
-                self.should_quit = true;
-                return Some(AppAction::Quit);
+                return self.request_quit();
             }
             Some(CommandId::Interrupt) => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 return self.handle_interrupt_key(now);
             }
             Some(CommandId::Suspend) => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::Suspend);
             }
             Some(CommandId::ToggleMouseCapture) if !self.continues_pending_chord(&key) => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::SetMouseCapture(!self.mouse_capture()));
             }
@@ -264,17 +264,17 @@ impl App {
 
         match self.focus_target() {
             FocusTarget::Fullscreen => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 _ = self.clear_pending_quit_at(now);
                 return self.handle_fullscreen_key(key, now);
             }
             FocusTarget::Overlay => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 _ = self.clear_pending_quit_at(now);
                 return self.handle_overlay_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::SideChat) => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 _ = self.clear_pending_quit_at(now);
                 return self.handle_side_chat_key(key, now);
             }
@@ -283,7 +283,7 @@ impl App {
                 return self.handle_diff_pane_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 _ = self.clear_pending_quit_at(now);
                 return self.handle_task_strip_key(key);
             }
@@ -291,7 +291,7 @@ impl App {
         }
 
         if self.composer.active_trigger.is_some() {
-            self.pending_chord = None;
+            self.clear_pending_chord_at(now);
             _ = self.clear_pending_quit_at(now);
             if self.handle_trigger_key(key, now) {
                 return None;
@@ -308,19 +308,47 @@ impl App {
     }
 
     fn expire_pending_chord(&mut self, now: Instant) -> Option<AppAction> {
-        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
-        let expired = self
-            .pending_chord
-            .as_ref()
-            .is_some_and(|pending| now.saturating_duration_since(pending.started_at) >= timeout);
+        let expired = self.pending_chord.as_ref().is_some_and(|pending| {
+            now.saturating_duration_since(pending.started_at) >= pending.timeout
+        });
         if !expired {
             return None;
         }
         let pending = self.pending_chord.take()?;
+        if pending.is_detach_confirm {
+            _ = self.clear_pending_detach_notice_at(now);
+        }
         let fallback = pending.fallback?;
         let action = self.execute_command_id(fallback, now);
         self.refresh_trigger();
         action
+    }
+
+    fn request_quit(&mut self) -> Option<AppAction> {
+        let active_tasks = self.active_task_count();
+        if active_tasks == 0 {
+            self.should_quit = true;
+            return Some(AppAction::Quit);
+        }
+        let noun = if active_tasks == 1 { "task" } else { "tasks" };
+        let title =
+            format!("{active_tasks} background {noun} still running. Cancel them and exit?");
+        self.open_overlay_with_kind(
+            Overlay::select(title, vec!["Cancel & exit".to_owned(), "Stay".to_owned()]),
+            OverlayKind::QuitRunningTasksConfirm,
+        );
+        None
+    }
+
+    fn complete_permission_overlay(&mut self, outcome: &OverlayOutcome, now: Instant) {
+        let (decision, scope) = match outcome {
+            OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
+            OverlayOutcome::Confirmed(true) => {
+                (PermissionDecision::Allow, PermissionDecisionScope::Once)
+            }
+            _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
+        };
+        self.resolve_active_permission_at(decision, scope, now);
     }
 
     fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
@@ -677,6 +705,10 @@ impl App {
                 self.complete_permission_overlay(outcome, now);
                 None
             }
+            (OverlayKind::QuitRunningTasksConfirm, OverlayOutcome::Selected { index: 0, .. }) => {
+                self.should_quit = true;
+                Some(AppAction::Quit)
+            }
             _ => None,
         };
         #[cfg(test)]
@@ -854,10 +886,13 @@ impl App {
                 match self.handle_dismiss_overlay() {
                     DismissOutcome::Consumed(action) => ChordDispatch::Handled(action),
                     DismissOutcome::ContinueChord => {
+                        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
                         self.pending_chord = Some(PendingChord {
                             chords,
                             started_at: now,
+                            timeout,
                             fallback: None,
+                            is_detach_confirm: false,
                         });
                         ChordDispatch::Handled(None)
                     }
@@ -865,10 +900,13 @@ impl App {
             }
             ChordStep::ExactAndPrefix { command, chords } => {
                 _ = self.clear_pending_quit_at(now);
+                let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
                 self.pending_chord = Some(PendingChord {
                     chords,
                     started_at: now,
+                    timeout,
                     fallback: Some(command),
+                    is_detach_confirm: false,
                 });
                 ChordDispatch::Handled(None)
             }
@@ -899,7 +937,12 @@ impl App {
     pub(super) fn resolve_chord_step(&mut self, key: KeyEvent, now: Instant) -> ChordStep {
         let chord = KeyChord::from(&key);
         let (had_pending, fallback, mut candidate) = match self.pending_chord.take() {
-            Some(pending) => (true, pending.fallback, pending.chords),
+            Some(pending) => {
+                if pending.is_detach_confirm {
+                    _ = self.clear_pending_detach_notice_at(now);
+                }
+                (true, pending.fallback, pending.chords)
+            }
             None => (false, None, Vec::new()),
         };
         candidate.push(chord);
@@ -911,10 +954,22 @@ impl App {
                 chords: candidate,
             },
             KeyMatch::Prefix => {
+                let is_detach_confirm = self.can_detach_running_task()
+                    && self
+                        .keymap
+                        .has_prefix_for(&candidate, CommandId::DetachTask);
+                let timeout = if is_detach_confirm {
+                    self.arm_pending_detach_notice(chord, now);
+                    DETACH_CONFIRM_WINDOW
+                } else {
+                    Duration::from_millis(self.tui_config.input.chord_timeout_ms)
+                };
                 self.pending_chord = Some(PendingChord {
                     chords: candidate,
                     started_at: now,
+                    timeout,
                     fallback: None,
+                    is_detach_confirm,
                 });
                 ChordStep::Prefix
             }
@@ -939,10 +994,10 @@ impl App {
             CommandId::Suspend => Some(AppAction::Suspend),
             CommandId::Interrupt => self.handle_interrupt_key(now),
             CommandId::DeleteOrEof => self.handle_delete_or_eof_key(now),
-            CommandId::Quit => {
-                self.should_quit = true;
-                Some(AppAction::Quit)
-            }
+            CommandId::Quit => self.request_quit(),
+            CommandId::DetachTask => self
+                .can_detach_running_task()
+                .then_some(AppAction::DetachRunningTask),
             CommandId::DismissOverlay => match self.handle_dismiss_overlay() {
                 DismissOutcome::Consumed(action) => action,
                 DismissOutcome::ContinueChord => None,
@@ -1323,10 +1378,7 @@ impl App {
 
     fn apply_command_effect(&mut self, effect: CommandEffect) -> Option<AppAction> {
         match effect {
-            CommandEffect::Quit => {
-                self.should_quit = true;
-                Some(AppAction::Quit)
-            }
+            CommandEffect::Quit => self.request_quit(),
 
             CommandEffect::ArchiveSession => self.guard_idle(
                 "Cannot archive session while the agent is busy.",

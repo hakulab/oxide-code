@@ -886,6 +886,7 @@ impl Tool for StubTool {
             input_schema: json!({ "type": "object" }),
             deferred: self.deferred,
             read_only: self.read_only,
+            backgroundable: false,
             display_arg: None,
         }
     }
