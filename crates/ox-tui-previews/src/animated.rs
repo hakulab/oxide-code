@@ -435,27 +435,36 @@ fn build_task_strip_preview() -> AnimatedPreview {
 
     seed_task_strip_tasks(&mut app);
 
+    recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS);
+
     _ = app.focus_task_strip();
-    recorder.capture_spinner_ticks(&mut app, 6, SPINNER_FRAME_MS);
+    recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS);
 
-    for _ in 0..3 {
+    for _ in 0..4 {
         _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        recorder.capture_spinner_ticks(&mut app, 4, SPINNER_FRAME_MS);
     }
-    recorder.capture_spinner_ticks(&mut app, 7, SPINNER_FRAME_MS);
-
-    _ = app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-    recorder.capture_spinner_ticks(&mut app, 5, SPINNER_FRAME_MS);
 
     for _ in 0..4 {
         _ = app.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        recorder.capture_spinner_ticks(&mut app, 3, SPINNER_FRAME_MS);
     }
-    recorder.capture_spinner_ticks(&mut app, 3, SPINNER_FRAME_MS);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     recorder.capture_spinner_ticks(&mut app, 12, SPINNER_FRAME_MS);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-    recorder.capture_spinner_ticks(&mut app, 5, SPINNER_FRAME_MS);
+    assert!(
+        !app.is_task_strip_focused(),
+        "closing task detail view should leave the task strip unfocused"
+    );
+    recorder.capture_spinner_ticks(&mut app, 6, SPINNER_FRAME_MS);
+
+    assert_eq!(
+        recorder.frames.len() % 6,
+        0,
+        "task-strip tick count must be a multiple of the 6-frame spinner cycle"
+    );
 
     recorder.finish("tui/task-strip", FEATURE_ANIMATED_ZOOM)
 }
