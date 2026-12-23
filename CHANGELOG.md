@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0-alpha.1] - 2026-12-23
+
+### Highlights
+
+- OS-level sandboxing (`[sandbox]`, enabled by default) enforces workspace write containment and sensitive-path read protection across `bash` and file tools using macOS Seatbelt and Linux `bwrap` / Landlock / seccomp backends, with `ox doctor` diagnostics and unsandboxed `bash` permission escalation.
+- Remote MCP support adds OAuth 2.1 with PKCE, RFC 9728 / 8414 / 7591 discovery, non-blocking `auth_required` startup with `/mcp auth` and `ox mcp auth`, `auth_command` TTL caching with single-flight HTTP `401` refresh, `subagent_only` tool scoping, bounded HTTP reconnection, and live `/mcp reconnect`.
+- Native ACP (`ox acp`) gains client-first capability proxying (`fs/*`, `terminal/*`, and `elicitation/create` via `ask_user`), session-scoped `mcpServers`, and per-session background subagents with `team_update` event streaming.
+- Interactive TUI workflows expand with drag-to-select copy under mouse capture, persistent per-project prompt history (`Ctrl+R` and `/history`), unified large-paste text attachments and inline cursor-positioned attachment chips, cooperative `Ctrl+B Ctrl+B` foreground-to-background task detaching (with 120 s `bash` auto-promotion), pre-edit file snapshots integrated into `/rewind`, `-c` / `-r` CLI session resume flags, and `/stats report` HTML analytics.
+- SQLite `sessions.db` schema v2 stores compaction metadata structurally with automatic migration and one-way XML rendering, `/context` and `/stats` share one provider-reconciled breakdown calculation, and `docs/architecture/principles.md` documents the project's core architectural principles with cross-linked reference pages.
+
+### Breaking changes
+
+- _(cli)_ Make `--config` long-only (`--config` / `OX_CONFIG`) across the CLI and reassign `-c` to `--continue`, requiring callers passing `-c <path>` to migrate to `--config <path>` or `OX_CONFIG` ([#1845](https://github.com/hakulab/oxide-code/pull/1845))
+
+### Added
+
+- _(sandbox)_ Add OS-level sandboxing (`[sandbox]`, enabled by default) with macOS Seatbelt and Linux `bwrap` / Landlock / seccomp backends (`linux_backend = "auto" | "landlock" | "bwrap"`), an `ox --sandbox-exec` trampoline, `ox doctor` backend diagnostics, workspace write containment with verified Git worktree handling, file and search tool boundary enforcement, and permission escalation plus separate session-cache keys for `bash` calls requesting `sandbox: false` with a required `reason` ([#1786](https://github.com/hakulab/oxide-code/pull/1786), [#1852](https://github.com/hakulab/oxide-code/pull/1852), [#1858](https://github.com/hakulab/oxide-code/pull/1858))
+- _(mcp)_ Add OAuth 2.1 + PKCE in `ox-plugin-mcp` (RFC 9728 / 8414 / OIDC / RFC 7591 discovery, loopback callback, file-locked `0600` token store, non-blocking `auth_required` startup, and `/mcp auth` / `ox mcp auth`), `auth_command` TTL caching with proactive and single-flight HTTP `401` refresh, and `subagent_only` tool scoping ([#1859](https://github.com/hakulab/oxide-code/pull/1859))
+- _(mcp)_ Add configurable pagination caps (`max_list_pages`) with `nextCursor` cycle detection, bounded exponential-backoff HTTP reconnection with actionable TLS / proxy / auth hints, automatic mid-session Streamable HTTP drop recovery, and live `/mcp reconnect [server]` manifest refresh ([#1784](https://github.com/hakulab/oxide-code/pull/1784))
+- _(acp)_ Add client-first capability proxying (`fs/*`, `terminal/*`, and `elicitation/create` backed by `ask_user`, configurable via `[acp].proxy_client_capabilities`) and validated session-scoped `stdio` / `http` `mcpServers` with live tool layering and clean session-close teardown ([#1860](https://github.com/hakulab/oxide-code/pull/1860))
+- _(acp)_ Support per-session background subagents and persistent teammates in `ox acp` with session-scoped subagent permissions, peer mail delivery across turns, `team_update` streaming (with `[team]` thought-chunk fallback), and deadlock-free teardown ([#1785](https://github.com/hakulab/oxide-code/pull/1785))
+- _(core,tools,tui)_ Support detaching running foreground `bash` commands and subagents to the background with `Ctrl+B Ctrl+B` (`detach-task`), auto-promote foreground `bash` commands without an explicit `timeout_secs` after 120 s, and guard exit when background tasks are still running while recording cancelled tasks in the parent session ([#1853](https://github.com/hakulab/oxide-code/pull/1853))
+- _(session,tui)_ Capture pre-edit file snapshots (`0600` staged blobs stored in `sessions.db` schema v2) and integrate coalesced file restoration with external drift detection and conflict prompts into `/rewind` ([#1787](https://github.com/hakulab/oxide-code/pull/1787))
+- _(tui,core,acp)_ Persist per-project prompt history in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`) with multiline `Ctrl+R` reverse search (`Tab` to toggle all projects) and `/history [clear [--all]]`, unify large pastes into `text/plain` `ContentBlock::Attachment` chips with preset-aware attachment icons and uncataloged model text decoding, and insert attachments inline at the cursor position ([#1840](https://github.com/hakulab/oxide-code/pull/1840), [#1851](https://github.com/hakulab/oxide-code/pull/1851))
+- _(tui)_ Support screen-buffer drag-to-select copy across TUI panes while mouse capture is enabled (with wide CJK / emoji boundary snapping, auto-follow pause during streaming, and best-effort local OS clipboard fallback alongside OSC 52), plus a runtime `/mouse` capture toggle ([#1820](https://github.com/hakulab/oxide-code/pull/1820), [#1849](https://github.com/hakulab/oxide-code/pull/1849))
+- _(cli,session,tui)_ Add `-c` / `--continue` and `-r` / `--resume` CLI session flags and auto-title interactive sessions from the first user prompt ([#1844](https://github.com/hakulab/oxide-code/pull/1844), [#1845](https://github.com/hakulab/oxide-code/pull/1845))
+- _(stats)_ Add `/stats report [24h|7d|30d|all] [--open]` to generate self-contained, zero-CDN HTML analytics reports with Catppuccin Latte / Mocha themes, inline SVG charts, a keyboard-navigable 24-week heatmap, and sortable tables ([#1783](https://github.com/hakulab/oxide-code/pull/1783))
+- _(core,acp,tui)_ Surface live subagent progress in `invoke_subagent` rows and open the `/context` breakdown overlay on statusline context click ([#1814](https://github.com/hakulab/oxide-code/pull/1814), [#1839](https://github.com/hakulab/oxide-code/pull/1839))
+- _(tui)_ Guard the permission modal against accidental keystrokes while typing and allow inline `$` and `@` completion triggers after CJK characters and punctuation ([#1816](https://github.com/hakulab/oxide-code/pull/1816), [#1818](https://github.com/hakulab/oxide-code/pull/1818), [#1837](https://github.com/hakulab/oxide-code/pull/1837))
+
+### Changed
+
+- _(core,protocol,compaction)_ Store compaction metadata structurally in `sessions.db` schema v2 with automatic migration from v1 and early v2 databases, add structured modified / read file lists to compaction RPCs, and render `<compaction-summary>` envelopes one-way while preserving `<active-skills>` across resume and fork ([#1854](https://github.com/hakulab/oxide-code/pull/1854))
+- _(tui)_ Unify fullscreen chrome, disclosure chevrons, ASCII-safe navigation hints, `{first}-{last}/{total}` scroll counters, and severity-styled local notices, prioritize identifier keys in width-fitted tool summaries, align collapsed thinking gutters with inline Markdown rendering, and refine tip banner, inline overlay, and live activity indicator spacing ([#1811](https://github.com/hakulab/oxide-code/pull/1811), [#1817](https://github.com/hakulab/oxide-code/pull/1817), [#1819](https://github.com/hakulab/oxide-code/pull/1819), [#1830](https://github.com/hakulab/oxide-code/pull/1830), [#1838](https://github.com/hakulab/oxide-code/pull/1838), [#1842](https://github.com/hakulab/oxide-code/pull/1842), [#1850](https://github.com/hakulab/oxide-code/pull/1850))
+- _(docs,website)_ Document architectural design principles in `docs/architecture/principles.md`, cross-link canonical reference pages across `docs/`, and add the brand icon to the Starlight documentation header ([#1855](https://github.com/hakulab/oxide-code/pull/1855), [#1857](https://github.com/hakulab/oxide-code/pull/1857))
+
+### Fixed
+
+- _(protocol,core,stats)_ Unify `/context` and `/stats` Context tab reconciliation via `SessionContextSnapshot::reconcile()` and clarify share headers, `Estimate reconciliation`, `Free space` window overages, and `Session prompt cache` labels ([#1827](https://github.com/hakulab/oxide-code/pull/1827), [#1848](https://github.com/hakulab/oxide-code/pull/1848))
+- _(core)_ Default dual-matcher skills declaring both `on-files` and `on-tools` to intersection (`on-match: all`, with `on-match: any` opt-in), ignore directory paths during `on-files` matching, and deduplicate auto-loaded and pinned skills across session turns ([#1810](https://github.com/hakulab/oxide-code/pull/1810), [#1836](https://github.com/hakulab/oxide-code/pull/1836), [#1847](https://github.com/hakulab/oxide-code/pull/1847))
+- _(session,tui)_ Defer persisting new interactive sessions to SQLite until the first turn completes ([#1843](https://github.com/hakulab/oxide-code/pull/1843))
+- _(tui)_ Add progressive disclosure and viewport render caching for large transcript entries, toggle individual entries on `[+]` click, keep the composer cursor visible while the agent is running, and allow `Esc` to dismiss the active tip banner while busy ([#1807](https://github.com/hakulab/oxide-code/pull/1807), [#1808](https://github.com/hakulab/oxide-code/pull/1808), [#1812](https://github.com/hakulab/oxide-code/pull/1812), [#1841](https://github.com/hakulab/oxide-code/pull/1841))
+- _(plugins)_ Improve `ox-plugin-guard` auto-classifier verdict parsing, diagnostics, and redaction, sanitize C1 control sequences in `ox-plugin-statusline`, and include the target path in `grep` I/O errors and failed summaries ([#1809](https://github.com/hakulab/oxide-code/pull/1809), [#1813](https://github.com/hakulab/oxide-code/pull/1813), [#1835](https://github.com/hakulab/oxide-code/pull/1835))
+
+[0.3.0-alpha.1]: https://github.com/hakulab/oxide-code/compare/v0.2.0...v0.3.0-alpha.1
+
 ## [0.2.0] - 2026-12-21
 
 ### Highlights
