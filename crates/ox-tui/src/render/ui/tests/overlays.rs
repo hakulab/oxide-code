@@ -1366,6 +1366,30 @@ fn rendered_context_breakdown_places_total_used_inside_table_and_free_space_belo
     );
 }
 
+#[test]
+fn render_input_overlay_sanitizes_controls_and_applies_item_style() {
+    let mut app = test_app();
+    let value = "val\x1b[31m\tue\x1b[0m\x07";
+    app.open_overlay(Overlay::Input {
+        title: "Rename".into(),
+        value: value.into(),
+        cursor: value.len(),
+    });
+
+    let buf = render_buffer(&app, 80, 14);
+    let screen = render_to_string(&app, 80, 14);
+    assert!(
+        !screen.chars().any(|c| c.is_control() && c != '\n'),
+        "input overlay must not emit control characters:\n{screen}"
+    );
+    let (col, row) = find_text(&buf, "val    ue");
+    assert_eq!(
+        buf[(col, row)].style().fg,
+        app.theme().overlay.item.fg,
+        "input overlay text should use theme.overlay.item"
+    );
+}
+
 fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
     let long_args = (1..=18)
         .map(|i| format!("arg_{i:02}=value_{i:02}"))
@@ -1454,30 +1478,6 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
         ),
         ("input", Overlay::input("Tag"), false, 9),
     ]
-}
-
-#[test]
-fn render_input_overlay_sanitizes_controls_and_applies_item_style() {
-    let mut app = test_app();
-    let value = "val\x1b[31m\tue\x1b[0m\x07";
-    app.open_overlay(Overlay::Input {
-        title: "Rename".into(),
-        value: value.into(),
-        cursor: value.len(),
-    });
-
-    let buf = render_buffer(&app, 80, 14);
-    let screen = render_to_string(&app, 80, 14);
-    assert!(
-        !screen.chars().any(|c| c.is_control() && c != '\n'),
-        "input overlay must not emit control characters:\n{screen}"
-    );
-    let (col, row) = find_text(&buf, "val    ue");
-    assert_eq!(
-        buf[(col, row)].style().fg,
-        app.theme().overlay.item.fg,
-        "input overlay text should use theme.overlay.item"
-    );
 }
 
 fn app_with_filled_transcript() -> App {
