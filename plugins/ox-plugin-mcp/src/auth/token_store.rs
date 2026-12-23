@@ -1,6 +1,7 @@
 //! File-locked, owner-only (`0600`) persistent OAuth token store.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, TryLockError};
 use std::future::Future;
@@ -151,13 +152,9 @@ impl TokenStore {
     /// Resolves the default token store path from `OX_MCP_TOKEN_STORE` or
     /// `$XDG_STATE_HOME/ox/mcp-tokens.json`.
     pub(crate) fn default_store() -> Result<Self, TokenStoreError> {
-        if let Some(override_path) = std::env::var_os(TOKEN_STORE_PATH_ENV)
-            && !override_path.is_empty()
-        {
-            return Ok(Self::new(PathBuf::from(override_path)));
-        }
-        let state_home = xdg::state_home().ok_or(TokenStoreError::NoStateDir)?;
-        Ok(Self::new(state_home.join("ox").join("mcp-tokens.json")))
+        let path =
+            resolve_default_store_path(std::env::var_os(TOKEN_STORE_PATH_ENV), xdg::state_home())?;
+        Ok(Self::new(path))
     }
 
     /// Creates a token store backed by `path`.
@@ -263,6 +260,19 @@ pub(crate) fn normalize_resource_url(raw: &str) -> String {
     parsed.as_str().trim_end_matches('/').to_owned()
 }
 
+fn resolve_default_store_path(
+    override_path: Option<OsString>,
+    state_home: Option<PathBuf>,
+) -> Result<PathBuf, TokenStoreError> {
+    if let Some(path) = override_path
+        && !path.is_empty()
+    {
+        return Ok(PathBuf::from(path));
+    }
+    let state_home = state_home.ok_or(TokenStoreError::NoStateDir)?;
+    Ok(state_home.join("ox").join("mcp-tokens.json"))
+}
+
 fn lock_path_for(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".lock");
@@ -327,13 +337,16 @@ fn write_store_file(path: &Path, store: &TokenStoreFile) -> Result<(), TokenStor
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use tempfile::TempDir;
 
     use super::{
-        StoredToken, TokenStore, TokenStoreError, normalize_resource_url, token_store_key,
+        StoredToken, TokenStore, TokenStoreError, normalize_resource_url,
+        resolve_default_store_path, token_store_key,
     };
 
     #[test]
@@ -365,6 +378,59 @@ mod tests {
             token_store_key("https://example.com/mcp", Some("cid-1")),
             "https://example.com/mcp|cid-1"
         );
+        assert_eq!(
+            token_store_key("https://example.com/mcp", Some("   ")),
+            "https://example.com/mcp"
+        );
+        assert_eq!(normalize_resource_url("  not-a-url/// "), "not-a-url");
+    }
+
+    #[test]
+    fn resolve_default_store_path_prefers_override_and_falls_back_to_xdg_state() {
+        assert_eq!(
+            resolve_default_store_path(
+                Some(OsString::from("/tmp/custom-tokens.json")),
+                Some(PathBuf::from("/tmp/state")),
+            )
+            .expect("override path"),
+            PathBuf::from("/tmp/custom-tokens.json")
+        );
+        assert_eq!(
+            resolve_default_store_path(Some(OsString::new()), Some(PathBuf::from("/tmp/state")),)
+                .expect("empty override falls back to xdg"),
+            PathBuf::from("/tmp/state/ox/mcp-tokens.json")
+        );
+        let err = resolve_default_store_path(None, None).expect_err("missing state dir");
+        assert!(matches!(err, TokenStoreError::NoStateDir));
+    }
+
+    #[tokio::test]
+    async fn token_store_handles_empty_versionless_and_corrupt_files() {
+        let dir = TempDir::new().expect("tempdir");
+        let store_path = dir.path().join("tokens.json");
+        let store = TokenStore::new(store_path.clone());
+
+        // Whitespace-only file is treated as an empty store.
+        std::fs::write(&store_path, "   \n\t ").expect("write whitespace");
+        assert!(store.load("k").await.expect("load whitespace").is_none());
+
+        // JSON omitting `version` defaults to TOKEN_STORE_VERSION and loads entries.
+        std::fs::write(
+            &store_path,
+            r#"{"tokens":{"k":{"access_token":"tok-versionless"}}}"#,
+        )
+        .expect("write versionless");
+        let loaded = store
+            .load("k")
+            .await
+            .expect("load versionless")
+            .expect("entry");
+        assert_eq!(loaded.access_token, "tok-versionless");
+
+        // Corrupt JSON surfaces TokenStoreError::Json.
+        std::fs::write(&store_path, "{not-valid-json").expect("write corrupt");
+        let err = store.load("k").await.expect_err("corrupt json must fail");
+        assert!(matches!(err, TokenStoreError::Json(_)));
     }
 
     #[tokio::test]

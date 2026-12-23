@@ -71,13 +71,20 @@ async fn run_mcp_auth_standalone(
     workdir: &Path,
     trust: TrustDecision,
     config_path: Option<PathBuf>,
-    mut stdout: impl Write,
+    stdout: impl Write,
 ) -> Result<()> {
     let invocation = resolve_standalone_mcp_auth_invocation(workdir, trust, config_path)?;
+    execute_standalone_mcp_auth(&invocation, server, stdout).await
+}
 
-    let payload = match invocation.inline_config {
+async fn execute_standalone_mcp_auth(
+    invocation: &StandaloneMcpAuthInvocation,
+    server: &str,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let payload = match &invocation.inline_config {
         Some(inline_config) => Some(
-            serde_json::to_vec(&inline_config)
+            serde_json::to_vec(inline_config)
                 .context("failed to serialize inline MCP configuration")?,
         ),
         None => None,
@@ -338,7 +345,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
 
     use indoc::indoc;
     use serde_json::{Value, json};
@@ -346,7 +354,8 @@ mod tests {
     use tokio::net::UnixListener;
 
     use super::{
-        parse_tool_arguments, resolve_standalone_mcp_auth_invocation_with_ctx, run_mcp_auth,
+        StandaloneMcpAuthInvocation, execute_standalone_mcp_auth, parse_tool_arguments,
+        resolve_socket_path, resolve_standalone_mcp_auth_invocation_with_ctx, run_mcp_auth,
         run_mcp_call, run_mcp_list, send_rpc_request,
     };
     use crate::test_support::write_executable;
@@ -449,6 +458,116 @@ mod tests {
             inline_json["servers"]["inline_srv"]["url"],
             "https://inline.example.com/mcp"
         );
+
+        let empty_workdir = tempfile::tempdir().expect("empty workdir");
+        let empty_ctx = PluginDiscoveryContext {
+            workdir: empty_workdir.path(),
+            trust: ox_core::trust::TrustDecision::Allowed,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: Some(xdg_dir.path()),
+        };
+        let err = resolve_standalone_mcp_auth_invocation_with_ctx(&empty_ctx, None, None)
+            .err()
+            .expect("missing mcp config must fail");
+        assert!(err.to_string().contains("no MCP configuration found"));
+
+        let bad_cfg = xdg_dir.path().join("broken.toml");
+        std::fs::write(&bad_cfg, "[mcp\nbroken =").expect("write broken toml");
+        let err = resolve_standalone_mcp_auth_invocation_with_ctx(&empty_ctx, Some(bad_cfg), None)
+            .err()
+            .expect("invalid config must fail");
+        assert!(err.to_string().contains("failed to load configuration"));
+
+        assert!(resolve_socket_path(None).is_err());
+        assert_eq!(
+            resolve_socket_path(Some(PathBuf::from("/tmp/mcp.sock"))).expect("sock"),
+            PathBuf::from("/tmp/mcp.sock")
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_standalone_mcp_auth_pipes_inline_config_forwards_stdout_and_reports_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fake-mcp-plugin.sh");
+        std::fs::write(
+            &script,
+            indoc! {r#"
+                #!/bin/sh
+                if [ "$1" = "--fail" ]; then
+                  exit 2
+                fi
+                printf 'args:%s\n' "$*"
+                if [ "$1" = "--config-stdin" ]; then
+                  printf 'stdin:'
+                  cat
+                  printf '\n'
+                fi
+            "#},
+        )
+        .expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+
+        let mut out = Vec::new();
+        execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: script.clone(),
+                config_args: Vec::new(),
+                inline_config: Some(json!({"servers": {"s": {"url": "https://s.example/mcp"}}})),
+            },
+            "s",
+            &mut out,
+        )
+        .await
+        .expect("inline config invocation succeeds");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("args:--config-stdin auth s"));
+        assert!(text.contains(r#"stdin:{"servers":{"s":{"url":"https://s.example/mcp"}}}"#));
+
+        let mut plain_out = Vec::new();
+        execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: script.clone(),
+                config_args: vec!["--config".to_owned(), "/tmp/mcp.toml".to_owned()],
+                inline_config: None,
+            },
+            "s",
+            &mut plain_out,
+        )
+        .await
+        .expect("file config invocation succeeds");
+        assert!(
+            String::from_utf8(plain_out)
+                .expect("utf8")
+                .contains("args:--config /tmp/mcp.toml auth s")
+        );
+
+        let err = execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: script,
+                config_args: vec!["--fail".to_owned()],
+                inline_config: None,
+            },
+            "s",
+            Vec::new(),
+        )
+        .await
+        .expect_err("non-zero exit must fail");
+        assert!(err.to_string().contains("exited with"));
+
+        let missing_err = execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: dir.path().join("does-not-exist"),
+                config_args: Vec::new(),
+                inline_config: None,
+            },
+            "s",
+            Vec::new(),
+        )
+        .await
+        .expect_err("missing binary must fail");
+        assert!(missing_err.to_string().contains("failed to spawn"));
     }
 
     #[tokio::test]

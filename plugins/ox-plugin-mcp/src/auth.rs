@@ -524,15 +524,29 @@ impl StreamableHttpClient for AuthenticatingHttpClient {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::collections::HashMap;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
+    use rmcp::model::{ClientJsonRpcMessage, ClientNotification, InitializedNotification};
+    use rmcp::transport::streamable_http_client::{
+        AuthRequiredError, HttpStatusError, StreamableHttpClient as _, StreamableHttpError,
+    };
     use tempfile::TempDir;
     use tokio_util::sync::CancellationToken;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    use super::{AuthCommandCache, is_command_token_stale, parse_auth_command_output};
+    use super::oauth::OAuthTokenProvider;
+    use super::token_store::{StoredToken, TokenStore, token_store_key};
+    use super::{
+        AuthCommandCache, AuthenticatingHttpClient, BearerAuthProvider, is_command_token_stale,
+        is_http_401, parse_auth_command_output,
+    };
+    use crate::config::OAuthConfig;
 
     #[test]
     fn parse_auth_command_output_supports_plain_text_and_json_formats() {
@@ -552,6 +566,16 @@ mod tests {
             &plain,
             now + Duration::from_secs(60)
         ));
+        let debug = format!("{plain:?}");
+        assert!(!debug.contains("plain-token-1"));
+        assert!(debug.contains("[REDACTED]"));
+
+        let no_ttl = parse_auth_command_output("no-ttl-tok", None, now).expect("plain no ttl");
+        assert_eq!(no_ttl.expires_at, None);
+        assert!(!is_command_token_stale(
+            &no_ttl,
+            now + Duration::from_secs(9_999)
+        ));
 
         let short_ttl = parse_auth_command_output("tok", Some(Duration::from_secs(20)), now)
             .expect("short ttl");
@@ -566,6 +590,20 @@ mod tests {
         assert_eq!(json_in.token, "json-tok-1");
         assert_eq!(json_in.expires_at, Some(now + Duration::from_secs(300)));
         assert_eq!(json_in.proactive_window, Duration::from_secs(60));
+
+        let json_fallback_ttl = parse_auth_command_output(
+            r#"{"token":"json-fallback"}"#,
+            Some(Duration::from_secs(60)),
+            now,
+        )
+        .expect("json fallback ttl");
+        assert_eq!(
+            json_fallback_ttl.expires_at,
+            Some(now + Duration::from_secs(60))
+        );
+        let json_no_ttl =
+            parse_auth_command_output(r#"{"token":"json-no-ttl"}"#, None, now).expect("json");
+        assert_eq!(json_no_ttl.expires_at, None);
 
         let json_at_epoch =
             parse_auth_command_output(r#"{"token":"json-tok-2","expires_at":1500}"#, None, now)
@@ -585,20 +623,55 @@ mod tests {
         assert_eq!(json_at_rfc3339.token, "json-tok-3");
         assert!(json_at_rfc3339.expires_at.is_some());
 
-        let err = parse_auth_command_output(r#"{"secret":"should-not-leak"}"#, None, now)
-            .expect_err("missing token field must fail");
-        assert!(
-            !err.to_string().contains("should-not-leak"),
-            "error message must never leak command stdout: {err}"
-        );
+        let neg_epoch = parse_auth_command_output(r#"{"token":"tok","expires_at":-5}"#, None, now)
+            .expect("neg");
+        assert_eq!(neg_epoch.expires_at, Some(UNIX_EPOCH));
 
-        let overflow = parse_auth_command_output(
-            r#"{"token":"tok","expires_at":18446744073709551615}"#,
+        let pre_epoch_rfc = parse_auth_command_output(
+            r#"{"token":"tok","expires_at":"1969-12-31T23:59:59Z"}"#,
             None,
             now,
         )
-        .expect_err("overflowing expires_at must return error instead of panicking");
-        assert!(overflow.to_string().contains("out of range"));
+        .expect("pre-epoch rfc3339");
+        assert_eq!(pre_epoch_rfc.expires_at, Some(UNIX_EPOCH));
+    }
+
+    #[test]
+    fn parse_auth_command_output_rejects_invalid_inputs_without_leaking_stdout() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+
+        for invalid in [
+            "   \n",
+            "{not-valid-json",
+            r#"{"secret":"should-not-leak"}"#,
+            r#"{"token":"tok","expires_in":"not-a-number"}"#,
+            r#"{"token":"tok","expires_at":"not-a-timestamp"}"#,
+            r#"{"token":"tok","expires_at":true}"#,
+            r#"{"token":"tok","expires_at":18446744073709551615}"#,
+        ] {
+            let err = parse_auth_command_output(invalid, None, now)
+                .expect_err("invalid auth_command output must fail");
+            assert!(
+                !err.to_string().contains("should-not-leak"),
+                "error message must never leak command stdout: {err}"
+            );
+        }
+
+        assert!(is_http_401(&StreamableHttpError::AuthRequired(
+            AuthRequiredError::new("auth required".to_owned()),
+        )));
+        assert!(is_http_401(&StreamableHttpError::HttpStatus(
+            HttpStatusError::new(401, None),
+        )));
+        assert!(!is_http_401(&StreamableHttpError::HttpStatus(
+            HttpStatusError::new(500, None),
+        )));
+        assert!(is_http_401(&StreamableHttpError::UnexpectedServerResponse(
+            Cow::Borrowed("HTTP 401 Unauthorized"),
+        )));
+        assert!(!is_http_401(
+            &StreamableHttpError::UnexpectedServerResponse(Cow::Borrowed("HTTP 500")),
+        ));
     }
 
     #[tokio::test]
@@ -638,5 +711,204 @@ mod tests {
                 .trim(),
             "2"
         );
+    }
+
+    #[tokio::test]
+    async fn authenticating_http_client_retries_401_across_methods_and_skips_non_401() {
+        let server = MockServer::start().await;
+        let uri: Arc<str> = Arc::from(format!("{}/mcp", server.uri()));
+        let dir = TempDir::new().expect("tempdir");
+        let counter_path = dir.path().join("count.txt");
+        let script_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auth_counter.sh");
+
+        let cache = Arc::new(AuthCommandCache::new(
+            vec![
+                script_path.to_string_lossy().into_owned(),
+                counter_path.to_string_lossy().into_owned(),
+            ],
+            Some(Duration::from_secs(300)),
+            Duration::from_secs(5),
+        ));
+        let client = AuthenticatingHttpClient::new(
+            reqwest::Client::new(),
+            Some(BearerAuthProvider::AuthCommand(cache)),
+            CancellationToken::new(),
+            "remote".to_owned(),
+        );
+
+        mount_401_then_ok(
+            &server,
+            "POST",
+            "tok-1",
+            "tok-2",
+            ResponseTemplate::new(202),
+            2,
+        )
+        .await;
+        let msg = ClientJsonRpcMessage::notification(ClientNotification::InitializedNotification(
+            InitializedNotification::default(),
+        ));
+        _ = client
+            .post_message(Arc::clone(&uri), msg.clone(), None, None, HashMap::new())
+            .await
+            .expect("post_message retries 401");
+        _ = client
+            .post_message_with_max_sse_event_size(
+                Arc::clone(&uri),
+                msg,
+                None,
+                None,
+                HashMap::new(),
+                4096,
+            )
+            .await
+            .expect("post_message_with_max_sse_event_size reuses cached tok-2");
+
+        mount_401_then_ok(
+            &server,
+            "DELETE",
+            "tok-2",
+            "tok-3",
+            ResponseTemplate::new(200),
+            1,
+        )
+        .await;
+        client
+            .delete_session(
+                Arc::clone(&uri),
+                Arc::from("session-1"),
+                None,
+                HashMap::new(),
+            )
+            .await
+            .expect("delete_session retries 401");
+
+        mount_401_then_ok(
+            &server,
+            "GET",
+            "tok-3",
+            "tok-4",
+            ResponseTemplate::new(200).insert_header("content-type", "text/event-stream"),
+            1,
+        )
+        .await;
+        _ = client
+            .get_stream(
+                Arc::clone(&uri),
+                Some(Arc::from("session-1")),
+                None,
+                None,
+                HashMap::new(),
+            )
+            .await
+            .expect("get_stream retries 401");
+
+        // Non-401 error (500) is NOT retried and propagates directly.
+        Mock::given(method("DELETE"))
+            .and(path("/mcp-err"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let err = client
+            .delete_session(
+                Arc::from(format!("{}/mcp-err", server.uri())),
+                Arc::from("session-1"),
+                None,
+                HashMap::new(),
+            )
+            .await
+            .expect_err("500 must fail without retrying");
+        assert!(!is_http_401(&err));
+    }
+
+    #[tokio::test]
+    async fn authenticating_http_client_maps_oauth_errors_to_auth_required() {
+        let server = MockServer::start().await;
+        let uri: Arc<str> = Arc::from(format!("{}/mcp", server.uri()));
+        let dir = TempDir::new().expect("tempdir");
+        let store = TokenStore::new(dir.path().join("oauth-tokens.json"));
+        let oauth_provider = Arc::new(OAuthTokenProvider::new(
+            "oauth-srv".to_owned(),
+            uri.to_string(),
+            OAuthConfig::default(),
+            reqwest::Client::new(),
+            store.clone(),
+        ));
+        let oauth_client = AuthenticatingHttpClient::new(
+            reqwest::Client::new(),
+            Some(BearerAuthProvider::OAuth(oauth_provider)),
+            CancellationToken::new(),
+            "oauth-srv".to_owned(),
+        );
+        let err = oauth_client
+            .delete_session(
+                Arc::clone(&uri),
+                Arc::from("session-1"),
+                None,
+                HashMap::new(),
+            )
+            .await
+            .expect_err("empty oauth store must return AuthRequired");
+        assert!(matches!(err, StreamableHttpError::AuthRequired(_)));
+
+        // OAuth provider: persistent 401 after refresh maps to StreamableHttpError::AuthRequired.
+        let key = token_store_key(&uri, None);
+        store
+            .save(
+                &key,
+                StoredToken {
+                    access_token: "stale-oauth-tok".to_owned(),
+                    refresh_token: None,
+                    expires_at: None,
+                    ttl_secs: None,
+                    client_id: None,
+                    client_secret: None,
+                    token_endpoint: None,
+                    scopes: None,
+                },
+            )
+            .await
+            .expect("save oauth token");
+        Mock::given(method("DELETE"))
+            .and(path("/mcp-oauth-401"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let err = oauth_client
+            .delete_session(
+                Arc::from(format!("{}/mcp-oauth-401", server.uri())),
+                Arc::from("session-1"),
+                None,
+                HashMap::new(),
+            )
+            .await
+            .expect_err("persistent oauth 401 must return AuthRequired");
+        assert!(matches!(err, StreamableHttpError::AuthRequired(_)));
+    }
+
+    async fn mount_401_then_ok(
+        server: &MockServer,
+        http_method: &str,
+        stale_token: &str,
+        fresh_token: &str,
+        ok_response: ResponseTemplate,
+        ok_hits: u64,
+    ) {
+        Mock::given(method(http_method))
+            .and(path("/mcp"))
+            .and(header("authorization", format!("Bearer {stale_token}")))
+            .respond_with(ResponseTemplate::new(401))
+            .expect(1)
+            .mount(server)
+            .await;
+        Mock::given(method(http_method))
+            .and(path("/mcp"))
+            .and(header("authorization", format!("Bearer {fresh_token}")))
+            .respond_with(ok_response)
+            .expect(ok_hits)
+            .mount(server)
+            .await;
     }
 }

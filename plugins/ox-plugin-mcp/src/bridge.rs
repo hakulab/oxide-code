@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::anyhow;
 use futures_util::future::join_all;
@@ -19,7 +20,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub use self::server::serve;
-use crate::auth::oauth::run_interactive_auth;
+use crate::auth::oauth::{run_interactive_auth, run_interactive_auth_with_options};
 use crate::auth::token_store::TokenStore;
 use crate::config::{HttpServerConfig, McpConfig, McpServerConfig, redact_serde_string_literals};
 use crate::mcp::{
@@ -79,10 +80,21 @@ fn warn_host_log(message: String) -> HostLogParams {
 /// Runs standalone interactive OAuth 2.1 authentication for `server` from `config` and persists
 /// the resulting token in the XDG state token store.
 pub async fn authenticate_server_cli(config: &McpConfig, server: &str) -> anyhow::Result<String> {
+    authenticate_server_cli_impl(config, server, None, None).await
+}
+
+type OAuthUrlHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+async fn authenticate_server_cli_impl(
+    config: &McpConfig,
+    server: &str,
+    token_store: Option<TokenStore>,
+    oauth_url_hook: Option<OAuthUrlHook>,
+) -> anyhow::Result<String> {
     config.validate()?;
     let http = resolve_oauth_http_server(config, server).map_err(|msg| anyhow!("{msg}"))?;
     let cancel = CancellationToken::new();
-    run_oauth_for_http_server(&http, None, &cancel)
+    run_oauth_for_http_server(&http, token_store, oauth_url_hook, &cancel)
         .await
         .map_err(|msg| anyhow!("{msg}"))?;
     Ok(format!("Authenticated MCP server `{server}`."))
@@ -115,6 +127,7 @@ fn resolve_oauth_http_server(config: &McpConfig, server: &str) -> Result<HttpSer
 async fn run_oauth_for_http_server(
     http: &HttpServerConfig,
     token_store: Option<TokenStore>,
+    oauth_url_hook: Option<OAuthUrlHook>,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     let oauth_config = http
@@ -128,9 +141,23 @@ async fn run_oauth_for_http_server(
         Some(store) => store,
         None => TokenStore::default_store().map_err(|err| err.to_string())?,
     };
-    _ = run_interactive_auth(&http.url, oauth_config, &http_client, &store, cancel)
+    if let Some(hook) = oauth_url_hook {
+        _ = run_interactive_auth_with_options(
+            &http.url,
+            oauth_config,
+            &http_client,
+            &store,
+            Duration::from_secs(10),
+            cancel,
+            move |url| hook(url),
+        )
         .await
         .map_err(|err| err.to_string())?;
+    } else {
+        _ = run_interactive_auth(&http.url, oauth_config, &http_client, &store, cancel)
+            .await
+            .map_err(|err| err.to_string())?;
+    }
     Ok(())
 }
 
@@ -155,6 +182,7 @@ struct McpBridge {
     lifecycle: Arc<Mutex<()>>,
     config: McpConfig,
     token_store: Option<TokenStore>,
+    oauth_url_hook: Option<OAuthUrlHook>,
     clients: BTreeMap<String, Arc<McpClient>>,
     failed_servers: BTreeMap<String, ServerFailure>,
     tools_by_server: BTreeMap<String, Vec<ToolDefinition>>,
@@ -173,6 +201,7 @@ impl McpBridge {
             lifecycle: Arc::new(Mutex::new(())),
             config,
             token_store: None,
+            oauth_url_hook: None,
             clients: BTreeMap::new(),
             failed_servers: BTreeMap::new(),
             tools_by_server: BTreeMap::new(),
@@ -189,6 +218,12 @@ impl McpBridge {
     #[cfg(test)]
     fn with_token_store(mut self, token_store: TokenStore) -> Self {
         self.token_store = Some(token_store);
+        self
+    }
+
+    #[cfg(test)]
+    fn with_oauth_url_hook(mut self, hook: OAuthUrlHook) -> Self {
+        self.oauth_url_hook = Some(hook);
         self
     }
 
@@ -653,7 +688,7 @@ impl McpBridge {
         server: &str,
         logs: &mut Vec<HostLogParams>,
     ) -> Result<PluginCommandOutput, RpcError> {
-        let (http_config, token_store, shutdown_token) = {
+        let (http_config, token_store, oauth_url_hook, shutdown_token) = {
             let guard = bridge.lock().await;
             if guard.shutting_down {
                 return Err(RpcError::invalid_request("bridge is shutting down"));
@@ -663,11 +698,12 @@ impl McpBridge {
             (
                 http,
                 guard.token_store.clone(),
+                guard.oauth_url_hook.clone(),
                 guard.shutdown_token.clone(),
             )
         };
 
-        run_oauth_for_http_server(&http_config, token_store, &shutdown_token)
+        run_oauth_for_http_server(&http_config, token_store, oauth_url_hook, &shutdown_token)
             .await
             .map_err(RpcError::internal_error)?;
 
