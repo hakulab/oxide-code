@@ -53,15 +53,16 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: indoc! {r#"
-                <skill name="review">
-                Check error handling.
-                </skill>
+            content: vec![ContentBlock::Text {
+                text: indoc! {r#"
+                    <skill name="review">
+                    Check error handling.
+                    </skill>
 
-                crates/ox-tui"#
-            }
-            .into(),
-            attachments: Vec::new(),
+                    crates/ox-tui"#
+                }
+                .into(),
+            }],
             loaded_skills: vec!["review".into()],
         })
     );
@@ -181,8 +182,7 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
     assert_eq!(
         popup_app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: "x".into(),
-            attachments: Vec::new(),
+            content: vec![ContentBlock::Text { text: "x".into() }],
             loaded_skills: Vec::new(),
         })
     );
@@ -229,8 +229,9 @@ fn file_trigger_enter_accepts_partial_token_and_submits_exact_match() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: "inspect @src/main.rs".into(),
-            attachments: Vec::new(),
+            content: vec![ContentBlock::Text {
+                text: "inspect @src/main.rs".into(),
+            }],
             loaded_skills: Vec::new(),
         })
     );
@@ -548,11 +549,25 @@ fn unconsumed_pending_steering_restores_into_composer_on_turn_end() {
         assert!(app.pending_steering().is_empty(), "{label}");
         assert_eq!(
             app.input(),
-            "first queued\n[Message from user]: keep literal prefix\ndraft in composer",
+            "first queued [Image #1: shot.png]\n[Message from user]: keep literal prefix\ndraft in composer",
             "{label}"
         );
-        assert_eq!(app.pending_attachments().len(), 1, "{label}");
-        assert_eq!(app.pending_attachments()[0].block, attachment, "{label}");
+        let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+            panic!("{label}: expected Submit action");
+        };
+        assert_eq!(
+            content,
+            vec![
+                ContentBlock::Text {
+                    text: "first queued ".into(),
+                },
+                attachment.clone(),
+                ContentBlock::Text {
+                    text: "\n[Message from user]: keep literal prefix\ndraft in composer".into(),
+                },
+            ],
+            "{label}"
+        );
     }
 }
 
@@ -1656,8 +1671,7 @@ fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
 
     type_text(&mut app, "please $review this");
     let Some(AppAction::Submit {
-        text,
-        attachments,
+        content,
         loaded_skills,
     }) = app.handle_key(key(KeyCode::Enter))
     else {
@@ -1665,7 +1679,7 @@ fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
     };
     assert_eq!(loaded_skills, vec!["review"]);
 
-    let messages = app.submit_user_message_with_skills(text, attachments, loaded_skills);
+    let messages = app.submit_user_blocks_with_skills(content, loaded_skills);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].loaded_skills, vec!["review"]);
 

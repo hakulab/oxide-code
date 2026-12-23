@@ -161,11 +161,8 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
         if let Some(pending) = pending_submit
             && !app.is_busy()
         {
-            let messages = app.submit_user_message_with_skills(
-                pending.text,
-                pending.attachments,
-                pending.loaded_skills,
-            );
+            let messages =
+                app.submit_user_blocks_with_skills(pending.content, pending.loaded_skills);
             start_agent_turn(app, messages, active_turn, host);
         }
         return;

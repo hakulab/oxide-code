@@ -734,8 +734,13 @@ fn apply_plugin_command_outcome_prompt_warns_when_busy_and_queues_when_loading_p
     assert_eq!(loading_started, 0);
     assert!(idle_turn.stream.is_none());
     assert_eq!(
-        loading_app.pending_submit().map(|p| p.text.as_str()),
-        Some("Queued plugin prompt")
+        loading_app.pending_submit().map(|p| p.content.as_slice()),
+        Some(
+            [ox_core::message::ContentBlock::Text {
+                text: "Queued plugin prompt".into(),
+            }]
+            .as_slice()
+        )
     );
 }
 
@@ -1097,8 +1102,7 @@ fn apply_clipboard_paste_outcome_handles_main_and_side_chat_cases() {
 
     let mut app = App::new("test-model");
     apply_clipboard_paste_outcome(&mut app, png());
-    assert_eq!(app.pending_attachments().len(), 1);
-    assert!(app.pending_attachments()[0].label.contains("clipboard.png"));
+    assert_eq!(app.input(), "[Image #1: clipboard.png]");
 
     let mut app = App::new("test-model");
     apply_clipboard_paste_outcome(
@@ -1124,7 +1128,7 @@ fn apply_clipboard_paste_outcome_handles_main_and_side_chat_cases() {
 
         apply_clipboard_paste_outcome(&mut app, outcome);
 
-        assert_eq!(app.pending_attachments(), [], "notice {expected_notice:?}");
+        assert_eq!(app.input(), "", "notice {expected_notice:?}");
         assert_eq!(
             app.entries().len(),
             main_entries_before,

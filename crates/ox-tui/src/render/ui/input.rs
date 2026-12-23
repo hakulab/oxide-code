@@ -8,8 +8,8 @@ use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::primitives::{bordered_block, format_session_mode_badge};
-use crate::app::{App, FocusTarget, NormalFocus, PendingAttachment};
-use crate::render::hit_map::{HitMap, HitTarget};
+use crate::app::{App, FocusTarget, NormalFocus};
+use crate::input::tokens::{InlineTokenKind, InlineTokenSpan};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
 use crate::style::theme::RenderCtx;
@@ -20,8 +20,16 @@ pub(super) struct CursorLayout<'a> {
     pub(super) prompt: &'a str,
     pub(super) continuation_pad: &'a str,
     pub(super) prompt_width: u16,
-    pub(super) chip_rows: usize,
     pub(super) content_area: Rect,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PromptInputStyles {
+    pub(super) prompt: Style,
+    pub(super) body: Style,
+    pub(super) placeholder: Style,
+    pub(super) attachment_token: Style,
+    pub(super) paste_token: Style,
 }
 
 pub(super) fn count_prompted_visual_lines(
@@ -51,40 +59,69 @@ pub(super) fn build_prompted_input_lines(
     prompt: &str,
     continuation_pad: &str,
     placeholder: &str,
-    prompt_style: Style,
-    body_style: Style,
-    placeholder_style: Style,
+    inline_tokens: &[InlineTokenSpan],
+    styles: PromptInputStyles,
 ) -> Vec<Line<'static>> {
     if input.is_empty() {
         return vec![Line::from(vec![
-            Span::styled(prompt.to_owned(), prompt_style),
-            Span::styled(placeholder.to_owned(), placeholder_style),
+            Span::styled(prompt.to_owned(), styles.prompt),
+            Span::styled(placeholder.to_owned(), styles.placeholder),
         ])];
     }
-    input
-        .split('\n')
-        .enumerate()
-        .map(|(idx, line)| {
-            let prefix = if idx == 0 {
-                Span::styled(prompt.to_owned(), prompt_style)
-            } else {
-                Span::raw(continuation_pad.to_owned())
-            };
-            Line::from(vec![
-                prefix,
-                Span::styled(crate::sanitize_body_line(line).into_owned(), body_style),
-            ])
-        })
-        .collect()
+
+    let mut lines = Vec::new();
+    let mut line_byte_start = 0usize;
+    for (idx, line) in input.split('\n').enumerate() {
+        let line_byte_end = line_byte_start + line.len();
+        let prefix = if idx == 0 {
+            Span::styled(prompt.to_owned(), styles.prompt)
+        } else {
+            Span::raw(continuation_pad.to_owned())
+        };
+
+        let mut spans = vec![prefix];
+        let mut pos = line_byte_start;
+        for token in inline_tokens {
+            if token.end <= line_byte_start {
+                continue;
+            }
+            if token.start >= line_byte_end {
+                break;
+            }
+            let tok_start = token.start.max(line_byte_start);
+            let tok_end = token.end.min(line_byte_end);
+            if tok_start > pos {
+                spans.push(Span::styled(
+                    crate::sanitize_body_line(&input[pos..tok_start]).into_owned(),
+                    styles.body,
+                ));
+            }
+            if tok_end > tok_start {
+                let token_style = match token.kind {
+                    InlineTokenKind::Attachment => styles.attachment_token,
+                    InlineTokenKind::Paste => styles.paste_token,
+                };
+                spans.push(Span::styled(
+                    crate::sanitize_body_line(&input[tok_start..tok_end]).into_owned(),
+                    token_style,
+                ));
+            }
+            pos = tok_end;
+        }
+        if pos < line_byte_end {
+            spans.push(Span::styled(
+                crate::sanitize_body_line(&input[pos..line_byte_end]).into_owned(),
+                styles.body,
+            ));
+        }
+
+        lines.push(Line::from(spans));
+        line_byte_start = line_byte_end + 1;
+    }
+    lines
 }
 
-pub(super) fn compute_input_height(
-    input: &str,
-    pending_attachments: &[PendingAttachment],
-    cfg: &TuiInputConfig,
-    attachment_glyph: &str,
-    area_width: u16,
-) -> u16 {
+pub(super) fn compute_input_height(input: &str, cfg: &TuiInputConfig, area_width: u16) -> u16 {
     let min_rows = cfg.min_height.max(1);
     let max_rows = cfg.max_height.max(min_rows);
     let content_width = input_content_width(cfg, area_width);
@@ -92,19 +129,11 @@ pub(super) fn compute_input_height(
     let content_lines = u16::try_from(visual_lines)
         .unwrap_or(max_rows)
         .clamp(min_rows, max_rows);
-    let chip_rows = u16::try_from(attachment_chip_rows(
-        pending_attachments,
-        attachment_glyph,
-        content_width,
-    ))
-    .unwrap_or(0);
     let border_rows = match cfg.border {
         InputBorderStyle::TopBottom | InputBorderStyle::Rounded => 2,
         InputBorderStyle::None => 0,
     };
-    content_lines
-        .saturating_add(chip_rows)
-        .saturating_add(border_rows)
+    content_lines.saturating_add(border_rows)
 }
 
 fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
@@ -115,25 +144,12 @@ fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
     usize::from(area_width.saturating_sub(border_chrome))
 }
 
-fn attachment_chip_rows(
-    attachments: &[PendingAttachment],
-    glyph: &str,
-    content_width: usize,
-) -> usize {
-    if attachments.is_empty() {
-        return 0;
-    }
-    let (text, _) = attachment_chip_text_with_ranges(attachments, glyph);
-    wrap_raw_line_ranges(&text, content_width).len()
-}
-
 pub(super) fn render_input(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
-    hits: &mut HitMap,
 ) {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
@@ -157,7 +173,7 @@ pub(super) fn render_input(
     };
 
     let (lines, scroll_y, cursor_pos) =
-        build_input_lines_and_scroll(app, ctx, config, prompt_style, content_area, hits);
+        build_input_lines_and_scroll(app, ctx, config, prompt_style, content_area);
     let visible_lines: Vec<Line<'static>> = lines
         .into_iter()
         .skip(scroll_y)
@@ -203,23 +219,11 @@ fn build_input_lines_and_scroll(
     config: &TuiConfig,
     prompt_style: Style,
     content_area: Rect,
-    hits: &mut HitMap,
 ) -> (Vec<Line<'static>>, usize, (usize, usize)) {
     let cfg = &config.input;
     let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
     let content_width = usize::from(content_area.width);
-    let mut lines = Vec::new();
-
-    let chip_data = if app.pending_attachments().is_empty() {
-        None
-    } else {
-        let (full_text, chip_ranges) =
-            attachment_chip_text_with_ranges(app.pending_attachments(), &config.glyphs.attachment);
-        let wrapped_ranges = wrap_raw_line_ranges(&full_text, content_width);
-        Some((full_text, chip_ranges, wrapped_ranges))
-    };
-    let chip_rows = chip_data.as_ref().map_or(0, |(_, _, ranges)| ranges.len());
 
     let layout = CursorLayout {
         input: app.input(),
@@ -227,7 +231,6 @@ fn build_input_lines_and_scroll(
         prompt: &cfg.prompt,
         continuation_pad: &continuation_pad,
         prompt_width,
-        chip_rows,
         content_area,
     };
     let (cursor_row, cursor_col) = compute_input_cursor(&layout);
@@ -237,85 +240,38 @@ fn build_input_lines_and_scroll(
         0
     };
 
-    if let Some((full_text, chip_ranges, wrapped_ranges)) = chip_data {
-        record_attachment_chip_hits(
-            &full_text,
-            &chip_ranges,
-            &wrapped_ranges,
-            scroll_y,
-            content_area,
-            hits,
-        );
-        lines.extend(wrapped_ranges.iter().map(|&(start, end)| {
-            Line::from(Span::styled(
-                full_text[start..end].to_owned(),
-                ctx.theme.message.user_prefix,
-            ))
-        }));
-    }
-
     let placeholder = if app.is_busy() {
         "Working..."
     } else {
         cfg.placeholder.as_str()
     };
+    let inline_tokens = app.inline_token_spans();
     let raw_input_lines = build_prompted_input_lines(
         app.input(),
         &cfg.prompt,
         &continuation_pad,
         placeholder,
-        prompt_style,
-        ctx.theme.message.user_body,
-        ctx.theme.chrome.muted,
+        &inline_tokens,
+        PromptInputStyles {
+            prompt: prompt_style,
+            body: ctx.theme.message.user_body,
+            placeholder: ctx.theme.chrome.muted,
+            attachment_token: ctx.theme.message.user_prefix,
+            paste_token: ctx.theme.markdown.inline_code,
+        },
     );
 
-    lines.extend(wrap_lines(&raw_input_lines, content_width));
+    let lines = wrap_lines(&raw_input_lines, content_width);
     (lines, scroll_y, (cursor_row, cursor_col))
-}
-
-fn record_attachment_chip_hits(
-    full_text: &str,
-    chip_ranges: &[(usize, usize)],
-    wrapped_ranges: &[(usize, usize)],
-    scroll_y: usize,
-    content_area: Rect,
-    hits: &mut HitMap,
-) {
-    if content_area.width == 0 || content_area.height == 0 {
-        return;
-    }
-    for (row_idx, &(row_start, row_end)) in wrapped_ranges.iter().enumerate() {
-        let Some(visible_row) = row_idx.checked_sub(scroll_y) else {
-            continue;
-        };
-        if visible_row >= usize::from(content_area.height) {
-            break;
-        }
-        for (chip_idx, &(chip_start, chip_end)) in chip_ranges.iter().enumerate() {
-            let ov_start = chip_start.max(row_start);
-            let ov_end = chip_end.min(row_end);
-            if ov_start < ov_end {
-                let x_off = full_text[row_start..ov_start].width();
-                let width = full_text[ov_start..ov_end].width();
-                hits.push_row_span(
-                    content_area,
-                    visible_row,
-                    x_off,
-                    width,
-                    HitTarget::AttachmentChip(chip_idx),
-                );
-            }
-        }
-    }
 }
 
 pub(super) fn compute_input_cursor(layout: &CursorLayout<'_>) -> (usize, usize) {
     let content_width = usize::from(layout.content_area.width);
     if content_width == 0 {
-        return (layout.chip_rows, 0);
+        return (0, 0);
     }
     let cursor = layout.raw_cursor.min(layout.input.len());
-    let mut cursor_row = layout.chip_rows;
+    let mut cursor_row = 0usize;
     let mut cursor_col = usize::from(layout.prompt_width);
     let mut line_byte_start = 0usize;
 
@@ -381,28 +337,4 @@ pub(super) fn place_input_cursor(
         .saturating_add(u16::try_from(visible_row).unwrap_or(u16::MAX))
         .min(max_y);
     frame.set_cursor_position(Position::new(cursor_x, cursor_y));
-}
-
-fn attachment_chip_text_with_ranges(
-    attachments: &[PendingAttachment],
-    glyph: &str,
-) -> (String, Vec<(usize, usize)>) {
-    let mut text = String::new();
-    let mut ranges = Vec::with_capacity(attachments.len());
-    for (idx, att) in attachments.iter().enumerate() {
-        if idx > 0 {
-            text.push(' ');
-        }
-        let start = text.len();
-        let label = crate::sanitize_body_line(&att.label);
-        if glyph.is_empty() {
-            text.push_str(&label);
-        } else {
-            text.push_str(glyph);
-            text.push(' ');
-            text.push_str(&label);
-        }
-        ranges.push((start, text.len()));
-    }
-    (text, ranges)
 }

@@ -172,6 +172,7 @@ impl TriggerRouter {
     /// Prepends `<skill>` blocks for unique `user_invocable` `<skill><name>` tokens in order of
     /// first appearance, returning the expanded prompt alongside the loaded skill names. Leaves
     /// unknown tokens and shell-prefixed inputs untouched.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn expand_inline_skills(
         &self,
@@ -182,44 +183,8 @@ impl TriggerRouter {
             return (text.to_owned(), Vec::new());
         }
 
-        let trigger = self.config.skill;
-        let mut seen: HashSet<&str> = HashSet::new();
-        let mut blocks = Vec::new();
-        let mut loaded_skills = Vec::new();
-
-        for (idx, ch) in text.char_indices() {
-            if ch != trigger || !is_inline_trigger_start(text, idx, trigger) {
-                continue;
-            }
-
-            let name_start = idx + ch.len_utf8();
-            let rest = &text[name_start..];
-            let raw_len = rest
-                .char_indices()
-                .find(|(_, c)| !is_skill_name_char(*c, trigger))
-                .map_or(rest.len(), |(i, _)| i);
-            let name = rest[..raw_len].trim_end_matches([':', '.']);
-            if name.is_empty() {
-                continue;
-            }
-
-            let after = rest[raw_len..].chars().next();
-            if !is_inline_skill_trailing_boundary(after) || !seen.insert(name) {
-                continue;
-            }
-            let Some(meta) = skills.get(name) else {
-                continue;
-            };
-            if !meta.user_invocable {
-                continue;
-            }
-            let Ok(body) = skills.load_body(name) else {
-                continue;
-            };
-            loaded_skills.push(name.to_owned());
-            blocks.push(ox_core::skills::format_skill_block(name, body.trim()));
-        }
-
+        let (blocks, loaded_skills) =
+            collect_inline_skill_blocks([text], self.config.skill, skills);
         if blocks.is_empty() {
             return (text.to_owned(), Vec::new());
         }
@@ -443,6 +408,56 @@ fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
     prev_ok && !next_repeats
 }
 
+/// Collects `<skill>` blocks and loaded skill names for unique `user_invocable` `<trigger><name>`
+/// tokens across `texts` in order of first appearance, ignoring unknown tokens.
+#[must_use]
+pub(crate) fn collect_inline_skill_blocks<'a>(
+    texts: impl IntoIterator<Item = &'a str>,
+    trigger: char,
+    skills: &SkillRegistry,
+) -> (Vec<String>, Vec<String>) {
+    let mut seen: HashSet<&'a str> = HashSet::new();
+    let mut blocks = Vec::new();
+    let mut loaded_skills = Vec::new();
+
+    for text in texts {
+        for (idx, ch) in text.char_indices() {
+            if ch != trigger || !is_inline_trigger_start(text, idx, trigger) {
+                continue;
+            }
+
+            let name_start = idx + ch.len_utf8();
+            let rest = &text[name_start..];
+            let raw_len = rest
+                .char_indices()
+                .find(|(_, c)| !is_skill_name_char(*c, trigger))
+                .map_or(rest.len(), |(i, _)| i);
+            let name = rest[..raw_len].trim_end_matches([':', '.']);
+            if name.is_empty() {
+                continue;
+            }
+
+            let after = rest[raw_len..].chars().next();
+            if !is_inline_skill_trailing_boundary(after) || !seen.insert(name) {
+                continue;
+            }
+            let Some(meta) = skills.get(name) else {
+                continue;
+            };
+            if !meta.user_invocable {
+                continue;
+            }
+            let Ok(body) = skills.load_body(name) else {
+                continue;
+            };
+            loaded_skills.push(name.to_owned());
+            blocks.push(ox_core::skills::format_skill_block(name, body.trim()));
+        }
+    }
+
+    (blocks, loaded_skills)
+}
+
 fn is_inline_trigger_leading_boundary(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(ch, '(' | '[' | '{' | '<' | ',' | ';' | ':')
@@ -484,7 +499,7 @@ mod tests {
     use ox_core::skills::SkillRegistry;
     use tempfile::TempDir;
 
-    use super::{TriggerContext, TriggerRouter};
+    use super::{TriggerContext, TriggerRouter, collect_inline_skill_blocks};
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
     use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
@@ -564,6 +579,32 @@ mod tests {
             );
             assert_eq!(router.active_token(repeated, repeated.len()), None);
         }
+    }
+
+    #[test]
+    fn collect_inline_skill_blocks_deduplicates_across_segments_and_filters_non_invocable() {
+        let temp = TempDir::new().expect("tempdir");
+        let skills = sample_skills(temp.path());
+
+        let (unknown, unknown_names) =
+            collect_inline_skill_blocks(["echo $HOME and $PATH"], '$', &skills);
+        assert_eq!(unknown, Vec::<String>::new());
+        assert_eq!(unknown_names, Vec::<String>::new());
+
+        let (blocks, loaded_skills) = collect_inline_skill_blocks(
+            [
+                "please $review, and $internal-only!",
+                "also 用$review检查 then $help: and $UNKNOWN",
+            ],
+            '$',
+            &skills,
+        );
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].starts_with(r#"<skill name="review">"#));
+        assert!(blocks[0].contains("Inspect all modified files carefully."));
+        assert!(blocks[1].starts_with(r#"<skill name="help">"#));
+        assert!(blocks[1].contains("Skill help body."));
+        assert_eq!(loaded_skills, vec!["review", "help"]);
     }
 
     #[tokio::test]

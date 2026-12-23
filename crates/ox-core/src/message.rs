@@ -124,15 +124,22 @@ impl Message {
         Self::new(Role::User, vec![ContentBlock::Text { text: text.into() }])
     }
 
+    /// Creates a user message from ordered content blocks, omitting empty text blocks.
+    pub fn user_blocks(mut content: Vec<ContentBlock>) -> Self {
+        content.retain(|block| !matches!(block, ContentBlock::Text { text } if text.is_empty()));
+        Self::new(Role::User, content)
+    }
+
     /// Creates a user message containing optional prompt text and attachment blocks.
     pub fn user_with_attachments(text: impl Into<String>, attachments: Vec<ContentBlock>) -> Self {
         let text = text.into();
-        let mut content = Vec::with_capacity(usize::from(!text.is_empty()) + attachments.len());
-        if !text.is_empty() {
-            content.push(ContentBlock::Text { text });
+        if text.is_empty() {
+            return Self::user_blocks(attachments);
         }
+        let mut content = Vec::with_capacity(1 + attachments.len());
+        content.push(ContentBlock::Text { text });
         content.extend(attachments);
-        Self::new(Role::User, content)
+        Self::user_blocks(content)
     }
 
     /// Creates an assistant message containing a single text block.
@@ -207,6 +214,47 @@ mod tests {
 
         let decoded: Message = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, msg);
+    }
+
+    #[test]
+    fn user_blocks_preserves_interleaved_order_and_omits_empty_text() {
+        let attachment = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("diagram.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".into(),
+            },
+        };
+
+        let msg = Message::user_blocks(vec![
+            ContentBlock::Text {
+                text: String::new(),
+            },
+            ContentBlock::Text {
+                text: "Compare ".into(),
+            },
+            attachment.clone(),
+            ContentBlock::Text {
+                text: String::new(),
+            },
+            ContentBlock::Text {
+                text: " with the logs.".into(),
+            },
+        ]);
+
+        assert_eq!(msg.role, Role::User);
+        assert_eq!(
+            msg.content,
+            vec![
+                ContentBlock::Text {
+                    text: "Compare ".into(),
+                },
+                attachment,
+                ContentBlock::Text {
+                    text: " with the logs.".into(),
+                },
+            ]
+        );
     }
 
     #[test]

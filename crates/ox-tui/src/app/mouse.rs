@@ -643,11 +643,6 @@ impl App {
             {
                 self.toggle_entry_expanded(idx);
             }
-            Some(HitTarget::AttachmentChip(idx))
-                if !self.is_busy() && idx < self.composer.pending_attachments.len() =>
-            {
-                self.composer.pending_attachments.remove(idx);
-            }
             _ => {}
         }
         None

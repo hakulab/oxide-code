@@ -27,17 +27,17 @@ flowchart TD
   Cancel --> Inject
 ```
 
-Each steering message carries optional prompt text and attachments along with a delivery mode (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
+Each queued steering entry pairs ordered text and attachment content blocks with a delivery mode (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
 
-- **Queue mode**: Drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (when no tool calls remain and turns remain under `max_turns`, if set). In the TUI, `Enter` while busy queues a steering message with staged attachments.
+- **Queue mode**: Drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (when no tool calls remain and turns remain under `max_turns`, if set). In the TUI, `Enter` while busy queues a steering message with its inline attachments.
 - **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, `Ctrl+Enter` (`steer-interrupt`) interrupts the active turn.
 
 ## Inspection and Atomic Recall
 
 Pending steering messages live in a single synchronized queue shared between the frontend and the active run:
 
-- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, queued items appear in a compact strip above the input box until injected or cleared.
-- **Atomic recall**: Popping the latest queued message happens atomically so it never races with the agent draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer recalls that message (text and staged attachments) into the input buffer for editing.
+- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, queued items appear in a compact strip above the input box displaying their ordered text and attachment labels inline until injected or cleared.
+- **Atomic recall**: Popping the latest queued message happens atomically so it never races with the agent draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer recalls the queued item back into the composer with its inline attachment tokens in place for editing. When a turn ends with unfinished steering messages still queued, the TUI restores them in their inline order ahead of any existing draft.
 
 ## Persistence and Events
 
@@ -46,6 +46,6 @@ For each queued steering message, `ox`:
 1. Runs configured `UserPromptSubmit` hooks for user-originated steering before history injection or persistence, appending any returned hook context to the message. Peer-mail steering bypasses `UserPromptSubmit`. If a hook blocks a user steering message, `ox` emits a non-terminal steering-rejected event with the block reason, skips injection and persistence, and continues the active run.
 2. Converts each allowed steering entry into a user message and persists it to the attached session database when session persistence is enabled, externalizing inline attachment payloads to content-addressed blobs before notifying the frontend.
 3. Appends the message to the active conversation history.
-4. Emits a steering-injected event carrying the persisted message, its delivery mode (`Queue` or `Interrupt`), and its origin.
+4. Emits a steering-injected event carrying the injected message, its delivery mode, and its origin.
 
 [Sessions and Rewind]: sessions.md

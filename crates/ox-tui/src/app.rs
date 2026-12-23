@@ -64,10 +64,9 @@ use self::types::{
 };
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget,
-    FullscreenMode, FullscreenNotice, ModePolicySummary, NormalFocus, PendingAttachment,
-    PendingSubmit, PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState,
-    RewindMode, RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus,
-    TranscriptEntry,
+    FullscreenMode, FullscreenNotice, ModePolicySummary, NormalFocus, PendingSubmit,
+    PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState, RewindMode,
+    RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 #[cfg(test)]
 pub use self::types::{
@@ -82,6 +81,7 @@ use crate::input::keymap::Keymap;
 use crate::input::overlay::Overlay;
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
+use crate::input::tokens::InlineTokenSpan;
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::{Notice, NoticeCenter, NoticeSeverity};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
@@ -1022,22 +1022,18 @@ impl App {
     }
 
     /// Replaces the input buffer, moves the cursor to the end, clears history browsing and
-    /// active triggers, and prunes unreferenced folded paste entries.
+    /// active triggers, and prunes unreferenced inline token entries.
     pub fn set_input(&mut self, text: String) {
         self.composer.set_input(text);
     }
 
-    pub fn pending_attachments(&self) -> &[PendingAttachment] {
-        &self.composer.pending_attachments
+    pub(crate) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
+        self.composer.inline_token_spans()
     }
 
     #[must_use]
     pub const fn attachment_max_bytes(&self) -> usize {
         self.composer.attachment_max_bytes
-    }
-
-    pub fn push_pending_attachment(&mut self, attachment: PendingAttachment) {
-        self.composer.pending_attachments.push(attachment);
     }
 
     #[must_use]

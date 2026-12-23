@@ -7,8 +7,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::input::{
-    CursorLayout, build_prompted_input_lines, compute_input_cursor, compute_vertical_scroll,
-    count_prompted_visual_lines, place_input_cursor,
+    CursorLayout, PromptInputStyles, build_prompted_input_lines, compute_input_cursor,
+    compute_vertical_scroll, count_prompted_visual_lines, place_input_cursor,
 };
 use super::primitives::render_divider;
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
@@ -232,9 +232,14 @@ fn render_side_composer(
         prompt,
         &continuation_pad,
         placeholder,
-        prompt_style,
-        ctx.theme.message.user_body,
-        ctx.theme.chrome.muted,
+        &[],
+        PromptInputStyles {
+            prompt: prompt_style,
+            body: ctx.theme.message.user_body,
+            placeholder: ctx.theme.chrome.muted,
+            attachment_token: ctx.theme.message.user_prefix,
+            paste_token: ctx.theme.markdown.inline_code,
+        },
     );
 
     let layout = CursorLayout {
@@ -243,7 +248,6 @@ fn render_side_composer(
         prompt,
         continuation_pad: &continuation_pad,
         prompt_width,
-        chip_rows: 0,
         content_area: area,
     };
     let (cursor_row, cursor_col) = compute_input_cursor(&layout);

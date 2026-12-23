@@ -165,14 +165,20 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
 
     type_text(&mut app, "$HOME");
     let Some(AppAction::Submit {
-        text: submitted, ..
+        content,
+        loaded_skills,
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected submit action");
     };
+    assert_eq!(loaded_skills, vec!["review"]);
+    assert_eq!(content.len(), 1);
+    let ox_core::message::ContentBlock::Text { text: submitted } = &content[0] else {
+        panic!("expected combined skill and prompt text block");
+    };
     assert!(submitted.contains(r#"<skill name="review">"#));
     assert!(submitted.contains("Check edge cases carefully."));
-    assert!(submitted.ends_with("please $review $HOME"));
+    assert!(submitted.ends_with("\n\nplease $review $HOME"));
 }
 
 #[test]
@@ -190,10 +196,15 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
 
     type_text(&mut app, "检查");
     let Some(AppAction::Submit {
-        text: submitted, ..
+        content,
+        loaded_skills,
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected submit action");
+    };
+    assert_eq!(loaded_skills, vec!["review"]);
+    let [ox_core::message::ContentBlock::Text { text: submitted }] = content.as_slice() else {
+        panic!("expected single text block, got {content:?}");
     };
     assert!(submitted.contains(r#"<skill name="review">"#));
     assert!(submitted.contains("Check edge cases carefully."));
@@ -224,24 +235,32 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
             .map(|candidate| candidate.insert_text.as_str()),
         Some("$review")
     );
-    let Some(AppAction::Submit {
-        text: exact_submitted,
-        ..
-    }) = exact_app.handle_key(key(KeyCode::Enter))
-    else {
+    let Some(AppAction::Submit { content, .. }) = exact_app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected submit action on exact-match enter");
+    };
+    let [
+        ox_core::message::ContentBlock::Text {
+            text: exact_submitted,
+        },
+    ] = content.as_slice()
+    else {
+        panic!("expected single text block, got {content:?}");
     };
     assert!(exact_submitted.contains(r#"<skill name="review">"#));
     assert!(exact_submitted.ends_with("用$review"));
 
     let mut direct_app = test_app().with_skills(&skills);
     type_text(&mut direct_app, "用$review检查");
-    let Some(AppAction::Submit {
-        text: direct_submitted,
-        ..
-    }) = direct_app.handle_key(key(KeyCode::Enter))
-    else {
+    let Some(AppAction::Submit { content, .. }) = direct_app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected direct submit action");
+    };
+    let [
+        ox_core::message::ContentBlock::Text {
+            text: direct_submitted,
+        },
+    ] = content.as_slice()
+    else {
+        panic!("expected single text block, got {content:?}");
     };
     assert!(direct_submitted.contains(r#"<skill name="review">"#));
     assert!(direct_submitted.ends_with("用$review检查"));

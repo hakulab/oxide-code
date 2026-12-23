@@ -13,7 +13,7 @@ use super::{GatedStreamWire, stub_file_tools_registry};
 use crate::attachments::attachment_from_bytes;
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner};
-use crate::message::{AttachmentSource, ContentBlock, Message};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginHookSubscription, PluginManager, PluginManifest};
 use crate::session::SessionStore;
 use crate::test_support::{
@@ -699,6 +699,65 @@ fn steering_channel_close_semantics() {
     );
 }
 
+#[test]
+fn steering_message_blocks_preserves_interleaved_order_and_empty_checks() {
+    let attachment = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("diagram.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+
+    let interleaved = SteeringMessage::blocks(vec![
+        ContentBlock::Text {
+            text: String::new(),
+        },
+        ContentBlock::Text {
+            text: "Compare ".into(),
+        },
+        attachment.clone(),
+        ContentBlock::Text {
+            text: " with the trace.".into(),
+        },
+    ]);
+
+    let expected_message = Message::new(
+        Role::User,
+        vec![
+            ContentBlock::Text {
+                text: "Compare ".into(),
+            },
+            attachment.clone(),
+            ContentBlock::Text {
+                text: " with the trace.".into(),
+            },
+        ],
+    );
+
+    assert!(!interleaved.is_empty());
+    assert_eq!(interleaved.content, expected_message.content);
+    assert_eq!(interleaved.to_message(), expected_message);
+    assert_eq!(interleaved.into_message(), expected_message);
+
+    assert!(SteeringMessage::blocks(Vec::new()).is_empty());
+    assert!(
+        SteeringMessage::blocks(vec![
+            ContentBlock::Text {
+                text: "  \n\t ".into(),
+            },
+            ContentBlock::Text {
+                text: String::new(),
+            },
+        ])
+        .is_empty()
+    );
+    assert!(
+        !SteeringMessage::blocks(vec![ContentBlock::Text { text: "   ".into() }, attachment])
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
     let dir = tempdir().expect("create tempdir");
@@ -720,9 +779,17 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
         .with_session(Arc::clone(&store), "session-att");
 
     let (tx, rx) = steering_channel();
-    let steering_msg = SteeringMessage::new("Check this screenshot", vec![attachment.clone()]);
+    let steering_msg = SteeringMessage::blocks(vec![
+        ContentBlock::Text {
+            text: "Compare ".into(),
+        },
+        attachment.clone(),
+        ContentBlock::Text {
+            text: " with the logs.".into(),
+        },
+    ]);
     assert!(!steering_msg.is_empty());
-    tx.send(steering_msg.clone(), SteeringMode::Queue)
+    tx.send(steering_msg, SteeringMode::Queue)
         .expect("queue attachment steering");
 
     let events: Vec<AgentEvent> = agent
@@ -733,7 +800,18 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
         .collect()
         .await;
 
-    let expected_msg = steering_msg.to_message();
+    let expected_msg = Message::new(
+        Role::User,
+        vec![
+            ContentBlock::Text {
+                text: "Compare ".into(),
+            },
+            attachment,
+            ContentBlock::Text {
+                text: " with the logs.".into(),
+            },
+        ],
+    );
     assert!(events.iter().any(|event| matches!(
         event,
         AgentEvent::SteeringInjected {
@@ -754,15 +832,22 @@ async fn steering_with_attachments_persists_blobs_and_delivers_wire_message() {
     assert_eq!(persisted.len(), 3);
     assert_eq!(persisted[0].message, Message::user("Start"));
     assert_eq!(persisted[1].message, Message::assistant("First answer."));
+    assert_eq!(persisted[2].message.role, Role::User);
     assert!(matches!(
-        &persisted[2].message.content[1],
-        ContentBlock::Attachment {
-            media_type,
-            filename,
-            source: AttachmentSource::BlobRef { size_bytes, .. },
-        } if media_type == "image/png"
+        persisted[2].message.content.as_slice(),
+        [
+            ContentBlock::Text { text: before },
+            ContentBlock::Attachment {
+                media_type,
+                filename,
+                source: AttachmentSource::BlobRef { size_bytes, .. },
+            },
+            ContentBlock::Text { text: after },
+        ] if before == "Compare "
+            && media_type == "image/png"
             && filename.as_deref() == Some("shot.png")
             && *size_bytes == png_bytes.len() as u64
+            && after == " with the logs."
     ));
     let hydrated = guard
         .hydrate_message(&persisted[2].message)
@@ -1164,7 +1249,7 @@ async fn user_steering_allowed_by_user_prompt_submit_hook_applies_injected_conte
         .await;
 
     let expected_message = Message::new(
-        crate::message::Role::User,
+        Role::User,
         vec![
             ContentBlock::Text {
                 text: "Also check formatting.".into(),

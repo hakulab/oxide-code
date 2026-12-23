@@ -966,7 +966,12 @@ async fn clear_preserves_history_and_the_prompt_queued_during_plugin_loading() {
     let messages = vec![Message::user("first"), Message::assistant("reply")];
     let mut app = test_app().with_messages(messages.clone());
     app.begin_plugin_load(PluginLoadKind::Startup);
-    app.queue_pending_submit("follow up".into(), Vec::new(), Vec::new());
+    app.queue_pending_submit(
+        vec![ox_core::message::ContentBlock::Text {
+            text: "follow up".into(),
+        }],
+        Vec::new(),
+    );
     app.set_input("/clear".into());
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut events = stream::iter([Ok(Event::Key(key(KeyCode::Enter)))]);
@@ -977,8 +982,10 @@ async fn clear_preserves_history_and_the_prompt_queued_during_plugin_loading() {
 
     assert_eq!(app.messages(), messages);
     assert_eq!(
-        app.finish_plugin_load().expect("queued prompt").text,
-        "follow up"
+        app.finish_plugin_load().expect("queued prompt").content,
+        vec![ox_core::message::ContentBlock::Text {
+            text: "follow up".into(),
+        }]
     );
     let notice = app.notices().primary().expect("clear warning");
     assert_eq!(notice.severity, NoticeSeverity::Warn);

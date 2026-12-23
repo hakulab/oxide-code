@@ -4,7 +4,7 @@ use std::future::Future;
 
 use anyhow::Result;
 use ox_core::agent::SteeringMode;
-use ox_core::message::{Message, Role};
+use ox_core::message::Message;
 use ox_jsonrpc::RpcError;
 use serde_json::{Value, json};
 use tokio::io::AsyncRead;
@@ -99,7 +99,7 @@ where
 
         let cmd = SessionCommand::Prompt(QueuedPrompt {
             id: id.clone(),
-            user_message: Message::new(Role::User, content),
+            user_message: Message::user_blocks(content),
         });
         self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
             .await

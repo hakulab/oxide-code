@@ -1,5 +1,6 @@
 //! Agent event, message, shell, transcript, and hint state transitions for [`App`].
 
+use std::borrow::Borrow;
 use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
@@ -28,6 +29,20 @@ struct ToolResultUpdate {
 }
 
 impl App {
+    pub fn submit_user_blocks(&mut self, content: Vec<ContentBlock>) -> Vec<Message> {
+        self.submit_user_blocks_with_skills(content, Vec::new())
+    }
+
+    pub fn submit_user_blocks_with_skills(
+        &mut self,
+        content: Vec<ContentBlock>,
+        loaded_skills: Vec<String>,
+    ) -> Vec<Message> {
+        self.record_submitted_user_message(
+            Message::user_blocks(content).with_loaded_skills(loaded_skills),
+        )
+    }
+
     pub fn submit_user_message(
         &mut self,
         text: String,
@@ -42,11 +57,9 @@ impl App {
         attachments: Vec<ContentBlock>,
         loaded_skills: Vec<String>,
     ) -> Vec<Message> {
-        let msg =
-            Message::user_with_attachments(text, attachments).with_loaded_skills(loaded_skills);
-        self.push_user_message(msg);
-        self.activity.start_turn();
-        self.transcript.messages.clone()
+        self.record_submitted_user_message(
+            Message::user_with_attachments(text, attachments).with_loaded_skills(loaded_skills),
+        )
     }
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
@@ -136,6 +149,12 @@ impl App {
             .push_system_message(format!("Blocked by hook: {reason}"));
         self.evaluate_hints();
         self.sync_live_overlay();
+    }
+
+    fn record_submitted_user_message(&mut self, message: Message) -> Vec<Message> {
+        self.push_user_message(message);
+        self.activity.start_turn();
+        self.transcript.messages.clone()
     }
 
     fn push_user_message(&mut self, message: Message) {
@@ -255,31 +274,20 @@ impl App {
     /// the composer without overwriting existing composer text or attachments.
     pub(crate) fn restore_pending_steering(&mut self) {
         let pending = self.activity.take_pending_steering();
-        let mut pending_texts = Vec::new();
-        let mut pending_attachments = Vec::new();
+        let mut blocks = Vec::new();
         for msg in pending {
-            if msg.origin == SteeringOrigin::PeerMail {
+            if msg.origin == SteeringOrigin::PeerMail || msg.content.is_empty() {
                 continue;
             }
-            if !msg.text.is_empty() {
-                pending_texts.push(msg.text);
+            if !blocks.is_empty() {
+                blocks.push(ContentBlock::Text {
+                    text: "\n".to_owned(),
+                });
             }
-            pending_attachments.extend(msg.attachments);
+            blocks.extend(msg.content);
         }
-        if !pending_texts.is_empty() {
-            let existing = self.composer.expanded_input();
-            if !existing.is_empty() {
-                pending_texts.push(existing);
-            }
-            self.composer.set_input(pending_texts.join("\n"));
-        }
-        if !pending_attachments.is_empty() {
-            let existing = std::mem::take(&mut self.composer.pending_attachments);
-            for block in pending_attachments {
-                self.composer
-                    .push_attachment(block, || "[attachment]".to_owned());
-            }
-            self.composer.pending_attachments.extend(existing);
+        if !blocks.is_empty() {
+            self.composer.prepend_blocks(blocks);
         }
     }
 
@@ -357,11 +365,12 @@ impl App {
     /// Rewinds history to before zero-based `turn_index`, returning the removed user prompt if
     /// found.
     pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
-        let prompt = self.transcript.rewind_before_turn(turn_index)?;
+        let removed = self.transcript.rewind_before_turn(turn_index)?;
+        let prompt = message_text(&removed);
         self.reset_usage_context();
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
-            self.set_input(prompt.clone());
+            self.composer.load_blocks(removed.content);
         }
         self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
         Some(prompt)
@@ -587,11 +596,8 @@ pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry], now: In
 
 pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) -> String {
     let media_type = crate::sanitize_body_line(media_type);
-    match filename {
-        Some(name) => {
-            let name = crate::sanitize_body_line(name);
-            format!("[{media_type}: {name}]")
-        }
+    match filename.and_then(crate::sanitize_single_line_text) {
+        Some(clean) => format!("[{media_type}: {clean}]"),
         None => format!("[{media_type}]"),
     }
 }
@@ -643,17 +649,51 @@ pub(super) fn messages_to_transcript_entries(
 }
 
 pub(super) fn message_text(message: &Message) -> String {
-    let mut parts = Vec::new();
-    for block in &message.content {
-        match block {
-            ContentBlock::Text { text } if !text.is_empty() => parts.push(text.clone()),
-            ContentBlock::Attachment {
-                media_type,
-                filename,
-                ..
-            } => parts.push(format_attachment_label(media_type, filename.as_deref())),
-            _ => {}
+    format_blocks_inline(&message.content, |block| match block {
+        ContentBlock::Attachment {
+            media_type,
+            filename,
+            ..
+        } => Some(format_attachment_label(media_type, filename.as_deref())),
+        _ => None,
+    })
+}
+
+pub(super) fn format_blocks_inline<B: Borrow<ContentBlock>>(
+    blocks: impl IntoIterator<Item = B>,
+    mut format_attachment: impl FnMut(B) -> Option<String>,
+) -> String {
+    let mut out = String::new();
+    let mut prev_was_text: Option<bool> = None;
+    for block in blocks {
+        if let ContentBlock::Text { text } = block.borrow() {
+            if text.is_empty() {
+                continue;
+            }
+            match prev_was_text {
+                Some(true) if !out.ends_with('\n') && !text.starts_with('\n') => {
+                    out.push('\n');
+                }
+                Some(false) if !text.chars().next().is_some_and(char::is_whitespace) => {
+                    out.push(' ');
+                }
+                _ => {}
+            }
+            out.push_str(text);
+            prev_was_text = Some(true);
+        } else if matches!(block.borrow(), ContentBlock::Attachment { .. })
+            && let Some(token) = format_attachment(block)
+        {
+            match prev_was_text {
+                Some(true) if !out.chars().next_back().is_some_and(char::is_whitespace) => {
+                    out.push(' ');
+                }
+                Some(false) => out.push(' '),
+                _ => {}
+            }
+            out.push_str(&token);
+            prev_was_text = Some(false);
         }
     }
-    parts.join("\n")
+    out
 }

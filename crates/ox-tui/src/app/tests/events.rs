@@ -5,7 +5,7 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::Message;
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::plugin::{
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
 };
@@ -876,7 +876,12 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
     let mut app = test_app();
     app.begin_plugin_load(crate::app::PluginLoadKind::Startup);
     app.begin_manual_compaction();
-    app.queue_pending_submit("after both".into(), Vec::new(), Vec::new());
+    app.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "after both".into(),
+        }],
+        Vec::new(),
+    );
 
     assert!(
         app.finish_plugin_load().is_none(),
@@ -886,8 +891,12 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
     let drained = app
         .finish_manual_compaction()
         .expect("finish_manual_compaction must yield preserved pending_submit");
-    assert_eq!(drained.text, "after both");
-    assert_eq!(drained.attachments.len(), 0);
+    assert_eq!(
+        drained.content,
+        vec![ContentBlock::Text {
+            text: "after both".into(),
+        }]
+    );
 }
 
 #[test]
@@ -1333,4 +1342,64 @@ fn apply_agent_event_tool_progress_updates_running_call_and_clears_on_result_or_
             ..
         } if id == "sub_2" && err == ox_core::CANCELLED_BY_USER_MESSAGE
     ));
+}
+
+#[test]
+fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spacing() {
+    let mut app = test_app();
+    let img_a = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("a.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "AAAA".into(),
+        },
+    };
+    let img_b = ContentBlock::Attachment {
+        media_type: "application/pdf".into(),
+        filename: Some("b.pdf".into()),
+        source: AttachmentSource::Base64 {
+            data: "BBBB".into(),
+        },
+    };
+
+    app.submit_user_blocks(vec![
+        ContentBlock::Text {
+            text: "Compare ".into(),
+        },
+        img_a.clone(),
+        ContentBlock::Text {
+            text: " with ".into(),
+        },
+        img_b.clone(),
+        ContentBlock::Text {
+            text: "please".into(),
+        },
+    ]);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::User(
+            "Compare [image/png: a.png] with [application/pdf: b.pdf] please".into()
+        ))
+    );
+
+    app.submit_user_blocks(vec![img_a, img_b]);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::User(
+            "[image/png: a.png] [application/pdf: b.pdf]".into()
+        ))
+    );
+
+    app.submit_user_blocks(vec![
+        ContentBlock::Text {
+            text: "line one".into(),
+        },
+        ContentBlock::Text {
+            text: "line two".into(),
+        },
+    ]);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::User("line one\nline two".into()))
+    );
 }

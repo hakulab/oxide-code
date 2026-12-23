@@ -12,7 +12,7 @@ use ox_core::agent::{
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
-use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionLease, SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
@@ -158,7 +158,7 @@ async fn run_agent_with_io(
     }
     prepared
         .messages
-        .push(build_user_message(prompt, attachments));
+        .push(Message::user_with_attachments(prompt, attachments));
     if let (Some((store, _)), Some(id)) = (session, &prepared.session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
@@ -217,13 +217,6 @@ fn finalize_headless_session(
     drop(prepared.session_lease);
 
     Ok(())
-}
-
-fn build_user_message(prompt: String, attachments: Vec<ContentBlock>) -> Message {
-    let mut content = Vec::with_capacity(1 + attachments.len());
-    content.push(ContentBlock::Text { text: prompt });
-    content.extend(attachments);
-    Message::new(Role::User, content)
 }
 
 async fn shutdown_headless_runtime(

@@ -128,6 +128,19 @@ impl TextInput {
         self.cursor = start + replacement.len();
     }
 
+    pub(crate) fn set_cursor(&mut self, offset: usize) {
+        self.coalesce_word_insert = false;
+        self.cursor = self.text.floor_char_boundary(offset.min(self.text.len()));
+    }
+
+    pub(crate) fn word_left_offset(&self) -> usize {
+        word_left_offset(&self.text, self.cursor)
+    }
+
+    pub(crate) fn word_right_offset(&self) -> usize {
+        word_right_offset(&self.text, self.cursor)
+    }
+
     pub(crate) fn move_left(&mut self) {
         self.coalesce_word_insert = false;
         self.cursor_mut().move_left();
@@ -196,6 +209,16 @@ impl TextInput {
         self.push_undo_snapshot();
         self.coalesce_word_insert = false;
         self.cursor_mut().delete();
+    }
+
+    pub(crate) fn kill_range(&mut self, start: usize, end: usize) {
+        if start >= end || end > self.text.len() {
+            return;
+        }
+        self.push_undo_snapshot();
+        self.coalesce_word_insert = false;
+        self.kill_buffer = self.text.drain(start..end).collect();
+        self.cursor = start;
     }
 
     pub(crate) fn kill_to_line_start(&mut self) {
@@ -458,38 +481,46 @@ impl<'a> TextCursor<'a> {
     }
 
     fn word_left_offset(&self) -> usize {
-        let before = &self.text[..*self.cursor];
-        let mut iter = before.char_indices().rev().peekable();
-        while iter.peek().is_some_and(|&(_, ch)| !is_word_char(ch)) {
-            iter.next();
-        }
-        let Some(&(idx, ch)) = iter.peek() else {
-            return 0;
-        };
-        let mut start = idx + ch.len_utf8();
-        for (idx, ch) in iter {
-            if is_word_char(ch) {
-                start = idx;
-            } else {
-                break;
-            }
-        }
-        start
+        word_left_offset(self.text, *self.cursor)
     }
 
     fn word_right_offset(&self) -> usize {
-        let after = &self.text[*self.cursor..];
-        let mut iter = after.char_indices().peekable();
-        while iter.peek().is_some_and(|&(_, ch)| !is_word_char(ch)) {
-            iter.next();
-        }
-        for (idx, ch) in iter {
-            if !is_word_char(ch) {
-                return *self.cursor + idx;
-            }
-        }
-        self.text.len()
+        word_right_offset(self.text, *self.cursor)
     }
+}
+
+fn word_left_offset(text: &str, cursor: usize) -> usize {
+    let before = &text[..cursor];
+    let mut iter = before.char_indices().rev().peekable();
+    while iter.peek().is_some_and(|&(_, ch)| !is_word_char(ch)) {
+        iter.next();
+    }
+    let Some(&(idx, ch)) = iter.peek() else {
+        return 0;
+    };
+    let mut start = idx + ch.len_utf8();
+    for (idx, ch) in iter {
+        if is_word_char(ch) {
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    start
+}
+
+fn word_right_offset(text: &str, cursor: usize) -> usize {
+    let after = &text[cursor..];
+    let mut iter = after.char_indices().peekable();
+    while iter.peek().is_some_and(|&(_, ch)| !is_word_char(ch)) {
+        iter.next();
+    }
+    for (idx, ch) in iter {
+        if !is_word_char(ch) {
+            return cursor + idx;
+        }
+    }
+    text.len()
 }
 
 fn is_word_char(ch: char) -> bool {

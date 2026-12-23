@@ -162,15 +162,8 @@ pub struct PluginRestartStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingAttachment {
-    pub label: String,
-    pub block: ContentBlock,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubmit {
-    pub text: String,
-    pub attachments: Vec<ContentBlock>,
+    pub content: Vec<ContentBlock>,
     pub loaded_skills: Vec<String>,
 }
 
@@ -194,8 +187,7 @@ pub struct ModePolicySummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
     Submit {
-        text: String,
-        attachments: Vec<ContentBlock>,
+        content: Vec<ContentBlock>,
         loaded_skills: Vec<String>,
     },
     Steer {

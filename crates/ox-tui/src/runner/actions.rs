@@ -79,10 +79,9 @@ where
 {
     match action {
         AppAction::Submit {
-            text,
-            attachments,
+            content,
             loaded_skills,
-        } => handle_submit_action(ctx, text, attachments, loaded_skills),
+        } => handle_submit_action(ctx, content, loaded_skills),
         AppAction::Steer { message, mode } => handle_steer_action(ctx, message, mode),
         AppAction::AskSideQuestion(question) => {
             start_btw_question(ctx.app, &question, &mut ctx.state.active_btw, ctx.host);

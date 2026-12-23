@@ -28,6 +28,10 @@ pub(crate) struct PasteStore {
 }
 
 impl PasteStore {
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
     pub(crate) fn insert(
         &mut self,
         text: String,
@@ -57,6 +61,14 @@ impl PasteStore {
         PasteResult::Folded(placeholder)
     }
 
+    #[must_use]
+    pub(crate) fn match_at(&self, rest: &str) -> Option<(&str, &str)> {
+        self.chunks
+            .iter()
+            .find(|chunk| rest.starts_with(&chunk.placeholder))
+            .map(|chunk| (chunk.placeholder.as_str(), chunk.content.as_str()))
+    }
+
     /// Single left-to-right pass so expanded content is never re-expanded by a later chunk.
     #[must_use]
     pub(crate) fn expand_all(&self, text: &str) -> String {
@@ -67,13 +79,9 @@ impl PasteStore {
         let mut idx = 0;
         while idx < text.len() {
             let rest = &text[idx..];
-            if let Some(chunk) = self
-                .chunks
-                .iter()
-                .find(|chunk| rest.starts_with(&chunk.placeholder))
-            {
-                expanded.push_str(&chunk.content);
-                idx += chunk.placeholder.len();
+            if let Some((placeholder, content)) = self.match_at(rest) {
+                expanded.push_str(content);
+                idx += placeholder.len();
             } else if let Some(ch) = rest.chars().next() {
                 expanded.push(ch);
                 idx += ch.len_utf8();
@@ -82,28 +90,6 @@ impl PasteStore {
             }
         }
         expanded
-    }
-
-    #[must_use]
-    pub(crate) fn span_ending_at(&self, text: &str, cursor: usize) -> Option<(usize, usize)> {
-        let before = text.get(..cursor)?;
-        for chunk in &self.chunks {
-            if before.ends_with(&chunk.placeholder) {
-                return Some((cursor - chunk.placeholder.len(), cursor));
-            }
-        }
-        None
-    }
-
-    #[must_use]
-    pub(crate) fn span_starting_at(&self, text: &str, cursor: usize) -> Option<(usize, usize)> {
-        let after = text.get(cursor..)?;
-        for chunk in &self.chunks {
-            if after.starts_with(&chunk.placeholder) {
-                return Some((cursor, cursor + chunk.placeholder.len()));
-            }
-        }
-        None
     }
 
     pub(crate) fn retain_referenced(&mut self, mut is_referenced: impl FnMut(&str) -> bool) {
@@ -260,6 +246,21 @@ const fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
+fn is_attachable_media_file(path: &Path) -> bool {
+    let Ok(Some(mut file)) = ox_sys::fs::open_regular_nonblocking(path) else {
+        return false;
+    };
+    let mut header = [0u8; 32];
+    let Ok(read) = file.read(&mut header) else {
+        return false;
+    };
+    let media_type = infer_media_type(Some(path), &header[..read]);
+    media_type.starts_with("image/")
+        || media_type == "application/pdf"
+        || media_type.starts_with("audio/")
+        || media_type.starts_with("video/")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PastedImageData {
     pub(crate) media_type: &'static str,
@@ -321,9 +322,9 @@ pub(crate) fn parse_pasted_data_uri(
 
     let bytes = BASE64_STANDARD.decode(&compact).ok()?;
     if bytes.len() > max_bytes {
+        let byte_len = bytes.len();
         return Some(Err(format!(
-            "pasted image ({} bytes) exceeds max attachment size ({max_bytes} bytes)",
-            bytes.len()
+            "pasted image ({byte_len} bytes) exceeds max attachment size ({max_bytes} bytes)"
         )));
     }
     let sniffed = infer_media_type(None, &bytes);
@@ -411,21 +412,6 @@ fn has_media_extension(path: &Path) -> bool {
             | "mov"
             | "webm"
     )
-}
-
-fn is_attachable_media_file(path: &Path) -> bool {
-    let Ok(Some(mut file)) = ox_sys::fs::open_regular_nonblocking(path) else {
-        return false;
-    };
-    let mut header = [0u8; 32];
-    let Ok(read) = file.read(&mut header) else {
-        return false;
-    };
-    let media_type = infer_media_type(Some(path), &header[..read]);
-    media_type.starts_with("image/")
-        || media_type == "application/pdf"
-        || media_type.starts_with("audio/")
-        || media_type.starts_with("video/")
 }
 
 #[cfg(test)]
@@ -536,21 +522,15 @@ mod tests {
     }
 
     #[test]
-    fn spans_detect_chip_boundaries_and_clear() {
+    fn retain_referenced_prunes_unreferenced_chunks() {
         let mut store = PasteStore::default();
         let content = "x".repeat(20);
         let PasteResult::Folded(chip) = store.insert(content, 8, 10) else {
             panic!("expected folded paste");
         };
 
-        let text = format!("hi {chip}");
-        let start = "hi ".len();
-        let end = text.len();
-
-        assert_eq!(store.span_ending_at(&text, end), Some((start, end)));
-        assert_eq!(store.span_starting_at(&text, start), Some((start, end)));
-
         store.retain_referenced(|_| false);
+        assert!(store.is_empty());
         assert_eq!(store.expand_all(&chip), chip);
     }
 

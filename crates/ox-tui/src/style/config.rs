@@ -400,6 +400,7 @@ pub struct TuiGlyphsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_running: Option<GlyphFrames>,
     pub status_separator: String,
+    /// Retained for backwards compatibility. Unused by inline attachment tokens.
     pub attachment: String,
     pub search: String,
     pub copy: String,
@@ -437,7 +438,7 @@ impl TuiGlyphsConfig {
             spinner,
             tool_running,
             status_separator,
-            attachment,
+            attachment: _,
             search,
             copy,
             tip,
@@ -452,7 +453,6 @@ impl TuiGlyphsConfig {
                 .as_ref()
                 .is_some_and(|frames| frames.any_frame(&mut pred))
             || pred(status_separator)
-            || pred(attachment)
             || pred(search)
             || pred(copy)
             || pred(tip)

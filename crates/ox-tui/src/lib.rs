@@ -39,7 +39,6 @@ pub use style::theme::{Theme, default_themes_dir};
 /// benchmarks.
 #[doc(hidden)]
 pub mod preview_support {
-    pub use crate::app::PendingAttachment;
     pub use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
     pub use crate::hints::HintContext;
     pub use crate::input::overlay::Overlay;
@@ -70,7 +69,7 @@ pub(crate) fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     strip_ansi_and_controls_where(line, |ch| ch == '\t')
 }
 
-/// Strips ANSI escape sequences and C0/C1 control characters (preserving `'\n'`, `'\r'`, and `'\t'`).
+/// Strips ANSI escapes and C0/C1 controls (preserving `'\n'`, `'\r'`, and `'\t'`).
 pub(crate) fn strip_ansi_and_controls_multiline(text: &str) -> Cow<'_, str> {
     strip_ansi_and_controls_where(text, |ch| matches!(ch, '\n' | '\r' | '\t'))
 }

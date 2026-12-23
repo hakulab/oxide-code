@@ -35,16 +35,7 @@ impl PromptInput {
         attachment_max_bytes: usize,
     ) -> Result<SteeringMessage, String> {
         let blocks = self.into_content_blocks(attachment_max_bytes)?;
-        let mut text_parts = Vec::new();
-        let mut attachments = Vec::new();
-        for block in blocks {
-            match block {
-                ContentBlock::Text { text } => text_parts.push(text),
-                attachment @ ContentBlock::Attachment { .. } => attachments.push(attachment),
-                _ => {}
-            }
-        }
-        let message = SteeringMessage::new(text_parts.join("\n"), attachments);
+        let message = SteeringMessage::blocks(blocks);
         if message.is_empty() {
             return Err("steering prompt must not be empty".to_owned());
         }
@@ -500,11 +491,15 @@ mod tests {
     }
 
     #[test]
-    fn into_steering_message_joins_text_collects_attachments_and_rejects_empty() {
+    fn into_steering_message_preserves_block_order_and_rejects_empty() {
         let plain: PromptInput = serde_json::from_value(json!("switch to plan B")).expect("valid");
         let msg = plain.into_steering_message(1024).expect("steering message");
-        assert_eq!(msg.text, "switch to plan B");
-        assert_eq!(msg.attachments, Vec::new());
+        assert_eq!(
+            msg.content,
+            vec![ContentBlock::Text {
+                text: "switch to plan B".to_owned(),
+            }]
+        );
 
         let mixed: PromptInput = serde_json::from_value(json!([
             { "type": "text", "text": "line 1" },
@@ -513,8 +508,24 @@ mod tests {
         ]))
         .expect("valid");
         let msg = mixed.into_steering_message(1024).expect("steering message");
-        assert_eq!(msg.text, "line 1\nline 2");
-        assert_eq!(msg.attachments.len(), 1);
+        assert_eq!(
+            msg.content,
+            vec![
+                ContentBlock::Text {
+                    text: "line 1".to_owned(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".to_owned(),
+                    },
+                },
+                ContentBlock::Text {
+                    text: "line 2".to_owned(),
+                },
+            ]
+        );
 
         let attachment_only: PromptInput = serde_json::from_value(json!([
             { "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" },
@@ -523,8 +534,16 @@ mod tests {
         let msg = attachment_only
             .into_steering_message(1024)
             .expect("attachment-only steering message");
-        assert_eq!(msg.text, "");
-        assert_eq!(msg.attachments.len(), 1);
+        assert_eq!(
+            msg.content,
+            vec![ContentBlock::Attachment {
+                media_type: "image/png".to_owned(),
+                filename: None,
+                source: AttachmentSource::Base64 {
+                    data: "aGVsbG8=".to_owned(),
+                },
+            }]
+        );
 
         for empty_payload in [
             json!("   "),

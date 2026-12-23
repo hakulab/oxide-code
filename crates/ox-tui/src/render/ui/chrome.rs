@@ -447,26 +447,28 @@ pub(super) fn render_pending_steering(
 
 fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
     let prefix = if ascii { "> Queued: " } else { "↳ Queued: " };
-    let clean_text = crate::sanitize_body_line(&msg.text);
-    let collapsed: String = clean_text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let attachment_tag = match msg.attachments.as_slice() {
-        [] => None,
-        [
+    let mut parts = Vec::new();
+    for block in &msg.content {
+        match block {
+            ContentBlock::Text { text } => {
+                if let Some(collapsed) = crate::sanitize_single_line_text(text) {
+                    parts.push(collapsed);
+                }
+            }
             ContentBlock::Attachment {
                 media_type,
                 filename,
                 ..
-            },
-        ] => Some(format_attachment_label(media_type, filename.as_deref())),
-        [_] => Some("[1 attachment]".to_owned()),
-        many => Some(format!("[{} attachments]", many.len())),
-    };
+            } => parts.push(format_attachment_label(media_type, filename.as_deref())),
+            _ => {}
+        }
+    }
 
-    match (collapsed.is_empty(), attachment_tag) {
-        (false, Some(tag)) => format!("{prefix}{collapsed} {tag}"),
-        (false, None) => format!("{prefix}{collapsed}"),
-        (true, Some(tag)) => format!("{prefix}{tag}"),
-        (true, None) => prefix.trim_end().to_owned(),
+    if parts.is_empty() {
+        prefix.trim_end().to_owned()
+    } else {
+        let body = parts.join(" ");
+        format!("{prefix}{body}")
     }
 }
 
