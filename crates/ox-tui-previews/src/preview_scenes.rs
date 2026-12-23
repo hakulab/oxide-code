@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, SessionMode};
 use ox_core::client::{StopReason, Usage};
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::Message;
 use ox_core::session::{SessionStore, SessionSummary};
 use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
@@ -17,7 +17,7 @@ use ox_plugin_stats::{
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::preview_support::{
     ActiveTrigger, CachedPluginView, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
-    HintContext, Overlay, PendingAttachment, TriggerCandidate, render, render_statusline,
+    HintContext, Overlay, TriggerCandidate, render, render_statusline,
 };
 use ox_tui::{
     App, ModePolicySummary, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config,
@@ -558,19 +558,24 @@ fn build_composer_chrome_svg() -> String {
         CONTEXT_TOKENS_26_PCT,
     );
 
-    app.push_pending_attachment(PendingAttachment {
-        label: "architecture.png".to_owned(),
-        block: ContentBlock::Text {
-            text: String::new(),
-        },
-    });
+    for ch in "Compare ".chars() {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
+    app.attach_bytes(
+        b"png-stub",
+        "image/png",
+        Some("architecture.png".to_owned()),
+    );
+    for ch in " with ".chars() {
+        _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+    }
 
     let pasted = (1..=14)
         .map(|idx| format!("line {idx:02}: ok"))
         .collect::<Vec<_>>()
         .join("\n");
     app.handle_paste(pasted);
-    for ch in " Explain the failure in the second stage.".chars() {
+    for ch in " and explain the failure in the second stage.".chars() {
         _ = app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
     }
 

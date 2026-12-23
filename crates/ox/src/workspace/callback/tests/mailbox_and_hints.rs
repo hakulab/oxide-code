@@ -4,6 +4,7 @@ use ox_core::agent::{SteeringMode, steering_channel};
 use ox_core::mailbox::{
     AgentMailbox, PeerRegistry, PeerSessionHandle, PeerSessionRecord, ROOT_PEER_ID,
 };
+use ox_core::message::ContentBlock;
 use ox_core::plugin::{
     HOST_METHOD_EMIT_HINT, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
     HostCallback as _, HostListPeersResult, HostSendMessageResult, RPC_INVALID_PARAMS,
@@ -354,7 +355,10 @@ async fn workspace_host_callback_cross_process_list_peers_and_send_message() {
 
     let (steering_msg, mode) = rx_b.try_recv().expect("steering message queued");
     assert_eq!(mode, SteeringMode::Queue);
-    assert!(steering_msg.text.contains("sync schema"));
+    assert!(matches!(
+        steering_msg.content.as_slice(),
+        [ContentBlock::Text { text }] if text.contains("sync schema")
+    ));
     assert_eq!(mailbox_b.drain_inbox(ROOT_PEER_ID).len(), 1);
 
     let registry = PeerRegistry::new(registry_dir);

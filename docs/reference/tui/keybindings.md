@@ -29,10 +29,12 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Esc`                         | `dismiss-overlay`      | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)                             |
 | `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                   |
 | `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit                |
-| `Ctrl+D`                      | `delete-or-eof`        | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                                                   |
+| `Ctrl+D`                      | `delete-or-eof`        | Delete character or inline token at cursor, or press twice within 2s to exit when idle with an empty composer                                   |
 | _(unbound)_                   | `quit`                 | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)                                               |
 
 ## Composer
+
+Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens and folded paste tokens as atomic units (see [Inline Attachments and Folded Pastes][tui-inline-tokens]).
 
 ### Cursor Movement
 
@@ -272,7 +274,6 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | ---------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expand or collapse on the clicked entry                                                              |
 | Transcript, Side Chat, Task preview            | Click code block header `copy` button                                    | Copy the fenced code block's raw text to the clipboard                                                      |
-| Composer                                       | Click staged attachment chip                                             | Remove the attachment while idle                                                                            |
 | `/rewind`, `/resume`                           | Double-click turn, session, or epoch                                     | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)           |
 | `/resume`                                      | Click fold chevron                                                       | Expand or collapse a session's child branches and archived epochs                                           |
 | `/resume`                                      | Click scope or archive badge                                             | Toggle between the current working directory and all projects, or cycle `[Active]` / `[Archived]` / `[All]` |
@@ -304,5 +305,6 @@ Separate multi-chord sequences with spaces. Modifier names are case-insensitive:
 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings
+[tui-inline-tokens]: tui.md#inline-attachments-and-folded-pastes
 [tui-input-mouse]: tui.md#tuiinputmouse
 [tui-tasks]: tui.md#tuitasks

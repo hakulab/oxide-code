@@ -33,10 +33,8 @@ pub enum SteeringOrigin {
 /// User steering payload submitted while an [`Agent`](super::Agent) turn is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteeringMessage {
-    /// Optional prompt text submitted by the user.
-    pub text: String,
-    /// Staged attachment content blocks submitted alongside the prompt.
-    pub attachments: Vec<ContentBlock>,
+    /// Ordered prompt text and attachment blocks submitted by the user.
+    pub content: Vec<ContentBlock>,
     /// Source of this steering message.
     pub origin: SteeringOrigin,
     /// Host-tracked skill names expanded into this steering message.
@@ -44,23 +42,27 @@ pub struct SteeringMessage {
 }
 
 impl SteeringMessage {
-    /// Creates a text-only [`SteeringMessage`].
+    /// Creates a user [`SteeringMessage`] from ordered content blocks, omitting empty text blocks.
     #[must_use]
-    pub fn text(text: impl Into<String>) -> Self {
+    pub fn blocks(content: Vec<ContentBlock>) -> Self {
         Self {
-            text: text.into(),
-            attachments: Vec::new(),
+            content: Message::user_blocks(content).content,
             origin: SteeringOrigin::User,
             loaded_skills: Vec::new(),
         }
+    }
+
+    /// Creates a text-only [`SteeringMessage`].
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::new(text, Vec::new())
     }
 
     /// Creates a [`SteeringMessage`] carrying both prompt text and attachment blocks.
     #[must_use]
     pub fn new(text: impl Into<String>, attachments: Vec<ContentBlock>) -> Self {
         Self {
-            text: text.into(),
-            attachments,
+            content: Message::user_with_attachments(text, attachments).content,
             origin: SteeringOrigin::User,
             loaded_skills: Vec::new(),
         }
@@ -69,12 +71,9 @@ impl SteeringMessage {
     /// Creates a peer-mail [`SteeringMessage`].
     #[must_use]
     pub fn peer_mail(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            attachments: Vec::new(),
-            origin: SteeringOrigin::PeerMail,
-            loaded_skills: Vec::new(),
-        }
+        let mut msg = Self::text(text);
+        msg.origin = SteeringOrigin::PeerMail;
+        msg
     }
 
     /// Attaches host-tracked skill names expanded into this steering message.
@@ -86,13 +85,20 @@ impl SteeringMessage {
 
     /// Returns `true` when the message contains neither non-whitespace text nor attachments.
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.attachments.is_empty()
+        self.content
+            .iter()
+            .all(|block| matches!(block, ContentBlock::Text { text } if text.trim().is_empty()))
     }
 
     /// Converts this steering payload into a wire-neutral user [`Message`].
     pub fn to_message(&self) -> Message {
-        Message::user_with_attachments(self.text.clone(), self.attachments.clone())
-            .with_loaded_skills(self.loaded_skills.clone())
+        Message::user_blocks(self.content.clone()).with_loaded_skills(self.loaded_skills.clone())
+    }
+
+    /// Consumes this steering payload and converts it into a wire-neutral user [`Message`].
+    #[must_use]
+    pub fn into_message(self) -> Message {
+        Message::user_blocks(self.content).with_loaded_skills(self.loaded_skills)
     }
 }
 
@@ -250,7 +256,7 @@ impl LoopState {
         let mut injected = 0;
         for (steering_msg, mode) in queued {
             let origin = steering_msg.origin;
-            let mut message = steering_msg.to_message();
+            let mut message = steering_msg.into_message();
             if origin == SteeringOrigin::User {
                 let outcome = tokio::select! {
                     biased;

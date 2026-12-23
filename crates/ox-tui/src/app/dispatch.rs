@@ -166,23 +166,29 @@ impl App {
             filename,
             self.composer.attachment_max_bytes,
         ) {
-            Ok(block) => self
-                .composer
-                .push_attachment(block, || "[attachment]".to_owned()),
+            Ok(block) => {
+                self.composer.insert_attachments([block]);
+                self.refresh_trigger();
+                self.evaluate_hints();
+            }
             Err(err) => self.push_system_message(format!("failed to attach image: {err}")),
         }
     }
 
     fn attach_pasted_paths(&mut self, paths: Vec<PathBuf>) {
+        let mut blocks = Vec::new();
         for path in paths {
             match load_attachment_from_path(&path, self.composer.attachment_max_bytes) {
-                Ok(block) => self
-                    .composer
-                    .push_attachment(block, || format!("[{}]", path.display())),
+                Ok(block) => blocks.push(block),
                 Err(err) => {
                     self.push_system_message(format!("failed to attach {}: {err}", path.display()));
                 }
             }
+        }
+        if !blocks.is_empty() {
+            self.composer.insert_attachments(blocks);
+            self.refresh_trigger();
+            self.evaluate_hints();
         }
     }
 
@@ -758,12 +764,23 @@ impl App {
             skills: self.session.skills.as_deref(),
             cwd: self.session.cwd.as_deref().map(Path::new),
         };
-        self.composer.active_trigger = router.detect_with_file_cache(
+        let detected = router.detect_with_file_cache(
             self.composer.input.as_str(),
             self.composer.input.cursor(),
             &ctx,
             &mut self.composer.cached_trigger_files,
         );
+        let token_spans = self.composer.inline_token_spans();
+        let inside_token = detected.as_ref().is_some_and(|trigger| {
+            token_spans
+                .iter()
+                .any(|span| span.start <= trigger.start_byte && trigger.start_byte < span.end)
+        });
+        if inside_token {
+            self.composer.clear_trigger();
+        } else {
+            self.composer.active_trigger = detected;
+        }
     }
 
     fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
@@ -946,7 +963,7 @@ impl App {
             return None;
         }
 
-        if self.is_busy() || !self.composer.pending_attachments.is_empty() {
+        if self.is_busy() {
             _ = self.clear_pending_quit_at(now);
             return None;
         }
@@ -956,9 +973,7 @@ impl App {
 
     fn handle_submit(&mut self) -> Option<AppAction> {
         self.composer.clear_trigger();
-        if self.composer.input.as_str().trim().is_empty()
-            && self.composer.pending_attachments.is_empty()
-        {
+        if self.composer.input.as_str().trim().is_empty() {
             return None;
         }
 
@@ -972,17 +987,27 @@ impl App {
             return self.handle_command_submit(triggers.command);
         }
 
+        let (content, loaded_skills) = self.take_composer_submission();
+        if content.is_empty() {
+            return None;
+        }
+
         if self.is_manual_compacting() {
-            let (text, attachments, loaded_skills) = self.take_composer_submission();
-            self.queue_pending_submit(text, attachments, loaded_skills);
+            self.queue_pending_submit(content, loaded_skills);
             return None;
         }
 
         if self.is_busy() {
-            return Some(self.handle_busy_submit());
+            return Some(AppAction::Steer {
+                message: SteeringMessage::blocks(content).with_loaded_skills(loaded_skills),
+                mode: SteeringMode::Queue,
+            });
         }
 
-        Some(self.handle_prompt_submit())
+        Some(AppAction::Submit {
+            content,
+            loaded_skills,
+        })
     }
 
     fn handle_shell_submit(
@@ -1020,60 +1045,37 @@ impl App {
             .and_then(|effect| self.apply_command_effect(effect))
     }
 
-    fn handle_busy_submit(&mut self) -> AppAction {
-        let (text, attachments, loaded_skills) = self.take_composer_submission();
-        AppAction::Steer {
-            message: SteeringMessage::new(text, attachments).with_loaded_skills(loaded_skills),
-            mode: SteeringMode::Queue,
-        }
-    }
-
-    fn handle_prompt_submit(&mut self) -> AppAction {
-        let (text, attachments, loaded_skills) = self.take_composer_submission();
-        AppAction::Submit {
-            text,
-            attachments,
-            loaded_skills,
-        }
-    }
-
     fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
         if !self.is_busy()
             || self.is_manual_compacting()
-            || (self.composer.input.as_str().trim().is_empty()
-                && self.composer.pending_attachments.is_empty())
+            || self.composer.input.as_str().trim().is_empty()
         {
             return None;
         }
-        let (text, attachments, loaded_skills) = self.take_composer_submission();
+        let (content, loaded_skills) = self.take_composer_submission();
+        if content.is_empty() {
+            return None;
+        }
         Some(AppAction::Steer {
-            message: SteeringMessage::new(text, attachments).with_loaded_skills(loaded_skills),
+            message: SteeringMessage::blocks(content).with_loaded_skills(loaded_skills),
             mode: SteeringMode::Interrupt,
         })
     }
 
-    fn take_composer_submission(&mut self) -> (String, Vec<ContentBlock>, Vec<String>) {
+    fn take_composer_submission(&mut self) -> (Vec<ContentBlock>, Vec<String>) {
         self.activity.clear_typing();
-        let text = self.composer.take_expanded_input();
-        if !text.trim().is_empty() {
-            self.composer.record_history(&text);
+        let mut resolved = self.composer.take_submission();
+        if !resolved.history_text.trim().is_empty() {
+            self.composer.record_history(&resolved.history_text);
         }
-        let (expanded, loaded_skills) = self.expand_skills_if_present(text);
-        let attachments = self
-            .composer
-            .pending_attachments
-            .drain(..)
-            .map(|att| att.block)
-            .collect();
-        (expanded, attachments, loaded_skills)
-    }
-
-    fn expand_skills_if_present(&self, text: String) -> (String, Vec<String>) {
-        let Some(skills) = self.session.skills.as_deref() else {
-            return (text, Vec::new());
+        let loaded_skills = match self.session.skills.as_deref() {
+            Some(skills) => {
+                let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
+                router.expand_inline_skills_in_blocks(&mut resolved.content, skills)
+            }
+            None => Vec::new(),
         };
-        let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
-        router.expand_inline_skills(&text, skills)
+        (resolved.content, loaded_skills)
     }
 
     #[cfg(test)]
@@ -1094,16 +1096,30 @@ impl App {
                 self.composer.reset_history_browsing();
                 self.activity.record_typing(now);
             }
+            CommandId::MoveCursorLeft => self.composer.move_left(),
+            CommandId::MoveCursorRight => self.composer.move_right(),
+            CommandId::MoveWordLeft => self.composer.move_word_left(),
+            CommandId::MoveWordRight => self.composer.move_word_right(),
+            CommandId::KillWordLeft => {
+                self.composer.kill_word_left();
+                self.composer.reset_history_browsing();
+                self.activity.record_typing(now);
+            }
+            CommandId::KillWordRight => {
+                self.composer.kill_word_right();
+                self.composer.reset_history_browsing();
+                self.activity.record_typing(now);
+            }
             CommandId::HistoryPrev => {
                 if self.composer.is_empty() && self.recall_pending_steering() {
                     return;
                 }
-                if !self.composer.input.move_up() {
+                if !self.composer.move_up() {
                     self.composer.history_prev();
                 }
             }
             CommandId::HistoryNext => {
-                if !self.composer.input.move_down() && !self.composer.history_next() {
+                if !self.composer.move_down() && !self.composer.history_next() {
                     _ = self.focus_task_strip();
                 }
             }
@@ -1124,11 +1140,7 @@ impl App {
         let Some((msg, _mode)) = sender.pop_last() else {
             return false;
         };
-        self.composer.set_input(msg.text);
-        for block in msg.attachments {
-            self.composer
-                .push_attachment(block, || "[attachment]".to_owned());
-        }
+        self.composer.load_blocks(msg.content);
         true
     }
 
@@ -1223,8 +1235,7 @@ impl App {
             } => self.guard_idle(
                 "Cannot submit prompt while the agent is busy.",
                 AppAction::Submit {
-                    text,
-                    attachments: Vec::new(),
+                    content: vec![ContentBlock::Text { text }],
                     loaded_skills,
                 },
             ),

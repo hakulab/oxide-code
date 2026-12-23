@@ -9,7 +9,7 @@ use ox_core::session::{ConflictPolicy, FileRestorePlan, RestoreConflict, Restore
 use super::events::is_rewindable_user_turn;
 use super::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, ExpandState, FullscreenMode, OverlayKind, RewindMode,
-    RewindState, message_text, with_session_store,
+    RewindState, with_session_store,
 };
 use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
@@ -309,7 +309,7 @@ impl App {
                 .enumerate()
                 .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
                 .nth(state.selected_turn)
-                .map(|(_, msg)| message_text(msg))
+                .map(|(_, msg)| msg.content.clone())
         } else {
             None
         };

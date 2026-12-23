@@ -6,6 +6,7 @@ pub(crate) mod keymap;
 pub(crate) mod overlay;
 pub(crate) mod paste;
 pub(crate) mod text_input;
+pub(crate) mod tokens;
 pub(crate) mod trigger;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

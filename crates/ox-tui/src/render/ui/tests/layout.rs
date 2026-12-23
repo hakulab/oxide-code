@@ -419,28 +419,18 @@ fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints()
 }
 
 #[test]
-fn render_input_displays_pending_attachment_chips_and_expands_height() {
+fn render_input_displays_inline_attachment_token_without_extra_chip_row() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let png = dir.path().join("shot.png");
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
 
     let mut app = test_app();
-    let base_height = super::super::input::compute_input_height(
-        app.input(),
-        app.pending_attachments(),
-        &app.tui_config().input,
-        &app.tui_config().glyphs.attachment,
-        80,
-    );
+    let base_height =
+        super::super::input::compute_input_height(app.input(), &app.tui_config().input, 80);
     app.handle_paste(png.display().to_string());
-    let with_chip_height = super::super::input::compute_input_height(
-        app.input(),
-        app.pending_attachments(),
-        &app.tui_config().input,
-        &app.tui_config().glyphs.attachment,
-        80,
-    );
-    assert_eq!(with_chip_height, base_height + 1);
+    let with_token_height =
+        super::super::input::compute_input_height(app.input(), &app.tui_config().input, 80);
+    assert_eq!(with_token_height, base_height);
 
     assert_snapshot!(render_snapshot(&app, 80, 16));
 }
@@ -456,13 +446,8 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
 
     type_text(&mut app, "hello world foo");
 
-    let input_h = super::super::input::compute_input_height(
-        app.input(),
-        app.pending_attachments(),
-        &app.tui_config().input,
-        &app.tui_config().glyphs.attachment,
-        12,
-    );
+    let input_h =
+        super::super::input::compute_input_height(app.input(), &app.tui_config().input, 12);
     assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
 
     let (_, cursor) = render_with_cursor(&app, 12, 12);
@@ -967,13 +952,12 @@ fn render_pending_steering_strip_above_input() {
     )
     .expect("queue item 2");
 
+    let row1 = "↳ Queued: line one line two [image/png: shot.png]";
+    let row2 = "↳ Queued: [image/png: shot.png] [application/pdf: spec.pdf]";
     let two_items = render_to_string(&app, 80, 14);
     let activity_row = find_row(&two_items, "Thinking...");
-    let queued_row_1 = find_row(
-        &two_items,
-        "↳ Queued: line one line two [image/png: shot.png]",
-    );
-    let queued_row_2 = find_row(&two_items, "↳ Queued: [2 attachments]");
+    let queued_row_1 = find_row(&two_items, row1);
+    let queued_row_2 = find_row(&two_items, row2);
     let input_row = two_items
         .lines()
         .enumerate()
@@ -990,8 +974,8 @@ fn render_pending_steering_strip_above_input() {
     tx.send("fourth item", SteeringMode::Queue)
         .expect("queue item 4");
     let overflow_screen = render_to_string(&app, 80, 14);
-    assert!(overflow_screen.contains("↳ Queued: line one line two [image/png: shot.png]"));
-    assert!(overflow_screen.contains("↳ Queued: [2 attachments]"));
+    assert!(overflow_screen.contains(row1));
+    assert!(overflow_screen.contains(row2));
     assert!(overflow_screen.contains("… +2 more queued"));
     assert!(!overflow_screen.contains("third item"));
 
@@ -1662,16 +1646,15 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
 }
 
 #[test]
-fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor_and_chips() {
+fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor() {
     let mut cfg = TuiConfig::default();
     cfg.input.max_height = 3;
     let mut app = test_app().with_tui_config(cfg);
+    type_text(&mut app, "composer-line-0 ");
     app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
-    let lines = (0..8)
-        .map(|idx| format!("composer-line-{idx}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    app.set_input(lines);
+    for idx in 1..8 {
+        type_text(&mut app, &format!("\ncomposer-line-{idx}"));
+    }
 
     let (buf, cursor) = render_frame(&app, 80, 16);
     let screen = buffer_text(&buf);
@@ -1683,24 +1666,15 @@ fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor_an
         !screen.contains("composer-line-0"),
         "top line must scroll out of view in:\n{screen}"
     );
+    assert!(
+        !screen.contains("[Image #1: shot.png]"),
+        "inline attachment on scrolled-off top line must not be visible in:\n{screen}"
+    );
     let cursor_row_text = row_text(&buf, cursor.y);
     assert!(
         cursor_row_text.contains("composer-line-7"),
         "cursor y={} should land on the active line, got row {cursor_row_text:?}",
         cursor.y
-    );
-
-    let chip_hits_when_scrolled = (0..16u16)
-        .flat_map(|y| (0..80u16).map(move |x| (x, y)))
-        .any(|(x, y)| {
-            matches!(
-                app.hit_map().borrow().hit_test(x, y),
-                Some(HitTarget::AttachmentChip(_))
-            )
-        });
-    assert!(
-        !chip_hits_when_scrolled,
-        "attachment chip hits must not be recorded when scrolled off the top"
     );
 
     for _ in 0..app.input().len() {
@@ -1710,26 +1684,14 @@ fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor_an
     let (buf_top, cursor_top) = render_frame(&app, 80, 16);
     let screen_top = buffer_text(&buf_top);
     assert!(
-        screen_top.contains("composer-line-0"),
-        "moving cursor back to start must show top line in:\n{screen_top}"
+        screen_top.contains("composer-line-0 [Image #1: shot.png]"),
+        "moving cursor back to start must show top line with inline attachment in:\n{screen_top}"
     );
     let top_cursor_row_text = row_text(&buf_top, cursor_top.y);
     assert!(
         top_cursor_row_text.contains("composer-line-0"),
         "cursor y={} should land on line 0, got row {top_cursor_row_text:?}",
         cursor_top.y
-    );
-    let chip_hits_at_top = (0..16u16)
-        .flat_map(|y| (0..80u16).map(move |x| (x, y)))
-        .any(|(x, y)| {
-            matches!(
-                app.hit_map().borrow().hit_test(x, y),
-                Some(HitTarget::AttachmentChip(0))
-            )
-        });
-    assert!(
-        chip_hits_at_top,
-        "attachment chip hit must be recorded once scrolled back into view"
     );
 }
 
@@ -1783,12 +1745,12 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
     )
     .expect("queue steering");
     app.set_active_steering(Some(tx));
-    app.attach_bytes(b"img", "image/png", Some("chip\x1b[31m\t1.png".into()));
     activate_dynamic_hint(
         &mut app,
         "test.sanitize",
         concat!("tip\x1b[35m", "\tclean\x1b[0m\x07-ok"),
     );
+    app.attach_bytes(b"img", "image/png", Some("chip\x1b[31m\t1.png".into()));
 
     let screen = render_to_string(&app, 120, 20);
 
@@ -1821,12 +1783,12 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized notice hint expected in:\n{screen}"
     );
     assert!(
-        screen.contains("Queued: steer text [image/png: shot    1.png]"),
+        screen.contains("Queued: steer text [image/png: shot 1.png]"),
         "sanitized steering row expected in:\n{screen}"
     );
     assert!(
-        screen.contains("[image/png: chip    1.png]"),
-        "sanitized attachment chip expected in:\n{screen}"
+        screen.contains("[Image #1: chip 1.png]"),
+        "sanitized inline attachment token expected in:\n{screen}"
     );
     assert!(
         screen.contains("tip    clean-ok") && !screen.contains("[35m"),
@@ -2264,5 +2226,136 @@ fn notice_bar_truncates_message_before_dropping_action_hint_and_leaves_right_mar
     assert!(
         !tiny_row.contains("click or /plugins") && tiny_row.ends_with("(+1) "),
         "very narrow NoticeBar should drop hint while keeping (+1) and 1-col right margin, got: {tiny_row:?}"
+    );
+}
+
+#[test]
+fn render_composer_styles_inline_attachment_and_paste_tokens_and_aligns_cursor() {
+    let mut cfg = TuiConfig::default();
+    cfg.input.prompt = "> ".to_owned();
+    cfg.input.border = InputBorderStyle::TopBottom;
+    cfg.input.min_height = 1;
+    cfg.input.max_height = 5;
+    let mut app = test_app().with_tui_config(cfg);
+
+    let long_paste = (1..=10)
+        .map(|i| format!("row {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    type_text(&mut app, "Compare ");
+    app.attach_bytes(b"png", "image/png", Some("shot.png".into()));
+    type_text(&mut app, " with ");
+    app.handle_paste(long_paste);
+    type_text(&mut app, " end");
+
+    let (buf, cursor) = super::render_frame(&app, 80, 12);
+    let body_style = app.theme().message.user_body;
+    let att_style = app.theme().message.user_prefix;
+    let paste_style = app.theme().markdown.inline_code;
+    let row_y = (0..12u16)
+        .find(|&y| crate::test_support::row_text(&buf, y).contains("[Image #1: shot.png]"))
+        .expect("composer row with inline tokens");
+    let row = crate::test_support::row_text(&buf, row_y);
+
+    let plain_col = u16::try_from(row.find("Compare").expect("plain text")).expect("col");
+    let att_col =
+        u16::try_from(row.find("[Image #1: shot.png]").expect("attachment token")).expect("col");
+    let paste_col =
+        u16::try_from(row.find("[Pasted text #1 +10 lines]").expect("paste token")).expect("col");
+
+    assert_eq!(Some(buf[(plain_col, row_y)].fg), body_style.fg);
+    assert_eq!(Some(buf[(att_col, row_y)].fg), att_style.fg);
+    assert_eq!(buf[(att_col, row_y)].modifier, att_style.add_modifier);
+    assert_eq!(Some(buf[(paste_col, row_y)].fg), paste_style.fg);
+    assert_eq!(buf[(paste_col, row_y)].modifier, paste_style.add_modifier);
+
+    let input = app.input();
+    let expected_end_x = u16::try_from(format!("> {input}").len()).expect("x");
+    assert_eq!(cursor, Position::new(expected_end_x, row_y));
+
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Left));
+    }
+    let (_, after_paste_cursor) = super::render_frame(&app, 80, 12);
+    assert_eq!(
+        after_paste_cursor,
+        Position::new(
+            paste_col + u16::try_from("[Pasted text #1 +10 lines]".len()).expect("len"),
+            row_y
+        )
+    );
+
+    app.handle_key(key(KeyCode::Left));
+    let (_, before_paste_cursor) = super::render_frame(&app, 80, 12);
+    assert_eq!(before_paste_cursor, Position::new(paste_col, row_y));
+
+    let (wrapped_buf, wrapped_cursor) = super::render_frame(&app, 30, 12);
+    let wrapped_paste_row = (0..12u16)
+        .find(|&y| crate::test_support::row_text(&wrapped_buf, y).contains("[Pasted"))
+        .expect("wrapped row with paste token start");
+    let wrapped_paste_col = u16::try_from(
+        crate::test_support::row_text(&wrapped_buf, wrapped_paste_row)
+            .find("[Pasted")
+            .expect("wrapped paste col"),
+    )
+    .expect("col");
+    let wrapped_tail_row = (0..12u16)
+        .find(|&y| crate::test_support::row_text(&wrapped_buf, y).contains("lines]"))
+        .expect("wrapped row with paste token tail");
+    let wrapped_tail_col = u16::try_from(
+        crate::test_support::row_text(&wrapped_buf, wrapped_tail_row)
+            .find("lines]")
+            .expect("wrapped tail col"),
+    )
+    .expect("col");
+    assert_eq!(
+        Some(wrapped_buf[(wrapped_paste_col, wrapped_paste_row)].fg),
+        paste_style.fg
+    );
+    assert_eq!(
+        wrapped_buf[(wrapped_paste_col, wrapped_paste_row)].modifier,
+        paste_style.add_modifier
+    );
+    assert_eq!(
+        Some(wrapped_buf[(wrapped_tail_col, wrapped_tail_row)].fg),
+        paste_style.fg
+    );
+    assert_eq!(
+        wrapped_cursor,
+        Position::new(wrapped_paste_col, wrapped_paste_row)
+    );
+}
+
+#[test]
+fn render_pending_steering_strip_preserves_interleaved_text_and_attachment_order() {
+    let png =
+        attachment_from_bytes(b"png", "image/png", Some("a.png".into()), 1024).expect("encode png");
+    let pdf = attachment_from_bytes(b"pdf", "application/pdf", Some("b.pdf".into()), 1024)
+        .expect("encode pdf");
+
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    tx.send(
+        SteeringMessage::blocks(vec![
+            ox_core::message::ContentBlock::Text {
+                text: "Compare".into(),
+            },
+            png,
+            ox_core::message::ContentBlock::Text {
+                text: "against".into(),
+            },
+            pdf,
+        ]),
+        SteeringMode::Queue,
+    )
+    .expect("queue interleaved steering");
+    app.set_active_steering(Some(tx));
+
+    let screen = render_to_string(&app, 90, 14);
+    assert!(
+        screen.contains("↳ Queued: Compare [image/png: a.png] against [application/pdf: b.pdf]"),
+        "expected ordered interleaved steering row in:\n{screen}"
     );
 }

@@ -8,6 +8,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use super::*;
 use crate::agent::steering_channel;
+use crate::message::ContentBlock;
 use crate::tools::{Tool as _, ToolContext, ToolError};
 
 #[tokio::test]
@@ -33,7 +34,10 @@ async fn register_send_delivers_to_inbox_steering_and_notify() {
 
     let (steering_msg, mode) = rx.try_recv().expect("send should enqueue steering message");
     assert_eq!(mode, SteeringMode::Queue);
-    assert_eq!(steering_msg.text, "[Message from alice]: check the logs");
+    assert_eq!(
+        steering_text(&steering_msg),
+        "[Message from alice]: check the logs"
+    );
 
     let drained = mailbox.drain_inbox("bob");
     assert_eq!(drained, vec![sent]);
@@ -71,7 +75,10 @@ fn reregister_preserves_notify_and_unread_inbox() {
     let (steering_msg, _) = rx2
         .try_recv()
         .expect("new steering sender should receive subsequent messages");
-    assert_eq!(steering_msg.text, "[Message from alice]: after reregister");
+    assert_eq!(
+        steering_text(&steering_msg),
+        "[Message from alice]: after reregister"
+    );
 
     let drained = mailbox.drain_inbox("bob");
     assert_eq!(drained, vec![first, second]);
@@ -112,11 +119,11 @@ fn broadcast_skips_sender_and_delivers_in_sorted_order() {
     assert_eq!(mailbox.drain_inbox("alice").len(), 1);
     assert_eq!(mailbox.drain_inbox("carol").len(), 1);
     assert_eq!(
-        rx_a.try_recv().unwrap().0.text,
+        steering_text(&rx_a.try_recv().unwrap().0),
         "[Message from bob]: sync up"
     );
     assert_eq!(
-        rx_c.try_recv().unwrap().0.text,
+        steering_text(&rx_c.try_recv().unwrap().0),
         "[Message from bob]: sync up"
     );
     assert_eq!(mailbox.broadcast("bob", "   "), Vec::<PeerMessage>::new());
@@ -234,15 +241,6 @@ fn detect_repo_root_handles_git_dir_worktree_file_and_non_git() {
     std::fs::create_dir_all(&wt_nested).expect("create worktree subdir");
     std::fs::write(wt_dir.join(".git"), "gitdir: /tmp/fake\n").expect("write .git file");
     assert_eq!(detect_repo_root(&wt_nested), Some(wt_dir));
-}
-
-fn assert_unix_mode(path: &std::path::Path, expected: u32) {
-    let mode = std::fs::metadata(path)
-        .expect("path metadata")
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, expected, "unexpected mode for {}", path.display());
 }
 
 #[tokio::test]
@@ -411,13 +409,10 @@ async fn cross_process_ipc_sends_with_attribution_and_isolates_broadcast() {
 
     let (steering_msg, mode) = rx_b.try_recv().expect("steering message enqueued");
     assert_eq!(mode, SteeringMode::Queue);
-    assert!(
-        steering_msg
-            .text
-            .contains("[Message from session:session-a")
-    );
-    assert!(steering_msg.text.contains("repo: repo-a"));
-    assert!(steering_msg.text.contains("please rebase"));
+    let body = steering_text(&steering_msg);
+    assert!(body.contains("[Message from session:session-a"));
+    assert!(body.contains("repo: repo-a"));
+    assert!(body.contains("please rebase"));
 
     let inbox_b = mailbox_b.drain_inbox(ROOT_PEER_ID);
     assert_eq!(inbox_b.len(), 1);
@@ -569,10 +564,16 @@ fn rebind_and_replay_forwards_unread_mail_while_preserving_inbox_until_pruned() 
 
     let (replayed_first, mode1) = rx2.try_recv().expect("first unread replayed");
     assert_eq!(mode1, SteeringMode::Queue);
-    assert_eq!(replayed_first.text, "[Message from alice]: first unread");
+    assert_eq!(
+        steering_text(&replayed_first),
+        "[Message from alice]: first unread"
+    );
     let (replayed_second, mode2) = rx2.try_recv().expect("second unread replayed");
     assert_eq!(mode2, SteeringMode::Queue);
-    assert_eq!(replayed_second.text, "[Message from alice]: second unread");
+    assert_eq!(
+        steering_text(&replayed_second),
+        "[Message from alice]: second unread"
+    );
 
     mailbox.prune_inbox_prefix("bob", 1);
     assert_eq!(mailbox.drain_inbox("bob"), vec![second]);
@@ -1090,4 +1091,20 @@ async fn peer_session_handle_update_session_moves_record_and_updates_bridge() {
     handle_b.shutdown().await;
     assert!(!registry.record_path("session-new").exists());
     assert!(!orig_socket.exists());
+}
+
+fn steering_text(msg: &SteeringMessage) -> &str {
+    match msg.content.as_slice() {
+        [ContentBlock::Text { text }] => text.as_str(),
+        other => panic!("expected single text steering block, got {other:?}"),
+    }
+}
+
+fn assert_unix_mode(path: &std::path::Path, expected: u32) {
+    let mode = std::fs::metadata(path)
+        .expect("path metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, expected, "unexpected mode for {}", path.display());
 }

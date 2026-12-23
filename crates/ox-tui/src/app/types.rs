@@ -162,15 +162,8 @@ pub struct PluginRestartStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingAttachment {
-    pub label: String,
-    pub block: ContentBlock,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSubmit {
-    pub text: String,
-    pub attachments: Vec<ContentBlock>,
+    pub content: Vec<ContentBlock>,
     pub loaded_skills: Vec<String>,
 }
 
@@ -194,8 +187,7 @@ pub struct ModePolicySummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
     Submit {
-        text: String,
-        attachments: Vec<ContentBlock>,
+        content: Vec<ContentBlock>,
         loaded_skills: Vec<String>,
     },
     Steer {
@@ -226,8 +218,8 @@ pub enum AppAction {
     Fork {
         /// Optional zero-based user turn index to fork up to, or `None` for the session head.
         turn_index: Option<usize>,
-        /// Optional composer text to prefill after switching to the forked session.
-        prefill: Option<String>,
+        /// Optional composer content blocks to prefill after switching to the forked session.
+        prefill: Option<Vec<ContentBlock>>,
     },
     OpenSideChat {
         topic: Option<String>,

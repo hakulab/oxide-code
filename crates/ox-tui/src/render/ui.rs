@@ -278,13 +278,7 @@ fn render_main_layout(
         hint_height: prepared_hint_height(hint.as_deref()),
         activity_notice,
         pending_steering_rows: pending_steering_height(&pending_steering),
-        input_height: input::compute_input_height(
-            app.input(),
-            app.pending_attachments(),
-            &config.input,
-            &config.glyphs.attachment,
-            root_area.width,
-        ),
+        input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
         statusline_height: statusline_height(app),
     };
     plan_overlay_height(app, ctx, root_area.height, &mut layout_inputs);
@@ -306,7 +300,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Configured(LayoutSlot::Input) => {
-                input::render_input(app, ctx, config, frame, area, hits);
+                input::render_input(app, ctx, config, frame, area);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {

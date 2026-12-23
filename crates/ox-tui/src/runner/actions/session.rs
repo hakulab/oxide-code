@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use ox_core::agent::Agent;
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{
     ConflictPolicy, FileRestoreOutcome, FileRestorePlan, FileRestoreReport, ForkPoint,
     RewindTarget, SessionError, SessionStore, generate_session_id,
@@ -336,7 +336,7 @@ fn start_fresh_session<B: Backend, H: RunnerHost<B>>(
 pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     turn_index: Option<usize>,
-    prefill: Option<String>,
+    prefill: Option<Vec<ContentBlock>>,
 ) {
     if !guard_no_active_turn(ctx, "fork session") {
         return;
@@ -355,8 +355,8 @@ pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
         ctx.host,
     ) {
         ctx.state.turn_persistence.reset(len);
-        if let Some(text) = prefill {
-            ctx.app.set_input(text);
+        if let Some(blocks) = prefill {
+            ctx.app.load_composer_blocks(blocks);
         }
     }
 }

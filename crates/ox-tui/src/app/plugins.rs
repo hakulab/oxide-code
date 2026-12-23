@@ -116,18 +116,25 @@ impl App {
 
     pub(crate) fn queue_pending_submit(
         &mut self,
-        text: String,
-        attachments: Vec<ContentBlock>,
+        content: Vec<ContentBlock>,
         loaded_skills: Vec<String>,
     ) {
         if let Some(existing) = self.pending_submit.as_mut() {
-            if !text.is_empty() {
-                if !existing.text.is_empty() {
-                    existing.text.push_str("\n\n");
-                }
-                existing.text.push_str(&text);
+            let mut incoming = content.into_iter();
+            if let (
+                Some(ContentBlock::Text { text: prev }),
+                Some(ContentBlock::Text { text: next }),
+            ) = (existing.content.last_mut(), incoming.as_slice().first())
+            {
+                prev.push_str("\n\n");
+                prev.push_str(next);
+                _ = incoming.next();
+            } else if !existing.content.is_empty() && !incoming.as_slice().is_empty() {
+                existing.content.push(ContentBlock::Text {
+                    text: "\n\n".to_owned(),
+                });
             }
-            existing.attachments.extend(attachments);
+            existing.content.extend(incoming);
             for skill in loaded_skills {
                 if !existing.loaded_skills.contains(&skill) {
                     existing.loaded_skills.push(skill);
@@ -135,8 +142,7 @@ impl App {
             }
         } else {
             self.pending_submit = Some(PendingSubmit {
-                text,
-                attachments,
+                content,
                 loaded_skills,
             });
         }
@@ -148,13 +154,7 @@ impl App {
             return false;
         };
         if self.composer.is_empty() {
-            if !queued.text.is_empty() {
-                self.composer.set_input(queued.text);
-            }
-            for block in queued.attachments {
-                self.composer
-                    .push_attachment(block, || "[attachment]".to_owned());
-            }
+            self.composer.load_blocks(queued.content);
         }
         self.sync_plugin_loading_notice();
         true

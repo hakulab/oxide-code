@@ -6,7 +6,7 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::compaction::{SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG};
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::{PluginTaskEvent, TaskStartedParams};
 use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::TeamEvent;
@@ -885,7 +885,9 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
         fork_action,
         Some(AppAction::Fork {
             turn_index: Some(0),
-            prefill: Some("user turn 1".into()),
+            prefill: Some(vec![ContentBlock::Text {
+                text: "user turn 1".into(),
+            }]),
         })
     );
 
@@ -990,47 +992,6 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
             "{label}: clicking expanded multi-line thinking again must collapse only that entry"
         );
     }
-}
-
-#[test]
-fn composer_attachment_chips_click_removes_target_across_wrapped_rows_unless_busy() {
-    let mut app = test_app();
-    let png_stub = b"\x89PNG\r\n\x1a\nstub";
-    app.attach_bytes(png_stub, "image/png", Some("alpha-image.png".into()));
-    app.attach_bytes(png_stub, "image/png", Some("beta-image.png".into()));
-    assert_eq!(app.pending_attachments().len(), 2);
-
-    let buf = render_buffer(&app, 28, 14);
-    let (chip0_col, chip0_row) = find_text(&buf, "alpha-image.png");
-    let (_, chip1_row) = find_text(&buf, "beta-image.png");
-    assert_ne!(
-        chip0_row, chip1_row,
-        "narrow composer width should wrap chips across 2 rows"
-    );
-
-    assert_eq!(app.handle_mouse(left_click(chip0_col, chip0_row)), None);
-
-    assert_eq!(app.pending_attachments().len(), 1);
-    assert!(
-        app.pending_attachments()[0]
-            .label
-            .contains("beta-image.png")
-    );
-
-    app.submit_user_message("working".into(), Vec::new());
-    assert!(app.is_busy());
-    app.attach_bytes(png_stub, "image/png", Some("busy-image.png".into()));
-    let before_busy_click = app.pending_attachments().len();
-    let buf = render_buffer(&app, 80, 14);
-    let (busy_col, busy_row) = find_text(&buf, "busy-image.png");
-
-    assert_eq!(app.handle_mouse(left_click(busy_col, busy_row)), None);
-
-    assert_eq!(
-        app.pending_attachments().len(),
-        before_busy_click,
-        "clicking an attachment chip while busy must not remove it"
-    );
 }
 
 #[test]

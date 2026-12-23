@@ -80,12 +80,12 @@ diff_pane = false
 
 #### `[tui.input.paste]`
 
-![Composer chrome with attachment and paste chips and contextual hint bar](../../assets/tui/composer-chrome.webp)
+![Composer chrome with inline attachment and folded paste tokens and contextual hint bar](../../assets/tui/composer-chrome.webp)
 
-| Field        | Type      | Default | Description                                                             |
-| ------------ | --------- | ------- | ----------------------------------------------------------------------- |
-| `fold_lines` | `integer` | `8`     | Line count threshold above which bracketed pastes fold into a chip      |
-| `fold_chars` | `integer` | `500`   | Character count threshold above which bracketed pastes fold into a chip |
+| Field        | Type      | Default | Description                                                                      |
+| ------------ | --------- | ------- | -------------------------------------------------------------------------------- |
+| `fold_lines` | `integer` | `8`     | Line count threshold above which bracketed pastes fold into an inline token      |
+| `fold_chars` | `integer` | `500`   | Character count threshold above which bracketed pastes fold into an inline token |
 
 #### `[tui.input.triggers]`
 
@@ -142,7 +142,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `spinner`          | `string \| string[]` | Static glyph or animation frames for the activity indicator                                                                    |
 | `tool_running`     | `string \| string[]` | Optional static glyph or animation frames for running tool calls and background tasks (inherits `spinner` when unset or empty) |
 | `status_separator` | `string`             | Separator placed between statusline and header segments                                                                        |
-| `attachment`       | `string`             | Icon prefix rendered before pending attachment chips                                                                           |
+| `attachment`       | `string`             | Attachment glyph retained in preset schemas for backwards compatibility (unused by inline attachment tokens)                   |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
 | `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
 | `tip`              | `string`             | Icon prefix rendered inside the active contextual tip badge                                                                    |
@@ -200,6 +200,16 @@ profile = "fast"
 | `model`     | `string`  | None    | Optional model key or wire model ID override for recap generation                                                                                                                  |
 | `profile`   | `string`  | None    | Optional agent profile override for recap generation                                                                                                                               |
 
+## Inline Attachments and Folded Pastes
+
+Attachments and long bracketed pastes insert inline at the cursor position in the composer as single-line placeholder tokens, keeping surrounding text editable in place:
+
+- **Attachment tokens**: Pasting or dropping media files, clipboard images, or image data URIs inserts a numbered token such as `[Image #1: shot.png]` or `[PDF #2: spec.pdf]`, appending the filename whenever one is present and styling the token with the `message.user_prefix` theme slot (see [Themes]). Pasting or dropping multiple files inserts all attachment tokens separated by spaces in a single undo step.
+- **Folded paste tokens**: Bracketed text pastes that exceed [`[tui.input.paste]`][tui-input-paste] thresholds fold into a numbered token such as `[Pasted text #1 +14 lines]`, styled with the `markdown.inline_code` theme slot.
+- **Atomic editing**: Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat both inline attachment tokens and folded paste tokens as atomic units.
+- **History and round-trips**: Undo, Redo, Yank (`Ctrl+Y`), and external editor (`Ctrl+G`) round-trips preserve attachment payloads whose tokens remain referenced while pruning unreferenced ones. Prompt-history browsing (`Up` / `Down`) preserves attachment payloads when returning to an unsent draft, while submitted prompt history stores plain text.
+- **Ordered submission**: Submitting the composer expands folded pastes and preserves the inline order of interleaved text and attachments.
+
 ## Mouse Interaction
 
 [`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. At runtime, run `/mouse` (see [Commands]) or bind `toggle-mouse-capture` (see [Keybindings]) to toggle capture for the current session without modifying `config.toml`. See [Mouse][keybindings-mouse] for the full interaction table, session toggle details, and `Shift` / `Option` native text-selection bypass.
@@ -246,3 +256,4 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 [Themes]: themes.md
 [tui-dir]: ../../../crates/ox-tui/tui/
 [tui-input-mouse]: #tuiinputmouse
+[tui-input-paste]: #tuiinputpaste

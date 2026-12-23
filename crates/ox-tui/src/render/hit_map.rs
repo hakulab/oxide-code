@@ -71,7 +71,6 @@ pub(crate) enum HitTarget {
     DiffScopeToggle,
     TranscriptToggleEntry(usize),
     CodeBlockCopy(usize),
-    AttachmentChip(usize),
     TaskChip(usize),
     NoticeBar,
     StatuslineContext,
@@ -128,7 +127,7 @@ impl HitMap {
         }
     }
 
-    /// Records a 1-row clickable copy button for a fenced code block, storing its identity and text.
+    /// Records a clickable copy button for a fenced code block with its identity and text.
     pub(crate) fn push_code_block_copy(
         &mut self,
         area: Rect,

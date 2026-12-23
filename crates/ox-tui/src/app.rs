@@ -30,7 +30,7 @@ use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{
     AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode, SessionPermissionCache,
 };
@@ -45,7 +45,6 @@ use tokio::sync::{Notify, mpsc};
 pub use self::diff_pane::DiffPaneState;
 use self::doctor_inspector::DoctorInspectorState;
 pub(crate) use self::events::format_attachment_label;
-use self::events::message_text;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
@@ -64,10 +63,9 @@ use self::types::{
 };
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget,
-    FullscreenMode, FullscreenNotice, ModePolicySummary, NormalFocus, PendingAttachment,
-    PendingSubmit, PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState,
-    RewindMode, RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus,
-    TranscriptEntry,
+    FullscreenMode, FullscreenNotice, ModePolicySummary, NormalFocus, PendingSubmit,
+    PluginRestartStatus, PluginViewState, ResumePreviewTarget, ResumeState, RewindMode,
+    RewindState, SidePane, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 #[cfg(test)]
 pub use self::types::{
@@ -82,6 +80,7 @@ use crate::input::keymap::Keymap;
 use crate::input::overlay::Overlay;
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
+use crate::input::tokens::InlineTokenSpan;
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::{Notice, NoticeCenter, NoticeSeverity};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
@@ -1022,22 +1021,22 @@ impl App {
     }
 
     /// Replaces the input buffer, moves the cursor to the end, clears history browsing and
-    /// active triggers, and prunes unreferenced folded paste entries.
+    /// active triggers, and prunes unreferenced inline token entries.
     pub fn set_input(&mut self, text: String) {
         self.composer.set_input(text);
     }
 
-    pub fn pending_attachments(&self) -> &[PendingAttachment] {
-        &self.composer.pending_attachments
+    pub(crate) fn load_composer_blocks(&mut self, blocks: Vec<ContentBlock>) {
+        self.composer.load_blocks(blocks);
+    }
+
+    pub(crate) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
+        self.composer.inline_token_spans()
     }
 
     #[must_use]
     pub const fn attachment_max_bytes(&self) -> usize {
         self.composer.attachment_max_bytes
-    }
-
-    pub fn push_pending_attachment(&mut self, attachment: PendingAttachment) {
-        self.composer.pending_attachments.push(attachment);
     }
 
     #[must_use]

@@ -19,15 +19,17 @@ use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::now_millis;
 
 use super::events::{
-    compaction_summary_entry, format_attachment_label, is_rewindable_user_turn, message_text,
+    compaction_summary_entry, format_blocks_inline, is_rewindable_user_turn,
     messages_to_transcript_entries,
 };
-use super::{
-    AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ModePolicySummary, PendingAttachment, TranscriptEntry,
-};
+use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ModePolicySummary, TranscriptEntry};
 use crate::hints::HintStore;
 use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
+use crate::input::tokens::{
+    AttachmentStore, InlineTokenSpan, ResolvedSubmission, find_inline_token_spans,
+    resolve_composer_blocks, span_containing, span_for_backspace, span_for_delete,
+};
 use crate::input::trigger::ActiveTrigger;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{RenderedStatusline, StatusLineConfig};
@@ -568,7 +570,7 @@ impl TranscriptState {
         self.markdown_caches.borrow_mut().clear();
     }
 
-    pub(super) fn rewind_before_turn(&mut self, turn_index: usize) -> Option<String> {
+    pub(super) fn rewind_before_turn(&mut self, turn_index: usize) -> Option<Message> {
         let has_summary = self.has_leading_compaction_summary;
         let (msg_idx, msg) = self
             .messages
@@ -576,7 +578,7 @@ impl TranscriptState {
             .enumerate()
             .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
             .nth(turn_index)?;
-        let prompt = message_text(msg);
+        let removed = msg.clone();
 
         let entry_idx = self
             .entries
@@ -608,7 +610,7 @@ impl TranscriptState {
             self.replace_transcript_from_messages_with_compaction(remaining, has_summary);
         }
 
-        Some(prompt)
+        Some(removed)
     }
 }
 
@@ -616,7 +618,7 @@ impl TranscriptState {
 pub(super) struct ComposerState {
     pub(super) input: TextInput,
     pub(super) paste_store: PasteStore,
-    pub(super) pending_attachments: Vec<PendingAttachment>,
+    pub(super) attachment_store: AttachmentStore,
     pub(super) attachment_max_bytes: usize,
     pub(super) history: Vec<String>,
     history_index: Option<usize>,
@@ -630,7 +632,7 @@ impl Default for ComposerState {
         Self {
             input: TextInput::default(),
             paste_store: PasteStore::default(),
-            pending_attachments: Vec::new(),
+            attachment_store: AttachmentStore::default(),
             attachment_max_bytes: AttachmentsConfig::default().max_bytes,
             history: Vec::new(),
             history_index: None,
@@ -642,20 +644,33 @@ impl Default for ComposerState {
 }
 
 impl ComposerState {
-    pub(super) fn is_empty(&self) -> bool {
-        self.input.is_empty() && self.pending_attachments.is_empty()
+    pub(super) const fn is_empty(&self) -> bool {
+        self.input.is_empty()
     }
 
-    fn prune_unreferenced_pastes(&mut self) {
-        self.paste_store
-            .retain_referenced(|placeholder| self.input.references_substring(placeholder));
+    fn prune_unreferenced_tokens(&mut self) {
+        let input = &self.input;
+        let history_draft = self.history_draft.as_deref();
+        let is_referenced = |placeholder: &str| {
+            input.references_substring(placeholder)
+                || history_draft.is_some_and(|draft| draft.contains(placeholder))
+        };
+        self.paste_store.retain_referenced(is_referenced);
+        self.attachment_store.retain_referenced(is_referenced);
+    }
+
+    pub(super) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
+        find_inline_token_spans(
+            self.input.as_str(),
+            &self.paste_store,
+            &self.attachment_store,
+        )
     }
 
     pub(super) fn clear_all(&mut self) {
         self.input.clear();
-        self.prune_unreferenced_pastes();
-        self.pending_attachments.clear();
         self.reset_history_browsing();
+        self.prune_unreferenced_tokens();
         self.clear_trigger();
     }
 
@@ -670,59 +685,182 @@ impl ComposerState {
 
     pub(super) fn set_input(&mut self, text: String) {
         self.input.set_text(text);
-        self.prune_unreferenced_pastes();
         self.reset_history_browsing();
+        self.prune_unreferenced_tokens();
         self.clear_trigger();
+    }
+
+    pub(super) fn take_submission(&mut self) -> ResolvedSubmission {
+        let raw = self.input.take_text();
+        let resolved = resolve_composer_blocks(&raw, &self.paste_store, &self.attachment_store);
+        self.reset_history_browsing();
+        self.prune_unreferenced_tokens();
+        resolved
     }
 
     pub(super) fn take_expanded_input(&mut self) -> String {
         let raw = self.input.take_text();
         let expanded = self.paste_store.expand_all(&raw);
-        self.prune_unreferenced_pastes();
+        self.reset_history_browsing();
+        self.prune_unreferenced_tokens();
         expanded
     }
 
-    pub(super) fn push_attachment(
-        &mut self,
-        block: ContentBlock,
-        fallback_label: impl FnOnce() -> String,
-    ) {
-        let label = match &block {
-            ContentBlock::Attachment {
-                media_type,
-                filename,
-                ..
-            } => format_attachment_label(media_type, filename.as_deref()),
-            _ => fallback_label(),
-        };
-        self.pending_attachments
-            .push(PendingAttachment { label, block });
+    pub(super) fn insert_attachments(&mut self, blocks: impl IntoIterator<Item = ContentBlock>) {
+        let placeholders: Vec<String> = blocks
+            .into_iter()
+            .map(|block| self.attachment_store.insert(block))
+            .collect();
+        if placeholders.is_empty() {
+            return;
+        }
+        self.snap_cursor_past_interior_token();
+        let joined = placeholders.join(" ");
+        self.input.insert_str(&joined);
+        self.reset_history_browsing();
+    }
+
+    pub(super) fn load_blocks(&mut self, blocks: Vec<ContentBlock>) {
+        self.input.set_text(String::new());
+        self.reset_history_browsing();
+        self.prune_unreferenced_tokens();
+        let rendered = self.render_blocks_to_inline_text(blocks);
+        self.set_input(rendered);
+    }
+
+    pub(super) fn prepend_blocks(&mut self, blocks: Vec<ContentBlock>) {
+        let prefix = self.render_blocks_to_inline_text(blocks);
+        if prefix.is_empty() {
+            return;
+        }
+        if self.input.is_empty() {
+            self.set_input(prefix);
+        } else {
+            let existing = self.input.as_str();
+            let combined = format!("{prefix}\n{existing}");
+            self.set_input(combined);
+        }
+    }
+
+    fn render_blocks_to_inline_text(&mut self, blocks: Vec<ContentBlock>) -> String {
+        format_blocks_inline(blocks, |block| Some(self.attachment_store.insert(block)))
+    }
+
+    fn snap_cursor_past_interior_token(&mut self) {
+        if let Some(span) = self.token_span_containing(self.input.cursor()) {
+            self.input.set_cursor(span.end);
+        }
     }
 
     pub(super) fn backspace_at_cursor(&mut self) {
-        if self.input.cursor() == 0 && !self.pending_attachments.is_empty() {
-            self.pending_attachments.pop();
-            return;
-        }
-        if let Some((start, end)) = self
-            .paste_store
-            .span_ending_at(self.input.as_str(), self.input.cursor())
-        {
-            self.input.replace_range(start, end, "");
+        if let Some(span) = span_for_backspace(
+            self.input.as_str(),
+            self.input.cursor(),
+            &self.paste_store,
+            &self.attachment_store,
+        ) {
+            self.input.replace_range(span.start, span.end, "");
         } else {
             self.input.backspace();
         }
     }
 
     pub(super) fn delete_at_cursor(&mut self) {
-        if let Some((start, end)) = self
-            .paste_store
-            .span_starting_at(self.input.as_str(), self.input.cursor())
-        {
-            self.input.replace_range(start, end, "");
+        if let Some(span) = span_for_delete(
+            self.input.as_str(),
+            self.input.cursor(),
+            &self.paste_store,
+            &self.attachment_store,
+        ) {
+            self.input.replace_range(span.start, span.end, "");
         } else {
             self.input.delete();
         }
+    }
+
+    pub(super) fn move_left(&mut self) {
+        self.input.move_left();
+        if let Some(span) = self.token_span_containing(self.input.cursor()) {
+            self.input.set_cursor(span.start);
+        }
+    }
+
+    pub(super) fn move_right(&mut self) {
+        self.input.move_right();
+        if let Some(span) = self.token_span_containing(self.input.cursor()) {
+            self.input.set_cursor(span.end);
+        }
+    }
+
+    pub(super) fn move_up(&mut self) -> bool {
+        if !self.input.move_up() {
+            return false;
+        }
+        self.snap_cursor_to_nearest_token_boundary();
+        true
+    }
+
+    pub(super) fn move_down(&mut self) -> bool {
+        if !self.input.move_down() {
+            return false;
+        }
+        self.snap_cursor_to_nearest_token_boundary();
+        true
+    }
+
+    fn snap_cursor_to_nearest_token_boundary(&mut self) {
+        let cursor = self.input.cursor();
+        if let Some(span) = self.token_span_containing(cursor) {
+            let target = if cursor - span.start <= span.end - cursor {
+                span.start
+            } else {
+                span.end
+            };
+            self.input.set_cursor(target);
+        }
+    }
+
+    pub(super) fn move_word_left(&mut self) {
+        let target = self.word_left_boundary();
+        self.input.set_cursor(target);
+    }
+
+    pub(super) fn move_word_right(&mut self) {
+        let target = self.word_right_boundary();
+        self.input.set_cursor(target);
+    }
+
+    pub(super) fn kill_word_left(&mut self) {
+        let cursor = self.input.cursor();
+        let start = self.word_left_boundary();
+        self.input.kill_range(start, cursor);
+    }
+
+    pub(super) fn kill_word_right(&mut self) {
+        let cursor = self.input.cursor();
+        let end = self.word_right_boundary();
+        self.input.kill_range(cursor, end);
+    }
+
+    fn word_left_boundary(&self) -> usize {
+        let target = self.input.word_left_offset();
+        self.token_span_containing(target)
+            .map_or(target, |span| span.start)
+    }
+
+    fn word_right_boundary(&self) -> usize {
+        let target = self.input.word_right_offset();
+        self.token_span_containing(target)
+            .map_or(target, |span| span.end)
+    }
+
+    fn token_span_containing(&self, offset: usize) -> Option<InlineTokenSpan> {
+        span_containing(
+            self.input.as_str(),
+            offset,
+            &self.paste_store,
+            &self.attachment_store,
+        )
     }
 
     pub(super) fn history_prev(&mut self) {

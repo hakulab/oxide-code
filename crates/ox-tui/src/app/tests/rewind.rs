@@ -6,7 +6,7 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::session::{
     ConflictPolicy, FileRestorePlan, PlannedFileRestore, RestoreConflict, RestoreOp, SessionStore,
 };
@@ -263,11 +263,69 @@ fn fullscreen_rewind_f_forks_selected_turn_and_defers_composer_prefill() {
         app.handle_key(key('f')),
         Some(AppAction::Fork {
             turn_index: Some(1),
-            prefill: Some("second turn".into()),
+            prefill: Some(vec![ContentBlock::Text {
+                text: "second turn".into(),
+            }]),
         })
     );
     assert!(app.fullscreen().is_none());
     assert_eq!(app.input(), "");
+}
+
+#[test]
+fn apply_rewind_and_fork_rewind_restore_interleaved_inline_attachments() {
+    let attachment = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("diagram.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+    let blocks = vec![
+        ContentBlock::Text {
+            text: "Compare ".into(),
+        },
+        attachment.clone(),
+        ContentBlock::Text {
+            text: " with logs".into(),
+        },
+    ];
+    let history = vec![
+        Message::user_blocks(blocks.clone()),
+        Message::assistant("done"),
+    ];
+
+    let mut fork_app = test_app().with_messages(history.clone());
+    type_text(&mut fork_app, "/rewind");
+    assert_eq!(fork_app.handle_key(key(KeyCode::Enter)), None);
+    let Some(AppAction::Fork {
+        turn_index: Some(0),
+        prefill: Some(prefill_blocks),
+    }) = fork_app.handle_key(key('f'))
+    else {
+        panic!("expected Fork action with block prefill");
+    };
+    assert_eq!(prefill_blocks, blocks);
+    fork_app.load_composer_blocks(prefill_blocks);
+    assert_eq!(
+        fork_app.input(),
+        "Compare [Image #1: diagram.png] with logs"
+    );
+    let Some(AppAction::Submit { content, .. }) = fork_app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action after fork prefill");
+    };
+    assert_eq!(content, blocks);
+
+    let mut rewind_app = test_app().with_messages(history);
+    assert!(rewind_app.apply_rewind(0, true).is_some());
+    assert_eq!(
+        rewind_app.input(),
+        "Compare [Image #1: diagram.png] with logs"
+    );
+    let Some(AppAction::Submit { content, .. }) = rewind_app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action after rewind prefill");
+    };
+    assert_eq!(content, blocks);
 }
 
 #[test]

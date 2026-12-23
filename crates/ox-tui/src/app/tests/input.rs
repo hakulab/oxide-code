@@ -57,8 +57,9 @@ fn handle_key_edits_input_and_submits() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: "é\n2".into(),
-            attachments: Vec::new(),
+            content: vec![ContentBlock::Text {
+                text: "é\n2".into(),
+            }],
             loaded_skills: Vec::new(),
         })
     );
@@ -200,8 +201,9 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit {
-                text: prompt.into(),
-                attachments: Vec::new(),
+                content: vec![ContentBlock::Text {
+                    text: prompt.into(),
+                }],
                 loaded_skills: Vec::new(),
             })
         );
@@ -238,8 +240,9 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit {
-                text: prompt.into(),
-                attachments: Vec::new(),
+                content: vec![ContentBlock::Text {
+                    text: prompt.into(),
+                }],
                 loaded_skills: Vec::new(),
             })
         );
@@ -301,8 +304,9 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
         assert_eq!(
             app.handle_key(key(KeyCode::Enter)),
             Some(AppAction::Submit {
-                text: prompt.into(),
-                attachments: Vec::new(),
+                content: vec![ContentBlock::Text {
+                    text: prompt.into(),
+                }],
                 loaded_skills: Vec::new(),
             })
         );
@@ -448,9 +452,9 @@ fn busy_steering_supports_text_and_attachment_submissions() {
     let mut app = test_app().with_attachment_max_bytes(1024);
     app.submit_user_message("earlier prompt".into(), Vec::new());
 
-    type_text(&mut app, "check image");
+    type_text(&mut app, "check image ");
     app.handle_paste(png.display().to_string());
-    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(app.input(), "check image [Image #1: shot.png]");
     let Some(AppAction::Steer {
         message: msg1,
         mode,
@@ -459,12 +463,25 @@ fn busy_steering_supports_text_and_attachment_submissions() {
         panic!("expected queued Steer action with attachment");
     };
     assert_eq!(mode, SteeringMode::Queue);
-    assert_eq!(msg1.text, "check image");
-    assert_eq!(msg1.attachments.len(), 1);
+    assert_eq!(msg1.content.len(), 2);
+    assert_eq!(
+        msg1.content[0],
+        ContentBlock::Text {
+            text: "check image ".into(),
+        }
+    );
+    assert!(matches!(
+        msg1.content[1],
+        ContentBlock::Attachment {
+            ref media_type,
+            ref filename,
+            ..
+        } if media_type == "image/png" && filename.as_deref() == Some("shot.png")
+    ));
     assert_eq!(app.input(), "");
-    assert_eq!(app.pending_attachments(), []);
 
     app.handle_paste(pdf.display().to_string());
+    assert_eq!(app.input(), "[PDF #1: notes.pdf]");
     let Some(AppAction::Steer {
         message: msg2,
         mode,
@@ -473,9 +490,16 @@ fn busy_steering_supports_text_and_attachment_submissions() {
         panic!("expected interrupt Steer action for attachment-only");
     };
     assert_eq!(mode, SteeringMode::Interrupt);
-    assert_eq!(msg2.text, "");
-    assert_eq!(msg2.attachments.len(), 1);
-    assert_eq!(app.pending_attachments(), []);
+    assert_eq!(msg2.content.len(), 1);
+    assert!(matches!(
+        msg2.content[0],
+        ContentBlock::Attachment {
+            ref media_type,
+            ref filename,
+            ..
+        } if media_type == "application/pdf" && filename.as_deref() == Some("notes.pdf")
+    ));
+    assert_eq!(app.input(), "");
 }
 
 #[test]
@@ -533,36 +557,30 @@ fn up_arrow_recalls_queued_steering_atomically_when_composer_empty() {
 
     app.set_input(String::new());
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(app.input(), "");
-    assert_eq!(app.pending_attachments().len(), 1);
-    assert_eq!(
-        app.pending_attachments()[0].label,
-        "[application/pdf: notes.pdf]"
-    );
+    assert_eq!(app.input(), "[PDF #1: notes.pdf]");
     assert_eq!(app.pending_steering().len(), 1);
 
-    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    assert_eq!(app.pending_attachments().len(), 1);
-    assert_eq!(app.pending_steering().len(), 1);
-
-    app.set_input(String::new());
-    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
-    assert_eq!(app.pending_attachments(), []);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.input(), "check image");
-    assert_eq!(app.cursor(), "check image".len());
-    assert_eq!(app.pending_attachments().len(), 1);
-    assert_eq!(app.pending_attachments()[0].label, "[image/png: shot.png]");
+    assert_eq!(app.pending_steering().len(), 1);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.input(), "[PDF #1: notes.pdf]");
+
+    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.input(), "check image [Image #1: shot.png]");
+    assert_eq!(app.cursor(), "check image [Image #1: shot.png]".len());
     assert_eq!(app.pending_steering(), Vec::new());
 
     tx.send(msg1, SteeringMode::Queue).expect("re-queue msg1");
     assert!(tx.pop_last().is_some());
     drop(rx);
     app.set_input(String::new());
-    assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
-    assert_eq!(app.pending_attachments(), []);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.input(), "check image");
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.input(), "earlier prompt");
 }
 
 #[test]
@@ -592,9 +610,8 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
 
     app.handle_paste(long_paste.clone());
     assert_eq!(app.input(), "see: [Pasted text #2 +10 lines]");
-    for _ in 0.."[Pasted text #2 +10 lines]".len() {
-        assert_eq!(app.handle_key(key(KeyCode::Left)), None);
-    }
+    assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    assert_eq!(app.cursor(), "see: ".len());
     assert_eq!(app.handle_key(key(KeyCode::Delete)), None);
     assert_eq!(app.input(), "see: ");
 
@@ -608,8 +625,9 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: format!("see: {expected_expanded}"),
-            attachments: Vec::new(),
+            content: vec![ContentBlock::Text {
+                text: format!("see: {expected_expanded}"),
+            }],
             loaded_skills: Vec::new(),
         })
     );
@@ -643,8 +661,9 @@ fn folded_paste_survives_clear_and_undo_on_submit() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: format!("prefix {long_paste}"),
-            attachments: Vec::new(),
+            content: vec![ContentBlock::Text {
+                text: format!("prefix {long_paste}"),
+            }],
             loaded_skills: Vec::new(),
         })
     );
@@ -669,8 +688,9 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: "other message".into(),
-            attachments: Vec::new(),
+            content: vec![ContentBlock::Text {
+                text: "other message".into(),
+            }],
             loaded_skills: Vec::new(),
         })
     );
@@ -680,8 +700,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
-            text: long_paste,
-            attachments: Vec::new(),
+            content: vec![ContentBlock::Text { text: long_paste }],
             loaded_skills: Vec::new(),
         })
     );
@@ -697,42 +716,27 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
 
     let mut app = test_app().with_attachment_max_bytes(1024);
     app.handle_paste(format!("{} {}", png.display(), pdf.display()));
-    assert_eq!(app.input(), "");
-    assert_eq!(app.pending_attachments().len(), 2);
-    assert_eq!(
-        app.pending_attachments()[0].label,
-        "[image/png: diagram.png]"
-    );
-    assert_eq!(
-        app.pending_attachments()[1].label,
-        "[application/pdf: spec.pdf]"
-    );
+    assert_eq!(app.input(), "[Image #1: diagram.png] [PDF #2: spec.pdf]");
 
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert!(!app.should_quit());
 
     assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
-    assert_eq!(app.pending_attachments().len(), 1);
-    assert_eq!(
-        app.pending_attachments()[0].label,
-        "[image/png: diagram.png]"
-    );
+    assert_eq!(app.input(), "[Image #1: diagram.png] ");
 
     let action = app.handle_key(key(KeyCode::Enter));
     let Some(AppAction::Submit {
-        text,
-        attachments,
+        content,
         loaded_skills,
     }) = action
     else {
         panic!("expected attachment-only Submit action");
     };
-    assert_eq!(text, "");
-    assert_eq!(attachments.len(), 1);
+    assert_eq!(content.len(), 1);
     assert_eq!(loaded_skills, Vec::<String>::new());
-    assert_eq!(app.pending_attachments(), []);
+    assert_eq!(app.input(), "");
 
-    let messages = app.submit_user_message(text, attachments);
+    let messages = app.submit_user_blocks(content);
     assert_eq!(messages.len(), 1);
     assert_eq!(
         app.entries(),
@@ -740,14 +744,21 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     );
 
     app.handle_paste(pdf.display().to_string());
-    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(app.input(), "[PDF #1: spec.pdf]");
     let Some(AppAction::Steer { message, mode }) = app.handle_key(key(KeyCode::Enter)) else {
         panic!("expected attachment-only Steer action while busy");
     };
     assert_eq!(mode, SteeringMode::Queue);
-    assert_eq!(message.text, "");
-    assert_eq!(message.attachments.len(), 1);
-    assert_eq!(app.pending_attachments(), []);
+    assert_eq!(message.content.len(), 1);
+    assert!(matches!(
+        message.content[0],
+        ContentBlock::Attachment {
+            ref media_type,
+            ref filename,
+            ..
+        } if media_type == "application/pdf" && filename.as_deref() == Some("spec.pdf")
+    ));
+    assert_eq!(app.input(), "");
 
     app.replace_transcript_from_messages(messages);
     assert_eq!(
@@ -759,9 +770,9 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     let mut big_bytes = b"\x89PNG\r\n\x1a\n".to_vec();
     big_bytes.resize(2048, 0);
     std::fs::write(&big_png, big_bytes).expect("write oversized png");
-    let before_count = app.pending_attachments().len();
+    let before_input = app.input().to_owned();
     app.handle_paste(big_png.display().to_string());
-    assert_eq!(app.pending_attachments().len(), before_count);
+    assert_eq!(app.input(), before_input);
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg))
@@ -1019,7 +1030,7 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
 }
 
 #[test]
-fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
+fn handle_paste_decodes_data_uri_image_into_inline_attachment() {
     let mut app = test_app();
     let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
     let b64 = STANDARD.encode(png_bytes);
@@ -1027,22 +1038,23 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
 
     app.handle_paste_with_remote(uri, false);
 
-    assert_eq!(app.input(), "");
-    assert_eq!(app.pending_attachments().len(), 1);
+    assert_eq!(app.input(), "[Image #1: pasted-image.png]");
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action for data URI image");
+    };
     assert_eq!(
-        app.pending_attachments()[0].block,
-        ContentBlock::Attachment {
+        content,
+        vec![ContentBlock::Attachment {
             media_type: "image/png".into(),
             filename: Some("pasted-image.png".into()),
             source: AttachmentSource::Base64 { data: b64 },
-        }
+        }]
     );
 
     let mut small_app = test_app().with_attachment_max_bytes(8);
     let big_uri = format!("data:image/png;base64,{}", "!".repeat(64));
     small_app.handle_paste_with_remote(big_uri, false);
     assert_eq!(small_app.input(), "");
-    assert_eq!(small_app.pending_attachments(), []);
     let Some(TranscriptEntry::System(msg)) = small_app.entries().last() else {
         panic!("expected system notice for oversized data URI");
     };
@@ -1053,27 +1065,24 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
     assert_eq!(utf8_app.input(), "你好 🎉");
 
     let mut default_names = test_app();
-    for (mime, expected_name) in [
-        ("image/png", "clipboard.png"),
-        ("image/jpeg", "clipboard.jpg"),
-        ("image/webp", "clipboard.webp"),
-        ("image/gif", "clipboard.gif"),
-        ("application/pdf", "clipboard.bin"),
+    for (mime, expected_token) in [
+        ("image/png", "[Image #1: clipboard.png]"),
+        ("image/jpeg", "[Image #2: clipboard.jpg]"),
+        ("image/webp", "[Image #3: clipboard.webp]"),
+        ("image/gif", "[Image #4: clipboard.gif]"),
+        ("application/pdf", "[PDF #5: clipboard.bin]"),
     ] {
         default_names.attach_bytes(b"1234", mime, None);
+        let input = default_names.input();
         assert!(
-            default_names
-                .pending_attachments()
-                .last()
-                .expect("staged")
-                .label
-                .contains(expected_name)
+            input.ends_with(expected_token),
+            "expected `{expected_token}` in `{input}`"
         );
     }
 
     let mut tiny = test_app().with_attachment_max_bytes(2);
     tiny.attach_bytes(b"1234", "image/png", None);
-    assert_eq!(tiny.pending_attachments(), []);
+    assert_eq!(tiny.input(), "");
     assert!(matches!(
         tiny.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("failed to attach image")
@@ -1086,7 +1095,6 @@ fn handle_paste_warns_on_missing_local_media_path_in_remote_session() {
     app.handle_paste_with_remote("/Users/alice/Desktop/screenshot.png".into(), true);
 
     assert_eq!(app.input(), "");
-    assert_eq!(app.pending_attachments(), []);
     let Some(TranscriptEntry::System(msg)) = app.entries().last() else {
         panic!("expected system notice for missing remote media path");
     };
@@ -1186,12 +1194,11 @@ fn ctrl_c_interrupts_busy_turn_clears_composer_and_double_presses_to_quit() {
         Some(&TranscriptEntry::System("Interrupted.".into()))
     );
 
-    type_text(&mut app, "draft prompt");
+    type_text(&mut app, "draft prompt ");
     app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
-    assert_ne!(app.pending_attachments(), []);
+    assert_eq!(app.input(), "draft prompt [Image #1: shot.png]");
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
     assert_eq!(app.input(), "");
-    assert_eq!(app.pending_attachments(), []);
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
@@ -1416,5 +1423,487 @@ fn custom_exact_and_prefix_action_fallback_returns_without_replaying_followup_ke
         app.input(),
         "",
         "follow-up key must not be replayed when mismatch fallback returned an action"
+    );
+}
+
+#[test]
+fn inline_attachment_inserts_at_cursor_and_submits_interleaved_blocks() {
+    let mut app = test_app();
+    type_text(&mut app, "Compare  with the logs");
+    for _ in 0.." with the logs".len() {
+        assert_eq!(app.handle_key(key(KeyCode::Left)), None);
+    }
+
+    app.attach_bytes(b"png-bytes", "image/png", Some("diagram.png".into()));
+
+    assert_eq!(app.input(), "Compare [Image #1: diagram.png] with the logs");
+    assert_eq!(app.cursor(), "Compare [Image #1: diagram.png]".len());
+
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action");
+    };
+    assert_eq!(content.len(), 3);
+    assert_eq!(
+        content[0],
+        ContentBlock::Text {
+            text: "Compare ".into(),
+        }
+    );
+    assert!(matches!(
+        content[1],
+        ContentBlock::Attachment {
+            ref media_type,
+            ref filename,
+            ..
+        } if media_type == "image/png" && filename.as_deref() == Some("diagram.png")
+    ));
+    assert_eq!(
+        content[2],
+        ContentBlock::Text {
+            text: " with the logs".into(),
+        }
+    );
+}
+
+#[test]
+fn multi_file_paste_inserts_inline_in_single_undo_step() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let png = dir.path().join("first.png");
+    let pdf = dir.path().join("second.pdf");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
+    std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
+
+    let mut app = test_app().with_attachment_max_bytes(1024);
+    type_text(&mut app, "see ");
+    let png_path = png.display();
+    let pdf_path = pdf.display();
+    app.handle_paste(format!("{png_path} {pdf_path}"));
+    assert_eq!(
+        app.input(),
+        "see [Image #1: first.png] [PDF #2: second.pdf]"
+    );
+
+    assert_eq!(app.handle_key(ctrl('_')), None);
+    assert_eq!(app.input(), "see ");
+
+    assert_eq!(app.handle_key(super_key(shift('Z'))), None);
+    assert_eq!(
+        app.input(),
+        "see [Image #1: first.png] [PDF #2: second.pdf]"
+    );
+
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action after redo");
+    };
+    assert_eq!(content.len(), 3);
+    assert_eq!(
+        content[0],
+        ContentBlock::Text {
+            text: "see ".into(),
+        }
+    );
+    assert!(matches!(
+        content[1],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("first.png")
+    ));
+    assert!(matches!(
+        content[2],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("second.pdf")
+    ));
+}
+
+#[test]
+fn token_aware_cursor_navigation_and_deletion_work_across_attachment_and_paste_tokens() {
+    let mut app = test_app();
+    let long_paste = (1..=10)
+        .map(|i| format!("line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    type_text(&mut app, "ab ");
+    app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
+    type_text(&mut app, " ");
+    app.handle_paste(long_paste.clone());
+    type_text(&mut app, " cd");
+    let full = "ab [Image #1: shot.png] [Pasted text #1 +10 lines] cd";
+    assert_eq!(app.input(), full);
+
+    let paste_start = "ab [Image #1: shot.png] ".len();
+    let paste_end = paste_start + "[Pasted text #1 +10 lines]".len();
+    let att_start = "ab ".len();
+    let att_end = att_start + "[Image #1: shot.png]".len();
+
+    for _ in 0..3 {
+        app.handle_key(key(KeyCode::Left));
+    }
+    assert_eq!(app.cursor(), paste_end);
+
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.cursor(), paste_start);
+
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.cursor(), paste_end);
+
+    app.execute_input_command(CommandId::MoveWordLeft);
+    assert_eq!(app.cursor(), paste_start);
+    app.execute_input_command(CommandId::MoveWordLeft);
+    assert_eq!(app.cursor(), att_start);
+    app.execute_input_command(CommandId::MoveWordRight);
+    assert_eq!(app.cursor(), att_end);
+    app.execute_input_command(CommandId::MoveWordRight);
+    assert_eq!(app.cursor(), paste_end);
+
+    app.execute_input_command(CommandId::KillWordLeft);
+    assert_eq!(app.input(), "ab [Image #1: shot.png]  cd");
+    app.execute_input_command(CommandId::Yank);
+    assert_eq!(app.input(), full);
+
+    app.execute_input_command(CommandId::MoveCursorHome);
+    app.execute_input_command(CommandId::MoveWordRight);
+    assert_eq!(app.cursor(), "ab".len());
+    app.execute_input_command(CommandId::KillWordRight);
+    assert_eq!(app.input(), "ab [Pasted text #1 +10 lines] cd");
+    app.execute_input_command(CommandId::Yank);
+    assert_eq!(app.input(), full);
+
+    app.execute_input_command(CommandId::MoveCursorHome);
+    app.handle_key(shift(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Up));
+    type_text(&mut app, "012345678");
+    assert_eq!(app.cursor(), 9);
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.cursor(), "012345678\nab ".len());
+
+    app.handle_key(key(KeyCode::Delete));
+    assert_eq!(app.input(), "012345678\nab  [Pasted text #1 +10 lines] cd");
+    app.execute_input_command(CommandId::Undo);
+    assert_eq!(
+        app.input(),
+        "012345678\nab [Image #1: shot.png] [Pasted text #1 +10 lines] cd"
+    );
+    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.input(), "012345678\nab  [Pasted text #1 +10 lines] cd");
+}
+
+#[test]
+fn killed_attachment_token_survives_other_submit_and_resolves_after_yank() {
+    let mut app = test_app();
+    app.attach_bytes(b"img-bytes", "image/png", Some("shot.png".into()));
+    assert_eq!(app.input(), "[Image #1: shot.png]");
+
+    app.handle_key(ctrl('u'));
+    assert_eq!(app.input(), "");
+
+    type_text(&mut app, "unrelated prompt");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit {
+            content: vec![ContentBlock::Text {
+                text: "unrelated prompt".into(),
+            }],
+            loaded_skills: Vec::new(),
+        })
+    );
+
+    app.handle_key(ctrl('y'));
+    assert_eq!(app.input(), "[Image #1: shot.png]");
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action after yanking attachment token");
+    };
+    assert_eq!(content.len(), 1);
+    assert!(matches!(
+        content[0],
+        ContentBlock::Attachment {
+            ref media_type,
+            ref filename,
+            ..
+        } if media_type == "image/png" && filename.as_deref() == Some("shot.png")
+    ));
+}
+
+#[test]
+fn history_browsing_preserves_draft_attachments_across_up_and_down() {
+    let mut app = test_app();
+    type_text(&mut app, "previous prompt");
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit { .. })
+    ));
+
+    type_text(&mut app, "check ");
+    app.attach_bytes(b"img", "image/png", Some("draft.png".into()));
+    assert_eq!(app.input(), "check [Image #1: draft.png]");
+
+    app.handle_key(ctrl('p'));
+    assert_eq!(app.input(), "previous prompt");
+    app.handle_key(ctrl('n'));
+    assert_eq!(app.input(), "check [Image #1: draft.png]");
+
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action");
+    };
+    assert_eq!(content.len(), 2);
+    assert_eq!(
+        content[0],
+        ContentBlock::Text {
+            text: "check ".into(),
+        }
+    );
+    assert!(matches!(
+        content[1],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("draft.png")
+    ));
+}
+
+#[test]
+fn editor_round_trip_keeps_moved_attachments_prunes_removed_and_expands_pastes() {
+    let mut app = test_app();
+    let long_paste = (1..=10)
+        .map(|i| format!("log {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    type_text(&mut app, "before ");
+    app.attach_bytes(b"img-a", "image/png", Some("keep.png".into()));
+    type_text(&mut app, " ");
+    app.attach_bytes(b"img-b", "image/png", Some("drop.png".into()));
+    type_text(&mut app, " ");
+    app.handle_paste(long_paste.clone());
+
+    let exported = app.expanded_input();
+    assert_eq!(
+        exported,
+        format!("before [Image #1: keep.png] [Image #2: drop.png] {long_paste}")
+    );
+
+    app.set_input(format!("{long_paste} after [Image #1: keep.png]"));
+
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action");
+    };
+    assert_eq!(content.len(), 2);
+    assert_eq!(
+        content[0],
+        ContentBlock::Text {
+            text: format!("{long_paste} after "),
+        }
+    );
+    assert!(matches!(
+        content[1],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("keep.png")
+    ));
+
+    type_text(&mut app, "[Image #2: drop.png]");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit {
+            content: vec![ContentBlock::Text {
+                text: "[Image #2: drop.png]".into(),
+            }],
+            loaded_skills: Vec::new(),
+        })
+    );
+}
+
+#[test]
+fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment_filenames() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    crate::test_support::write_test_skill(
+        temp.path(),
+        "review",
+        indoc! {"
+            ---
+            name: review
+            description: Review changes
+            ---
+
+            Review body.
+        "},
+    );
+    crate::test_support::write_test_skill(
+        temp.path(),
+        "decoy",
+        indoc! {"
+            ---
+            name: decoy
+            description: Should not trigger from attachment filename
+            ---
+
+            Decoy body.
+        "},
+    );
+
+    let skills = std::sync::Arc::new(ox_core::skills::SkillRegistry::discover(&[temp
+        .path()
+        .to_path_buf()]));
+    let mut app = test_app().with_skills(&skills);
+
+    type_text(&mut app, "please $review ");
+    app.attach_bytes(b"img", "image/png", Some("$decoy.png".into()));
+    type_text(&mut app, " and $review again");
+
+    let Some(AppAction::Submit {
+        content,
+        loaded_skills,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected Submit action");
+    };
+    assert_eq!(loaded_skills, vec!["review"]);
+    assert_eq!(content.len(), 3);
+    let ContentBlock::Text { text: first_text } = &content[0] else {
+        panic!("expected combined skill and leading text block at index 0");
+    };
+    assert_eq!(first_text.matches(r#"<skill name="review">"#).count(), 1);
+    assert!(!first_text.contains("decoy"));
+    assert!(first_text.ends_with("\n\nplease $review "));
+    assert!(matches!(
+        content[1],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("$decoy.png")
+    ));
+    assert_eq!(
+        content[2],
+        ContentBlock::Text {
+            text: " and $review again".into(),
+        }
+    );
+
+    app.attach_bytes(b"img", "image/png", Some("first.png".into()));
+    type_text(&mut app, " run $review");
+    let Some(AppAction::Submit {
+        content: att_first,
+        loaded_skills: att_first_skills,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected attachment-first Submit action");
+    };
+    assert_eq!(att_first_skills, vec!["review"]);
+    assert_eq!(att_first.len(), 3);
+    let ContentBlock::Text { text: skill_block } = &att_first[0] else {
+        panic!("expected prepended skill block at index 0");
+    };
+    assert_eq!(skill_block.matches(r#"<skill name="review">"#).count(), 1);
+    assert!(skill_block.contains("Review body."));
+    assert!(matches!(
+        att_first[1],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("first.png")
+    ));
+    assert_eq!(
+        att_first[2],
+        ContentBlock::Text {
+            text: " run $review".into(),
+        }
+    );
+}
+
+#[test]
+fn refresh_trigger_ignores_trigger_prefix_inside_inline_attachment_token() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+    std::fs::write(temp.path().join("src/[id].tsx"), "export default null;")
+        .expect("write [id].tsx");
+    let mut app = test_app().with_cwd(temp.path().to_string_lossy());
+
+    app.attach_bytes(b"img", "image/png", Some("@id".into()));
+    assert_eq!(app.input(), "[Image #1: @id]");
+    assert_eq!(app.active_trigger(), None);
+}
+
+#[test]
+fn steering_queue_recall_and_restore_preserve_interleaved_inline_attachments() {
+    let mut app = test_app();
+    app.submit_user_message("working".into(), Vec::new());
+    let (tx, _rx) = steering_channel();
+    app.set_active_steering(Some(tx.clone()));
+
+    type_text(&mut app, "compare ");
+    app.attach_bytes(b"img-a", "image/png", Some("a.png".into()));
+    type_text(&mut app, " with ");
+    app.attach_bytes(b"img-b", "image/png", Some("b.png".into()));
+
+    let Some(AppAction::Steer { message, mode }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Steer action");
+    };
+    assert_eq!(mode, SteeringMode::Queue);
+    assert_eq!(message.content.len(), 4);
+    tx.send(message.clone(), mode).expect("queue steering");
+
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(
+        app.input(),
+        "compare [Image #1: a.png] with [Image #2: b.png]"
+    );
+    let Some(AppAction::Steer {
+        message: resubmitted,
+        ..
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected Steer action after recall");
+    };
+    assert_eq!(resubmitted.content, message.content);
+
+    tx.send(resubmitted, SteeringMode::Queue)
+        .expect("requeue steering");
+    type_text(&mut app, "local draft");
+    app.apply_agent_event(AgentEvent::Error("boom".into()));
+
+    assert_eq!(
+        app.input(),
+        "compare [Image #1: a.png] with [Image #2: b.png]\nlocal draft"
+    );
+    let Some(AppAction::Submit { content, .. }) = app.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected Submit action after restore");
+    };
+    assert_eq!(content.len(), 5);
+    assert_eq!(
+        content[0],
+        ContentBlock::Text {
+            text: "compare ".into(),
+        }
+    );
+    assert!(matches!(
+        content[1],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("a.png")
+    ));
+    assert_eq!(
+        content[2],
+        ContentBlock::Text {
+            text: " with ".into(),
+        }
+    );
+    assert!(matches!(
+        content[3],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("b.png")
+    ));
+    assert_eq!(
+        content[4],
+        ContentBlock::Text {
+            text: "\nlocal draft".into(),
+        }
     );
 }
