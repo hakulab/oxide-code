@@ -24,16 +24,33 @@ test.describe('oxide-code docs smoke tests', () => {
       .poll(() => heroImg.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
       .toBe(true);
 
+    const darkLogo = page.locator('a.site-title img[src*="logo-dark"]');
+    const lightLogo = page.locator('a.site-title img[src*="logo-light"]');
+
     const themeSelect = page.locator('starlight-theme-select select').first();
     await expect(themeSelect).toHaveValue('auto');
 
     await themeSelect.selectOption('dark');
     await expect(themeSelect).toHaveValue('dark');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(darkLogo).toBeVisible();
+    await expect
+      .poll(() =>
+        darkLogo.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+      )
+      .toBe(true);
+    await expect(lightLogo).toBeHidden();
 
     await themeSelect.selectOption('light');
     await expect(themeSelect).toHaveValue('light');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(lightLogo).toBeVisible();
+    await expect
+      .poll(() =>
+        lightLogo.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+      )
+      .toBe(true);
+    await expect(darkLogo).toBeHidden();
 
     await themeSelect.selectOption('auto');
     await expect(themeSelect).toHaveValue('auto');
