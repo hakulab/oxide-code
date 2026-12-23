@@ -150,17 +150,18 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             "path is not a regular file or directory: {display_root}"
         )));
     }
-    if let Ok(canonical_root) = tokio::fs::canonicalize(&search_root).await {
-        ctx.check_read(&canonical_root, display_root)?;
-    }
+    let canonical_root = tokio::fs::canonicalize(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
+    ctx.check_read(&canonical_root, display_root)?;
     if is_dir {
-        _ = tokio::fs::read_dir(&search_root)
+        _ = tokio::fs::read_dir(&canonical_root)
             .await
             .map_err(|err| ToolError::path_io(display_root, err))?;
     }
 
     let params = SearchParams {
-        root: search_root,
+        root: canonical_root,
         base_prefix: base_prefix.clone(),
         is_dir,
         regex,

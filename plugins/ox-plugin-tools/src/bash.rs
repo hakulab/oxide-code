@@ -31,10 +31,6 @@ const DEFAULT_TIMEOUT_SECS: u64 = 120;
 pub(crate) const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
 
-fn default_sandbox() -> bool {
-    true
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BashArgs {
@@ -46,6 +42,10 @@ struct BashArgs {
     #[serde(default = "default_sandbox")]
     sandbox: bool,
     reason: Option<String>,
+}
+
+fn default_sandbox() -> bool {
+    true
 }
 
 /// Returns the manifest definition for the `bash` tool.
@@ -92,29 +92,26 @@ pub(crate) fn spec() -> ToolDefinition {
     }
 }
 
-/// Builds a `sh -c` [`Command`] routed through `sandbox` when active and requested, or a plain
-/// unsandboxed shell command otherwise.
+/// Builds a non-interactive `sh -c` [`Command`] rooted at `cwd` with piped stdout and stderr,
+/// routed through `sandbox` when provided.
 pub(crate) fn build_bash_command(
     command: &str,
     cwd: &Path,
     session_id: Option<&str>,
     sandbox: Option<&SandboxRuntime>,
-    use_sandbox: bool,
 ) -> Result<Command, ToolError> {
-    if use_sandbox && let Some(runtime) = sandbox {
-        return runtime.build_bash_command(command, cwd, session_id);
-    }
-    Ok(build_shell_command(command, cwd, session_id))
-}
-
-/// Builds a non-interactive `sh -c` [`Command`] rooted at `cwd` with piped stdout and stderr.
-pub(crate) fn build_shell_command(command: &str, cwd: &Path, session_id: Option<&str>) -> Command {
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+    let mut cmd = if let Some(runtime) = sandbox {
+        runtime.build_bash_command(command, cwd)?
+    } else {
+        let mut shell = Command::new("sh");
+        shell
+            .arg("-c")
+            .arg(command)
+            .current_dir(cwd)
+            .stdin(Stdio::null());
+        shell
+    };
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("EDITOR", "true")
         .env("GIT_EDITOR", "true")
@@ -124,7 +121,7 @@ pub(crate) fn build_shell_command(command: &str, cwd: &Path, session_id: Option<
     } else {
         cmd.env_remove("OX_SESSION_ID");
     }
-    cmd
+    Ok(cmd)
 }
 
 /// Runs a shell command in its own Unix process group rooted at `ctx.cwd`, terminating the entire
@@ -205,8 +202,7 @@ async fn execute_foreground(
         &args.command,
         &ctx.cwd,
         ctx.session_id.as_deref(),
-        ctx.sandbox.as_deref(),
-        args.sandbox,
+        ctx.sandbox.as_deref().filter(|_| args.sandbox),
     )?;
     let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
     let mut readers = ForegroundReaders::spawn(&mut child);

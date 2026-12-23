@@ -1206,6 +1206,16 @@ async fn initialize_with_sandbox_enforces_file_tool_boundaries() {
     assert!(edit_ro.is_error);
     assert!(edit_ro.content.contains("read_only_subpaths"));
 
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join server").expect("server ok");
+}
+
+#[tokio::test]
+async fn initialize_with_sandbox_enforces_search_tool_boundaries() {
+    let fx = create_sandbox_fixture();
+    let (client, server_task) = connect_client_with_config(json!({ "sandbox": fx.spec })).await;
+    let opts = ToolCallOptions::default().with_cwd(&fx.workdir);
+
     let glob_res = client
         .call_tool("glob", json!({ "pattern": "*.txt" }), opts)
         .await
@@ -1232,6 +1242,19 @@ async fn initialize_with_sandbox_enforces_file_tool_boundaries() {
         .expect("glob denied");
     assert!(glob_denied.is_error);
     assert!(glob_denied.content.contains("deny_read_paths"));
+
+    for target in [&fx.secrets, &fx.secrets.join("id_ed25519")] {
+        let grep_denied = client
+            .call_tool(
+                "grep",
+                json!({ "pattern": "SECRET", "path": target.display().to_string() }),
+                opts,
+            )
+            .await
+            .expect("grep denied");
+        assert!(grep_denied.is_error);
+        assert!(grep_denied.content.contains("deny_read_paths"));
+    }
 
     client.shutdown().await.expect("shutdown");
     server_task.await.expect("join server").expect("server ok");
@@ -1291,6 +1314,26 @@ async fn initialize_with_sandbox_enforces_bash_and_escape_hatch() {
         ox_sys::sandbox::probe_backend().backend,
         ox_sys::sandbox::SandboxBackend::Seatbelt
     ) {
+        let allowed_file = fx.workdir.join("allowed-by-os.txt");
+        let allowed = client
+            .call_tool(
+                "bash",
+                json!({
+                    "command": format!("printf inside > '{}'", allowed_file.display()),
+                }),
+                opts,
+            )
+            .await
+            .expect("bash sandboxed inside workdir");
+        assert!(
+            !allowed.is_error,
+            "sandboxed bash inside workdir failed: {allowed:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&allowed_file).expect("read allowed"),
+            "inside"
+        );
+
         let blocked_file = fx.outside.join("blocked-by-os.txt");
         let sandboxed = client
             .call_tool(
@@ -1311,4 +1354,93 @@ async fn initialize_with_sandbox_enforces_bash_and_escape_hatch() {
 
     client.shutdown().await.expect("shutdown");
     server_task.await.expect("join server").expect("server ok");
+}
+
+#[tokio::test]
+async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
+    let fx = create_sandbox_fixture();
+    let (client, server_task) = connect_client_with_config(json!({ "sandbox": fx.spec })).await;
+    let opts = ToolCallOptions::default().with_cwd(&fx.workdir);
+
+    let bg_escaped = fx.outside.join("bg-escaped.txt");
+    let start_unsandboxed = client
+        .call_tool(
+            "bash",
+            json!({
+                "command": format!("printf bg-ok > '{}'", bg_escaped.display()),
+                "run_in_background": true,
+                "sandbox": false,
+                "reason": "background escape hatch test",
+            }),
+            opts,
+        )
+        .await
+        .expect("start background unsandboxed bash");
+    assert!(!start_unsandboxed.is_error);
+    let task_id = extract_task_id(&start_unsandboxed);
+    let out = client
+        .call_tool(
+            "bash_output",
+            json!({ "task_id": task_id, "wait_secs": 5 }),
+            opts,
+        )
+        .await
+        .expect("poll unsandboxed background task");
+    assert!(!out.is_error);
+    assert!(out.content.contains("status: completed"));
+    assert_eq!(
+        fs::read_to_string(&bg_escaped).expect("read bg escaped"),
+        "bg-ok"
+    );
+
+    if matches!(
+        ox_sys::sandbox::probe_backend().backend,
+        ox_sys::sandbox::SandboxBackend::Seatbelt
+    ) {
+        let bg_blocked = fx.outside.join("bg-blocked.txt");
+        let start_sandboxed = client
+            .call_tool(
+                "bash",
+                json!({
+                    "command": format!("printf nope > '{}'", bg_blocked.display()),
+                    "run_in_background": true,
+                }),
+                opts,
+            )
+            .await
+            .expect("start background sandboxed bash");
+        assert!(!start_sandboxed.is_error);
+        let task_id = extract_task_id(&start_sandboxed);
+        let out = client
+            .call_tool(
+                "bash_output",
+                json!({ "task_id": task_id, "wait_secs": 5 }),
+                opts,
+            )
+            .await
+            .expect("poll sandboxed background task");
+        assert!(!out.is_error);
+        assert!(out.content.contains("status: failed"));
+        assert!(!bg_blocked.exists());
+    }
+
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join server").expect("server ok");
+}
+
+fn extract_task_id(output: &ToolOutput) -> String {
+    output
+        .display
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<ToolDisplay>(value.clone()).ok())
+        .and_then(|d| {
+            d.blocks.iter().find_map(|block| match block {
+                DisplayBlock::Fields { fields, .. } => fields
+                    .iter()
+                    .find(|f| f.key == "task_id")
+                    .map(|f| f.value.clone()),
+                _ => None,
+            })
+        })
+        .expect("background bash display must include task_id field")
 }

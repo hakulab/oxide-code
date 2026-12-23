@@ -27,7 +27,7 @@ Every `ox` plugin runs out-of-process over stdio NDJSON-RPC 2.0, and configurati
 
 ### Private Local IPC, Workspace Permissions & Lean Tokens
 
-`ox` plugins use private stdio pipes, the TUI talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), and `ox-plugin-mcp --listen` is opt-in. Progressive skills and deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
+`ox` plugins use private stdio pipes, the TUI talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), and `ox-plugin-mcp --listen` is opt-in. OS-level sandboxing (`[sandbox]` in [Configuration], [Permissions]) isolates `bash` and built-in file tools, while progressive skills and deferred MCP keep token overhead low. This avoids:
 
 - [Local control-plane auth bypass (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp]
 - [Plaintext signing files in read-permissive workspaces][dsh-8678]
@@ -71,8 +71,6 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 
 [^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].
 
-[^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
-
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [Command Hooks]: ../../reference/extensions/hooks.md
@@ -98,13 +96,13 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [ghsa-8m2g-8cgm-3vcp]: https://github.com/advisories/GHSA-8m2g-8cgm-3vcp
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-49289293]: https://news.ycombinator.com/item?id=49289293
-[Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
 [Official Plugins]: ../../reference/plugins/index.md
 [Performance]: ../../reference/core/performance.md
+[Permissions]: ../../reference/core/permissions.md
 [Plugin Protocol]: ../../reference/plugins/protocol.md
 [Plugin UI]: ../../reference/plugins/ui.md
 [Sessions]: ../../reference/core/sessions.md

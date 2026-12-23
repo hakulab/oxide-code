@@ -1,7 +1,7 @@
 //! Shared filesystem and path helpers.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{
@@ -290,6 +290,26 @@ pub fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
                     }
                 }
             }
+        }
+    }
+
+    // Normalize on-disk casing for the longest existing prefix on case-insensitive filesystems.
+    let mut existing = resolved.clone();
+    let mut tail = Vec::new();
+    while !existing.as_os_str().is_empty() {
+        if let Ok(canon) = fs::canonicalize(&existing) {
+            let mut out = canon;
+            for seg in tail.into_iter().rev() {
+                out.push(seg);
+            }
+            return Some(out);
+        }
+        let Some(name) = existing.file_name().map(OsStr::to_os_string) else {
+            break;
+        };
+        tail.push(name);
+        if !existing.pop() {
+            break;
         }
     }
 

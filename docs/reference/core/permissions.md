@@ -108,7 +108,7 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 
 ## Sandbox Control-Surface Invariants
 
-When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and always prompts the user (or fails closed in headless runs) unless `YOLO` mode is active, even when a `PermissionRequest` hook returns `allow`.
+When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and escalates past `PermissionRequest` `allow` hooks to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active.
 
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 

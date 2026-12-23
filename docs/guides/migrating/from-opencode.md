@@ -38,7 +38,9 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 - **Explicit trust**: Project-local instructions, skills, profiles, guards, and MCP configs require trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]).
 - **Bounded delegation**: Cap subagents with `read_only`, `tools` allowlists, `max_turns`, and `max_depth`.
 
-Model catalog sync[^model-catalog], remote MCP OAuth 2.1[^mcp-oauth], and OS sandboxing[^sandbox] are planned per [Architectural Principles].
+- **OS-level sandboxing**: Isolates `bash` subprocesses and built-in file tools under `[sandbox]` in [Configuration] and [Permissions].
+
+Model catalog sync[^model-catalog] and remote MCP OAuth 2.1[^mcp-oauth] are planned per [Architectural Principles].
 
 ## File and Concept Mapping
 
@@ -81,15 +83,12 @@ In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugi
 
 [^model-catalog]: Planned official model catalog and pricing sync plugin backed by `models.dev` and `/v1/models`, tracked in [#1478][Issue 1478].
 
-[^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
-
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
-[Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md

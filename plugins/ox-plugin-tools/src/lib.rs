@@ -326,8 +326,7 @@ pub(crate) fn compile_glob_pattern(
 }
 
 /// Builds a deterministic `.gitignore` / `.ignore`-aware directory walker that stays on a single
-/// filesystem, bounds traversal depth, skips VCS metadata directories, and prunes sandbox-denied
-/// entries.
+/// filesystem, bounds depth, skips VCS directories, and prunes sandbox-denied entries.
 pub(crate) fn build_file_walker(
     root: &Path,
     include_hidden: bool,

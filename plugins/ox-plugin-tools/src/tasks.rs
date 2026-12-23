@@ -165,7 +165,6 @@ impl BackgroundTaskStore {
             req.cwd,
             req.session_id.as_deref(),
             req.sandbox.as_deref(),
-            req.sandbox.is_some(),
         )?;
         let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
         let stdout = child.take_stdout();

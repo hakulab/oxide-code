@@ -287,7 +287,7 @@ impl WorkspaceRuntime {
             &runtime.extensions.sandbox,
             &workdir,
             ox_bin.as_deref(),
-        );
+        )?;
         let wire = build_wire(runtime.model.provider.clone())?;
         Ok(Self {
             workdir,

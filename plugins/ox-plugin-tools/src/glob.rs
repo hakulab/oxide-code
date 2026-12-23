@@ -88,10 +88,11 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             "path is not a directory: {display_root}"
         )));
     }
-    if let Ok(canonical_root) = tokio::fs::canonicalize(&search_root).await {
-        ctx.check_read(&canonical_root, display_root)?;
-    }
-    _ = tokio::fs::read_dir(&search_root)
+    let canonical_root = tokio::fs::canonicalize(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
+    ctx.check_read(&canonical_root, display_root)?;
+    _ = tokio::fs::read_dir(&canonical_root)
         .await
         .map_err(|err| ToolError::path_io(display_root, err))?;
 
@@ -103,7 +104,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     let result = tokio::task::spawn_blocking(move || {
         walk_glob(
-            &search_root,
+            &canonical_root,
             walk_prefix.as_deref(),
             &matcher,
             limit,

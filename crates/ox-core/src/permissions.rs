@@ -217,10 +217,6 @@ pub fn format_plan_mode_tool_disabled(tool_name: &str, suggest_exit: bool) -> St
     }
 }
 
-fn is_unsandboxed_bash(request: &PermissionRequest<'_>) -> bool {
-    request.tool_name == "bash" && request.arguments.get("sandbox") == Some(&Value::Bool(false))
-}
-
 async fn evaluate_permission_inner(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
@@ -328,6 +324,10 @@ async fn evaluate_permission_inner(
             reason: effective_reason.map(str::to_owned),
         },
     }
+}
+
+fn is_unsandboxed_bash(request: &PermissionRequest<'_>) -> bool {
+    request.tool_name == "bash" && request.arguments.get("sandbox") == Some(&Value::Bool(false))
 }
 
 #[cfg(test)]
@@ -574,7 +574,7 @@ mod tests {
         let allow_hooks = permission_hook("allow", "approved by policy");
         let deny_hooks = permission_hook("deny", "forbidden by policy");
 
-        // Hook Allow must not short-circuit unsandboxed bash; headless mode returns Ask with reason.
+        // Hook Allow must not short-circuit unsandboxed bash, so headless mode returns Ask.
         let headless_ctx = PermissionGateContext {
             cwd: dir.path(),
             trusted: None,
@@ -590,7 +590,7 @@ mod tests {
             Some("Unsandboxed bash execution requested: needs host docker socket")
         );
 
-        // Interactive handler is invoked with the unsandboxed reason even when a hook returned Allow.
+        // Interactive handler still receives the unsandboxed reason after a hook Allow.
         let recording = RecordingHandler {
             decision: PermissionDecision::Allow,
             last_reason: std::sync::Mutex::new(None),

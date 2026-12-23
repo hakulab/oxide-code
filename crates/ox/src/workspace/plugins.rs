@@ -277,19 +277,30 @@ fn resolve_effective_plugins_with_ctx(
     effective
 }
 
+fn apply_official_timeout_defaults(entry: &mut PluginConfig, spec: &OfficialPluginSpec) {
+    if entry.startup_timeout_ms.is_none() && matches!(entry.timeout_ms, None | Some(0)) {
+        entry.startup_timeout_ms = spec.default_startup_timeout_ms;
+    }
+    if entry.timeout_ms.is_none() {
+        entry.timeout_ms = spec.default_timeout_ms;
+    }
+}
+
 pub(crate) fn inject_tools_sandbox_config(
     plugins: &mut [PluginConfig],
     sandbox: &SandboxConfig,
     workdir: &Path,
     ox_bin: Option<&Path>,
-) {
+) -> Result<()> {
     if !sandbox.enabled {
-        return;
+        return Ok(());
     }
     let spec = sandbox.resolve(workdir);
-    let Ok(spec_value) = serde_json::to_value(&spec) else {
-        return;
-    };
+    let spec_value =
+        serde_json::to_value(&spec).context("failed to serialize resolved sandbox policy")?;
+    let bin_value = ox_bin
+        .map(|bin| serde_json::to_value(bin).context("failed to serialize ox binary path"))
+        .transpose()?;
     for plugin in plugins.iter_mut() {
         if plugin.name != "tools" {
             continue;
@@ -299,22 +310,12 @@ pub(crate) fn inject_tools_sandbox_config(
         }
         if let Some(obj) = plugin.config.as_object_mut() {
             obj.insert("sandbox".to_owned(), spec_value.clone());
-            if let Some(bin) = ox_bin
-                && let Ok(bin_value) = serde_json::to_value(bin)
-            {
-                obj.insert("ox_bin".to_owned(), bin_value);
+            if let Some(bin_val) = &bin_value {
+                obj.insert("ox_bin".to_owned(), bin_val.clone());
             }
         }
     }
-}
-
-fn apply_official_timeout_defaults(entry: &mut PluginConfig, spec: &OfficialPluginSpec) {
-    if entry.startup_timeout_ms.is_none() && matches!(entry.timeout_ms, None | Some(0)) {
-        entry.startup_timeout_ms = spec.default_startup_timeout_ms;
-    }
-    if entry.timeout_ms.is_none() {
-        entry.timeout_ms = spec.default_timeout_ms;
-    }
+    Ok(())
 }
 
 pub(crate) fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
@@ -1761,6 +1762,10 @@ mod tests {
     fn inject_tools_sandbox_config_populates_tools_plugin_and_preserves_existing_keys() {
         let dir = TempDir::new().expect("tempdir");
         let ox_bin = Path::new("/usr/local/bin/ox");
+        let enabled_cfg = super::SandboxConfig::default();
+        let expected_spec =
+            serde_json::to_value(enabled_cfg.resolve(dir.path())).expect("serialize expected spec");
+
         let mut plugins = vec![
             PluginConfig {
                 config: json!({ "existing_key": "keep" }),
@@ -1768,15 +1773,24 @@ mod tests {
             },
             plugin_entry("memory"),
         ];
-
-        let enabled_cfg = super::SandboxConfig::default();
-        super::inject_tools_sandbox_config(&mut plugins, &enabled_cfg, dir.path(), Some(ox_bin));
+        super::inject_tools_sandbox_config(&mut plugins, &enabled_cfg, dir.path(), Some(ox_bin))
+            .expect("inject with existing config");
 
         let tools_cfg = plugins[0].config.as_object().expect("tools config object");
         assert_eq!(tools_cfg.get("existing_key"), Some(&json!("keep")));
         assert_eq!(tools_cfg.get("ox_bin"), Some(&json!("/usr/local/bin/ox")));
-        assert!(tools_cfg.get("sandbox").is_some());
+        assert_eq!(tools_cfg.get("sandbox"), Some(&expected_spec));
         assert_eq!(plugins[1].config, Value::Null);
+
+        let mut null_plugins = vec![plugin_entry("tools")];
+        super::inject_tools_sandbox_config(&mut null_plugins, &enabled_cfg, dir.path(), None)
+            .expect("inject into null config");
+        let promoted_cfg = null_plugins[0]
+            .config
+            .as_object()
+            .expect("promoted tools config object");
+        assert_eq!(promoted_cfg.get("sandbox"), Some(&expected_spec));
+        assert!(!promoted_cfg.contains_key("ox_bin"));
 
         let mut disabled_plugins = vec![plugin_entry("tools")];
         let disabled_cfg = super::SandboxConfig {
@@ -1788,7 +1802,8 @@ mod tests {
             &disabled_cfg,
             dir.path(),
             Some(ox_bin),
-        );
+        )
+        .expect("skip when disabled");
         assert_eq!(disabled_plugins[0].config, Value::Null);
     }
 

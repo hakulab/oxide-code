@@ -1,8 +1,9 @@
 //! Sandbox policy enforcement for built-in file tools and `bash` subprocesses.
 
 use std::io::ErrorKind;
+#[cfg(target_os = "macos")]
+use std::path::Component;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 
 use ox_protocol::sandbox::SandboxSpec;
@@ -27,8 +28,7 @@ pub(crate) struct SandboxRuntime {
 }
 
 impl SandboxRuntime {
-    /// Creates a [`SandboxRuntime`] from a resolved [`SandboxSpec`] and optional `ox` executable
-    /// path.
+    /// Creates a [`SandboxRuntime`] from `spec` and an optional `ox` executable path.
     pub(crate) fn new(spec: SandboxSpec, ox_bin: Option<PathBuf>) -> Self {
         Self { spec, ox_bin }
     }
@@ -100,7 +100,7 @@ impl SandboxRuntime {
             .spec
             .read_only_subpaths
             .iter()
-            .any(|ro| canonical.starts_with(ro))
+            .any(|ro| path_starts_with(&canonical, ro))
         {
             return Err(ToolError::PreconditionFailed(format!(
                 "sandbox blocked write to '{display_path}': path is inside read_only_subpaths"
@@ -110,7 +110,7 @@ impl SandboxRuntime {
             .spec
             .writable_roots
             .iter()
-            .any(|root| canonical.starts_with(root))
+            .any(|root| path_starts_with(&canonical, root))
         {
             return Err(ToolError::PreconditionFailed(format!(
                 "sandbox blocked write to '{display_path}': path is outside writable_roots"
@@ -121,47 +121,60 @@ impl SandboxRuntime {
 
     /// Builds a sandboxed `sh -c` [`Command`] rooted at `cwd`.
     ///
-    /// Does not modify `.stdin(...)` on the returned [`Command`], because Linux passes the
-    /// serialized [`SandboxSpec`] over fd `0` to the `ox --sandbox-exec` trampoline.
+    /// Callers must not overwrite `.stdin(...)` on the returned [`Command`], because Linux passes
+    /// the serialized [`SandboxSpec`] over fd `0` to the `ox --sandbox-exec` trampoline.
     pub(crate) fn build_bash_command(
         &self,
         command: &str,
         cwd: &Path,
-        session_id: Option<&str>,
     ) -> Result<Command, ToolError> {
         let ox_bin = self.ox_bin.as_deref().unwrap_or_else(|| Path::new("ox"));
-        let mut cmd = ox_sys::sandbox::build_sandboxed_command(
-            &self.spec,
-            ox_bin,
-            "sh",
-            &["-c", command],
-            cwd,
-        )
-        .map_err(|err| {
-            if err.kind() == ErrorKind::Unsupported {
-                ToolError::PreconditionFailed(format!("OS sandbox unavailable: {err}"))
-            } else {
-                ToolError::Io(err)
-            }
-        })?;
-        cmd.stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .env("EDITOR", "true")
-            .env("GIT_EDITOR", "true")
-            .env("VISUAL", "true");
-        if let Some(session_id) = session_id {
-            cmd.env("OX_SESSION_ID", session_id);
-        } else {
-            cmd.env_remove("OX_SESSION_ID");
-        }
-        Ok(cmd)
+        ox_sys::sandbox::build_sandboxed_command(&self.spec, ox_bin, "sh", &["-c", command], cwd)
+            .map_err(|err| {
+                if err.kind() == ErrorKind::Unsupported {
+                    ToolError::PreconditionFailed(format!("OS sandbox unavailable: {err}"))
+                } else {
+                    ToolError::Io(err)
+                }
+            })
     }
 
     fn is_canonical_read_denied(&self, canonical: &Path) -> bool {
         self.spec
             .deny_read_paths
             .iter()
-            .any(|denied| canonical.starts_with(denied))
+            .any(|denied| path_starts_with(canonical, denied))
+    }
+}
+
+fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let mut path_comps = path.components();
+        for prefix_comp in prefix.components() {
+            let Some(path_comp) = path_comps.next() else {
+                return false;
+            };
+            if !component_eq_ignore_case(path_comp, prefix_comp) {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        path.starts_with(prefix)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn component_eq_ignore_case(a: Component<'_>, b: Component<'_>) -> bool {
+    match (a, b) {
+        (Component::Normal(lhs), Component::Normal(rhs)) => match (lhs.to_str(), rhs.to_str()) {
+            (Some(l), Some(r)) => l.to_lowercase() == r.to_lowercase(),
+            _ => lhs == rhs,
+        },
+        _ => a == b,
     }
 }
 
@@ -176,19 +189,6 @@ mod tests {
 
     use super::SandboxRuntime;
     use crate::ToolError;
-
-    fn sample_spec(root: &std::path::Path) -> SandboxSpec {
-        let canonical_root = fs::canonicalize(root).expect("canonical root");
-        SandboxSpec {
-            workdir: canonical_root.join("work"),
-            writable_roots: vec![canonical_root.join("work")],
-            read_only_subpaths: vec![canonical_root.join("work/.git/hooks")],
-            deny_read_paths: vec![canonical_root.join("secrets")],
-            allow_network: true,
-            enforce_file_tools: true,
-            linux_backend: LinuxSandboxBackend::Auto,
-        }
-    }
 
     #[test]
     fn from_config_value_parses_null_valid_and_invalid_payloads() {
@@ -242,7 +242,7 @@ mod tests {
             .expect("write inside workdir");
         assert!(!runtime.is_read_denied(&work.join("src.rs")));
 
-        // Read outside workdir is allowed unless in deny_read_paths; write outside is blocked.
+        // Reads outside workdir succeed unless denied, while writes outside writable_roots fail.
         runtime
             .check_read(&outside.join("readme.txt"), "outside/readme.txt")
             .expect("read outside workdir");
@@ -301,5 +301,66 @@ mod tests {
         disabled
             .check_write(&outside.join("escape.txt"), "outside/escape.txt")
             .expect("write allowed when enforce_file_tools is false");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn check_paths_match_case_insensitively_on_macos_including_missing_subpaths() {
+        let dir = tempdir().expect("tempdir");
+        let work = dir.path().join("work");
+        let hooks = work.join(".git/hooks");
+        let secrets = dir.path().join("secrets");
+        fs::create_dir_all(&hooks).expect("create hooks");
+        fs::create_dir_all(&secrets).expect("create secrets");
+
+        let runtime = SandboxRuntime::new(sample_spec(dir.path()), None);
+
+        assert!(matches!(
+            runtime.check_write(&work.join(".GIT/hooks/pre-commit"), ".GIT/hooks/pre-commit"),
+            Err(ToolError::PreconditionFailed(_))
+        ));
+        assert!(matches!(
+            runtime.check_write(&work.join(".OX/config.toml"), ".OX/config.toml"),
+            Err(ToolError::PreconditionFailed(_))
+        ));
+        assert!(matches!(
+            runtime.check_read(&dir.path().join("SECRETS/id_ed25519"), "SECRETS/id_ed25519"),
+            Err(ToolError::PreconditionFailed(_))
+        ));
+    }
+
+    #[test]
+    fn build_bash_command_returns_sandbox_command_when_backend_available() {
+        if matches!(
+            ox_sys::sandbox::probe_backend().backend,
+            ox_sys::sandbox::SandboxBackend::Unavailable { .. }
+        ) {
+            return;
+        }
+        let dir = tempdir().expect("tempdir");
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).expect("create work");
+        let runtime = SandboxRuntime::new(sample_spec(dir.path()), None);
+        let cmd = runtime
+            .build_bash_command("printf ok", &work)
+            .expect("build sandboxed bash command");
+        let program = cmd.as_std().get_program().to_string_lossy();
+        assert_ne!(program, "sh", "sandboxed command must wrap sh");
+    }
+
+    fn sample_spec(root: &std::path::Path) -> SandboxSpec {
+        let canonical_root = fs::canonicalize(root).expect("canonical root");
+        SandboxSpec {
+            workdir: canonical_root.join("work"),
+            writable_roots: vec![canonical_root.join("work")],
+            read_only_subpaths: vec![
+                canonical_root.join("work/.git/hooks"),
+                canonical_root.join("work/.ox"),
+            ],
+            deny_read_paths: vec![canonical_root.join("secrets")],
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        }
     }
 }
