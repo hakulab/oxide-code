@@ -13,7 +13,7 @@ use super::super::{
     steering_channel,
 };
 use super::stub_file_tools_registry;
-use crate::attachments::AttachmentResolver;
+use crate::attachments::{AttachmentResolver, attachment_from_bytes};
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
@@ -305,6 +305,78 @@ async fn agent_attachment_policy_error_emits_error_without_calling_wire() {
         [AgentEvent::Error(msg)] if msg.contains("application/pdf")
     ));
     assert_eq!(wire.recorded_requests().len(), 0);
+}
+
+#[tokio::test]
+async fn uncataloged_model_decodes_text_attachments_and_passes_binary_through() {
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+    let dir = tempdir().unwrap();
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .model("custom-uncataloged")
+        .build();
+    assert!(agent.attachment_resolver().is_none());
+
+    let plain = attachment_from_bytes(
+        b"pasted log line 1\npasted log line 2",
+        "text/plain",
+        Some("pasted-1.txt".into()),
+        1024,
+    )
+    .unwrap();
+    let json_att = attachment_from_bytes(
+        br#"{"k":1}"#,
+        "application/json",
+        Some("payload.json".into()),
+        1024,
+    )
+    .unwrap();
+    let xml_att =
+        attachment_from_bytes(b"<ok/>", "application/xml", Some("doc.xml".into()), 1024).unwrap();
+    let image = attachment_from_bytes(
+        b"\x89PNG\r\n\x1a\nfake",
+        "image/png",
+        Some("shot.png".into()),
+        1024,
+    )
+    .unwrap();
+
+    let msg = Message::new(
+        Role::User,
+        vec![
+            ContentBlock::Text {
+                text: "see:".into(),
+            },
+            plain,
+            json_att,
+            xml_att,
+            image.clone(),
+        ],
+    );
+
+    let events: Vec<_> = agent.run(vec![msg], RunOptions::default()).collect().await;
+
+    assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0].messages[0].content,
+        vec![
+            ContentBlock::Text {
+                text: "see:".into(),
+            },
+            ContentBlock::Text {
+                text: "pasted log line 1\npasted log line 2".into(),
+            },
+            ContentBlock::Text {
+                text: r#"{"k":1}"#.into(),
+            },
+            ContentBlock::Text {
+                text: "<ok/>".into(),
+            },
+            image,
+        ]
+    );
 }
 
 #[tokio::test]

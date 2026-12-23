@@ -288,6 +288,21 @@ impl Default for TuiPasteConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TuiHistoryConfig {
+    pub enabled: bool,
+    pub max_entries: usize,
+    pub max_entry_bytes: usize,
+    pub ignore_space: bool,
+}
+
+impl Default for TuiHistoryConfig {
+    fn default() -> Self {
+        DEFAULT_TUI_CONFIG.input.history
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TuiTriggerConfig {
     pub command: char,
     pub shell: char,
@@ -315,6 +330,7 @@ pub struct TuiInputConfig {
     pub chord_timeout_ms: u64,
     pub mouse: TuiMouseConfig,
     pub paste: TuiPasteConfig,
+    pub history: TuiHistoryConfig,
     pub triggers: TuiTriggerConfig,
 }
 
@@ -400,8 +416,18 @@ pub struct TuiGlyphsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_running: Option<GlyphFrames>,
     pub status_separator: String,
-    /// Retained for backwards compatibility. Unused by inline attachment tokens.
+    /// Fallback inline attachment chip icon (empty omits the icon prefix).
     pub attachment: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_pdf: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_audio: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_video: Option<String>,
     pub search: String,
     pub copy: String,
     pub tip: String,
@@ -438,7 +464,12 @@ impl TuiGlyphsConfig {
             spinner,
             tool_running,
             status_separator,
-            attachment: _,
+            attachment,
+            attachment_image,
+            attachment_text,
+            attachment_pdf,
+            attachment_audio,
+            attachment_video,
             search,
             copy,
             tip,
@@ -453,9 +484,42 @@ impl TuiGlyphsConfig {
                 .as_ref()
                 .is_some_and(|frames| frames.any_frame(&mut pred))
             || pred(status_separator)
+            || pred(attachment)
+            || attachment_image.as_deref().is_some_and(&mut pred)
+            || attachment_text.as_deref().is_some_and(&mut pred)
+            || attachment_pdf.as_deref().is_some_and(&mut pred)
+            || attachment_audio.as_deref().is_some_and(&mut pred)
+            || attachment_video.as_deref().is_some_and(&mut pred)
             || pred(search)
             || pred(copy)
             || pred(tip)
+    }
+
+    /// Resolves the inline attachment chip icon for `media_type`, falling back to [`Self::attachment`]
+    /// when a media-specific icon is unset or empty.
+    #[must_use]
+    pub fn attachment_icon(&self, media_type: &str) -> &str {
+        let lower = media_type.trim().to_ascii_lowercase();
+        let specific = if lower.starts_with("image/") {
+            self.attachment_image.as_deref()
+        } else if lower.starts_with("text/")
+            || lower == "application/json"
+            || lower == "application/xml"
+        {
+            self.attachment_text.as_deref()
+        } else if lower == "application/pdf" {
+            self.attachment_pdf.as_deref()
+        } else if lower.starts_with("audio/") {
+            self.attachment_audio.as_deref()
+        } else if lower.starts_with("video/") {
+            self.attachment_video.as_deref()
+        } else {
+            None
+        };
+        specific
+            .map(str::trim)
+            .filter(|icon| !icon.is_empty())
+            .unwrap_or_else(|| self.attachment.trim())
     }
 
     /// Falls back to `"..."` when `spinner` is empty.

@@ -1103,7 +1103,7 @@ fn apply_clipboard_paste_outcome_handles_main_and_side_chat_cases() {
 
     let mut app = App::new("test-model");
     apply_clipboard_paste_outcome(&mut app, png());
-    assert_eq!(app.input(), "[Image #1: clipboard.png]");
+    assert_eq!(app.input(), "[◫ Image #1: clipboard.png]");
 
     let mut app = App::new("test-model");
     apply_clipboard_paste_outcome(

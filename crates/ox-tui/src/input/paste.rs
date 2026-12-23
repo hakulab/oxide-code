@@ -1,4 +1,4 @@
-//! Bracketed paste normalization, long-paste folding chip storage, and pasted media path parsing.
+//! Bracketed paste normalization and pasted media path / data-URI parsing.
 
 use std::borrow::Cow;
 use std::fs;
@@ -8,98 +8,6 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ox_core::attachments::infer_media_type;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PasteResult {
-    Inline(String),
-    Folded(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PasteChunk {
-    placeholder: String,
-    content: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct PasteStore {
-    next_id: usize,
-    chunks: Vec<PasteChunk>,
-}
-
-impl PasteStore {
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.chunks.is_empty()
-    }
-
-    pub(crate) fn insert(
-        &mut self,
-        text: String,
-        max_lines: usize,
-        max_chars: usize,
-    ) -> PasteResult {
-        let normalized = normalize_pasted_text(text);
-        let line_count = normalized.lines().count();
-        let char_count = normalized.chars().count();
-
-        if line_count <= max_lines && char_count <= max_chars {
-            return PasteResult::Inline(normalized);
-        }
-
-        self.next_id += 1;
-        let id = self.next_id;
-        let placeholder = if line_count > max_lines {
-            format!("[Pasted text #{id} +{line_count} lines]")
-        } else {
-            format!("[Pasted text #{id} +{char_count} chars]")
-        };
-
-        self.chunks.push(PasteChunk {
-            placeholder: placeholder.clone(),
-            content: normalized,
-        });
-        PasteResult::Folded(placeholder)
-    }
-
-    #[must_use]
-    pub(crate) fn match_at(&self, rest: &str) -> Option<(&str, &str)> {
-        self.chunks
-            .iter()
-            .find(|chunk| rest.starts_with(&chunk.placeholder))
-            .map(|chunk| (chunk.placeholder.as_str(), chunk.content.as_str()))
-    }
-
-    /// Single left-to-right pass so expanded content is never re-expanded by a later chunk.
-    #[must_use]
-    pub(crate) fn expand_all(&self, text: &str) -> String {
-        if self.chunks.is_empty() {
-            return text.to_owned();
-        }
-        let mut expanded = String::with_capacity(text.len());
-        let mut idx = 0;
-        while idx < text.len() {
-            let rest = &text[idx..];
-            if let Some((placeholder, content)) = self.match_at(rest) {
-                expanded.push_str(content);
-                idx += placeholder.len();
-            } else if let Some(ch) = rest.chars().next() {
-                expanded.push(ch);
-                idx += ch.len_utf8();
-            } else {
-                break;
-            }
-        }
-        expanded
-    }
-
-    pub(crate) fn retain_referenced(&mut self, mut is_referenced: impl FnMut(&str) -> bool) {
-        self.chunks
-            .retain(|chunk| is_referenced(&chunk.placeholder));
-        if self.chunks.is_empty() {
-            self.next_id = 0;
-        }
-    }
-}
 
 pub(crate) fn normalize_pasted_text(text: String) -> String {
     let clean = match crate::strip_ansi_and_controls_multiline(&text) {
@@ -419,119 +327,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_paste_is_inline_and_normalizes_line_endings() {
-        let mut store = PasteStore::default();
-        let result = store.insert(
-            "line1\x1b[31m\r\nline2\x1b]52;c;ZGF0YQ==\x07\rline3\x07\tindented".into(),
-            8,
-            500,
-        );
+    fn normalize_pasted_text_strips_ansi_and_normalizes_line_endings() {
         assert_eq!(
-            result,
-            PasteResult::Inline("line1\nline2\nline3\tindented".into())
-        );
-        assert_eq!(
-            store.expand_all("line1\nline2\nline3\tindented"),
+            normalize_pasted_text(
+                "line1\x1b[31m\r\nline2\x1b]52;c;ZGF0YQ==\x07\rline3\x07\tindented".into(),
+            ),
             "line1\nline2\nline3\tindented"
         );
-    }
-
-    #[test]
-    fn long_paste_by_lines_folds_and_expands() {
-        let mut store = PasteStore::default();
-        let content = (1..=10)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\r\n");
-
-        let result = store.insert(content, 8, 500);
-        assert_eq!(
-            result,
-            PasteResult::Folded("[Pasted text #1 +10 lines]".into())
-        );
-
-        let expected = (1..=10)
-            .map(|i| format!("line {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(
-            store.expand_all("prefix [Pasted text #1 +10 lines] suffix"),
-            format!("prefix {expected} suffix")
-        );
-    }
-
-    #[test]
-    fn long_paste_by_chars_folds_with_char_label() {
-        let mut store = PasteStore::default();
-        let content = "a".repeat(501);
-        let result = store.insert(content.clone(), 8, 500);
-        assert_eq!(
-            result,
-            PasteResult::Folded("[Pasted text #1 +501 chars]".into())
-        );
-        assert_eq!(store.expand_all("[Pasted text #1 +501 chars]"), content);
-    }
-
-    #[test]
-    fn zero_fold_thresholds_fold_non_empty_pastes_and_keep_empty_inline() {
-        let mut store = PasteStore::default();
-
-        assert_eq!(
-            store.insert(String::new(), 0, 0),
-            PasteResult::Inline(String::new())
-        );
-        assert_eq!(
-            store.insert("x".into(), 0, 0),
-            PasteResult::Folded("[Pasted text #1 +1 lines]".into())
-        );
-        assert_eq!(
-            store.insert("hello".into(), 0, 500),
-            PasteResult::Folded("[Pasted text #2 +1 lines]".into())
-        );
-        assert_eq!(
-            store.insert("hi".into(), 8, 0),
-            PasteResult::Folded("[Pasted text #3 +2 chars]".into())
-        );
-        assert_eq!(
-            store.expand_all(
-                "[Pasted text #1 +1 lines] [Pasted text #2 +1 lines] [Pasted text #3 +2 chars]"
-            ),
-            "x hello hi"
-        );
-    }
-
-    #[test]
-    fn expand_all_does_not_re_expand_placeholders_inside_earlier_chunk() {
-        let mut store = PasteStore::default();
-        let first_content = "literal [Pasted text #2 +12 chars] text".to_owned();
-        let second_content = "SECOND_CHUNK".to_owned();
-
-        let PasteResult::Folded(chip1) = store.insert(first_content.clone(), 8, 10) else {
-            panic!("expected first paste to fold");
-        };
-        let PasteResult::Folded(chip2) = store.insert(second_content.clone(), 8, 10) else {
-            panic!("expected second paste to fold");
-        };
-        assert_eq!(chip2, "[Pasted text #2 +12 chars]");
-
-        let input = format!("{chip1} | {chip2}");
-        assert_eq!(
-            store.expand_all(&input),
-            format!("{first_content} | {second_content}")
-        );
-    }
-
-    #[test]
-    fn retain_referenced_prunes_unreferenced_chunks() {
-        let mut store = PasteStore::default();
-        let content = "x".repeat(20);
-        let PasteResult::Folded(chip) = store.insert(content, 8, 10) else {
-            panic!("expected folded paste");
-        };
-
-        store.retain_referenced(|_| false);
-        assert!(store.is_empty());
-        assert_eq!(store.expand_all(&chip), chip);
     }
 
     #[test]

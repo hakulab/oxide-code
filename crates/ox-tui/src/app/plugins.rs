@@ -154,7 +154,8 @@ impl App {
             return false;
         };
         if self.composer.is_empty() {
-            self.composer.load_blocks(queued.content);
+            self.composer
+                .load_blocks(queued.content, &self.tui_config.glyphs);
         }
         self.sync_plugin_loading_notice();
         true

@@ -528,10 +528,6 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\r\n");
-    let expected_expanded = (1..=10)
-        .map(|i| format!("line {i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
 
     let mut events = Box::pin(stream::iter(vec![
         Ok(Event::Paste(pasted)),
@@ -553,7 +549,7 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
     .await
     .expect("run_loop should handle paste and external editor cleanly");
 
-    assert_eq!(editor_seen.as_deref(), Some(expected_expanded.as_str()));
+    assert_eq!(editor_seen.as_deref(), Some("[◫ File #1: pasted-1.txt]"));
     assert_eq!(app.input(), "edited");
 }
 

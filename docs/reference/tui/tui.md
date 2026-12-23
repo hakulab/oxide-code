@@ -80,12 +80,23 @@ diff_pane = false
 
 #### `[tui.input.paste]`
 
-![Composer chrome with inline attachment and folded paste tokens and contextual hint bar](../../assets/tui/composer-chrome.webp)
+![Composer chrome with inline attachment tokens and contextual hint bar](../../assets/tui/composer-chrome.webp)
 
-| Field        | Type      | Default | Description                                                                      |
-| ------------ | --------- | ------- | -------------------------------------------------------------------------------- |
-| `fold_lines` | `integer` | `8`     | Line count threshold above which bracketed pastes fold into an inline token      |
-| `fold_chars` | `integer` | `500`   | Character count threshold above which bracketed pastes fold into an inline token |
+| Field        | Type      | Default | Description                                                                                                              |
+| ------------ | --------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `fold_lines` | `integer` | `8`     | Line count threshold above which bracketed text pastes attach as `pasted-N.txt` (shell-mode `!` pastes stay inline)      |
+| `fold_chars` | `integer` | `512`   | Character count threshold above which bracketed text pastes attach as `pasted-N.txt` (shell-mode `!` pastes stay inline) |
+
+#### `[tui.input.history]`
+
+Persists composer prompt history per canonicalized working directory in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`, coordinated by `history.lock`). Press `Ctrl+R` (or run `/history`) to search history; multiline prompts display with `↵` separators, and `Tab` toggles between the current project and all projects.
+
+| Field             | Type      | Default | Description                                                            |
+| ----------------- | --------- | ------- | ---------------------------------------------------------------------- |
+| `enabled`         | `boolean` | `true`  | Enable recording and loading persistent composer prompt history        |
+| `max_entries`     | `integer` | `1000`  | Maximum retained deduplicated history entries per project              |
+| `max_entry_bytes` | `integer` | `16384` | Maximum byte length of a single recorded prompt entry                  |
+| `ignore_space`    | `boolean` | `true`  | Skip recording prompts that start with a leading space before trimming |
 
 #### `[tui.input.triggers]`
 
@@ -142,7 +153,12 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `spinner`          | `string \| string[]` | Static glyph or animation frames for the activity indicator                                                                    |
 | `tool_running`     | `string \| string[]` | Optional static glyph or animation frames for running tool calls and background tasks (inherits `spinner` when unset or empty) |
 | `status_separator` | `string`             | Separator placed between statusline and header segments                                                                        |
-| `attachment`       | `string`             | Attachment glyph retained in preset schemas for backwards compatibility (unused by inline attachment tokens)                   |
+| `attachment`       | `string`             | Fallback icon prefix rendered inside inline attachment tokens (empty in the `ascii` preset omits the icon)                     |
+| `attachment_image` | `string`             | Optional icon override for `image/*` inline attachment tokens (inherits `attachment` when unset or empty)                      |
+| `attachment_text`  | `string`             | Optional icon override for `text/*`, `application/json`, and `application/xml` inline attachment tokens                        |
+| `attachment_pdf`   | `string`             | Optional icon override for `application/pdf` inline attachment tokens                                                          |
+| `attachment_audio` | `string`             | Optional icon override for `audio/*` inline attachment tokens                                                                  |
+| `attachment_video` | `string`             | Optional icon override for `video/*` inline attachment tokens                                                                  |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
 | `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
 | `tip`              | `string`             | Icon prefix rendered inside the active contextual tip badge                                                                    |
@@ -200,15 +216,14 @@ profile = "fast"
 | `model`     | `string`  | None    | Optional model key or wire model ID override for recap generation                                                                                                                  |
 | `profile`   | `string`  | None    | Optional agent profile override for recap generation                                                                                                                               |
 
-## Inline Attachments and Folded Pastes
+## Inline Attachments and Large Pastes
 
-Attachments and long bracketed pastes insert inline at the cursor position in the composer as single-line placeholder tokens, keeping surrounding text editable in place:
+Attachments and large bracketed text pastes insert inline at the cursor position in the composer as single-line placeholder tokens, keeping surrounding text editable in place:
 
-- **Attachment tokens**: Pasting or dropping media files, clipboard images, or image data URIs inserts a numbered token such as `[Image #1: shot.png]` or `[PDF #2: spec.pdf]`, appending the filename whenever one is present and styling the token with the `message.user_prefix` theme slot (see [Themes]). Pasting or dropping multiple files inserts all attachment tokens separated by spaces in a single undo step.
-- **Folded paste tokens**: Bracketed text pastes that exceed [`[tui.input.paste]`][tui-input-paste] thresholds fold into a numbered token such as `[Pasted text #1 +14 lines]`, styled with the `markdown.inline_code` theme slot.
-- **Atomic editing**: Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat both inline attachment tokens and folded paste tokens as atomic units.
-- **History and round-trips**: Undo, Redo, Yank (`Ctrl+Y`), and external editor (`Ctrl+G`) round-trips preserve attachment payloads whose tokens remain referenced while pruning unreferenced ones. Prompt-history browsing (`Up` / `Down`) preserves attachment payloads when returning to an unsent draft, while submitted prompt history stores plain text.
-- **Ordered submission**: Submitting the composer expands folded pastes and preserves the inline order of interleaved text and attachments.
+- **Attachment tokens**: Pasting or dropping media files, clipboard images, image data URIs, or text exceeding [`[tui.input.paste]`][tui-input-paste] thresholds (outside `!` shell mode) inserts a numbered token such as `[◫ Image #1: shot.png]`, `[◫ PDF #2: spec.pdf]`, or `[◫ File #3: pasted-1.txt]`. Tokens use the `message.user_prefix` foreground combined with the `markdown.inline_code` background (when set), and include the resolved `[tui.glyphs]` attachment icon (empty in the `ascii` preset). Pasting or dropping multiple files inserts all attachment tokens separated by spaces in a single undo step.
+- **Atomic editing**: Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens as atomic units.
+- **History and round-trips**: Undo, Redo, Yank (`Ctrl+Y`), and external editor (`Ctrl+G`) round-trips preserve attachment payloads whose tokens remain referenced while pruning unreferenced ones. Prompt-history browsing (`Up` / `Down`) preserves attachment payloads when returning to an unsent draft, while submitted prompt history strips attachment tokens so large pasted `.txt` attachments stay out of persisted history.
+- **Ordered submission**: Submitting the composer preserves the inline order of interleaved text and attachments. Text attachments (`text/*`, `application/json`, `application/xml`) decode to text blocks on the wire, including on uncataloged models.
 
 ## Mouse Interaction
 

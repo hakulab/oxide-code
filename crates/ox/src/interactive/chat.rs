@@ -18,8 +18,8 @@ use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandl
 use ox_core::trust::TrustDecision;
 use ox_sys::sync::lock_unpoisoned;
 use ox_tui::{
-    App, HintStore, ModePolicySummary, PluginReloadOutcome, PluginReloader, PreparedPlugins,
-    SinglePluginReloadOutcome,
+    App, HintStore, HistoryStore, ModePolicySummary, PluginReloadOutcome, PluginReloader,
+    PreparedPlugins, SinglePluginReloadOutcome,
 };
 use tokio::sync::mpsc;
 
@@ -64,6 +64,7 @@ pub(super) async fn build_chat_agent(
     let (mut ws, skills, doctor_args) =
         resolve_chat_workspace(&chat, default_config_path, interactive).await?;
     let hint_store = HintStore::open_default();
+    let history_store = HistoryStore::open_default();
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_cache = permission_handler.session_cache();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
@@ -101,6 +102,7 @@ pub(super) async fn build_chat_agent(
         receivers,
         &skills,
         hint_store,
+        history_store,
     )
     .and_then(|app| {
         let app = configure_chat_app_runtime(
@@ -296,6 +298,7 @@ fn build_chat_app(
     receivers: ChatReceivers,
     skills: &Arc<SkillRegistry>,
     hint_store: Option<HintStore>,
+    history_store: Option<HistoryStore>,
 ) -> Result<App> {
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
     let model = &ws.runtime.model;
@@ -320,6 +323,7 @@ fn build_chat_app(
             .with_skills(skills)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         hint_store,
+        history_store,
         model,
     );
     if let Some(rx) = receivers.team_event {
@@ -331,10 +335,14 @@ fn build_chat_app(
 fn apply_optional_app_metadata(
     mut app: App,
     hint_store: Option<HintStore>,
+    history_store: Option<HistoryStore>,
     model: &ModelRuntime,
 ) -> App {
     if let Some(hint_store) = hint_store {
         app = app.with_hint_store(hint_store);
+    }
+    if let Some(history_store) = history_store {
+        app = app.with_history_store(history_store);
     }
     if let Some(key) = model.config_key.clone() {
         app = app.with_active_model_key(key);

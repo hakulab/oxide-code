@@ -63,7 +63,7 @@ impl App {
         let previous = Box::new(ThemeRestore {
             theme: self.theme.clone(),
             theme_name: self.active_theme_name.clone(),
-            tui_config: self.tui_config.clone(),
+            tui_config: (*self.tui_config).clone(),
         });
 
         self.open_overlay_with_kind(
@@ -139,7 +139,7 @@ impl App {
         self.theme = previous.theme;
         self.active_theme_name = previous.theme_name;
         self.hint_engine.set_config(previous.tui_config.hints);
-        self.tui_config = previous.tui_config;
+        *self.tui_config = previous.tui_config;
     }
 
     fn apply_theme_session_only(&mut self, name: &str, theme: Theme, config_value: &str) {
@@ -178,7 +178,7 @@ impl App {
                 Ok(mut resolved) => {
                     resolved.input.mouse.capture = self.tui_config.input.mouse.capture;
                     self.hint_engine.set_config(resolved.hints);
-                    self.tui_config = resolved;
+                    *self.tui_config = resolved;
                 }
                 Err(err) => {
                     tui_err = Some(format!("{err:#}"));

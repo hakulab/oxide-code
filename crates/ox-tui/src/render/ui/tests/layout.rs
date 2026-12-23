@@ -1667,7 +1667,7 @@ fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor() 
         "top line must scroll out of view in:\n{screen}"
     );
     assert!(
-        !screen.contains("[Image #1: shot.png]"),
+        !screen.contains("[◫ Image #1: shot.png]"),
         "inline attachment on scrolled-off top line must not be visible in:\n{screen}"
     );
     let cursor_row_text = row_text(&buf, cursor.y);
@@ -1684,7 +1684,7 @@ fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor() 
     let (buf_top, cursor_top) = render_frame(&app, 80, 16);
     let screen_top = buffer_text(&buf_top);
     assert!(
-        screen_top.contains("composer-line-0 [Image #1: shot.png]"),
+        screen_top.contains("composer-line-0 [◫ Image #1: shot.png]"),
         "moving cursor back to start must show top line with inline attachment in:\n{screen_top}"
     );
     let top_cursor_row_text = row_text(&buf_top, cursor_top.y);
@@ -1787,7 +1787,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized steering row expected in:\n{screen}"
     );
     assert!(
-        screen.contains("[Image #1: chip 1.png]"),
+        screen.contains("[◫ Image #1: chip 1.png]"),
         "sanitized inline attachment token expected in:\n{screen}"
     );
     assert!(
@@ -2251,38 +2251,46 @@ fn render_composer_styles_inline_attachment_and_paste_tokens_and_aligns_cursor()
     let (buf, cursor) = super::render_frame(&app, 80, 12);
     let body_style = app.theme().message.user_body;
     let att_style = app.theme().message.user_prefix;
-    let paste_style = app.theme().markdown.inline_code;
+    let chip_bg = app.theme().markdown.inline_code.bg;
     let row_y = (0..12u16)
-        .find(|&y| crate::test_support::row_text(&buf, y).contains("[Image #1: shot.png]"))
+        .find(|&y| crate::test_support::row_text(&buf, y).contains("[◫ Image #1: shot.png]"))
         .expect("composer row with inline tokens");
     let row = crate::test_support::row_text(&buf, row_y);
 
-    let plain_col = u16::try_from(row.find("Compare").expect("plain text")).expect("col");
-    let att_col =
-        u16::try_from(row.find("[Image #1: shot.png]").expect("attachment token")).expect("col");
-    let paste_col =
-        u16::try_from(row.find("[Pasted text #1 +10 lines]").expect("paste token")).expect("col");
+    let display_col_in = |text: &str, needle: &str| {
+        let byte_idx = text.find(needle).expect("needle in row");
+        u16::try_from(unicode_width::UnicodeWidthStr::width(&text[..byte_idx])).expect("col")
+    };
+    let plain_col = display_col_in(&row, "Compare");
+    let att_col = display_col_in(&row, "[◫ Image #1: shot.png]");
+    let paste_col = display_col_in(&row, "[◫ File #2: pasted-1.txt]");
 
     assert_eq!(Some(buf[(plain_col, row_y)].fg), body_style.fg);
-    assert_eq!(Some(buf[(att_col, row_y)].fg), att_style.fg);
-    assert_eq!(buf[(att_col, row_y)].modifier, att_style.add_modifier);
-    assert_eq!(Some(buf[(paste_col, row_y)].fg), paste_style.fg);
-    assert_eq!(buf[(paste_col, row_y)].modifier, paste_style.add_modifier);
+    for col in [att_col, paste_col] {
+        assert_eq!(Some(buf[(col, row_y)].fg), att_style.fg);
+        assert_eq!(buf[(col, row_y)].modifier, att_style.add_modifier);
+        if let Some(bg) = chip_bg {
+            assert_eq!(buf[(col, row_y)].bg, bg);
+        }
+    }
 
-    let input = app.input();
-    let expected_end_x = u16::try_from(format!("> {input}").len()).expect("x");
+    let expected_end_x = u16::try_from(unicode_width::UnicodeWidthStr::width(
+        format!("> {}", app.input()).as_str(),
+    ))
+    .expect("x");
     assert_eq!(cursor, Position::new(expected_end_x, row_y));
 
     for _ in 0..4 {
         app.handle_key(key(KeyCode::Left));
     }
     let (_, after_paste_cursor) = super::render_frame(&app, 80, 12);
+    let paste_w = u16::try_from(unicode_width::UnicodeWidthStr::width(
+        "[◫ File #2: pasted-1.txt]",
+    ))
+    .expect("len");
     assert_eq!(
         after_paste_cursor,
-        Position::new(
-            paste_col + u16::try_from("[Pasted text #1 +10 lines]".len()).expect("len"),
-            row_y
-        )
+        Position::new(paste_col + paste_w, row_y)
     );
 
     app.handle_key(key(KeyCode::Left));
@@ -2291,34 +2299,30 @@ fn render_composer_styles_inline_attachment_and_paste_tokens_and_aligns_cursor()
 
     let (wrapped_buf, wrapped_cursor) = super::render_frame(&app, 30, 12);
     let wrapped_paste_row = (0..12u16)
-        .find(|&y| crate::test_support::row_text(&wrapped_buf, y).contains("[Pasted"))
+        .find(|&y| crate::test_support::row_text(&wrapped_buf, y).contains("[◫ File"))
         .expect("wrapped row with paste token start");
-    let wrapped_paste_col = u16::try_from(
-        crate::test_support::row_text(&wrapped_buf, wrapped_paste_row)
-            .find("[Pasted")
-            .expect("wrapped paste col"),
-    )
-    .expect("col");
+    let wrapped_paste_col = display_col_in(
+        &crate::test_support::row_text(&wrapped_buf, wrapped_paste_row),
+        "[◫ File",
+    );
     let wrapped_tail_row = (0..12u16)
-        .find(|&y| crate::test_support::row_text(&wrapped_buf, y).contains("lines]"))
+        .find(|&y| crate::test_support::row_text(&wrapped_buf, y).contains("txt]"))
         .expect("wrapped row with paste token tail");
-    let wrapped_tail_col = u16::try_from(
-        crate::test_support::row_text(&wrapped_buf, wrapped_tail_row)
-            .find("lines]")
-            .expect("wrapped tail col"),
-    )
-    .expect("col");
+    let wrapped_tail_col = display_col_in(
+        &crate::test_support::row_text(&wrapped_buf, wrapped_tail_row),
+        "txt]",
+    );
     assert_eq!(
         Some(wrapped_buf[(wrapped_paste_col, wrapped_paste_row)].fg),
-        paste_style.fg
+        att_style.fg
     );
     assert_eq!(
         wrapped_buf[(wrapped_paste_col, wrapped_paste_row)].modifier,
-        paste_style.add_modifier
+        att_style.add_modifier
     );
     assert_eq!(
         Some(wrapped_buf[(wrapped_tail_col, wrapped_tail_row)].fg),
-        paste_style.fg
+        att_style.fg
     );
     assert_eq!(
         wrapped_cursor,
