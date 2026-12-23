@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use ox_core::agent::{SteeringMessage, SteeringSender};
+use ox_core::agent::{DetachHandle, SteeringMessage, SteeringSender};
 use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
@@ -75,7 +75,8 @@ pub use self::types::{
 };
 #[cfg(test)]
 pub use self::types::{
-    CODE_BLOCK_COPIED_TTL, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, QUIT_CONFIRM_WINDOW,
+    CODE_BLOCK_COPIED_TTL, DETACH_CONFIRM_WINDOW, PERMISSION_GUARD_WINDOW,
+    PERMISSION_TYPING_RECENCY, QUIT_CONFIRM_WINDOW,
 };
 pub(crate) use self::types::{
     CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind, ViewerLinesCache,
@@ -205,6 +206,7 @@ pub struct App {
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
     team: Option<DebugTeamHandle>,
+    active_detach: Option<DetachHandle>,
     peer_handle: Option<Box<PeerSessionHandle>>,
     active_permission: Option<(u64, PendingPermissionRequest)>,
     queued_permissions: VecDeque<PendingPermissionRequest>,
@@ -272,6 +274,7 @@ impl App {
             mailbox: None,
             mailbox_notify: None,
             team: None,
+            active_detach: None,
             peer_handle: None,
             active_permission: None,
             queued_permissions: VecDeque::new(),
@@ -1171,6 +1174,21 @@ impl App {
 
     pub fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
         self.activity.set_active_steering(steering);
+    }
+
+    pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {
+        self.active_detach = detach;
+        if self.active_detach.is_none() {
+            let now = self.task_clock_now();
+            _ = self.clear_pending_detach_notice_at(now);
+        }
+    }
+
+    #[must_use]
+    pub fn can_detach_running_task(&self) -> bool {
+        self.active_detach
+            .as_ref()
+            .is_some_and(DetachHandle::can_detach)
     }
 
     #[must_use]

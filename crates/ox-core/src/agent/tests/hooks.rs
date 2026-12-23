@@ -815,6 +815,7 @@ async fn agent_workspace_trust_propagates_to_plugin_tools_and_hooks() {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: None,
         });
         manifest.hooks.extend([
@@ -1044,6 +1045,7 @@ impl crate::tools::Tool for CountingWriteTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: Some("path".into()),
         }
     }
@@ -1268,6 +1270,7 @@ async fn plan_mode_rechecks_live_read_only_spec_after_pre_tool_use() {
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
                 read_only: self.read_only.load(Ordering::SeqCst),
+                backgroundable: false,
                 display_arg: None,
             }
         }

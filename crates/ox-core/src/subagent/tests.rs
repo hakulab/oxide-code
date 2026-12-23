@@ -9,10 +9,10 @@ use futures_util::StreamExt as _;
 use indoc::indoc;
 use serde_json::{Value, json};
 use tempfile::tempdir;
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, Notify};
 
 use super::*;
-use crate::agent::{AgentStopReason, ROOT_AGENT_ID, steering_channel};
+use crate::agent::{AgentStopReason, CancellationToken, ROOT_AGENT_ID, steering_channel};
 use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, ResponseEvent, StopReason};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
@@ -2003,7 +2003,7 @@ async fn oneshot_subagent_strips_parent_send_message_and_background_rebinds_to_o
             .any(|msg| msg.from == "worker-1" && msg.body == "hello from bg worker"),
         "expected message from `worker-1`, got {mail:?}; turn 2 messages: {turn2_messages:?}"
     );
-    _ = team.shutdown().await;
+    _ = team.shutdown_all().await;
 }
 
 #[tokio::test]
@@ -2648,6 +2648,93 @@ async fn invoke_subagent_emits_live_tool_progress_on_parent_stream() {
     );
 }
 
+#[tokio::test]
+async fn invoke_subagent_tool_supports_background_detach_and_notify_copy() {
+    let dir = tempdir().unwrap();
+    let plain_spawner = AgentSpawner::new(
+        Arc::new(ScriptedWire::empty()),
+        Arc::new(ToolRegistry::new()),
+        TEST_MODEL,
+    );
+    let plain_tool = InvokeSubagentTool::new(plain_spawner);
+    assert!(!plain_tool.supports_background());
+
+    for (notify_on_complete, expect_notify_sentence) in [(true, true), (false, false)] {
+        let started = Arc::new(Notify::new());
+        let gate = Arc::new(Notify::new());
+        let wire: Arc<dyn Wire> = Arc::new(GatedDetachWire {
+            started: Arc::clone(&started),
+            gate: Arc::clone(&gate),
+        });
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let team = Arc::new(TeamHandle::new(spawner.clone()));
+        let tool = InvokeSubagentTool::with_team(spawner, Arc::clone(&team));
+        assert!(tool.supports_background());
+
+        let detach = CancellationToken::new();
+        let ctx = ToolContext::new(dir.path()).with_detach(detach.clone());
+
+        let detach_trigger = detach.clone();
+        let started_wait = Arc::clone(&started);
+        tokio::spawn(async move {
+            started_wait.notified().await;
+            detach_trigger.cancel();
+        });
+
+        let output = tool
+            .execute(
+                &ctx,
+                json!({
+                    "prompt": "check repo",
+                    "description": "repo check",
+                    "notify_on_complete": notify_on_complete
+                }),
+            )
+            .await
+            .expect("detached invoke_subagent");
+
+        assert!(!output.is_error, "unexpected error: {}", output.content);
+        assert!(
+            output.content.contains("Moved subagent") && output.content.contains("to background."),
+            "unexpected detach message: {}",
+            output.content
+        );
+        assert_eq!(
+            output.content.contains("It will notify you when complete."),
+            expect_notify_sentence,
+            "notify_on_complete={notify_on_complete}, content={}",
+            output.content
+        );
+
+        gate.notify_one();
+        _ = team.shutdown_all().await;
+    }
+}
+
+#[tokio::test]
+async fn invoke_subagent_tool_returns_real_output_when_foreground_completes() {
+    let dir = tempdir().unwrap();
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "tool-real-output",
+        3,
+        2,
+    )]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let team = Arc::new(TeamHandle::new(spawner.clone()));
+    let tool = InvokeSubagentTool::with_team(spawner, Arc::clone(&team));
+
+    let ctx = ToolContext::new(dir.path());
+    let output = tool
+        .execute(&ctx, json!({ "prompt": "fast" }))
+        .await
+        .expect("foreground tool result");
+    assert!(!output.is_error);
+    assert_eq!(output.content, "tool-real-output");
+    assert_eq!(team.snapshots(), Vec::new());
+
+    _ = team.shutdown_all().await;
+}
+
 fn stub_registry(names: &[&'static str]) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for name in names {
@@ -2826,6 +2913,7 @@ async fn setup_plugin_agent(
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        backgroundable: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -3093,6 +3181,7 @@ impl Tool for DelayedTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -3100,5 +3189,39 @@ impl Tool for DelayedTool {
     async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
         tokio::time::sleep(self.delay).await;
         Ok(ToolOutput::ok("found match"))
+    }
+}
+
+struct GatedDetachWire {
+    started: Arc<Notify>,
+    gate: Arc<Notify>,
+}
+
+#[async_trait]
+impl Wire for GatedDetachWire {
+    async fn stream(
+        &self,
+        _req: crate::client::Request,
+    ) -> Result<crate::client::EventStream, ClientError> {
+        let started = Arc::clone(&self.started);
+        let gate = Arc::clone(&self.gate);
+        let s = futures_util::stream::unfold(0u8, move |step| {
+            let started = Arc::clone(&started);
+            let gate = Arc::clone(&gate);
+            async move {
+                match step {
+                    0 => {
+                        started.notify_one();
+                        Some((Ok(ResponseEvent::TextDelta("working".into())), 1))
+                    }
+                    1 => {
+                        gate.notified().await;
+                        Some((Ok(ResponseEvent::Done(StopReason::EndTurn)), 2))
+                    }
+                    _ => None,
+                }
+            }
+        });
+        Ok(Box::pin(s))
     }
 }

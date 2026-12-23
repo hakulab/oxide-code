@@ -25,7 +25,7 @@ use self::hooks::{
     TurnEndTelemetry, last_role_text, run_session_end_for_runtime, run_session_end_hook,
     run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
-use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
+use self::tools::{ToolBatchParams, execute_tools, inject_pinned_skills, preloaded_skills};
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
 use crate::catalog::{CatalogModel, ModelPricing};
@@ -242,6 +242,68 @@ pub enum AgentEvent {
     Error(String),
 }
 
+/// Shared handle for signaling in-flight detachable foreground tools to move to the background.
+#[derive(Debug, Default, Clone)]
+pub struct DetachHandle {
+    next_id: Arc<AtomicU64>,
+    tokens: Arc<Mutex<BTreeMap<u64, CancellationToken>>>,
+}
+
+impl DetachHandle {
+    /// Creates an empty [`DetachHandle`] with no armed tool calls.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` when a foreground tool call is armed for background promotion.
+    #[must_use]
+    pub fn can_detach(&self) -> bool {
+        !lock_unpoisoned(&self.tokens).is_empty()
+    }
+
+    /// Signals every armed foreground tool call to move to the background.
+    #[must_use]
+    pub fn request_detach(&self) -> bool {
+        let tokens: Vec<CancellationToken> =
+            lock_unpoisoned(&self.tokens).values().cloned().collect();
+        if tokens.is_empty() {
+            return false;
+        }
+        for token in tokens {
+            token.cancel();
+        }
+        true
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn arm_for_test(&self, token: CancellationToken) -> DetachGuard {
+        self.arm(token)
+    }
+
+    pub(super) fn arm(&self, token: CancellationToken) -> DetachGuard {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        lock_unpoisoned(&self.tokens).insert(id, token);
+        DetachGuard {
+            id,
+            tokens: Arc::clone(&self.tokens),
+        }
+    }
+}
+
+#[doc(hidden)]
+pub struct DetachGuard {
+    id: u64,
+    tokens: Arc<Mutex<BTreeMap<u64, CancellationToken>>>,
+}
+
+impl Drop for DetachGuard {
+    fn drop(&mut self) {
+        _ = lock_unpoisoned(&self.tokens).remove(&self.id);
+    }
+}
+
 /// Optional mid-stream controls for an [`Agent::run`] execution.
 #[derive(Debug, Default)]
 pub struct RunOptions {
@@ -249,6 +311,9 @@ pub struct RunOptions {
     pub steering: Option<SteeringReceiver>,
     /// Optional external cancellation token to abort the run.
     pub cancel: Option<CancellationToken>,
+    /// Optional handle for promoting detachable foreground tool calls to the background.
+    pub detach: Option<DetachHandle>,
+    pub(crate) cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
 }
 
 impl RunOptions {
@@ -263,6 +328,22 @@ impl RunOptions {
     #[must_use]
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = Some(cancel);
+        self
+    }
+
+    /// Attaches a [`DetachHandle`] to promote detachable foreground tools to the background.
+    #[must_use]
+    pub fn with_detach(mut self, detach: DetachHandle) -> Self {
+        self.detach = Some(detach);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_cancelled_messages_sink(
+        mut self,
+        sink: Arc<Mutex<Option<Vec<Message>>>>,
+    ) -> Self {
+        self.cancelled_messages = Some(sink);
         self
     }
 }
@@ -685,6 +766,8 @@ impl Agent {
         let RunOptions {
             mut steering,
             cancel: external_cancel,
+            detach,
+            cancelled_messages,
         } = options;
         if let (Some(receiver), Some(parent)) = (steering.as_mut(), external_cancel.as_ref()) {
             receiver.attach_parent_cancel(parent.clone());
@@ -718,6 +801,8 @@ impl Agent {
                 persisted_prefix_len,
                 steering,
                 external_cancel,
+                detach,
+                cancelled_messages,
                 active_deferred_tools: BTreeMap::new(),
                 turns: 0,
                 stop_block_count: 0,
@@ -786,6 +871,8 @@ struct LoopState {
     persisted_prefix_len: usize,
     steering: Option<SteeringReceiver>,
     external_cancel: Option<CancellationToken>,
+    detach: Option<DetachHandle>,
+    cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
     active_deferred_tools: BTreeMap<String, usize>,
     turns: usize,
     stop_block_count: usize,
@@ -797,6 +884,9 @@ struct LoopState {
 impl LoopState {
     async fn run(mut self) {
         if is_cancelled(self.external_cancel.as_ref()) {
+            if let Some(sink) = &self.cancelled_messages {
+                *lock_unpoisoned(sink) = Some(std::mem::take(&mut self.messages));
+            }
             return;
         }
 
@@ -804,6 +894,11 @@ impl LoopState {
             run_session_start_hooks(&self.ctx, &mut self.messages, self.external_cancel.as_ref())
                 .await;
         if !start.proceed {
+            if is_cancelled(self.external_cancel.as_ref())
+                && let Some(sink) = &self.cancelled_messages
+            {
+                *lock_unpoisoned(sink) = Some(std::mem::take(&mut self.messages));
+            }
             return;
         }
         self.session_start_context = start.session_start_context;
@@ -814,6 +909,9 @@ impl LoopState {
                 StepOutcome::Continue => {}
                 StepOutcome::Finished => return,
                 StepOutcome::Aborted => {
+                    if let Some(sink) = &self.cancelled_messages {
+                        *lock_unpoisoned(sink) = Some(std::mem::take(&mut self.messages));
+                    }
                     run_session_end_hook(&self.ctx).await;
                     return;
                 }
@@ -1049,12 +1147,15 @@ impl LoopState {
         let last_assistant_message = last_role_text(&self.messages, Role::Assistant);
         let Some((tool_results, batch_loaded_skills)) = execute_tools(
             &self.ctx,
-            &mut self.loaded_skills,
-            &mut self.active_deferred_tools,
-            self.turns,
-            tool_calls,
-            last_assistant_message.as_deref(),
-            cancel,
+            ToolBatchParams {
+                loaded_skills: &mut self.loaded_skills,
+                active_deferred_tools: &mut self.active_deferred_tools,
+                current_turn: self.turns,
+                tool_calls,
+                last_assistant_message: last_assistant_message.as_deref(),
+                cancel,
+                detach: self.detach.as_ref(),
+            },
         )
         .await
         else {

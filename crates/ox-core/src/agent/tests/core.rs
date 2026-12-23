@@ -692,6 +692,7 @@ impl crate::tools::Tool for DeferredEchoTool {
             }),
             deferred: true,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1483,6 +1484,7 @@ impl crate::tools::Tool for SnapshotTestTool {
             input_schema: serde_json::json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1564,6 +1566,7 @@ impl Tool for ProgressReportingTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1592,6 +1595,7 @@ impl Tool for CancellableProgressTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -1603,4 +1607,84 @@ impl Tool for CancellableProgressTool {
         std::future::pending::<()>().await;
         unreachable!()
     }
+}
+
+#[tokio::test]
+async fn detach_handle_arms_backgroundable_tool_and_disarms_after_detach() {
+    struct DetachableTool {
+        started: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Tool for DetachableTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "detachable".into(),
+                description: "waits for detach signal".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: true,
+                backgroundable: true,
+                display_arg: None,
+            }
+        }
+
+        fn supports_background(&self) -> bool {
+            true
+        }
+
+        async fn execute(&self, ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+            self.started.notify_one();
+            ctx.detach.cancelled().await;
+            Ok(ToolOutput::ok("detached to background"))
+        }
+    }
+
+    let started = Arc::new(Notify::new());
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(DetachableTool {
+        started: Arc::clone(&started),
+    }));
+
+    let wire = ScriptedWire::from_turns([
+        tool_call_turn("call_1", "detachable", json!({})),
+        text_turn("continued after detach"),
+    ]);
+
+    let detach = crate::agent::DetachHandle::new();
+    assert!(!detach.can_detach());
+    assert!(!detach.request_detach());
+
+    let agent = AgentTestBuilder::new("/tmp")
+        .wire(Arc::new(wire))
+        .tools(tools)
+        .build();
+    let mut stream = agent.run(
+        vec![Message::user("run detachable")],
+        RunOptions::default().with_detach(detach.clone()),
+    );
+
+    let detach_for_task = detach.clone();
+    let trigger = tokio::spawn(async move {
+        started.notified().await;
+        assert!(detach_for_task.can_detach());
+        assert!(detach_for_task.request_detach());
+    });
+
+    let mut saw_detached_result = false;
+    let mut final_text = String::new();
+    while let Some(event) = stream.next().await {
+        match event {
+            AgentEvent::ToolResult { content, .. } if content == "detached to background" => {
+                saw_detached_result = true;
+            }
+            AgentEvent::TextDelta(delta) => final_text.push_str(&delta),
+            _ => {}
+        }
+    }
+    trigger.await.expect("trigger task");
+
+    assert!(saw_detached_result);
+    assert_eq!(final_text, "continued after detach");
+    assert!(!detach.can_detach(), "DetachGuard must disarm on tool exit");
 }

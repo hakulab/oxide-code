@@ -40,7 +40,10 @@ pub use self::spec::{
     DEFAULT_MAX_DEPTH, ForkedSession, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence,
     SpawnResult, SpawnRun, SpawnSpec,
 };
-pub use self::team::{TeamEvent, TeamHandle, TeamSpawnOptions, TeammateSnapshot, TeammateState};
+pub use self::team::{
+    ForegroundSubagentHandle, PromoteOutcome, TeamEvent, TeamHandle, TeamSpawnOptions,
+    TeammateSnapshot, TeammateState,
+};
 pub use self::tool::{INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
@@ -646,7 +649,7 @@ impl AgentSpawner {
         })
     }
 
-    fn resolve_session_id(
+    pub(super) fn resolve_session_id(
         &self,
         persistence: &SpawnPersistence,
         prompt: &str,

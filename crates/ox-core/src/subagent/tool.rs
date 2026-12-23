@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ox_protocol::display::ToolDisplay;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    AgentSpawner, SpawnLifecycle, SpawnPersistence, SpawnSpec, TeamHandle, TeamSpawnOptions,
+    AgentSpawner, PromoteOutcome, SpawnLifecycle, SpawnPersistence, SpawnSpec, TeamHandle,
+    TeamSpawnOptions,
 };
 #[cfg(doc)]
 use crate::agent::Agent;
@@ -102,6 +104,76 @@ impl InvokeSubagentTool {
                     "Spawned {kind} `{name}`. It is running in the background."
                 ))
             }
+            Err(err) => ToolOutput::error(err.to_string()),
+        }
+    }
+
+    async fn execute_foreground_team(
+        &self,
+        team: &Arc<TeamHandle>,
+        ctx: &ToolContext,
+        spec: SpawnSpec,
+        description: Option<&str>,
+        notify_on_complete: Option<bool>,
+    ) -> ToolOutput {
+        let description = description
+            .map(str::trim)
+            .filter(|desc| !desc.is_empty())
+            .map(str::to_owned);
+        let notify_peer = if notify_on_complete == Some(false) {
+            None
+        } else {
+            Some(derive_notify_peer(ctx.agent_id.as_deref()))
+        };
+        let options = TeamSpawnOptions {
+            name: None,
+            description: description.clone(),
+            notify_peer: None,
+            spawner_override: Some(self.spawner.clone()),
+        };
+        let mut handle = match team.spawn_foreground(options, spec, ctx.progress.clone()) {
+            Ok(handle) => handle,
+            Err(err) => return ToolOutput::error(err.to_string()),
+        };
+
+        let result = tokio::select! {
+            biased;
+            res = handle.wait() => res,
+            () = ctx.cancel.cancelled() => {
+                handle.cancel();
+                return ToolOutput::error(crate::CANCELLED_BY_USER_MESSAGE);
+            }
+            () = ctx.detach.cancelled() => {
+                let will_notify = notify_peer.is_some();
+                match handle.promote_to_background(notify_peer) {
+                    PromoteOutcome::Promoted { name, .. } => {
+                        let mut display = ToolDisplay::default()
+                            .with_preview(format!("moved to background ({name})"));
+                        if let Some(summary) = description
+                            .as_deref()
+                            .and_then(ox_protocol::display::sanitize_single_line)
+                        {
+                            display = display.with_summary(summary);
+                        }
+                        let message = if will_notify {
+                            format!(
+                                "Moved subagent `{name}` to background. It will notify you when complete."
+                            )
+                        } else {
+                            format!("Moved subagent `{name}` to background.")
+                        };
+                        let mut output = ToolOutput::ok(message);
+                        if let Ok(value) = serde_json::to_value(display) {
+                            output = output.with_display(value);
+                        }
+                        return output;
+                    }
+                    PromoteOutcome::AlreadyFinished => handle.wait().await,
+                }
+            }
+        };
+        match result {
+            Ok(result) => ToolOutput::ok(result.text),
             Err(err) => ToolOutput::error(err.to_string()),
         }
     }
@@ -214,8 +286,13 @@ impl Tool for InvokeSubagentTool {
             }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: Some("prompt".to_owned()),
         }
+    }
+
+    fn supports_background(&self) -> bool {
+        self.team.is_some()
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
@@ -300,6 +377,18 @@ impl Tool for InvokeSubagentTool {
                 parsed.description.as_deref(),
                 parsed.notify_on_complete,
             ));
+        }
+
+        if let Some(team) = &self.team {
+            return Ok(self
+                .execute_foreground_team(
+                    team,
+                    ctx,
+                    spec,
+                    parsed.description.as_deref(),
+                    parsed.notify_on_complete,
+                )
+                .await);
         }
 
         let options = RunOptions::default().with_cancel(ctx.cancel.clone());

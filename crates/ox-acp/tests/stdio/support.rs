@@ -137,6 +137,7 @@ impl ox_core::tools::Tool for StubBashTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: Some("command".into()),
         }
     }
@@ -168,6 +169,7 @@ impl ox_core::tools::Tool for StubDiffTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: Some("path".into()),
         }
     }
@@ -506,6 +508,7 @@ impl ox_core::tools::Tool for GatedTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -915,6 +918,7 @@ impl ox_core::tools::Tool for StubWriteTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }
@@ -943,6 +947,7 @@ impl ox_core::tools::Tool for StubReadTool {
             }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: Some("path".into()),
         }
     }
@@ -1038,6 +1043,7 @@ impl ox_core::tools::Tool for BlockingTool {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }
     }

@@ -12,7 +12,7 @@ sidebar:
 Each subagent run is configured from the calling session's defaults, an optional profile, and per-call `invoke_subagent` overrides:
 
 - **Context and lifecycle**: Foreground and one-shot background runs start with a fresh history and return their final output when done. Persistent background teammates stay alive to receive follow-up mailbox messages.
-- **Session persistence**: Foreground subagents run ephemerally, while background subagents and persistent teammates persist a linked child session when session storage is active.
+- **Session persistence**: Foreground subagents run ephemerally unless promoted to the background, while background subagents and persistent teammates persist a linked child session when session storage is active. If a persisted background subagent is cancelled before completion, completed progress is flushed to its child session so `/resume` retains it.
 - **Working directory and trust**: Child agents inherit the parent's working directory and workspace trust state.
 - **Model, prompt, and skills**: Subagents can target a named profile, a `[models.<name>]` key, or a raw wire model identifier, with optional `reasoning_effort`, `system_prompt`, and pinned `skills`.
 - **Tool and safety bounds**: In addition to [tool filtering], subagents respect `max_turns` (default: unlimited), `max_stop_blocks` (default: `3`), and `max_depth` (default: `3`).
@@ -146,6 +146,8 @@ Foreground `invoke_subagent` runs emit throttled single-line progress updates re
 - **Background task strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name.
 - **Opening live preview**: Press `Down` from the last line of the composer to focus the strip, or click any row to open its fullscreen live preview.
 - **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
+- **Background promotion**: In the interactive TUI, press `Ctrl+B Ctrl+B` (or your configured `detach-task` binding) while a foreground `invoke_subagent` or `bash` call is running to move it to the background without losing progress. Foreground `bash` commands without an explicit `timeout_secs` also move to the background automatically after 120 seconds when a background task slot is available.
+- **Exit guard**: When active background tasks exist, `/quit` and `quit` prompt before cancelling them, idle `Ctrl+C` / `Ctrl+D` double-press warns about the running count, and confirmed exit appends a cancellation summary to the persisted parent session.
 
 [ACP]: acp.md#streaming-updates
 [Configuration]: ../core/configuration.md#modelsname

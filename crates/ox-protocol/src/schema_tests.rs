@@ -20,9 +20,9 @@ use crate::plugin::{
     PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection, PromptSectionsParams,
     PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ReasoningEffort,
     SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, SessionMode, TaskCancelParams, TaskCancelResult, TaskFinalState,
-    TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams,
-    ToolCallResult, ToolDefinition, negotiate_protocol,
+    SessionContextSnapshot, SessionMode, TaskCancelParams, TaskCancelResult, TaskDetachParams,
+    TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use crate::sandbox::SandboxSpec;
 use crate::tui::{
@@ -441,6 +441,8 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<SessionMode>(&mut schemas, "SessionMode");
     insert_schema::<TaskCancelParams>(&mut schemas, "TaskCancelParams");
     insert_schema::<TaskCancelResult>(&mut schemas, "TaskCancelResult");
+    insert_schema::<TaskDetachParams>(&mut schemas, "TaskDetachParams");
+    insert_schema::<TaskDetachResult>(&mut schemas, "TaskDetachResult");
     insert_schema::<TaskFinalState>(&mut schemas, "TaskFinalState");
     insert_schema::<TaskFinishedParams>(&mut schemas, "TaskFinishedParams");
     insert_schema::<TaskOutputParams>(&mut schemas, "TaskOutputParams");

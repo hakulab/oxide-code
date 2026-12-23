@@ -265,6 +265,11 @@ impl App {
             ChordStep::Exact(CommandId::ToggleSideChat) => {
                 return self.toggle_side_chat();
             }
+            ChordStep::Exact(CommandId::DetachTask) => {
+                return self
+                    .can_detach_running_task()
+                    .then_some(AppAction::DetachRunningTask);
+            }
             ChordStep::Prefix => return None,
             ChordStep::Exact(_) | ChordStep::ExactAndPrefix { .. } | ChordStep::None { .. } => {}
         }

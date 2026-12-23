@@ -23,7 +23,7 @@ use self::lifecycle::{
     CrashReplay, HealthState, initialize_transport, is_restartable_transport_error,
     lifecycle_timeout, log_nonzero_shutdown_exit,
 };
-use self::transport::{PluginTransport, RpcCall};
+use self::transport::{PluginTransport, RpcCall, RpcDetach};
 use crate::hooks::HookInput;
 use crate::message::ContentBlock;
 use crate::prompt::PromptSection;
@@ -41,15 +41,15 @@ pub use ox_protocol::plugin::{
     HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
     HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
     HostSendMessageResult, InitializeParams, METHOD_SERVICE_RESTART, METHOD_TASK_CANCEL,
-    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol,
-    PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg,
-    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
-    PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
-    PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams,
-    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
-    ToolDefinition, negotiate_protocol,
+    METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
+    NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand,
+    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
+    PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest,
+    PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED,
+    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
+    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 
 pub use self::lifecycle::{
@@ -97,6 +97,8 @@ pub struct ToolCallOptions<'a> {
     /// Optional cancellation token that sends `$/cancelRequest` if triggered before the plugin
     /// responds.
     pub cancel: Option<&'a CancellationToken>,
+    /// Optional detach token that sends `task/detach` while awaiting `tool/call`.
+    pub detach: Option<&'a CancellationToken>,
     /// Optional active session identifier forwarded to the plugin.
     pub session_id: Option<&'a str>,
     /// Optional calling agent identifier forwarded to the plugin.
@@ -122,6 +124,13 @@ impl<'a> ToolCallOptions<'a> {
     #[must_use]
     pub const fn with_cancel(mut self, cancel: &'a CancellationToken) -> Self {
         self.cancel = Some(cancel);
+        self
+    }
+
+    /// Sets the detach token for the in-flight `tool/call` request.
+    #[must_use]
+    pub const fn with_detach(mut self, detach: &'a CancellationToken) -> Self {
+        self.detach = Some(detach);
         self
     }
 
@@ -318,6 +327,7 @@ impl PluginClient {
                 params,
                 timeout: timeout.or(self.timeout),
                 cancel: None,
+                detach: None,
             })
             .await
     }
@@ -351,7 +361,7 @@ impl PluginClient {
             CrashReplay::ForbidTool(name)
         };
         let result = self
-            .request_with_cancel("tool/call", params, options.cancel, replay)
+            .request_with_controls("tool/call", params, options.cancel, options.detach, replay)
             .await?;
         let parsed: ToolCallResult = serde_json::from_value(result)?;
         Ok(ToolOutput {
@@ -554,6 +564,7 @@ impl PluginClient {
                 params: json!({}),
                 timeout: Some(lifecycle_timeout(self.timeout)),
                 cancel: None,
+                detach: None,
             })
             .await;
         let exit_status = transport.shutdown_child().await;
@@ -633,6 +644,22 @@ impl PluginClient {
         cancel: Option<&CancellationToken>,
         replay: CrashReplay<'_>,
     ) -> Result<Value, PluginError> {
+        self.request_with_controls(method, params, cancel, None, replay)
+            .await
+    }
+
+    async fn request_with_controls(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: Option<&CancellationToken>,
+        detach: Option<&CancellationToken>,
+        replay: CrashReplay<'_>,
+    ) -> Result<Value, PluginError> {
+        let detach = detach.map(|token| RpcDetach {
+            token,
+            next_id: &self.next_id,
+        });
         let (generation, transport) = {
             let state = lock_unpoisoned(&self.state);
             match &state.health {
@@ -665,6 +692,7 @@ impl PluginClient {
                     params,
                     timeout: self.timeout,
                     cancel,
+                    detach,
                 })
                 .await;
         }
@@ -677,6 +705,7 @@ impl PluginClient {
                 params: params.clone(),
                 timeout: self.timeout,
                 cancel,
+                detach,
             })
             .await
         {
@@ -700,6 +729,7 @@ impl PluginClient {
                         params,
                         timeout: self.timeout,
                         cancel,
+                        detach,
                     })
                     .await
             }

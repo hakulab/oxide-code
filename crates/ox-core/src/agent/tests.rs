@@ -175,6 +175,7 @@ impl Tool for StubReadTool {
             }),
             deferred: false,
             read_only: true,
+            backgroundable: false,
             display_arg: Some("path".into()),
         }
     }
@@ -207,6 +208,7 @@ impl Tool for StubWriteTool {
             }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: Some("path".into()),
         }
     }

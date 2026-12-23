@@ -343,6 +343,7 @@ pub enum CommandId {
     SelectModel,
     CycleEffort,
     CycleSessionMode,
+    DetachTask,
     DismissOverlay,
     Suspend,
     Interrupt,
@@ -392,6 +393,7 @@ impl CommandId {
         Self::SelectModel,
         Self::CycleEffort,
         Self::CycleSessionMode,
+        Self::DetachTask,
         Self::DismissOverlay,
         Self::Suspend,
         Self::Interrupt,
@@ -441,6 +443,7 @@ impl CommandId {
             Self::SelectModel => "select-model",
             Self::CycleEffort => "cycle-effort",
             Self::CycleSessionMode => "cycle-session-mode",
+            Self::DetachTask => "detach-task",
             Self::DismissOverlay => "dismiss-overlay",
             Self::Suspend => "suspend",
             Self::Interrupt => "interrupt",
@@ -496,6 +499,7 @@ impl CommandId {
             Self::SelectModel => "Switch active model",
             Self::CycleEffort => "Cycle reasoning effort level",
             Self::CycleSessionMode => "Cycle session mode (Auto -> Plan -> Manual -> YOLO)",
+            Self::DetachTask => "Move running foreground task to background",
             Self::DismissOverlay => "Dismiss overlay",
             Self::Suspend => "Suspend TUI to background",
             Self::Interrupt => {
@@ -582,6 +586,7 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::SelectModel, &["alt+m"]),
     (CommandId::CycleEffort, &["alt+t"]),
     (CommandId::CycleSessionMode, &["shift+tab"]),
+    (CommandId::DetachTask, &["ctrl+b ctrl+b"]),
     (CommandId::DismissOverlay, &["esc"]),
     (CommandId::Suspend, &["ctrl+z"]),
     (CommandId::Interrupt, &["ctrl+c"]),
@@ -635,6 +640,22 @@ impl Keymap {
 
     pub fn unbind_command(&mut self, command: CommandId) {
         self.bindings.retain(|_, bound| *bound != command);
+    }
+
+    /// Returns the next chord when `prefix` starts a sequence bound to `command`.
+    #[must_use]
+    pub fn next_chord_for_prefix(
+        &self,
+        prefix: &[KeyChord],
+        command: CommandId,
+    ) -> Option<KeyChord> {
+        self.bindings.iter().find_map(|(seq, &bound)| {
+            if bound == command && seq.len() > prefix.len() && seq.chords().starts_with(prefix) {
+                seq.chords().get(prefix.len()).copied()
+            } else {
+                None
+            }
+        })
     }
 
     /// Single-chord bindings for `command`, ordered by modifier rank then display name.

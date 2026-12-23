@@ -177,6 +177,8 @@ pub(crate) struct ToolContext {
     pub(crate) notifications: Option<NotificationSender>,
     /// Cancellation token observed by long-running tools such as `bash`.
     pub(crate) cancel: CancellationToken,
+    /// Detach token signaled when the host requests promoting a foreground tool to background.
+    pub(crate) detach: CancellationToken,
 }
 
 impl ToolContext {
@@ -190,6 +192,7 @@ impl ToolContext {
             tasks: Arc::new(BackgroundTaskStore::new()),
             notifications: None,
             cancel: CancellationToken::new(),
+            detach: CancellationToken::new(),
         }
     }
 
@@ -204,6 +207,13 @@ impl ToolContext {
     #[must_use]
     pub(crate) fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_detach(mut self, detach: CancellationToken) -> Self {
+        self.detach = detach;
         self
     }
 

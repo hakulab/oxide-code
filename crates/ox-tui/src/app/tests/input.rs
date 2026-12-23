@@ -8,14 +8,17 @@ use crossterm::event::{
 };
 use indoc::indoc;
 use ox_core::agent::{
-    AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
+    AgentEvent, AgentStopReason, CancellationToken, DetachHandle, SteeringMessage, SteeringMode,
+    steering_channel,
 };
 use ox_core::client::StopReason;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
-use ox_core::test_support::SessionSeed;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 
 use super::super::{
-    AppAction, AppStatus, FullscreenMode, QUIT_CONFIRM_WINDOW, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DETACH_CONFIRM_WINDOW, FullscreenMode, QUIT_CONFIRM_WINDOW,
+    ToolCallStatus, TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -2199,4 +2202,137 @@ fn history_slash_command_opens_search_and_clears_project_or_all() {
         crate::HistoryStore::open(&history_path).load_all(10),
         Vec::<String>::new()
     );
+}
+
+#[test]
+fn detach_task_double_press_ctrl_b_shows_urgent_notice_and_emits_action() {
+    let mut app = test_app();
+    let now = Instant::now();
+
+    assert_eq!(app.handle_key_at(ctrl('b'), now), None);
+    assert!(app.notices().primary().is_none());
+    assert_eq!(
+        app.handle_key_at(ctrl('b'), now + Duration::from_millis(100)),
+        None
+    );
+
+    let detach = DetachHandle::new();
+    app.set_active_detach(Some(detach.clone()));
+    assert!(!app.can_detach_running_task());
+
+    let _guard = detach.arm_for_test(CancellationToken::new());
+    assert!(app.can_detach_running_task());
+
+    assert_eq!(app.handle_key_at(ctrl('b'), now), None);
+    let notice = app.notices().primary().expect("urgent detach notice");
+    assert!(notice.urgent);
+    assert_eq!(
+        notice.message,
+        "Press Ctrl+B again to move running task to background"
+    );
+    assert_eq!(
+        app.next_transient_expiry(now),
+        Some(now + DETACH_CONFIRM_WINDOW)
+    );
+
+    let expired_at = now + DETACH_CONFIRM_WINDOW + Duration::from_millis(1);
+    assert!(app.expire_transients(expired_at));
+    assert!(app.notices().primary().is_none());
+    assert_eq!(app.next_transient_expiry(expired_at), None);
+
+    let second_start = expired_at + Duration::from_millis(10);
+    assert_eq!(app.handle_key_at(ctrl('b'), second_start), None);
+    assert!(app.notices().primary().is_some());
+    assert_eq!(
+        app.handle_key_at(ctrl('b'), second_start + Duration::from_millis(100)),
+        Some(AppAction::DetachRunningTask)
+    );
+    assert!(app.notices().primary().is_none());
+
+    _ = app.open_diff_pane(true);
+    let diff_start = second_start + Duration::from_millis(200);
+    assert_eq!(app.handle_key_at(ctrl('b'), diff_start), None);
+    assert_eq!(
+        app.handle_key_at(ctrl('b'), diff_start + Duration::from_millis(100)),
+        Some(AppAction::DetachRunningTask)
+    );
+
+    let custom_toml = toml::toml! {
+        "detach-task" = "ctrl+x ctrl+b"
+    };
+    let cfg = crate::input::keymap::parse_keybindings_table(custom_toml)
+        .expect("custom detach keybinding should parse");
+    let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
+    let mut custom_app = test_app().with_keymap(keymap);
+    custom_app.set_active_detach(Some(detach));
+    assert_eq!(custom_app.handle_key_at(ctrl('x'), now), None);
+    let custom_notice = custom_app
+        .notices()
+        .primary()
+        .expect("custom urgent detach notice");
+    assert!(custom_notice.urgent);
+    assert_eq!(
+        custom_notice.message,
+        "Press Ctrl+B to move running task to background"
+    );
+    assert_eq!(
+        custom_app.handle_key_at(ctrl('b'), now + Duration::from_millis(100)),
+        Some(AppAction::DetachRunningTask)
+    );
+}
+
+#[test]
+fn exit_guard_warns_on_ctrl_c_and_confirms_on_quit_when_background_tasks_running() {
+    let mut app = test_app();
+    let now = Instant::now();
+
+    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+        name: "explorer-1".to_owned(),
+        description: "scan repository".to_owned(),
+        profile: Some("explorer".to_owned()),
+        model: TEST_MODEL.to_owned(),
+        lifecycle: SpawnLifecycle::OneShot,
+        state: TeammateState::Running,
+        turns: 1,
+        session_id: Some("child-session-1".to_owned()),
+    }));
+    assert_eq!(app.active_task_count(), 1);
+
+    assert_eq!(app.handle_key_at(ctrl('c'), now), None);
+    let notice = app.notices().primary().expect("urgent quit notice");
+    assert!(notice.urgent);
+    assert_eq!(
+        notice.message,
+        "1 background task still running. Press Ctrl+C again to cancel it and exit"
+    );
+
+    let after_quit_cmd = {
+        type_text(&mut app, "/quit");
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(50))
+    };
+    assert_eq!(after_quit_cmd, None);
+    assert!(!app.should_quit());
+    assert!(app.overlay().is_some());
+
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Down), now + Duration::from_millis(100)),
+        None
+    );
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(150)),
+        None
+    );
+    assert!(!app.should_quit());
+    assert!(app.overlay().is_none());
+
+    type_text(&mut app, "/quit");
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(200)),
+        None
+    );
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(250)),
+        Some(AppAction::Quit)
+    );
+    assert!(app.should_quit());
 }

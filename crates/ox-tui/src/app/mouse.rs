@@ -33,7 +33,7 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 let region = self
                     .hit_map()
                     .borrow()
@@ -57,7 +57,7 @@ impl App {
                                 focus: clamp_to_rect(pos, region),
                                 region,
                             };
-                            self.pending_chord = None;
+                            self.clear_pending_chord_at(now);
                             self.last_click = None;
                         }
                     }
@@ -79,7 +79,7 @@ impl App {
                     MouseGesture::PendingClick {
                         anchor, modifiers, ..
                     } if release == anchor => {
-                        self.pending_chord = None;
+                        self.clear_pending_chord_at(now);
                         let cleared_pending_quit = self.clear_pending_quit_at(now);
                         let click = MouseEvent {
                             kind: MouseEventKind::Down(MouseButton::Left),
@@ -92,7 +92,7 @@ impl App {
 
                     MouseGesture::PendingClick { anchor, region, .. }
                     | MouseGesture::Selecting { anchor, region, .. } => {
-                        self.pending_chord = None;
+                        self.clear_pending_chord_at(now);
                         _ = self.clear_pending_quit_at(now);
                         self.last_click = None;
                         let range =
@@ -115,7 +115,7 @@ impl App {
 
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 self.mouse_gesture = MouseGesture::Idle;
-                self.pending_chord = None;
+                self.clear_pending_chord_at(now);
                 let cleared_pending_quit = self.clear_pending_quit_at(now);
                 self.last_click = None;
                 self.dispatch_mouse_event(mouse, now, cleared_pending_quit)

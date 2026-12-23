@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentEvent, RunContext, append_system_context};
+use super::{AgentEvent, DetachHandle, RunContext, append_system_context};
 use crate::hooks::{HookEvent, HookInput, HookOutcome, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{ContentBlock, ToolSpec};
@@ -86,6 +86,7 @@ struct ToolBatchState<'a> {
     current_turn: usize,
     last_assistant_message: Option<&'a str>,
     cancel: Option<&'a CancellationToken>,
+    detach: Option<&'a DetachHandle>,
 }
 
 impl ToolBatchState<'_> {
@@ -97,15 +98,29 @@ impl ToolBatchState<'_> {
     }
 }
 
+pub(super) struct ToolBatchParams<'a> {
+    pub(super) loaded_skills: &'a mut HashSet<String>,
+    pub(super) active_deferred_tools: &'a mut BTreeMap<String, usize>,
+    pub(super) current_turn: usize,
+    pub(super) tool_calls: Vec<(String, String, Value)>,
+    pub(super) last_assistant_message: Option<&'a str>,
+    pub(super) cancel: Option<&'a CancellationToken>,
+    pub(super) detach: Option<&'a DetachHandle>,
+}
+
 pub(super) async fn execute_tools(
     ctx: &RunContext,
-    loaded_skills: &mut HashSet<String>,
-    active_deferred_tools: &mut BTreeMap<String, usize>,
-    current_turn: usize,
-    tool_calls: Vec<(String, String, Value)>,
-    last_assistant_message: Option<&str>,
-    cancel: Option<&CancellationToken>,
+    params: ToolBatchParams<'_>,
 ) -> Option<(Vec<ContentBlock>, Vec<String>)> {
+    let ToolBatchParams {
+        loaded_skills,
+        active_deferred_tools,
+        current_turn,
+        tool_calls,
+        last_assistant_message,
+        cancel,
+        detach,
+    } = params;
     let mut state = ToolBatchState {
         loaded_skills,
         batch_loaded_skills: Vec::new(),
@@ -113,6 +128,7 @@ pub(super) async fn execute_tools(
         current_turn,
         last_assistant_message,
         cancel,
+        detach,
     };
     let mut tool_results = Vec::with_capacity(tool_calls.len());
 
@@ -334,6 +350,7 @@ async fn run_single_tool(
                     ctx,
                     tool.as_ref(),
                     tool_ctx,
+                    state.detach,
                     tool_call_id,
                     name,
                     arguments.clone(),
@@ -489,6 +506,7 @@ async fn execute_registered_tool(
     ctx: &RunContext,
     tool: &dyn Tool,
     tool_ctx: ToolContext,
+    detach: Option<&DetachHandle>,
     tool_call_id: &str,
     name: &str,
     arguments: Value,
@@ -513,7 +531,17 @@ async fn execute_registered_tool(
             detail,
         });
     });
-    let tool_ctx = tool_ctx.with_progress(progress_sink);
+    let mut tool_ctx = tool_ctx.with_progress(progress_sink);
+    let _detach_guard = if tool.supports_background()
+        && let Some(handle) = detach
+    {
+        let detach_token = CancellationToken::new();
+        let guard = handle.arm(detach_token.clone());
+        tool_ctx = tool_ctx.with_detach(detach_token);
+        Some(guard)
+    } else {
+        None
+    };
     tool.execute(&tool_ctx, arguments).await
 }
 

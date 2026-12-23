@@ -81,6 +81,7 @@ async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        backgroundable: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -318,6 +319,7 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        backgroundable: false,
         display_arg: Some("target".into()),
     });
 
@@ -450,6 +452,7 @@ async fn invoke_command_updates_cached_manifest_when_output_carries_manifest() {
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: true,
+        backgroundable: false,
         display_arg: None,
     });
     let expected_manifest = refreshed.clone();
@@ -1274,6 +1277,7 @@ async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_r
         input_schema: json!({ "type": "object" }),
         deferred: false,
         read_only: false,
+        backgroundable: false,
         display_arg: None,
     });
     let manifest_for_peer = manifest.clone();
@@ -1410,6 +1414,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
         dynamic_commands: true,
         dynamic_prompt_sections: false,
         background_tasks: false,
+        task_detach: false,
         service_restart: false,
         permission_classifier: false,
     };
@@ -1441,6 +1446,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
                 dynamic_commands: true,
                 dynamic_prompt_sections: false,
                 background_tasks: false,
+                task_detach: false,
                 service_restart: false,
                 permission_classifier: false,
             },
@@ -2788,6 +2794,7 @@ async fn plugin_client_and_plugin_tool_propagate_file_changes() {
             input_schema: json!({ "type": "object" }),
             deferred: false,
             read_only: false,
+            backgroundable: false,
             display_arg: None,
         }],
         ..test_manifest("snapshot-plugin")

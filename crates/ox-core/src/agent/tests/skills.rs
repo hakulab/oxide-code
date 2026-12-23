@@ -1441,6 +1441,7 @@ impl Tool for StubPathTool {
             }),
             deferred: false,
             read_only: self.read_only,
+            backgroundable: false,
             display_arg: Some("path".into()),
         }
     }

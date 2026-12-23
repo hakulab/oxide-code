@@ -197,6 +197,10 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
             ..PluginCapabilities::default()
         },
         PluginCapabilities {
+            task_detach: true,
+            ..PluginCapabilities::default()
+        },
+        PluginCapabilities {
             service_restart: true,
             ..PluginCapabilities::default()
         },

@@ -2,10 +2,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::process::{ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, RpcError};
+use ox_protocol::plugin::{METHOD_TASK_DETACH, TaskDetachParams};
 use ox_sys::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
 use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
@@ -25,10 +27,17 @@ const MAX_CANCELLED_IDS: usize = 1024;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 const MAX_STDERR_TAIL_LINES: usize = 10;
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+const TASK_DETACH_TIMEOUT: Duration = Duration::from_secs(5);
 const OX_VERSION_ENV: &str = "OX_VERSION";
 
 type WriterTx = Arc<StdMutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
 type StderrTail = Arc<StdMutex<VecDeque<String>>>;
+
+#[derive(Clone, Copy)]
+pub(super) struct RpcDetach<'a> {
+    pub(super) token: &'a CancellationToken,
+    pub(super) next_id: &'a AtomicU64,
+}
 
 pub(super) struct RpcCall<'a> {
     pub(super) id: u64,
@@ -36,6 +45,7 @@ pub(super) struct RpcCall<'a> {
     pub(super) params: Value,
     pub(super) timeout: Option<Duration>,
     pub(super) cancel: Option<&'a CancellationToken>,
+    pub(super) detach: Option<RpcDetach<'a>>,
 }
 
 pub(super) struct SendFailure {
@@ -283,25 +293,78 @@ impl PluginTransport {
             });
         }
 
-        let outcome = tokio::select! {
-            biased;
-            () = cancelled_or_pending(call.cancel) => {
-                guard.cancel_now();
-                Err(PluginError::Cancelled)
-            }
-            res = rx => {
-                guard.disarm();
-                match res {
-                    Ok(outcome) => outcome,
-                    Err(_) => Err(PluginError::Closed),
+        let mut rx = rx;
+        let mut detach_sent = false;
+        let detach_token = call.detach.map(|d| d.token);
+        let timeout = sleep_or_pending(call.timeout);
+        tokio::pin!(timeout);
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                () = cancelled_or_pending(call.cancel) => {
+                    guard.cancel_now();
+                    break Err(PluginError::Cancelled);
                 }
-            }
-            timeout_ms = sleep_or_pending(call.timeout) => {
-                guard.cancel_now();
-                Err(PluginError::Timeout(timeout_ms))
+                res = &mut rx => {
+                    guard.disarm();
+                    break match res {
+                        Ok(outcome) => outcome,
+                        Err(_) => Err(PluginError::Closed),
+                    };
+                }
+                () = cancelled_or_pending(detach_token), if !detach_sent && call.detach.is_some() => {
+                    detach_sent = true;
+                    if let Some(detach) = call.detach {
+                        let detach_id = detach.next_id.fetch_add(1, Ordering::Relaxed);
+                        self.spawn_detach_request(detach_id, call.id);
+                    }
+                }
+                timeout_ms = &mut timeout => {
+                    guard.cancel_now();
+                    break Err(PluginError::Timeout(timeout_ms));
+                }
             }
         };
         outcome.map_err(|error| SendFailure { error, sent: true })
+    }
+
+    fn spawn_detach_request(&self, detach_req_id: u64, target_req_id: u64) {
+        let Ok(params) = serde_json::to_value(TaskDetachParams {
+            request_id: json!(target_req_id),
+        }) else {
+            return;
+        };
+        let request = ox_jsonrpc::Request::new(detach_req_id, METHOD_TASK_DETACH, params);
+        let Ok(bytes) = frame_message(&request) else {
+            return;
+        };
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut state = lock_unpoisoned(&self.pending);
+            if state.closed {
+                return;
+            }
+            _ = state.requests.insert(detach_req_id, tx);
+        }
+
+        if !enqueue_bytes(&self.writer_tx, bytes) {
+            _ = lock_unpoisoned(&self.pending)
+                .requests
+                .remove(&detach_req_id);
+            return;
+        }
+
+        let pending = Arc::clone(&self.pending);
+        let writer_tx = Arc::clone(&self.writer_tx);
+        tokio::spawn(async move {
+            let mut guard = PendingGuard::new(detach_req_id, &pending, &writer_tx);
+            if tokio::time::timeout(TASK_DETACH_TIMEOUT, rx).await.is_ok() {
+                guard.disarm();
+            } else {
+                guard.cancel_now();
+            }
+        });
     }
 
     pub(super) fn send_notification(&self, method: &str, params: Value) -> Result<(), PluginError> {
@@ -1026,6 +1089,7 @@ mod tests {
                     params: serde_json::json!({}),
                     timeout: Some(Duration::from_secs(2)),
                     cancel: None,
+                    detach: None,
                 })
                 .await
                 .expect_err(name);
@@ -1052,6 +1116,7 @@ mod tests {
                 params: serde_json::json!({}),
                 timeout: Some(Duration::from_secs(1)),
                 cancel: None,
+                detach: None,
             })
             .await
             .expect_err("closed transport should reject request");
@@ -1073,6 +1138,7 @@ mod tests {
                 params: serde_json::json!({}),
                 timeout: Some(Duration::from_secs(1)),
                 cancel: None,
+                detach: None,
             })
             .await
             .expect_err("broken pipe should fail request");

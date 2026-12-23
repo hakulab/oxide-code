@@ -354,3 +354,208 @@ async fn bash_exposes_ox_session_id_only_when_present() {
         bg_output.content
     );
 }
+
+#[tokio::test]
+async fn bash_manual_detach_adopts_running_process_and_preserves_buffered_output() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ready = dir.path().join("ready");
+    let release = dir.path().join("release");
+    let detach = CancellationToken::new();
+    let ctx = ToolContext::new(dir.path()).with_detach(detach.clone());
+
+    let ready_wait = ready.clone();
+    let detach_trigger = detach.clone();
+    tokio::spawn(async move {
+        wait_for_marker(&ready_wait).await;
+        detach_trigger.cancel();
+    });
+
+    let script = format!(
+        "printf 'before-detach\\n'; touch '{}'; until [ -f '{}' ]; do sleep 0.02; done; printf 'after-detach\\n'",
+        ready.display(),
+        release.display(),
+    );
+    let promoted = execute(&ctx, json!({ "command": script }))
+        .await
+        .expect("detached bash");
+
+    assert!(!promoted.is_error, "unexpected error: {}", promoted.content);
+    assert!(
+        promoted
+            .content
+            .contains("Moved bash command to background task"),
+        "unexpected content: {}",
+        promoted.content
+    );
+    let task_id = display_field(&promoted, "task_id");
+    let output_path = display_field(&promoted, "output_path");
+
+    fs::write(&release, "go\n").expect("write release marker");
+    let bg_output =
+        crate::tasks::execute_output(&ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
+            .await
+            .expect("wait for adopted bash task");
+    let log_contents = fs::read_to_string(output_path).expect("read adopted log");
+    fs::remove_file(output_path).expect("remove adopted log");
+
+    assert!(!bg_output.is_error);
+    assert!(
+        bg_output.content.contains("before-detach"),
+        "missing pre-detach stdout: {}",
+        bg_output.content
+    );
+    assert!(
+        bg_output.content.contains("after-detach"),
+        "missing post-detach stdout: {}",
+        bg_output.content
+    );
+    assert!(log_contents.contains("before-detach"));
+    assert!(log_contents.contains("after-detach"));
+}
+
+#[tokio::test]
+async fn bash_manual_detach_adopts_stderr_and_spilled_stdout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ready = dir.path().join("ready");
+    let release = dir.path().join("release");
+    let payload = dir.path().join("payload.txt");
+    let mut big = String::with_capacity(140 * 1024);
+    big.push_str("SPILL_HEAD_MARKER\n");
+    for _ in 0..2048 {
+        big.push_str("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n");
+    }
+    big.push_str("SPILL_TAIL_MARKER\n");
+    fs::write(&payload, &big).expect("write payload");
+
+    let detach = CancellationToken::new();
+    let ctx = ToolContext::new(dir.path()).with_detach(detach.clone());
+
+    let ready_wait = ready.clone();
+    let detach_trigger = detach.clone();
+    tokio::spawn(async move {
+        wait_for_marker(&ready_wait).await;
+        detach_trigger.cancel();
+    });
+
+    let script = format!(
+        "cat '{}'; printf 'err-before\\n' >&2; touch '{}'; until [ -f '{}' ]; do sleep 0.02; done; printf 'after-out\\n'; printf 'err-after\\n' >&2",
+        payload.display(),
+        ready.display(),
+        release.display(),
+    );
+    let promoted = execute(&ctx, json!({ "command": script }))
+        .await
+        .expect("detached bash with spill + stderr");
+    assert!(!promoted.is_error, "unexpected error: {}", promoted.content);
+    let task_id = display_field(&promoted, "task_id");
+    let output_path = display_field(&promoted, "output_path");
+
+    fs::write(&release, "go\n").expect("write release marker");
+    let bg_output =
+        crate::tasks::execute_output(&ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
+            .await
+            .expect("wait for adopted bash task");
+    let log_contents = fs::read_to_string(output_path).expect("read adopted log");
+    fs::remove_file(output_path).expect("remove adopted log");
+
+    assert!(!bg_output.is_error);
+    assert!(log_contents.contains("SPILL_HEAD_MARKER"));
+    assert!(log_contents.contains("SPILL_TAIL_MARKER"));
+    assert!(log_contents.contains("after-out"));
+    assert!(log_contents.contains("err-before"));
+    assert!(log_contents.contains("err-after"));
+    assert!(bg_output.content.contains("after-out"));
+    assert!(bg_output.content.contains("err-before"));
+    assert!(bg_output.content.contains("err-after"));
+}
+
+#[tokio::test]
+async fn bash_default_timeout_auto_promotes_while_explicit_timeout_hard_kills() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let release = dir.path().join("release");
+    let ctx = ToolContext::new(dir.path());
+
+    let script = format!(
+        "printf 'early\\n'; until [ -f '{}' ]; do sleep 0.02; done; printf 'late\\n'",
+        release.display(),
+    );
+    let promoted = execute_with_default_timeout(
+        &ctx,
+        json!({ "command": script }),
+        Duration::from_millis(80),
+    )
+    .await
+    .expect("auto-promoted bash");
+
+    assert!(!promoted.is_error, "unexpected error: {}", promoted.content);
+    assert!(
+        promoted.content.contains("moved to background task"),
+        "expected auto-promote message, got: {}",
+        promoted.content
+    );
+    let task_id = display_field(&promoted, "task_id");
+    let output_path = display_field(&promoted, "output_path");
+
+    fs::write(&release, "go\n").expect("write release marker");
+    let bg_output =
+        crate::tasks::execute_output(&ctx, json!({ "task_id": task_id, "wait_secs": 5 }))
+            .await
+            .expect("wait for auto-promoted bash task");
+    fs::remove_file(output_path).expect("remove auto-promoted log");
+
+    assert!(!bg_output.is_error);
+    assert!(bg_output.content.contains("early"));
+    assert!(bg_output.content.contains("late"));
+
+    let timed_out = execute(
+        &ctx,
+        json!({
+            "command": "sleep 5",
+            "timeout_secs": 1
+        }),
+    )
+    .await
+    .expect("explicit timeout bash");
+    assert!(timed_out.is_error);
+    assert!(
+        timed_out.content.contains("timed out after 1s"),
+        "expected hard timeout error, got: {}",
+        timed_out.content
+    );
+}
+
+#[tokio::test]
+async fn bash_default_timeout_hard_kills_when_background_slots_exhausted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = ToolContext::new(dir.path());
+    let mut slots = Vec::new();
+    for _ in 0..crate::tasks::MAX_CONCURRENT_TASKS {
+        slots.push(ctx.tasks.reserve_slot().expect("reserve background slot"));
+    }
+
+    let timed_out = execute_with_default_timeout(
+        &ctx,
+        json!({ "command": "sleep 5" }),
+        Duration::from_millis(80),
+    )
+    .await
+    .expect("hard-killed when slots full");
+
+    drop(slots);
+    assert!(timed_out.is_error);
+    assert!(
+        timed_out.content.contains("timed out after"),
+        "expected hard timeout fallback, got: {}",
+        timed_out.content
+    );
+}
+
+async fn wait_for_marker(path: &Path) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for marker {}", path.display()));
+}

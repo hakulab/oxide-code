@@ -17,6 +17,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 | [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral content blocks        |
 | [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction            |
 | [`task/cancel`][task-cancel]               | Request cancellation of an active plugin-managed background task          |
+| [`task/detach`][task-detach]               | Promote an in-flight foreground `tool/call` to a background task          |
 | [`service/restart`][service-restart]       | Restart a single managed sub-service without reloading the owning plugin  |
 
 ## `tool/call`
@@ -423,6 +424,35 @@ Response:
 }
 ```
 
+## `task/detach`
+
+Requests promoting an in-flight foreground `tool/call` to a background task. Plugins advertise support by setting `"task_detach": true` in their manifest `capabilities` and `"backgroundable": true` on detachable tools. The host sends `task/detach` with the original `tool/call` JSON-RPC `request_id` while continuing to await the original `tool/call` response so completion races return the real output cleanly.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "method": "task/detach",
+  "params": {
+    "request_id": 7
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 11,
+  "result": {
+    "detached": true // false when no detachable in-flight `tool/call` matches `request_id`
+  }
+}
+```
+
 ## `service/restart`
 
 Requests restarting a single managed sub-service (for example one upstream MCP server) without restarting the plugin process or healthy sibling services. Plugins advertise support by setting `"service_restart": true` in their manifest `capabilities`. When unsupported or returning `-32601`, the host falls back to reloading the owning plugin.
@@ -488,4 +518,5 @@ Response:
 [prompt-sections]: #promptsections
 [service-restart]: #servicerestart
 [task-cancel]: #taskcancel
+[task-detach]: #taskdetach
 [tool-call]: #toolcall
