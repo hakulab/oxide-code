@@ -761,6 +761,20 @@ fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option
     }
 }
 
+pub(crate) const fn is_text_cursor_edit_key(key: KeyEvent) -> bool {
+    matches!(
+        (key.code, key.modifiers),
+        (
+            KeyCode::Backspace | KeyCode::Delete,
+            KeyModifiers::NONE | KeyModifiers::CONTROL
+        ) | (KeyCode::Backspace | KeyCode::Char('d'), KeyModifiers::ALT)
+            | (
+                KeyCode::Char('h' | 'd' | 'u' | 'k' | 'w'),
+                KeyModifiers::CONTROL
+            )
+    )
+}
+
 pub(crate) fn handle_text_cursor_key(
     value: &mut String,
     cursor: &mut usize,

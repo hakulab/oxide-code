@@ -938,7 +938,9 @@ impl App {
     }
 
     pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
-        self.transcript.expand.toggle_entry(entry_idx);
+        if entry_idx < self.transcript.entries.len() {
+            self.transcript.expand.toggle_entry(entry_idx);
+        }
     }
 
     pub(crate) const fn expand_overrides(&self) -> &ExpandOverrides {

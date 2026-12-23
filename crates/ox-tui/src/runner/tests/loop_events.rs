@@ -1718,15 +1718,12 @@ async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
 
 #[tokio::test(start_paused = true)]
 async fn run_loop_expires_permission_guard_and_redraws_on_timer() {
-    let mut app = test_app();
-    let now = Instant::now();
-    _ = app.handle_key_at(key('t'), now);
-    let _rx = enqueue_bash_permission(&mut app, "cargo test");
+    let (mut app, _t_open, _rx) = guarded_permission_app();
     assert!(app.permission_guard_expiry().is_some());
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let saw_guarded = std::sync::atomic::AtomicBool::new(false);
-    let backend = QuitOnRenderBackend::new(90, 16, tx, move |text| {
+    let backend = QuitOnRenderBackend::close_on_render(90, 16, tx, move |text| {
         if text.contains("Permission Required (keys guarded)") {
             saw_guarded.store(true, std::sync::atomic::Ordering::SeqCst);
             return false;

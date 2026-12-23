@@ -208,7 +208,7 @@ pub(super) fn render_rewind_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let prepared = prepare_transcript_frame(app, state, ctx, config, area);
+    let prepared = prepare_rewind_frame(app, state, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
     let built = build_transcript_lines(app.entries(), 0, 0, Some(state), prepared.ctx, &mut caches);
     let (lines, raw_to_wrapped) =
@@ -281,7 +281,7 @@ pub(super) fn render_preview_entries(
     build_transcript_lines(entries, 0, 0, None, ctx, &mut caches).lines
 }
 
-fn prepare_transcript_frame<'a>(
+fn prepare_rewind_frame<'a>(
     app: &'a App,
     state: &'a RewindState,
     ctx: RenderCtx<'a>,

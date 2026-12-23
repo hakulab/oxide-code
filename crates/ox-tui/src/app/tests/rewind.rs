@@ -235,7 +235,7 @@ fn fullscreen_rewind_navigates_turns_and_scrolls_viewport() {
 }
 
 #[test]
-fn fullscreen_rewind_ctrl_o_toggles_expand_and_esc_restores_saved_state() {
+fn fullscreen_rewind_ctrl_o_toggles_rewind_expand_without_mutating_main() {
     let mut app = app_with_three_turns();
     assert!(!app.expanded());
 

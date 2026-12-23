@@ -2,6 +2,7 @@
 //! buffers, and strip focus.
 
 use std::cell::RefCell;
+use std::mem;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -460,17 +461,6 @@ impl BackgroundTaskStripState {
         true
     }
 
-    fn upsert_record(&mut self, record: BackgroundTaskRecord) -> Option<TaskId> {
-        if let Some(existing) = self.records.iter_mut().find(|r| r.id == record.id) {
-            let replaced = existing.id.clone();
-            *existing = record;
-            Some(replaced)
-        } else {
-            self.records.push(record);
-            None
-        }
-    }
-
     pub(super) fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) -> Option<TaskId> {
         match event {
             TeamEvent::Spawned(snapshot) => {
@@ -565,6 +555,15 @@ impl BackgroundTaskStripState {
     const fn take_finished_seq(&mut self) -> u64 {
         self.next_finished_seq = self.next_finished_seq.saturating_add(1);
         self.next_finished_seq
+    }
+
+    fn upsert_record(&mut self, record: BackgroundTaskRecord) -> Option<TaskId> {
+        if let Some(existing) = self.records.iter_mut().find(|r| r.id == record.id) {
+            Some(mem::replace(existing, record).id)
+        } else {
+            self.records.push(record);
+            None
+        }
     }
 
     fn enforce_finished_retention(&mut self) {
@@ -784,13 +783,9 @@ impl App {
             (current + 1) % len
         };
         if next != current {
-            let expanded =
-                self.transcript.expand.default_expanded() || !records[next].is_subagent();
-            state.reset_for(&records[next].id, expanded);
+            self.reset_task_preview_to_index(next);
             _ = self.tasks.select_at(next);
             self.unfocus_task_strip();
-            self.tasks.clear_preview_markdown_caches();
-            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         }
     }
 
@@ -798,29 +793,47 @@ impl App {
         let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() else {
             return;
         };
-        if let Some(record) = self.tasks.records().iter().find(|r| r.id == state.task_id) {
+        if let Some((idx, record)) = self
+            .tasks
+            .records()
+            .iter()
+            .enumerate()
+            .find(|(_, r)| r.id == state.task_id)
+        {
             if replaced_task_id == Some(&state.task_id) {
-                let expanded = self.transcript.expand.default_expanded() || !record.is_subagent();
-                state.reset_for(&record.id, expanded);
-                self.tasks.clear_preview_markdown_caches();
-                self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
+                self.reset_task_preview_to_index(idx);
             } else {
                 state.expand.prune_before(record.evicted_entries());
             }
             return;
         }
-        if let Some(fallback) = self
+        if let Some(fallback_idx) = self
             .tasks
-            .selected()
-            .or_else(|| self.tasks.records().first())
+            .selected_index()
+            .or_else(|| (!self.tasks.records().is_empty()).then_some(0))
         {
-            let expanded = self.transcript.expand.default_expanded() || !fallback.is_subagent();
-            state.reset_for(&fallback.id, expanded);
-            self.tasks.clear_preview_markdown_caches();
-            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
+            self.reset_task_preview_to_index(fallback_idx);
         } else {
             self.close_task_preview();
         }
+    }
+
+    fn reset_task_preview_to_index(&mut self, index: usize) {
+        let Some((id, is_subagent)) = self
+            .tasks
+            .records()
+            .get(index)
+            .map(|record| (record.id.clone(), record.is_subagent()))
+        else {
+            self.close_task_preview();
+            return;
+        };
+        let expanded = self.transcript.expand.default_expanded() || !is_subagent;
+        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+            state.reset_for(&id, expanded);
+        }
+        self.tasks.clear_preview_markdown_caches();
+        self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
     }
 
     pub(super) fn handle_task_strip_key(&mut self, key: KeyEvent) -> Option<AppAction> {

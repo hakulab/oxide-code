@@ -20,7 +20,7 @@ use crate::input::inspector::{InspectorItem, InspectorStatus};
 use crate::input::keymap::{CommandId, Keymap};
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
-use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
+use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, is_text_cursor_edit_key};
 use crate::input::plain_char;
 use crate::notices::NoticeSeverity;
 use crate::permissions::PendingPermissionRequest;
@@ -429,9 +429,12 @@ impl App {
 
     fn close_fullscreen(&mut self) {
         match self.fullscreen {
-            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
             Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
-            Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
+            Some(
+                FullscreenMode::Rewind(_)
+                | FullscreenMode::Resume(_)
+                | FullscreenMode::PluginView(_),
+            ) => {
                 _ = self.take_fullscreen();
                 self.last_click = None;
             }
@@ -479,15 +482,12 @@ fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay, keymap: &Keymap) ->
     if let Some(ch) = plain_char(key) {
         return !overlay.is_decision_char(ch);
     }
-    if keymap.resolve(&key).is_some_and(CommandId::is_text_edit) {
-        return true;
-    }
-    matches!(
-        (key.code, key.modifiers),
-        (KeyCode::Backspace | KeyCode::Delete, KeyModifiers::SHIFT)
-            | (KeyCode::Char('h'), KeyModifiers::CONTROL)
-            | (KeyCode::Char('d'), KeyModifiers::ALT)
-    )
+    keymap.resolve(&key).is_some_and(CommandId::is_text_edit)
+        || is_text_cursor_edit_key(key)
+        || matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Backspace | KeyCode::Delete, KeyModifiers::SHIFT)
+        )
 }
 
 fn format_exit_plan_mode_prompt(request: &PendingPermissionRequest) -> String {

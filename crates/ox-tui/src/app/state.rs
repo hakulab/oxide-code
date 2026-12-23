@@ -399,8 +399,12 @@ impl Default for TranscriptState {
 }
 
 impl TranscriptState {
+    pub(super) fn visible_start(&self) -> usize {
+        self.visible_start.min(self.entries.len())
+    }
+
     pub(super) fn visible_entries(&self) -> &[TranscriptEntry] {
-        &self.entries[self.visible_start.min(self.entries.len())..]
+        &self.entries[self.visible_start()..]
     }
 
     pub(super) const fn hidden_turns(&self) -> usize {

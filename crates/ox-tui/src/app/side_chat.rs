@@ -81,7 +81,9 @@ impl SideChatState {
     }
 
     pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
-        self.expand_overrides.toggle(entry_idx);
+        if entry_idx < self.entries.len() {
+            self.expand_overrides.toggle(entry_idx);
+        }
     }
 
     pub(crate) fn clear_expand_overrides(&mut self) {

@@ -369,21 +369,15 @@ impl App {
                 let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
                 match hit {
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
-                        let valid = match self.fullscreen.as_ref() {
-                            Some(FullscreenMode::TaskPreview(state)) => {
-                                self.task_preview_record(state).is_some_and(|(_, record)| {
-                                    let start = record.evicted_entries();
-                                    let end = start.saturating_add(record.entries.len());
-                                    (start..end).contains(&idx)
-                                })
-                            }
-                            _ => false,
-                        };
-                        if valid
-                            && let Some(FullscreenMode::TaskPreview(state)) =
-                                self.fullscreen.as_mut()
+                        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
+                            && let Some(record) =
+                                self.tasks.records().iter().find(|r| r.id == state.task_id)
                         {
-                            state.expand.toggle_entry(idx);
+                            let start = record.evicted_entries();
+                            let end = start.saturating_add(record.entries.len());
+                            if (start..end).contains(&idx) {
+                                state.expand.toggle_entry(idx);
+                            }
                         }
                         None
                     }
@@ -613,7 +607,6 @@ impl App {
             }
             if let Some(HitTarget::TranscriptToggleEntry(idx)) = hit
                 && let Some(side) = self.side_chat.as_mut()
-                && idx < side.entries.len()
             {
                 side.toggle_entry_expanded(idx);
             }
@@ -645,7 +638,9 @@ impl App {
             Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
                 self.handle_notice_bar_click(now);
             }
-            Some(HitTarget::TranscriptToggleEntry(idx)) if idx < self.transcript.entries.len() => {
+            Some(HitTarget::TranscriptToggleEntry(idx))
+                if idx >= self.transcript.visible_start() =>
+            {
                 self.toggle_entry_expanded(idx);
             }
             Some(HitTarget::AttachmentChip(idx))

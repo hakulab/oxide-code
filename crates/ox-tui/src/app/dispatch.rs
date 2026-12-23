@@ -292,8 +292,11 @@ impl App {
             FocusTarget::Fullscreen => {
                 _ = self.clear_pending_quit_at(now);
                 match self.fullscreen.as_mut() {
-                    Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
-                    Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
+                    Some(
+                        FullscreenMode::Rewind(_)
+                        | FullscreenMode::Resume(_)
+                        | FullscreenMode::PluginView(_),
+                    ) => {
                         _ = self.take_fullscreen();
                         self.last_click = None;
                     }
@@ -415,10 +418,7 @@ impl App {
                 if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut() {
                     state.expand.toggle_all();
                 } else {
-                    self.transcript.expand.toggle_all();
-                    if let Some(side) = self.side_chat.as_mut() {
-                        side.clear_expand_overrides();
-                    }
+                    self.set_expanded(!self.expanded());
                 }
             }
             CommandId::ScrollUp => self.adjust_active_transcript_scroll(1, true),

@@ -300,7 +300,7 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-Separate multi-chord sequences with spaces. Modifier names are case-insensitive: `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, popup, and fullscreen bindings are built in. Configured global bindings still apply to single-chord `quit`, `interrupt`, `suspend`, and `toggle-mouse-capture` actions across those surfaces, as well as to rewind-mode transcript scrolling and `toggle-expand` in both rewind mode and task preview.
+Separate multi-chord sequences with spaces. Modifier names are case-insensitive: `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, popup, and fullscreen bindings are built in. Configured single-chord global bindings still apply to `quit`, `interrupt`, `suspend`, and `toggle-mouse-capture` across those surfaces, as well as to rewind-mode transcript scrolling and `toggle-expand` in both rewind mode and task preview.
 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings
