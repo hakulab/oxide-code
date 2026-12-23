@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use indoc::indoc;
-use serde_json::json;
+use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{
@@ -16,13 +17,14 @@ use super::{
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{CompactionTrigger, extract_active_skills_block, extract_prior_summary};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner};
-use crate::message::Message;
+use crate::message::{Message, ToolSpec};
 use crate::plugin::{PluginHookSubscription, PluginManager, PluginManifest};
 use crate::skills::{LoadSkillTool, SkillRegistry, format_skill_block, format_skill_prompt};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
     TEST_MODEL, events_turn, test_manifest, text_turn, tool_call_turn,
 };
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 #[tokio::test]
 async fn skills_premark_always_active_and_inject_matchers_once_per_session() {
@@ -1049,6 +1051,265 @@ async fn multi_compaction_carries_active_skills_and_allows_post_compaction_refir
     let (turn2_results, _) = run_and_collect(&agent, post_history).await;
     assert_eq!(turn2_results.len(), 1);
     assert!(!turn2_results[0].contains("<skill name="));
+}
+
+#[tokio::test]
+async fn dual_matcher_skill_defaults_to_intersection_and_ignores_directories() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("create src dir");
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn demo() {}\n").expect("write src/lib.rs");
+
+    let skills = write_custom_skills(
+        &dir.path().join("skills"),
+        &[(
+            "code-layout",
+            indoc! {"
+                ---
+                name: code-layout
+                description: Layout rules for edited files
+                on-files: ['**/*']
+                on-tools: ['edit', 'write']
+                ---
+
+                Lay code out cleanly.
+            "},
+        )],
+    );
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "glob", json!({ "path": "." })),
+        tool_call_turn("call_2", "grep", json!({ "path": "src" })),
+        tool_call_turn("call_3", "grep", json!({ "path": "src/lib.rs" })),
+        tool_call_turn("call_4", "read", json!({ "path": "src/lib.rs" })),
+        tool_call_turn("call_5", "edit", json!({ "path": "src/lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.session_mode = SessionMode::Yolo;
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(matcher_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(Arc::clone(&skills));
+
+    let (results, _) = run_and_collect(&agent, vec![Message::user("inspect and edit")]).await;
+
+    assert_eq!(results.len(), 5);
+    assert!(!results[0].contains(r#"<skill name="code-layout">"#));
+    assert!(!results[1].contains(r#"<skill name="code-layout">"#));
+    assert!(!results[2].contains(r#"<skill name="code-layout">"#));
+    assert!(!results[3].contains(r#"<skill name="code-layout">"#));
+    assert!(results[4].contains(r#"<skill name="code-layout">"#));
+    assert!(results[4].contains("Lay code out cleanly."));
+
+    // Verify `write` on a root-level file also triggers `on-files: ['**/*']` + `on-tools: ['edit', 'write']`.
+    let write_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_1",
+            "write",
+            json!({ "path": "README.md", "content": "# Demo\n" }),
+        ),
+        text_turn("done"),
+    ]));
+    let mut write_cfg = AgentConfig::new(TEST_MODEL);
+    write_cfg.session_mode = SessionMode::Yolo;
+    let write_agent = AgentTestBuilder::new(dir.path())
+        .wire(write_wire)
+        .tools(matcher_tools_registry())
+        .config(write_cfg)
+        .build()
+        .with_skills(skills);
+
+    let (write_results, _) =
+        run_and_collect(&write_agent, vec![Message::user("write readme")]).await;
+
+    assert_eq!(write_results.len(), 1);
+    assert!(write_results[0].contains(r#"<skill name="code-layout">"#));
+}
+
+#[tokio::test]
+async fn file_only_skill_ignores_directories_and_triggers_on_file_reads() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("create src dir");
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn demo() {}\n").expect("write src/lib.rs");
+
+    let skills = write_custom_skills(
+        &dir.path().join("skills"),
+        &[(
+            "any-file",
+            indoc! {"
+                ---
+                name: any-file
+                description: Triggered on any file path
+                on-files: ['**/*']
+                ---
+
+                File-level guidance.
+            "},
+        )],
+    );
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "glob", json!({ "path": "." })),
+        tool_call_turn("call_2", "glob", json!({ "path": ".." })),
+        tool_call_turn("call_3", "grep", json!({ "path": "src" })),
+        tool_call_turn("call_4", "grep", json!({ "path": "src/" })),
+        tool_call_turn("call_5", "read", json!({ "path": "src/lib.rs" })),
+        text_turn("done"),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(matcher_tools_registry())
+        .model(TEST_MODEL)
+        .build()
+        .with_skills(skills);
+
+    let (results, _) = run_and_collect(&agent, vec![Message::user("search then read")]).await;
+
+    assert_eq!(results.len(), 5);
+    assert!(!results[0].contains(r#"<skill name="any-file">"#));
+    assert!(!results[1].contains(r#"<skill name="any-file">"#));
+    assert!(!results[2].contains(r#"<skill name="any-file">"#));
+    assert!(!results[3].contains(r#"<skill name="any-file">"#));
+    assert!(results[4].contains(r#"<skill name="any-file">"#));
+    assert!(results[4].contains("File-level guidance."));
+}
+
+#[tokio::test]
+async fn on_match_any_triggers_on_either_tool_or_file_match() {
+    let dir = tempdir().expect("create tempdir");
+    std::fs::create_dir_all(dir.path().join("src")).expect("create src dir");
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn demo() {}\n").expect("write src/lib.rs");
+    std::fs::write(dir.path().join("notes.txt"), "hello\n").expect("write notes.txt");
+
+    let skills = write_custom_skills(
+        &dir.path().join("skills"),
+        &[(
+            "either-rule",
+            indoc! {"
+                ---
+                name: either-rule
+                description: Match either Rust files or edit calls
+                on-files: ['*.rs']
+                on-tools: ['edit']
+                on-match: any
+                ---
+
+                Either matcher fired.
+            "},
+        )],
+    );
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.session_mode = SessionMode::Yolo;
+
+    let file_match_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "src/lib.rs" })),
+        text_turn("done"),
+    ]));
+    let file_match_agent = AgentTestBuilder::new(dir.path())
+        .wire(file_match_wire)
+        .tools(matcher_tools_registry())
+        .config(cfg.clone())
+        .build()
+        .with_skills(Arc::clone(&skills));
+
+    let (file_results, _) =
+        run_and_collect(&file_match_agent, vec![Message::user("read rs")]).await;
+    assert_eq!(file_results.len(), 1);
+    assert!(file_results[0].contains(r#"<skill name="either-rule">"#));
+
+    let tool_match_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "edit", json!({ "path": "notes.txt" })),
+        text_turn("done"),
+    ]));
+    let tool_match_agent = AgentTestBuilder::new(dir.path())
+        .wire(tool_match_wire)
+        .tools(matcher_tools_registry())
+        .config(cfg.clone())
+        .build()
+        .with_skills(Arc::clone(&skills));
+
+    let (tool_results, _) =
+        run_and_collect(&tool_match_agent, vec![Message::user("edit txt")]).await;
+    assert_eq!(tool_results.len(), 1);
+    assert!(tool_results[0].contains(r#"<skill name="either-rule">"#));
+
+    let neither_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({ "path": "notes.txt" })),
+        text_turn("done"),
+    ]));
+    let neither_agent = AgentTestBuilder::new(dir.path())
+        .wire(neither_wire)
+        .tools(matcher_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills);
+
+    let (neither_results, _) =
+        run_and_collect(&neither_agent, vec![Message::user("read txt")]).await;
+    assert_eq!(neither_results.len(), 1);
+    assert!(!neither_results[0].contains(r#"<skill name="either-rule">"#));
+}
+
+fn write_custom_skills(skills_root: &Path, entries: &[(&str, &str)]) -> Arc<SkillRegistry> {
+    for (subdir, contents) in entries {
+        let skill_dir = skills_root.join(subdir);
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(skill_dir.join("SKILL.md"), contents).expect("write SKILL.md");
+    }
+    Arc::new(SkillRegistry::discover(&[skills_root.to_path_buf()]))
+}
+
+fn matcher_tools_registry() -> ToolRegistry {
+    let mut registry = stub_file_tools_registry();
+    registry.register(Arc::new(StubPathTool {
+        name: "edit",
+        read_only: false,
+    }));
+    registry.register(Arc::new(StubPathTool {
+        name: "glob",
+        read_only: true,
+    }));
+    registry.register(Arc::new(StubPathTool {
+        name: "grep",
+        read_only: true,
+    }));
+    registry
+}
+
+struct StubPathTool {
+    name: &'static str,
+    read_only: bool,
+}
+
+#[async_trait]
+impl Tool for StubPathTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.into(),
+            description: format!("stub {}", self.name),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+            deferred: false,
+            read_only: self.read_only,
+            display_arg: Some("path".into()),
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let path = args["path"]
+            .as_str()
+            .ok_or_else(|| ToolError::InvalidArgs("missing path".into()))?;
+        Ok(ToolOutput::ok(format!("{} {path}", self.name)))
+    }
 }
 
 fn write_test_skills(skills_root: &Path) -> Arc<SkillRegistry> {

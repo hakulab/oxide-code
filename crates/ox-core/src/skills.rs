@@ -108,6 +108,16 @@ pub enum SkillActivation {
     Always,
 }
 
+/// Controls how `on-files` and `on-tools` matchers combine when both are present.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SkillMatchMode {
+    /// Both `on-files` and `on-tools` must match (default).
+    #[default]
+    All,
+    /// Either `on-files` or `on-tools` may match.
+    Any,
+}
+
 /// Metadata for a discovered `SKILL.md` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skill {
@@ -125,6 +135,8 @@ pub struct Skill {
     pub on_files: Vec<String>,
     /// Tool name glob patterns that trigger automatic loading after successful matching tool calls.
     pub on_tools: Vec<String>,
+    /// Combinator applied when both `on_files` and `on_tools` are non-empty.
+    pub on_match: SkillMatchMode,
 }
 
 impl Skill {
@@ -145,9 +157,22 @@ impl Skill {
         })
     }
 
-    /// Returns `true` when this skill matches `tool_name` or optional `file_path`.
+    /// Returns `true` when this skill's `on_tools` and `on_files` matchers match `tool_name` and
+    /// optional `file_path` according to [`Self::on_match`].
     pub fn matches_tool_call(&self, tool_name: &str, file_path: Option<&str>) -> bool {
-        self.matches_tool(tool_name) || file_path.is_some_and(|path| self.matches_file(path))
+        match (!self.on_tools.is_empty(), !self.on_files.is_empty()) {
+            (false, false) => false,
+            (true, false) => self.matches_tool(tool_name),
+            (false, true) => file_path.is_some_and(|path| self.matches_file(path)),
+            (true, true) => {
+                let tool_ok = self.matches_tool(tool_name);
+                let file_ok = file_path.is_some_and(|path| self.matches_file(path));
+                match self.on_match {
+                    SkillMatchMode::All => tool_ok && file_ok,
+                    SkillMatchMode::Any => tool_ok || file_ok,
+                }
+            }
+        }
     }
 }
 
@@ -286,7 +311,7 @@ impl SkillRegistry {
             .collect()
     }
 
-    /// Returns all registered skills matching `tool_name` or optional `file_path` in name order.
+    /// Returns all registered skills matching `tool_name` and optional `file_path` in name order.
     pub fn matching_skills(&self, tool_name: &str, file_path: Option<&str>) -> Vec<&Skill> {
         self.skills
             .values()
@@ -568,6 +593,7 @@ const KNOWN_FRONTMATTER_KEYS: &[&str] = &[
     "user-invocable",
     "on-files",
     "on-tools",
+    "on-match",
 ];
 
 const LIST_FRONTMATTER_KEYS: &[&str] = &["on-files", "on-tools"];
@@ -649,6 +675,16 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
 
     let on_files = parsed.get_string_list("on-files").unwrap_or_default();
     let on_tools = parsed.get_string_list("on-tools").unwrap_or_default();
+    let on_match = match parsed.fields.get("on-match").map(String::as_str) {
+        None | Some("all") => SkillMatchMode::All,
+        Some("any") => SkillMatchMode::Any,
+        Some(other) => {
+            return Err(SkillError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason: format!("invalid on-match `{other}`: expected `all` or `any`"),
+            });
+        }
+    };
 
     let body = parsed.body.replace("\r\n", "\n");
     let skill = Skill {
@@ -659,6 +695,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         user_invocable,
         on_files,
         on_tools,
+        on_match,
     };
     Ok((skill, body))
 }
