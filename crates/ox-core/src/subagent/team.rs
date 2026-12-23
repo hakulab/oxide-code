@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
-use serde_json::Value;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -23,7 +22,7 @@ use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
     ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME, SESSION_PEER_PREFIX, SendMessageTool,
 };
-use crate::message::{ContentBlock, Message, Role};
+use crate::message::Message;
 use crate::tools::ToolProgressSink;
 
 const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
@@ -116,7 +115,7 @@ pub enum PromoteOutcome {
         /// Lazily created child session identifier, if a session store is attached.
         session_id: Option<String>,
     },
-    /// Subagent already finished before promotion could take effect; caller should await
+    /// Subagent already finished before promotion could take effect. Await
     /// [`ForegroundSubagentHandle::wait`] for the real result.
     AlreadyFinished,
 }
@@ -147,11 +146,16 @@ impl ForegroundSubagentHandle {
     }
 
     /// Awaits foreground completion and returns the subagent's final [`SpawnResult`].
+    ///
+    /// Cancel-safe: keeps the receiver armed until completion so a `tokio::select!` caller that
+    /// branches on detach and sees [`PromoteOutcome::AlreadyFinished`] can call `wait` again.
     pub async fn wait(&mut self) -> Result<SpawnResult, SpawnError> {
-        let Some(rx) = self.result_rx.take() else {
+        let Some(rx) = self.result_rx.as_mut() else {
             return Err(SpawnError::UnexpectedEnd);
         };
-        rx.await.unwrap_or(Err(SpawnError::UnexpectedEnd))
+        let result = rx.await.unwrap_or(Err(SpawnError::UnexpectedEnd));
+        self.result_rx = None;
+        result
     }
 
     /// Atomically promotes this running foreground subagent to background execution.
@@ -449,11 +453,6 @@ impl TeamHandle {
             SpawnContext::Fresh => 0,
             SpawnContext::Fork(history) => history.len(),
         };
-        let mut initial_messages = match &spec.context {
-            SpawnContext::Fresh => Vec::new(),
-            SpawnContext::Fork(history) => history.clone(),
-        };
-        initial_messages.push(Message::user(spec.prompt.clone()));
 
         let (steering_tx, steering_rx) = steering_channel();
         let notify = self.mailbox.register(name.clone(), steering_tx);
@@ -462,9 +461,11 @@ impl TeamHandle {
         spec.prompt.clear();
         spec.context = SpawnContext::Fresh;
 
+        let cancelled_messages = Arc::new(Mutex::new(None));
         let run_options = RunOptions::default()
             .with_steering(steering_rx)
-            .with_cancel(cancel.clone());
+            .with_cancel(cancel.clone())
+            .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
         let initial_run = match spawner.spawn_stream(initial_spec, run_options) {
             Ok(run) => run,
             Err(err) => {
@@ -484,7 +485,7 @@ impl TeamHandle {
             notify_peer: options.notify_peer,
             initial_run,
             initial_prefix_len,
-            initial_messages,
+            cancelled_messages,
             previous_entry,
             is_foreground,
         })
@@ -506,7 +507,7 @@ impl TeamHandle {
             notify_peer,
             initial_run,
             initial_prefix_len,
-            initial_messages,
+            cancelled_messages,
             previous_entry,
             is_foreground,
         } = prepared;
@@ -559,7 +560,7 @@ impl TeamHandle {
                 context,
                 initial_run,
                 initial_prefix_len,
-                initial_messages,
+                cancelled_messages,
                 progress,
             ));
             entry.task = Some(handle);
@@ -723,7 +724,7 @@ struct PreparedSpawn {
     notify_peer: Option<String>,
     initial_run: SpawnRun,
     initial_prefix_len: usize,
-    initial_messages: Vec<Message>,
+    cancelled_messages: Arc<Mutex<Option<Vec<Message>>>>,
     previous_entry: Option<AgentEntry>,
     is_foreground: bool,
 }
@@ -881,7 +882,7 @@ async fn run_agent_loop(
     mut ctx: AgentTaskContext,
     mut current_run: SpawnRun,
     mut prefix_len: usize,
-    mut current_messages: Vec<Message>,
+    mut cancelled_messages: Arc<Mutex<Option<Vec<Message>>>>,
     progress: Option<ToolProgressSink>,
 ) {
     let initial_session_id = current_run.session_id.clone();
@@ -899,7 +900,7 @@ async fn run_agent_loop(
             ctx.event_tx.as_ref(),
             ctx.foreground_bridge(),
             &mut progress_tracker,
-            current_messages,
+            &cancelled_messages,
         )
         .await;
         ctx.mailbox.prune_inbox_prefix(&ctx.name, steering_injected);
@@ -962,10 +963,10 @@ async fn run_agent_loop(
         }
 
         match next_persistent_run(&ctx, messages, session_id.as_deref()).await {
-            Ok(Some((run, next_prefix, next_messages))) => {
+            Ok(Some((run, next_prefix, next_sink))) => {
                 current_run = run;
                 prefix_len = next_prefix;
-                current_messages = next_messages;
+                cancelled_messages = next_sink;
             }
             Ok(None) => break (cancelled_state(&ctx), None),
             Err(err) => {
@@ -1064,113 +1065,6 @@ async fn complete_foreground_turn(
     guard.finish_foreground();
 }
 
-struct PartialMessageTracker {
-    messages: Vec<Message>,
-    pending_text: String,
-    pending_tool_calls: Vec<(String, String, Value)>,
-    pending_tool_results: Vec<ContentBlock>,
-}
-
-impl PartialMessageTracker {
-    fn new(initial_messages: Vec<Message>) -> Self {
-        Self {
-            messages: initial_messages,
-            pending_text: String::new(),
-            pending_tool_calls: Vec::new(),
-            pending_tool_results: Vec::new(),
-        }
-    }
-
-    fn flush_completed_tool_batch(&mut self) {
-        if self.pending_tool_calls.is_empty() && self.pending_tool_results.is_empty() {
-            return;
-        }
-        let completed_ids: std::collections::HashSet<&str> = self
-            .pending_tool_results
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::ToolResult { call_id, .. } => Some(call_id.as_str()),
-                _ => None,
-            })
-            .collect();
-        let mut assistant_blocks = Vec::new();
-        if !self.pending_text.is_empty() {
-            assistant_blocks.push(ContentBlock::Text {
-                text: std::mem::take(&mut self.pending_text),
-            });
-        }
-        for (id, name, arguments) in self.pending_tool_calls.drain(..) {
-            if completed_ids.contains(id.as_str()) {
-                assistant_blocks.push(ContentBlock::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                    thought_signature: None,
-                });
-            }
-        }
-        if !assistant_blocks.is_empty() {
-            self.messages
-                .push(Message::new(Role::Assistant, assistant_blocks));
-        }
-        if !self.pending_tool_results.is_empty() {
-            let results = std::mem::take(&mut self.pending_tool_results);
-            self.messages.push(Message::new(Role::User, results));
-        }
-    }
-
-    fn observe(&mut self, event: &AgentEvent) {
-        match event {
-            AgentEvent::TextDelta(delta) => {
-                if !self.pending_tool_results.is_empty() || !self.pending_tool_calls.is_empty() {
-                    self.flush_completed_tool_batch();
-                }
-                self.pending_text.push_str(delta);
-            }
-            AgentEvent::ToolCallStart {
-                id,
-                name,
-                arguments,
-                ..
-            } => {
-                self.pending_tool_calls
-                    .push((id.clone(), name.clone(), arguments.clone()));
-            }
-            AgentEvent::ToolResult {
-                call_id,
-                content,
-                is_error,
-                ..
-            } => {
-                self.pending_tool_results.push(ContentBlock::ToolResult {
-                    call_id: call_id.clone(),
-                    content: content.clone(),
-                    is_error: *is_error,
-                });
-            }
-            AgentEvent::SteeringInjected { message, .. } => {
-                self.flush_completed_tool_batch();
-                self.messages.push(message.clone());
-            }
-            AgentEvent::Compacted { messages, .. } => {
-                self.pending_text.clear();
-                self.pending_tool_calls.clear();
-                self.pending_tool_results.clear();
-                self.messages.clone_from(messages);
-            }
-            _ => {}
-        }
-    }
-
-    fn finish_cancelled(mut self) -> Vec<Message> {
-        self.flush_completed_tool_batch();
-        if !self.pending_text.trim().is_empty() {
-            self.messages.push(Message::assistant(self.pending_text));
-        }
-        self.messages
-    }
-}
-
 async fn drive_turn_stream(
     mut run: SpawnRun,
     name: &str,
@@ -1178,26 +1072,36 @@ async fn drive_turn_stream(
     event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
     foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
     progress: &mut Option<SubagentProgressTracker>,
-    initial_messages: Vec<Message>,
+    cancelled_messages: &Mutex<Option<Vec<Message>>>,
 ) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
     let mut compacted = false;
     let mut usage = Usage::default();
     let mut fallback_text = String::new();
-    let mut tracker = PartialMessageTracker::new(initial_messages);
+    let mut partial_turn_text = String::new();
 
     while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
         forward_stream_event(name, &event, event_tx, foreground_bridge, progress);
-        tracker.observe(&event);
 
         match event {
-            AgentEvent::TextDelta(delta) => fallback_text.push_str(&delta),
+            AgentEvent::TextDelta(delta) => {
+                fallback_text.push_str(&delta);
+                partial_turn_text.push_str(&delta);
+            }
 
-            AgentEvent::TurnUsage(turn_usage) => usage += turn_usage,
+            AgentEvent::TurnUsage(turn_usage) => {
+                usage += turn_usage;
+                partial_turn_text.clear();
+            }
+
+            AgentEvent::ToolCallStart { .. } => partial_turn_text.clear(),
 
             AgentEvent::SteeringInjected { .. } => steering_injected += 1,
 
-            AgentEvent::Compacted { .. } => compacted = true,
+            AgentEvent::Compacted { .. } => {
+                compacted = true;
+                partial_turn_text.clear();
+            }
 
             AgentEvent::Done {
                 reason,
@@ -1220,7 +1124,7 @@ async fn drive_turn_stream(
             AgentEvent::PromptRejected { reason } => {
                 let outcome = if cancel.is_cancelled() {
                     TurnOutcome::Cancelled {
-                        messages: tracker.finish_cancelled(),
+                        messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
                         compacted,
                     }
                 } else {
@@ -1232,7 +1136,7 @@ async fn drive_turn_stream(
             AgentEvent::Error(err) => {
                 let outcome = if cancel.is_cancelled() {
                     TurnOutcome::Cancelled {
-                        messages: tracker.finish_cancelled(),
+                        messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
                         compacted,
                     }
                 } else {
@@ -1242,7 +1146,6 @@ async fn drive_turn_stream(
             }
 
             AgentEvent::ThinkingDelta(_)
-            | AgentEvent::ToolCallStart { .. }
             | AgentEvent::ToolProgress { .. }
             | AgentEvent::ToolResult { .. }
             | AgentEvent::SteeringRejected { .. }
@@ -1255,13 +1158,26 @@ async fn drive_turn_stream(
 
     let outcome = if cancel.is_cancelled() {
         TurnOutcome::Cancelled {
-            messages: tracker.finish_cancelled(),
+            messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
             compacted,
         }
     } else {
         TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
     };
     (outcome, steering_injected)
+}
+
+fn take_cancelled_messages(
+    cancelled_messages: &Mutex<Option<Vec<Message>>>,
+    partial_turn_text: String,
+) -> Vec<Message> {
+    let mut messages = lock_unpoisoned(cancelled_messages)
+        .take()
+        .unwrap_or_default();
+    if !partial_turn_text.trim().is_empty() {
+        messages.push(Message::assistant(partial_turn_text));
+    }
+    messages
 }
 
 fn forward_stream_event(
@@ -1332,7 +1248,7 @@ async fn next_persistent_run(
     ctx: &AgentTaskContext,
     messages: Vec<Message>,
     session_id: Option<&str>,
-) -> Result<Option<(SpawnRun, usize, Vec<Message>)>, SpawnError> {
+) -> Result<Option<(SpawnRun, usize, Arc<Mutex<Option<Vec<Message>>>>)>, SpawnError> {
     let mut pending = ctx.mailbox.drain_inbox(&ctx.name);
     if pending.is_empty() {
         let Some(arrived) = wait_for_mail(ctx).await else {
@@ -1346,8 +1262,6 @@ async fn next_persistent_run(
 
     let prompt = PeerMessage::format_messages_for_agent(&pending);
     let prefix_len = messages.len();
-    let mut next_messages = messages.clone();
-    next_messages.push(Message::user(prompt.clone()));
 
     let mut next_spec = ctx.base_spec.clone();
     next_spec.prompt = prompt;
@@ -1359,11 +1273,13 @@ async fn next_persistent_run(
 
     set_state(ctx, TeammateState::Running);
 
+    let cancelled_messages = Arc::new(Mutex::new(None));
     let options = RunOptions::default()
         .with_steering(steering_rx)
-        .with_cancel(ctx.cancel.clone());
+        .with_cancel(ctx.cancel.clone())
+        .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
     let run = ctx.spawner.spawn_stream(next_spec, options)?;
-    Ok(Some((run, prefix_len, next_messages)))
+    Ok(Some((run, prefix_len, cancelled_messages)))
 }
 
 async fn wait_for_mail(ctx: &AgentTaskContext) -> Option<Vec<PeerMessage>> {

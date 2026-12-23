@@ -56,13 +56,17 @@ impl App {
         self.pending_quit = Some(PendingQuit { key, armed_at: now });
         let active_tasks = self.active_task_count();
         let message = if active_tasks > 0 {
-            let noun = if active_tasks == 1 { "task" } else { "tasks" };
+            let (noun, pronoun) = if active_tasks == 1 {
+                ("task", "it")
+            } else {
+                ("tasks", "them")
+            };
             let key_label = match key {
                 QuitConfirmKey::CtrlC => "Ctrl+C",
                 QuitConfirmKey::CtrlD => "Ctrl+D",
             };
             format!(
-                "{active_tasks} background {noun} still running — press {key_label} again to cancel them and exit"
+                "{active_tasks} background {noun} still running. Press {key_label} again to cancel {pronoun} and exit"
             )
         } else {
             key.hint_text().to_owned()
@@ -75,15 +79,21 @@ impl App {
         );
     }
 
-    pub(super) fn arm_pending_detach_notice(&mut self, chord: KeyChord, now: Instant) {
+    pub(super) fn arm_pending_detach_notice(
+        &mut self,
+        pressed: KeyChord,
+        next: KeyChord,
+        now: Instant,
+    ) {
+        let message = if next == pressed {
+            format!("Press {pressed} again to move running task to background")
+        } else {
+            format!("Press {next} to move running task to background")
+        };
         self.notices.upsert_at(
-            Notice::new(
-                DETACH_PENDING_NOTICE_KEY,
-                NoticeSeverity::Info,
-                format!("Press {chord} again to move running task to background"),
-            )
-            .with_urgent(true)
-            .transient_until(now + DETACH_CONFIRM_WINDOW),
+            Notice::new(DETACH_PENDING_NOTICE_KEY, NoticeSeverity::Info, message)
+                .with_urgent(true)
+                .transient_until(now + DETACH_CONFIRM_WINDOW),
             now,
         );
     }
@@ -263,6 +273,7 @@ impl App {
                 .map(|remaining| now + remaining),
             self.pending_chord
                 .as_ref()
+                .filter(|pending| pending.fallback.is_none())
                 .map(|pending| pending.started_at + pending.timeout),
             self.copied_code_block_expiry(),
             self.permission_guard_expiry(),

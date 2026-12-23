@@ -144,6 +144,7 @@ impl InvokeSubagentTool {
                 return ToolOutput::error(crate::CANCELLED_BY_USER_MESSAGE);
             }
             () = ctx.detach.cancelled() => {
+                let will_notify = notify_peer.is_some();
                 match handle.promote_to_background(notify_peer) {
                     PromoteOutcome::Promoted { name, .. } => {
                         let mut display = ToolDisplay::default()
@@ -154,9 +155,14 @@ impl InvokeSubagentTool {
                         {
                             display = display.with_summary(summary);
                         }
-                        let mut output = ToolOutput::ok(format!(
-                            "Moved subagent `{name}` to background. It will notify you when complete."
-                        ));
+                        let message = if will_notify {
+                            format!(
+                                "Moved subagent `{name}` to background. It will notify you when complete."
+                            )
+                        } else {
+                            format!("Moved subagent `{name}` to background.")
+                        };
+                        let mut output = ToolOutput::ok(message);
                         if let Ok(value) = serde_json::to_value(display) {
                             output = output.with_display(value);
                         }

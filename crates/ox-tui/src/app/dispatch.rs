@@ -330,25 +330,18 @@ impl App {
             self.should_quit = true;
             return Some(AppAction::Quit);
         }
-        let noun = if active_tasks == 1 { "task" } else { "tasks" };
+        let (noun, pronoun) = if active_tasks == 1 {
+            ("task", "it")
+        } else {
+            ("tasks", "them")
+        };
         let title =
-            format!("{active_tasks} background {noun} still running. Cancel them and exit?");
+            format!("{active_tasks} background {noun} still running. Cancel {pronoun} and exit?");
         self.open_overlay_with_kind(
             Overlay::select(title, vec!["Cancel & exit".to_owned(), "Stay".to_owned()]),
             OverlayKind::QuitRunningTasksConfirm,
         );
         None
-    }
-
-    fn complete_permission_overlay(&mut self, outcome: &OverlayOutcome, now: Instant) {
-        let (decision, scope) = match outcome {
-            OverlayOutcome::Permission(choice) => (choice.decision(), choice.scope()),
-            OverlayOutcome::Confirmed(true) => {
-                (PermissionDecision::Allow, PermissionDecisionScope::Once)
-            }
-            _ => (PermissionDecision::Deny, PermissionDecisionScope::Once),
-        };
-        self.resolve_active_permission_at(decision, scope, now);
     }
 
     fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
@@ -954,12 +947,16 @@ impl App {
                 chords: candidate,
             },
             KeyMatch::Prefix => {
-                let is_detach_confirm = self.can_detach_running_task()
-                    && self
-                        .keymap
-                        .has_prefix_for(&candidate, CommandId::DetachTask);
-                let timeout = if is_detach_confirm {
-                    self.arm_pending_detach_notice(chord, now);
+                let next_detach_chord = self
+                    .can_detach_running_task()
+                    .then(|| {
+                        self.keymap
+                            .next_chord_for_prefix(&candidate, CommandId::DetachTask)
+                    })
+                    .flatten();
+                let is_detach_confirm = next_detach_chord.is_some();
+                let timeout = if let Some(next_chord) = next_detach_chord {
+                    self.arm_pending_detach_notice(chord, next_chord, now);
                     DETACH_CONFIRM_WINDOW
                 } else {
                     Duration::from_millis(self.tui_config.input.chord_timeout_ms)

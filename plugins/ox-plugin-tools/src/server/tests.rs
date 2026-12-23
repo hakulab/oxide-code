@@ -3,20 +3,22 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_core::plugin::{NoopHostCallback, PluginClient, PluginError, ToolCallOptions};
+use ox_core::plugin::{
+    NoopHostCallback, PluginClient, PluginError, ToolCallOptions, register_plugin_tools,
+};
 use ox_core::test_support::{
     GrandchildMode, assert_process_exits, grandchild_command, wait_for_pid_file,
 };
-use ox_core::tools::ToolOutput;
+use ox_core::tools::{ToolOutput, ToolRegistry};
 use ox_jsonrpc::{
     INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR, Request, Response, read_line,
     write_message,
 };
-use ox_protocol::display::ToolDisplay;
+use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_protocol::plugin::{
-    METHOD_TASK_CANCEL, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
-    TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    TaskStartedParams, ToolCallResult,
+    METHOD_TASK_CANCEL, METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
+    METHOD_TASK_STARTED, TaskCancelResult, TaskDetachResult, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallResult,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -49,8 +51,9 @@ fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
     assert_eq!(manifest.name, "ox-plugin-tools");
     assert!(manifest.capabilities.cancellation);
     assert!(manifest.capabilities.background_tasks);
+    assert!(manifest.capabilities.task_detach);
 
-    let actual: Vec<(&str, bool, bool, Option<&str>)> = manifest
+    let actual: Vec<(&str, bool, bool, bool, Option<&str>)> = manifest
         .tools
         .iter()
         .map(|t| {
@@ -58,6 +61,7 @@ fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
                 t.name.as_str(),
                 t.deferred,
                 t.read_only,
+                t.backgroundable,
                 t.display_arg.as_deref(),
             )
         })
@@ -65,14 +69,14 @@ fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
     assert_eq!(
         actual,
         vec![
-            ("read", false, true, Some("path")),
-            ("write", false, false, Some("path")),
-            ("edit", false, false, Some("path")),
-            ("glob", false, true, Some("pattern")),
-            ("grep", false, true, Some("pattern")),
-            ("bash", false, false, Some("command")),
-            ("bash_output", true, true, Some("task_id")),
-            ("bash_stop", true, false, Some("task_id")),
+            ("read", false, true, false, Some("path")),
+            ("write", false, false, false, Some("path")),
+            ("edit", false, false, false, Some("path")),
+            ("glob", false, true, false, Some("pattern")),
+            ("grep", false, true, false, Some("pattern")),
+            ("bash", false, false, true, Some("command")),
+            ("bash_output", true, true, false, Some("task_id")),
+            ("bash_stop", true, false, false, Some("task_id")),
         ]
     );
 }
@@ -914,4 +918,166 @@ async fn shutdown_reaps_in_flight_bash_process_group() {
         "shutdown should reap in-flight bash process group",
     )
     .await;
+}
+
+#[tokio::test]
+async fn plugin_client_detaches_live_bash() {
+    let (client, server_task) = connect_client().await;
+    let client = Arc::new(client);
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+    assert!(
+        registry
+            .get("bash")
+            .expect("registered bash tool")
+            .supports_background()
+    );
+    assert!(
+        !registry
+            .get("read")
+            .expect("registered read tool")
+            .supports_background()
+    );
+
+    let dir = tempdir().expect("tempdir");
+    let ready = dir.path().join("ready");
+    let release = dir.path().join("release");
+    let script = format!(
+        "printf 'pre-detach\\n'; touch '{}'; until [ -f '{}' ]; do sleep 0.02; done; printf 'post-detach\\n'",
+        ready.display(),
+        release.display(),
+    );
+
+    let detach = CancellationToken::new();
+    let bash_client = Arc::clone(&client);
+    let bash_cwd = dir.path().to_path_buf();
+    let bash_detach = detach.clone();
+    let bash_task = tokio::spawn(async move {
+        bash_client
+            .call_tool(
+                "bash",
+                json!({ "command": script }),
+                ToolCallOptions::default()
+                    .with_cwd(&bash_cwd)
+                    .with_detach(&bash_detach),
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ready.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("bash script should reach ready marker");
+
+    detach.cancel();
+    let promoted = bash_task
+        .await
+        .expect("join bash")
+        .expect("detached bash result");
+    assert!(!promoted.is_error, "unexpected error: {}", promoted.content);
+    assert!(
+        promoted
+            .content
+            .contains("Moved bash command to background task"),
+        "unexpected content: {}",
+        promoted.content
+    );
+
+    let display: ToolDisplay =
+        serde_json::from_value(promoted.display.expect("detached bash display"))
+            .expect("parse ToolDisplay");
+    let find_field = |key: &str| {
+        display
+            .blocks
+            .iter()
+            .find_map(|block| match block {
+                DisplayBlock::Fields { fields, .. } => fields
+                    .iter()
+                    .find(|field| field.key == key)
+                    .map(|field| field.value.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing display field: {key}"))
+    };
+    let task_id = find_field("task_id");
+    let output_path = find_field("output_path");
+
+    fs::write(&release, "go\n").expect("write release marker");
+    let bg_output = client
+        .call_tool(
+            "bash_output",
+            json!({ "task_id": task_id, "wait_secs": 5 }),
+            ToolCallOptions::default().with_cwd(dir.path()),
+        )
+        .await
+        .expect("bash_output");
+    fs::remove_file(output_path).expect("remove log");
+    assert!(!bg_output.is_error);
+    assert!(bg_output.content.contains("pre-detach"));
+    assert!(bg_output.content.contains("post-detach"));
+
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join").expect("server ok");
+}
+
+#[tokio::test]
+async fn task_detach_returns_false_for_completed_or_unknown_request_id() {
+    let dir = tempdir().expect("tempdir");
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, mut client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let raw_server = tokio::spawn(serve(server_read, server_write));
+    let mut client_lines = BufReader::new(client_read);
+
+    send_rpc(&mut client_write, "init", "initialize", json!({})).await;
+    let WireFrame::Response(init_resp) = read_wire_frame(&mut client_lines).await else {
+        panic!("expected initialize response");
+    };
+    init_resp.into_result().expect("initialize ok");
+
+    send_rpc(
+        &mut client_write,
+        "req-fast",
+        "tool/call",
+        json!({ "name": "bash", "arguments": { "command": "printf 'done'" }, "cwd": dir.path() }),
+    )
+    .await;
+    let WireFrame::Response(fast_resp) = read_wire_frame(&mut client_lines).await else {
+        panic!("expected fast tool/call response");
+    };
+    fast_resp.into_result().expect("fast bash ok");
+
+    for (rpc_id, target_id) in [
+        ("detach-completed", json!("req-fast")),
+        ("detach-unknown", json!("req-nonexistent")),
+    ] {
+        send_rpc(
+            &mut client_write,
+            rpc_id,
+            METHOD_TASK_DETACH,
+            json!({ "request_id": target_id }),
+        )
+        .await;
+        let WireFrame::Response(resp) = read_wire_frame(&mut client_lines).await else {
+            panic!("expected task/detach response for {rpc_id}");
+        };
+        let parsed: TaskDetachResult =
+            serde_json::from_value(resp.into_result().expect("task/detach ok"))
+                .expect("parse TaskDetachResult");
+        assert_eq!(parsed, TaskDetachResult { detached: false });
+    }
+
+    send_rpc(&mut client_write, "sd", "shutdown", json!({})).await;
+    let WireFrame::Response(sd_resp) = read_wire_frame(&mut client_lines).await else {
+        panic!("expected shutdown response");
+    };
+    sd_resp.into_result().expect("shutdown ok");
+    raw_server
+        .await
+        .expect("join raw server")
+        .expect("server ok");
 }

@@ -97,8 +97,7 @@ pub struct ToolCallOptions<'a> {
     /// Optional cancellation token that sends `$/cancelRequest` if triggered before the plugin
     /// responds.
     pub cancel: Option<&'a CancellationToken>,
-    /// Optional detach token that sends `task/detach` if triggered while awaiting the `tool/call`
-    /// response.
+    /// Optional detach token that sends `task/detach` while awaiting `tool/call`.
     pub detach: Option<&'a CancellationToken>,
     /// Optional active session identifier forwarded to the plugin.
     pub session_id: Option<&'a str>,

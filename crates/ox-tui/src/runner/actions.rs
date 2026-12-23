@@ -269,21 +269,37 @@ async fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
     ctx.cancel_all_active();
     ctx.app.set_active_detach(None);
 
-    if let Some(team) = ctx.app.team().cloned() {
-        _ = tokio::time::timeout(QUIT_TASK_CANCEL_TIMEOUT, team.shutdown_all()).await;
-    }
-
-    if !active_plugin_tasks.is_empty() {
+    let team = ctx.app.team().cloned();
+    let plugin_cancels: Vec<_> = if active_plugin_tasks.is_empty() {
+        Vec::new()
+    } else {
         let plugins = ctx.app.plugins().to_vec();
-        for (plugin_name, task_id) in active_plugin_tasks {
-            if let Some(client) = plugins
-                .iter()
-                .find(|client| client.manifest().name == plugin_name)
-            {
-                _ = tokio::time::timeout(QUIT_TASK_CANCEL_TIMEOUT, client.cancel_task(&task_id))
-                    .await;
+        active_plugin_tasks
+            .into_iter()
+            .filter_map(|(plugin_name, task_id)| {
+                let client = plugins
+                    .iter()
+                    .find(|client| client.manifest().name == plugin_name)?
+                    .clone();
+                Some(async move {
+                    _ = client.cancel_task(&task_id).await;
+                })
+            })
+            .collect()
+    };
+
+    if team.is_some() || !plugin_cancels.is_empty() {
+        let team_fut = async move {
+            if let Some(team) = team {
+                _ = team.shutdown_all().await;
             }
-        }
+        };
+        let plugins_fut = futures_util::future::join_all(plugin_cancels);
+        _ = tokio::time::timeout(
+            QUIT_TASK_CANCEL_TIMEOUT,
+            futures_util::future::join(team_fut, plugins_fut),
+        )
+        .await;
     }
 
     if !running_summaries.is_empty()

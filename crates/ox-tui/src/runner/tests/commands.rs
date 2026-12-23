@@ -5,13 +5,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::anyhow;
+use async_trait::async_trait;
 use crossterm::event::KeyCode;
 use indoc::indoc;
 use ox_core::agent::{
-    Agent, AgentConfig, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver,
+    Agent, AgentConfig, AgentEvent, AgentEventStream, CancellationToken, DetachHandle,
+    SteeringReceiver,
 };
 use ox_core::catalog::{ModelCatalog, ModelPricing};
-use ox_core::client::{ReasoningEffort, Usage, Wire};
+use ox_core::client::{ClientError, EventStream, ReasoningEffort, Request, Usage, Wire};
 use ox_core::compaction::{
     CompactionError, CompactionMetadata, CompactionOutcome, CompactionTrigger,
 };
@@ -24,8 +26,8 @@ use ox_core::plugin::{
 };
 use ox_core::session::{SessionArchiveFilter, SessionStore};
 use ox_core::subagent::{
-    ConfigModelResolver, ResolvedModelTarget, SpawnLifecycle, TeamEvent, TeammateSnapshot,
-    TeammateState,
+    AgentSpawner, ConfigModelResolver, ResolvedModelTarget, SpawnPersistence, SpawnSpec, TeamEvent,
+    TeamHandle, TeamSpawnOptions, TeammateState,
 };
 use ox_core::test_support::{
     GrandchildMode, RestartPluginFixture, ScriptedWire, SessionSeed, TEST_MODEL, TEST_MODEL_ALT,
@@ -2048,6 +2050,135 @@ fn test_switching_fixture() -> (Agent, Arc<ConfigModelResolver>) {
     (agent, resolver)
 }
 
+#[tokio::test]
+async fn detach_running_task_action_cancels_armed_detach_handle() {
+    let mut app = App::new(TEST_MODEL);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+    let mut host = TestHost::default();
+    let mut state = LoopState::new((80, 24), &mut app, &host);
+
+    let detach = DetachHandle::new();
+    let token = CancellationToken::new();
+    let _guard = detach.arm_for_test(token.clone());
+    state.active_turn.detach = Some(detach);
+
+    handle_app_action(
+        &mut state.context(&mut terminal, &mut app, &mut host),
+        AppAction::DetachRunningTask,
+    )
+    .await
+    .expect("handle DetachRunningTask");
+
+    assert!(token.is_cancelled());
+}
+
+#[tokio::test]
+async fn quit_with_running_background_tasks_appends_cancellation_record_to_parent_session() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("parent-session", "Parent", TEST_MODEL, ".")
+            .expect("create parent session");
+        guard
+            .append_message("parent-session", &Message::user("start background work"))
+            .expect("append initial user msg");
+    }
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let wire: Arc<dyn Wire> = Arc::new(PendingSubagentWire {
+        started: Arc::clone(&started),
+    });
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+    let team = Arc::new(TeamHandle::new(spawner));
+
+    let mut spec = SpawnSpec::new("audit diff", dir.path());
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("parent-session".to_owned()),
+        title: Some("audit diff".to_owned()),
+    };
+    let teammate_name = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("reviewer-1".to_owned()),
+                description: Some("audit diff".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            spec,
+        )
+        .expect("spawn background subagent");
+    started.notified().await;
+
+    let snapshot = team
+        .snapshots()
+        .into_iter()
+        .find(|snap| snap.name == teammate_name)
+        .expect("running teammate snapshot");
+    let child_session_id = snapshot.session_id.clone().expect("child session id");
+
+    let mut app = App::new(TEST_MODEL)
+        .with_session_store(Arc::clone(&store))
+        .with_session_id("parent-session")
+        .with_team(Arc::clone(&team));
+    app.apply_team_event(TeamEvent::Spawned(snapshot));
+    app.apply_plugin_task_event(PluginTaskEvent::Started {
+        plugin_name: "ox-plugin-tools".to_owned(),
+        params: TaskStartedParams {
+            task_id: "bash-7".to_owned(),
+            kind: "bash".to_owned(),
+            label: "cargo test --workspace".to_owned(),
+            description: None,
+            output_path: Some(std::path::PathBuf::from("/tmp/ox-bash-7.log")),
+            agent_id: Some("root".to_owned()),
+        },
+    });
+
+    let mut events = Vec::new();
+    push_command_events(&mut events, &["/quit"]);
+    events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
+        crossterm::event::KeyCode::Enter,
+    ))));
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+    let mut ev_stream = futures_util::stream::iter(events);
+    let mut sig_stream = futures_util::stream::pending();
+    super::super::run_loop(
+        &mut terminal,
+        &mut app,
+        &mut ev_stream,
+        &mut sig_stream,
+        TestHost::default(),
+    )
+    .await
+    .expect("run_loop exits cleanly after confirming quit");
+
+    let final_snap = team
+        .snapshots()
+        .into_iter()
+        .find(|snap| snap.name == teammate_name)
+        .expect("cancelled teammate snapshot");
+    assert_eq!(final_snap.state, TeammateState::Cancelled);
+
+    let saved = store
+        .lock()
+        .unwrap()
+        .load_active_messages("parent-session")
+        .expect("load parent session");
+    assert_eq!(saved.len(), 2);
+    let record = collect_message_text(&saved[1]);
+    assert!(
+        record.contains("reviewer-1")
+            && record.contains(&child_session_id)
+            && record.contains("bash-7")
+            && record.contains("/tmp/ox-bash-7.log"),
+        "expected structured cancellation record, got:\n{record}"
+    );
+}
+
 fn test_provider_config(
     wire: ox_core::config::ProviderWire,
     api_key: &str,
@@ -2230,91 +2361,26 @@ fn push_command_events(events: &mut Vec<io::Result<crossterm::event::Event>>, li
     }
 }
 
-#[tokio::test]
-async fn quit_with_running_background_tasks_appends_cancellation_record_to_parent_session() {
-    let store = Arc::new(std::sync::Mutex::new(
-        SessionStore::open_in_memory().expect("in-memory store"),
-    ));
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .create_session("parent-session", "Parent", TEST_MODEL, ".")
-            .expect("create parent session");
-        guard
-            .append_message("parent-session", &Message::user("start background work"))
-            .expect("append initial user msg");
+struct PendingSubagentWire {
+    started: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Wire for PendingSubagentWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        self.started.notify_one();
+        let pending = futures_util::stream::pending();
+        Ok(Box::pin(pending))
     }
+}
 
-    let mut app = App::new(TEST_MODEL)
-        .with_session_store(Arc::clone(&store))
-        .with_session_id("parent-session");
-    app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
-        name: "reviewer-1".to_owned(),
-        description: "audit diff".to_owned(),
-        profile: Some("reviewer".to_owned()),
-        model: TEST_MODEL.to_owned(),
-        lifecycle: SpawnLifecycle::OneShot,
-        state: TeammateState::Running,
-        turns: 1,
-        session_id: Some("child-session-99".to_owned()),
-    }));
-    app.apply_plugin_task_event(PluginTaskEvent::Started {
-        plugin_name: "ox-plugin-tools".to_owned(),
-        params: TaskStartedParams {
-            task_id: "bash-7".to_owned(),
-            kind: "bash".to_owned(),
-            label: "cargo test --workspace".to_owned(),
-            description: None,
-            output_path: Some(std::path::PathBuf::from("/tmp/ox-bash-7.log")),
-            agent_id: Some("root".to_owned()),
-        },
-    });
-
-    // Trigger /quit, then confirm "Cancel & exit" with Enter.
-    let mut events = Vec::new();
-    push_command_events(&mut events, &["/quit"]);
-    events.push(Ok(crossterm::event::Event::Key(crate::test_support::key(
-        crossterm::event::KeyCode::Enter,
-    ))));
-
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
-    let mut ev_stream = futures_util::stream::iter(events);
-    let mut sig_stream = futures_util::stream::pending();
-    let host = TestHost::default();
-
-    super::super::run_loop(
-        &mut terminal,
-        &mut app,
-        &mut ev_stream,
-        &mut sig_stream,
-        host,
-    )
-    .await
-    .expect("run_loop exits cleanly after confirming quit");
-
-    let saved = store
-        .lock()
-        .unwrap()
-        .load_active_messages("parent-session")
-        .expect("load parent session");
-    assert_eq!(
-        saved.len(),
-        2,
-        "expected initial prompt + cancellation record"
-    );
-    let record: String = saved[1]
+fn collect_message_text(message: &Message) -> String {
+    message
         .content
         .iter()
         .filter_map(|block| match block {
             ox_core::message::ContentBlock::Text { text } => Some(text.as_str()),
             _ => None,
         })
-        .collect();
-    assert!(
-        record.contains("reviewer-1")
-            && record.contains("child-session-99")
-            && record.contains("bash-7")
-            && record.contains("/tmp/ox-bash-7.log"),
-        "expected structured cancellation record, got:\n{record}"
-    );
+        .collect()
 }

@@ -107,6 +107,7 @@ Response:
       "dynamic_commands": true,
       "dynamic_prompt_sections": false,
       "background_tasks": false,
+      "task_detach": false,
       "service_restart": false,
       "permission_classifier": false
     },
@@ -118,6 +119,7 @@ Response:
         // Optional
         "deferred": false, // defaults to false
         "read_only": false, // defaults to false
+        "backgroundable": false, // defaults to false
         "display_arg": "path"
       }
     ],
@@ -175,6 +177,7 @@ Each entry in `tools` accepts these optional fields:
 
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when `read_only` filtering is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
+- `backgroundable` (`boolean`, default `false`): When `true` and the plugin advertises `capabilities.task_detach`, the host can promote an active foreground `tool/call` for this tool to a background task via `task/detach`.
 - `display_arg` (`string`, optional): Argument property name whose value summarizes the call in UI headers while running. The host extracts strings, string arrays (joined with `", "`), numbers, or booleans, normalizes to one line (max 120 chars), and omits `display_arg` from model provider requests.
 
 `command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.
@@ -196,14 +199,15 @@ During `initialize`, the host resolves a shared protocol version from the plugin
 
 On version mismatch, `ox` terminates the child process and reports an incompatible-protocol error. Optional `capabilities` flags all default to `false` when omitted:
 
-| Capability                | Purpose                                                           |
-| ------------------------- | ----------------------------------------------------------------- |
-| `cancellation`            | Handles `$/cancelRequest` notifications for in-flight requests    |
-| `dynamic_commands`        | Supports refreshing slash commands via `command/list`             |
-| `dynamic_prompt_sections` | Supports per-workspace prompt sections via `prompt/sections`      |
-| `background_tasks`        | Streams background task notifications and handles `task/cancel`   |
-| `service_restart`         | Supports restarting individual sub-services via `service/restart` |
-| `permission_classifier`   | Acts as a permission classifier and unlocks `Auto` session mode   |
+| Capability                | Purpose                                                                                   |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `cancellation`            | Handles `$/cancelRequest` notifications for in-flight requests                            |
+| `dynamic_commands`        | Supports refreshing slash commands via `command/list`                                     |
+| `dynamic_prompt_sections` | Supports per-workspace prompt sections via `prompt/sections`                              |
+| `background_tasks`        | Streams background task notifications and handles `task/cancel`                           |
+| `task_detach`             | Handles `task/detach` requests to promote foreground `tool/call` runs to background tasks |
+| `service_restart`         | Supports restarting individual sub-services via `service/restart`                         |
+| `permission_classifier`   | Acts as a permission classifier and unlocks `Auto` session mode                           |
 
 ### `shutdown`
 
@@ -255,6 +259,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 | [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks                                  |
 | [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction                              |
 | [`task/cancel`][task-cancel]               | Cancel an active plugin background task by plugin-local `task_id`                           |
+| [`task/detach`][task-detach]               | Promote an in-flight foreground `tool/call` request to a background task by `request_id`    |
 | [`service/restart`][service-restart]       | Restart a single named sub-service managed by the plugin without restarting siblings        |
 
 ## Plugin-to-Host Callbacks
@@ -341,6 +346,7 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [prompt-sections]: methods.md#promptsections
 [service-restart]: methods.md#servicerestart
 [task-cancel]: methods.md#taskcancel
+[task-detach]: methods.md#taskdetach
 [task-finished]: callbacks.md#taskfinished
 [task-output]: callbacks.md#taskoutput
 [task-started]: callbacks.md#taskstarted

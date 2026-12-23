@@ -19,7 +19,7 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::display::clamped_text_block;
-use crate::tasks::{AdoptTaskRequest, SpawnTaskRequest, StartedTask};
+use crate::tasks::{ActiveSlotGuard, AdoptTaskRequest, SpawnTaskRequest, StartedTask};
 use crate::{
     BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext,
     ToolDisplay, ToolError, ToolOutput, parse_args, sanitize_single_line,
@@ -96,59 +96,6 @@ pub(crate) fn build_shell_command(command: &str, cwd: &Path, session_id: Option<
     cmd
 }
 
-#[derive(Clone, Copy)]
-enum BackgroundStartReason {
-    Explicit,
-    ManualDetach,
-    AutoPromoted(u64),
-}
-
-fn format_background_started_output(
-    started: StartedTask,
-    reason: BackgroundStartReason,
-) -> ToolOutput {
-    let task_id = &started.task_id;
-    let output_path = started.output_path.display().to_string();
-    let (headline, preview) = match reason {
-        BackgroundStartReason::Explicit => (
-            format!("Started background bash task `{task_id}`."),
-            format!("background ({task_id})"),
-        ),
-        BackgroundStartReason::ManualDetach => (
-            format!("Moved bash command to background task `{task_id}`."),
-            format!("moved to background ({task_id})"),
-        ),
-        BackgroundStartReason::AutoPromoted(secs) => (
-            format!(
-                "Command exceeded the {secs}s foreground wait and was moved to background task `{task_id}`."
-            ),
-            format!("auto-backgrounded after {secs}s ({task_id})"),
-        ),
-    };
-    let content = formatdoc! {"
-        {headline}
-        output_path: {output_path}
-        Use `bash_output` to inspect output or `bash_stop` to terminate it."
-    };
-    let display = ToolDisplay::default()
-        .with_summary(started.label)
-        .with_preview(preview)
-        .with_block(DisplayBlock::Fields {
-            title: None,
-            fields: vec![
-                DisplayField {
-                    key: "task_id".to_owned(),
-                    value: started.task_id,
-                },
-                DisplayField {
-                    key: "output_path".to_owned(),
-                    value: output_path,
-                },
-            ],
-        });
-    ToolOutput::ok(content).with_display(display)
-}
-
 /// Runs a shell command in its own Unix process group rooted at `ctx.cwd`, terminating the entire
 /// process group on timeout, cancellation, or dropped execution.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
@@ -197,73 +144,6 @@ pub(crate) async fn execute_with_default_timeout(
     }
 
     execute_foreground(ctx, args, default_timeout).await
-}
-
-struct ForegroundReaders {
-    detach: CancellationToken,
-    stdout: ReaderTask<tokio::process::ChildStdout>,
-    stderr: ReaderTask<tokio::process::ChildStderr>,
-    guard: AbortReadersGuard,
-}
-
-impl ForegroundReaders {
-    fn spawn(child: &mut ProcessGroupChild) -> Self {
-        let stdout = child.take_stdout().expect("stdout piped");
-        let stderr = child.take_stderr().expect("stderr piped");
-        let detach = CancellationToken::new();
-        let stdout_task = ReaderTask::new(tokio::spawn(capture_stream(
-            stdout,
-            CaptureMode::Head,
-            detach.clone(),
-        )));
-        let stderr_task = ReaderTask::new(tokio::spawn(capture_stream(
-            stderr,
-            CaptureMode::Tail,
-            detach.clone(),
-        )));
-        let guard = AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
-        Self {
-            detach,
-            stdout: stdout_task,
-            stderr: stderr_task,
-            guard,
-        }
-    }
-
-    async fn wait_for_exit(
-        &mut self,
-        child: &mut ProcessGroupChild,
-    ) -> std::io::Result<ExitStatus> {
-        tokio::join!(self.stdout.wait(), self.stderr.wait());
-        let status = child.wait().await?;
-        self.guard.disarm();
-        Ok(status)
-    }
-
-    fn take_captures(self) -> std::io::Result<(StreamCapture, StreamCapture)> {
-        Ok((self.stdout.take_capture()?, self.stderr.take_capture()?))
-    }
-
-    async fn detach_all(
-        mut self,
-    ) -> (
-        (Option<tokio::process::ChildStdout>, StreamCapture),
-        (Option<tokio::process::ChildStderr>, StreamCapture),
-    ) {
-        self.detach.cancel();
-        let res = tokio::join!(self.stdout.detach(), self.stderr.detach());
-        self.guard.disarm();
-        res
-    }
-
-    async fn drain_all(mut self) -> (StreamCapture, StreamCapture) {
-        let res = tokio::join!(
-            self.stdout.drain(DRAIN_TIMEOUT),
-            self.stderr.drain(DRAIN_TIMEOUT),
-        );
-        self.guard.disarm();
-        res
-    }
 }
 
 async fn execute_foreground(
@@ -364,7 +244,7 @@ async fn execute_foreground(
 
 async fn adopt_foreground_process(
     ctx: &ToolContext,
-    slot: crate::tasks::ActiveSlotGuard<'_>,
+    slot: ActiveSlotGuard<'_>,
     args: &BashArgs,
     timeout_secs: Option<u64>,
     child: ProcessGroupChild,
@@ -392,6 +272,126 @@ async fn adopt_foreground_process(
         )
         .await?;
     Ok(format_background_started_output(started, reason))
+}
+
+#[derive(Clone, Copy)]
+enum BackgroundStartReason {
+    Explicit,
+    ManualDetach,
+    AutoPromoted(u64),
+}
+
+fn format_background_started_output(
+    started: StartedTask,
+    reason: BackgroundStartReason,
+) -> ToolOutput {
+    let task_id = &started.task_id;
+    let output_path = started.output_path.display().to_string();
+    let (headline, preview) = match reason {
+        BackgroundStartReason::Explicit => (
+            format!("Started background bash task `{task_id}`."),
+            format!("background ({task_id})"),
+        ),
+        BackgroundStartReason::ManualDetach => (
+            format!("Moved bash command to background task `{task_id}`."),
+            format!("moved to background ({task_id})"),
+        ),
+        BackgroundStartReason::AutoPromoted(secs) => (
+            format!(
+                "Command exceeded the {secs}s foreground wait and was moved to background task `{task_id}`."
+            ),
+            format!("auto-backgrounded after {secs}s ({task_id})"),
+        ),
+    };
+    let content = formatdoc! {"
+        {headline}
+        output_path: {output_path}
+        Use `bash_output` to inspect output or `bash_stop` to terminate it."
+    };
+    let display = ToolDisplay::default()
+        .with_summary(started.label)
+        .with_preview(preview)
+        .with_block(DisplayBlock::Fields {
+            title: None,
+            fields: vec![
+                DisplayField {
+                    key: "task_id".to_owned(),
+                    value: started.task_id,
+                },
+                DisplayField {
+                    key: "output_path".to_owned(),
+                    value: output_path,
+                },
+            ],
+        });
+    ToolOutput::ok(content).with_display(display)
+}
+
+struct ForegroundReaders {
+    detach: CancellationToken,
+    stdout: ReaderTask<tokio::process::ChildStdout>,
+    stderr: ReaderTask<tokio::process::ChildStderr>,
+    guard: AbortReadersGuard,
+}
+
+impl ForegroundReaders {
+    fn spawn(child: &mut ProcessGroupChild) -> Self {
+        let stdout = child.take_stdout().expect("stdout piped");
+        let stderr = child.take_stderr().expect("stderr piped");
+        let detach = CancellationToken::new();
+        let stdout_task = ReaderTask::new(tokio::spawn(capture_stream(
+            stdout,
+            CaptureMode::Head,
+            detach.clone(),
+        )));
+        let stderr_task = ReaderTask::new(tokio::spawn(capture_stream(
+            stderr,
+            CaptureMode::Tail,
+            detach.clone(),
+        )));
+        let guard = AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
+        Self {
+            detach,
+            stdout: stdout_task,
+            stderr: stderr_task,
+            guard,
+        }
+    }
+
+    async fn wait_for_exit(
+        &mut self,
+        child: &mut ProcessGroupChild,
+    ) -> std::io::Result<ExitStatus> {
+        tokio::join!(self.stdout.wait(), self.stderr.wait());
+        let status = child.wait().await?;
+        self.guard.disarm();
+        Ok(status)
+    }
+
+    fn take_captures(self) -> std::io::Result<(StreamCapture, StreamCapture)> {
+        Ok((self.stdout.take_capture()?, self.stderr.take_capture()?))
+    }
+
+    async fn detach_all(
+        mut self,
+    ) -> (
+        (Option<tokio::process::ChildStdout>, StreamCapture),
+        (Option<tokio::process::ChildStderr>, StreamCapture),
+    ) {
+        self.detach.cancel();
+        let res = tokio::join!(self.stdout.detach(), self.stderr.detach());
+        self.guard.disarm();
+        res
+    }
+
+    async fn drain_all(mut self) -> (StreamCapture, StreamCapture) {
+        let res = tokio::join!(
+            self.stdout.drain(DRAIN_TIMEOUT),
+            self.stderr.drain(DRAIN_TIMEOUT),
+        );
+        self.guard.disarm();
+        res
+    }
 }
 
 enum CaptureStop<R> {

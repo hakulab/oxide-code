@@ -152,7 +152,7 @@ impl BackgroundTaskStore {
         self: &Arc<Self>,
         req: SpawnTaskRequest<'_>,
     ) -> Result<StartedTask, ToolError> {
-        let mut slot = self.reserve_slot()?;
+        let slot = self.reserve_slot()?;
         let task_id = format!("bash-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
 
         let tmp_log = create_task_log_file(&task_id).await?;
@@ -171,70 +171,35 @@ impl BackgroundTaskStore {
             MAX_SPILL_BYTES,
         )));
 
-        let label = build_task_label(req.command, req.description.as_deref());
-        let (done_tx, done_rx) = watch::channel(false);
-
-        let entry = Arc::new(TaskEntry {
-            output_path: output_path.clone(),
-            cancel: req.cancel,
-            done_rx,
-            state: StdMutex::new(TaskState {
-                status: TaskRunStatus::Running,
+        Ok(self.register_process(
+            slot,
+            RegisterProcessParams {
+                task_id,
+                command: req.command,
+                description: req.description,
+                timeout_secs: req.timeout_secs,
+                agent_id: req.agent_id,
+                notifications: req.notifications,
+                cancel: req.cancel,
+                child,
+                stdout,
+                stderr,
+                output_path,
+                log_writer,
                 stdout_tail: TailRingBuffer::new(TAIL_BUFFER_BYTES),
                 stderr_tail: TailRingBuffer::new(TAIL_BUFFER_BYTES),
                 log_capped: false,
-                started_at: Instant::now(),
-                finished_at: None,
-            }),
-        });
-
-        let started_params = TaskStartedParams {
-            task_id: task_id.clone(),
-            kind: "bash".to_owned(),
-            label: label.clone(),
-            description: req.description,
-            output_path: Some(output_path.clone()),
-            agent_id: req.agent_id,
-        };
-
-        let run = BackgroundTaskRun {
-            store: Arc::clone(self),
-            task_id: task_id.clone(),
-            entry: Arc::clone(&entry),
-            child,
-            stdout,
-            stderr,
-            log_writer,
-            timeout_secs: req.timeout_secs,
-            notifications: req.notifications.clone(),
-            done_tx,
-        };
-
-        {
-            let mut inner = lock_unpoisoned(&self.inner);
-            inner.tasks.insert(task_id.clone(), entry);
-            emit_notification(
-                req.notifications.as_ref(),
-                METHOD_TASK_STARTED,
-                &started_params,
-            );
-            let handle = tokio::spawn(run_background_task(run));
-            inner.handles.insert(task_id.clone(), handle);
-        }
-        slot.disarm();
-
-        Ok(StartedTask {
-            task_id,
-            output_path,
-            label,
-        })
+                initial_stdout: String::new(),
+                initial_stderr: String::new(),
+            },
+        ))
     }
 
     /// Adopts an already-running foreground shell process into the background task store using a
     /// pre-reserved slot, copying buffered foreground output into the task log and tail buffers.
     pub(crate) async fn adopt(
         self: &Arc<Self>,
-        mut slot: ActiveSlotGuard<'_>,
+        slot: ActiveSlotGuard<'_>,
         req: AdoptTaskRequest<'_>,
     ) -> Result<StartedTask, ToolError> {
         let task_id = format!("bash-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
@@ -266,12 +231,61 @@ impl BackgroundTaskStore {
         .await;
         log_writer.lock().await.flush().await;
 
-        let label = build_task_label(req.command, req.description.as_deref());
+        Ok(self.register_process(
+            slot,
+            RegisterProcessParams {
+                task_id,
+                command: req.command,
+                description: req.description,
+                timeout_secs: req.timeout_secs,
+                agent_id: req.agent_id,
+                notifications: req.notifications,
+                cancel: CancellationToken::new(),
+                child: req.child,
+                stdout: req.stdout,
+                stderr: req.stderr,
+                output_path,
+                log_writer,
+                stdout_tail,
+                stderr_tail,
+                log_capped,
+                initial_stdout,
+                initial_stderr,
+            },
+        ))
+    }
+
+    fn register_process(
+        self: &Arc<Self>,
+        mut slot: ActiveSlotGuard<'_>,
+        params: RegisterProcessParams<'_>,
+    ) -> StartedTask {
+        let RegisterProcessParams {
+            task_id,
+            command,
+            description,
+            timeout_secs,
+            agent_id,
+            notifications,
+            cancel,
+            child,
+            stdout,
+            stderr,
+            output_path,
+            log_writer,
+            stdout_tail,
+            stderr_tail,
+            log_capped,
+            initial_stdout,
+            initial_stderr,
+        } = params;
+
+        let label = build_task_label(command, description.as_deref());
         let (done_tx, done_rx) = watch::channel(false);
 
         let entry = Arc::new(TaskEntry {
             output_path: output_path.clone(),
-            cancel: CancellationToken::new(),
+            cancel,
             done_rx,
             state: StdMutex::new(TaskState {
                 status: TaskRunStatus::Running,
@@ -287,35 +301,31 @@ impl BackgroundTaskStore {
             task_id: task_id.clone(),
             kind: "bash".to_owned(),
             label: label.clone(),
-            description: req.description,
+            description,
             output_path: Some(output_path.clone()),
-            agent_id: req.agent_id,
+            agent_id,
         };
 
         let run = BackgroundTaskRun {
             store: Arc::clone(self),
             task_id: task_id.clone(),
             entry: Arc::clone(&entry),
-            child: req.child,
-            stdout: req.stdout,
-            stderr: req.stderr,
+            child,
+            stdout,
+            stderr,
             log_writer,
-            timeout_secs: req.timeout_secs,
-            notifications: req.notifications.clone(),
+            timeout_secs,
+            notifications: notifications.clone(),
             done_tx,
         };
 
         {
             let mut inner = lock_unpoisoned(&self.inner);
             inner.tasks.insert(task_id.clone(), entry);
-            emit_notification(
-                req.notifications.as_ref(),
-                METHOD_TASK_STARTED,
-                &started_params,
-            );
+            emit_notification(notifications.as_ref(), METHOD_TASK_STARTED, &started_params);
             if !initial_stdout.is_empty() {
                 emit_task_output(
-                    req.notifications.as_ref(),
+                    notifications.as_ref(),
                     &task_id,
                     TaskOutputStream::Stdout,
                     initial_stdout,
@@ -323,7 +333,7 @@ impl BackgroundTaskStore {
             }
             if !initial_stderr.is_empty() {
                 emit_task_output(
-                    req.notifications.as_ref(),
+                    notifications.as_ref(),
                     &task_id,
                     TaskOutputStream::Stderr,
                     initial_stderr,
@@ -334,11 +344,11 @@ impl BackgroundTaskStore {
         }
         slot.disarm();
 
-        Ok(StartedTask {
+        StartedTask {
             task_id,
             output_path,
             label,
-        })
+        }
     }
 
     /// Cancels a running background task and waits for its process group to terminate.
@@ -457,9 +467,44 @@ impl BackgroundTaskStore {
     }
 }
 
+struct RegisterProcessParams<'a> {
+    task_id: String,
+    command: &'a str,
+    description: Option<String>,
+    timeout_secs: Option<u64>,
+    agent_id: Option<String>,
+    notifications: Option<NotificationSender>,
+    cancel: CancellationToken,
+    child: ProcessGroupChild,
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    output_path: PathBuf,
+    log_writer: Arc<AsyncMutex<BoundedLogWriter>>,
+    stdout_tail: TailRingBuffer,
+    stderr_tail: TailRingBuffer,
+    log_capped: bool,
+    initial_stdout: String,
+    initial_stderr: String,
+}
+
 pub(crate) struct ActiveSlotGuard<'a> {
     store: &'a BackgroundTaskStore,
     armed: bool,
+}
+
+impl ActiveSlotGuard<'_> {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ActiveSlotGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut inner = lock_unpoisoned(&self.store.inner);
+            inner.running_count = inner.running_count.saturating_sub(1);
+        }
+    }
 }
 
 async fn seed_stream_capture(
@@ -497,21 +542,6 @@ async fn seed_stream_capture(
     }
 
     String::new()
-}
-
-impl ActiveSlotGuard<'_> {
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for ActiveSlotGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            let mut inner = lock_unpoisoned(&self.store.inner);
-            inner.running_count = inner.running_count.saturating_sub(1);
-        }
-    }
 }
 
 impl TaskEntry {

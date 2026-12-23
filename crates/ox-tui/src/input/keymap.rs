@@ -642,12 +642,19 @@ impl Keymap {
         self.bindings.retain(|_, bound| *bound != command);
     }
 
-    /// Returns `true` when `prefix` is a strict prefix of at least one key sequence bound to
-    /// `command`.
+    /// Returns the next chord when `prefix` starts a sequence bound to `command`.
     #[must_use]
-    pub fn has_prefix_for(&self, prefix: &[KeyChord], command: CommandId) -> bool {
-        self.bindings.iter().any(|(seq, &bound)| {
-            bound == command && seq.len() > prefix.len() && seq.chords().starts_with(prefix)
+    pub fn next_chord_for_prefix(
+        &self,
+        prefix: &[KeyChord],
+        command: CommandId,
+    ) -> Option<KeyChord> {
+        self.bindings.iter().find_map(|(seq, &bound)| {
+            if bound == command && seq.len() > prefix.len() && seq.chords().starts_with(prefix) {
+                seq.chords().get(prefix.len()).copied()
+            } else {
+                None
+            }
         })
     }
 

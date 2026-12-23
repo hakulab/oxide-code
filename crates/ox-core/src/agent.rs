@@ -256,15 +256,13 @@ impl DetachHandle {
         Self::default()
     }
 
-    /// Returns `true` when at least one foreground tool call is currently armed for background
-    /// promotion.
+    /// Returns `true` when a foreground tool call is armed for background promotion.
     #[must_use]
     pub fn can_detach(&self) -> bool {
         !lock_unpoisoned(&self.tokens).is_empty()
     }
 
-    /// Signals every currently armed foreground tool call to promote to the background, returning
-    /// `true` if at least one tool call was armed.
+    /// Signals every armed foreground tool call to move to the background.
     #[must_use]
     pub fn request_detach(&self) -> bool {
         let tokens: Vec<CancellationToken> =
@@ -278,6 +276,12 @@ impl DetachHandle {
         true
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn arm_for_test(&self, token: CancellationToken) -> DetachGuard {
+        self.arm(token)
+    }
+
     pub(super) fn arm(&self, token: CancellationToken) -> DetachGuard {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         lock_unpoisoned(&self.tokens).insert(id, token);
@@ -288,7 +292,8 @@ impl DetachHandle {
     }
 }
 
-pub(super) struct DetachGuard {
+#[doc(hidden)]
+pub struct DetachGuard {
     id: u64,
     tokens: Arc<Mutex<BTreeMap<u64, CancellationToken>>>,
 }
@@ -308,6 +313,7 @@ pub struct RunOptions {
     pub cancel: Option<CancellationToken>,
     /// Optional handle for promoting detachable foreground tool calls to the background.
     pub detach: Option<DetachHandle>,
+    pub(crate) cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
 }
 
 impl RunOptions {
@@ -329,6 +335,15 @@ impl RunOptions {
     #[must_use]
     pub fn with_detach(mut self, detach: DetachHandle) -> Self {
         self.detach = Some(detach);
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_cancelled_messages_sink(
+        mut self,
+        sink: Arc<Mutex<Option<Vec<Message>>>>,
+    ) -> Self {
+        self.cancelled_messages = Some(sink);
         self
     }
 }
@@ -752,6 +767,7 @@ impl Agent {
             mut steering,
             cancel: external_cancel,
             detach,
+            cancelled_messages,
         } = options;
         if let (Some(receiver), Some(parent)) = (steering.as_mut(), external_cancel.as_ref()) {
             receiver.attach_parent_cancel(parent.clone());
@@ -786,6 +802,7 @@ impl Agent {
                 steering,
                 external_cancel,
                 detach,
+                cancelled_messages,
                 active_deferred_tools: BTreeMap::new(),
                 turns: 0,
                 stop_block_count: 0,
@@ -855,6 +872,7 @@ struct LoopState {
     steering: Option<SteeringReceiver>,
     external_cancel: Option<CancellationToken>,
     detach: Option<DetachHandle>,
+    cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
     active_deferred_tools: BTreeMap<String, usize>,
     turns: usize,
     stop_block_count: usize,
@@ -866,6 +884,9 @@ struct LoopState {
 impl LoopState {
     async fn run(mut self) {
         if is_cancelled(self.external_cancel.as_ref()) {
+            if let Some(sink) = &self.cancelled_messages {
+                *lock_unpoisoned(sink) = Some(std::mem::take(&mut self.messages));
+            }
             return;
         }
 
@@ -883,6 +904,9 @@ impl LoopState {
                 StepOutcome::Continue => {}
                 StepOutcome::Finished => return,
                 StepOutcome::Aborted => {
+                    if let Some(sink) = &self.cancelled_messages {
+                        *lock_unpoisoned(sink) = Some(std::mem::take(&mut self.messages));
+                    }
                     run_session_end_hook(&self.ctx).await;
                     return;
                 }

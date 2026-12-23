@@ -296,6 +296,8 @@ impl PluginTransport {
         let mut rx = rx;
         let mut detach_sent = false;
         let detach_token = call.detach.map(|d| d.token);
+        let timeout = sleep_or_pending(call.timeout);
+        tokio::pin!(timeout);
         let outcome = loop {
             tokio::select! {
                 biased;
@@ -317,7 +319,7 @@ impl PluginTransport {
                         self.spawn_detach_request(detach_id, call.id);
                     }
                 }
-                timeout_ms = sleep_or_pending(call.timeout) => {
+                timeout_ms = &mut timeout => {
                     guard.cancel_now();
                     break Err(PluginError::Timeout(timeout_ms));
                 }

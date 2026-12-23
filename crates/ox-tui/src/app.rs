@@ -287,21 +287,6 @@ impl App {
         }
     }
 
-    pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {
-        self.active_detach = detach;
-        if self.active_detach.is_none() {
-            let now = self.task_clock_now();
-            _ = self.clear_pending_detach_notice_at(now);
-        }
-    }
-
-    #[must_use]
-    pub fn can_detach_running_task(&self) -> bool {
-        self.active_detach
-            .as_ref()
-            .is_some_and(DetachHandle::can_detach)
-    }
-
     #[must_use]
     pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
         self.session.model_display_name = Some(name.into());
@@ -1189,6 +1174,21 @@ impl App {
 
     pub fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
         self.activity.set_active_steering(steering);
+    }
+
+    pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {
+        self.active_detach = detach;
+        if self.active_detach.is_none() {
+            let now = self.task_clock_now();
+            _ = self.clear_pending_detach_notice_at(now);
+        }
+    }
+
+    #[must_use]
+    pub fn can_detach_running_task(&self) -> bool {
+        self.active_detach
+            .as_ref()
+            .is_some_and(DetachHandle::can_detach)
     }
 
     #[must_use]

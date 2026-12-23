@@ -857,65 +857,6 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
     _ = team.shutdown().await;
 }
 
-struct PromoteGatedWire {
-    started: Arc<tokio::sync::Notify>,
-    gate: Arc<tokio::sync::Notify>,
-}
-
-#[async_trait]
-impl Wire for PromoteGatedWire {
-    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
-        let started = Arc::clone(&self.started);
-        let gate = Arc::clone(&self.gate);
-        let s = stream::unfold(0u8, move |step| {
-            let started = Arc::clone(&started);
-            let gate = Arc::clone(&gate);
-            async move {
-                match step {
-                    0 => {
-                        started.notify_one();
-                        Some((Ok(ResponseEvent::TextDelta("working...".into())), 1))
-                    }
-                    1 => {
-                        gate.notified().await;
-                        Some((Ok(ResponseEvent::TextDelta(" done!".into())), 2))
-                    }
-                    2 => Some((Ok(ResponseEvent::Done(StopReason::EndTurn)), 3)),
-                    _ => None,
-                }
-            }
-        });
-        Ok(Box::pin(s))
-    }
-}
-
-struct StreamingThenHangingWire {
-    started: Arc<tokio::sync::Notify>,
-}
-
-#[async_trait]
-impl Wire for StreamingThenHangingWire {
-    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
-        let started = Arc::clone(&self.started);
-        let s = stream::unfold(0u8, move |step| {
-            let started = Arc::clone(&started);
-            async move {
-                if step == 0 {
-                    started.notify_one();
-                    Some((
-                        Ok(ResponseEvent::TextDelta("partial findings so far".into())),
-                        1,
-                    ))
-                } else {
-                    std::future::pending::<()>().await;
-                    None
-                }
-            }
-        });
-        Ok(Box::pin(s))
-    }
-}
-
 #[tokio::test]
 async fn foreground_subagent_promotes_to_background_and_lazily_persists_session() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -949,7 +890,25 @@ async fn foreground_subagent_promotes_to_background_and_lazily_persists_session(
         .expect("spawn foreground");
 
     started.notified().await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let buffered = matches!(
+                &lock_unpoisoned(&handle.bridge).mode,
+                BridgeMode::Foreground {
+                    buffered_events,
+                    ..
+                } if buffered_events
+                    .iter()
+                    .any(|ev| matches!(ev, AgentEvent::TextDelta(t) if t == "working..."))
+            );
+            if buffered {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("foreground runner should buffer pre-promotion TextDelta");
 
     assert_eq!(team.snapshots(), Vec::new());
     assert!(event_rx.try_recv().is_err());
@@ -1008,8 +967,13 @@ async fn foreground_subagent_promote_after_finish_is_race_free_and_leaves_no_ses
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("in-memory session store"),
     ));
-    let wire = ScriptedWire::from_turns([text_turn_with_usage("instant answer", 4, 2)]);
-    let spawner = AgentSpawner::new(Arc::new(wire), Arc::new(ToolRegistry::new()), TEST_MODEL)
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let started = Arc::new(tokio::sync::Notify::new());
+    let wire: Arc<dyn Wire> = Arc::new(PromoteGatedWire {
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    });
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
         .with_session_store(Arc::clone(&store));
     let team = TeamHandle::new(spawner);
 
@@ -1021,15 +985,35 @@ async fn foreground_subagent_promote_after_finish_is_race_free_and_leaves_no_ses
         )
         .expect("spawn foreground");
 
-    // Wait briefly so the scripted turn finishes before we attempt promotion.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    started.notified().await;
+
+    let cancel_probe = tokio::sync::Notify::new();
+    cancel_probe.notify_one();
+    tokio::select! {
+        biased;
+        _ = handle.wait() => panic!("handle should still be gated"),
+        () = cancel_probe.notified() => {}
+    }
+
+    gate.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if lock_unpoisoned(&handle.bridge).finished {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("foreground subagent should reach Finished state");
+
     assert_eq!(
         handle.promote_to_background(Some(ROOT_PEER_ID.to_owned())),
         PromoteOutcome::AlreadyFinished
     );
 
     let result = handle.wait().await.expect("wait for real result");
-    assert_eq!(result.text, "instant answer");
+    assert_eq!(result.text, "working... done!");
     assert_eq!(team.snapshots(), Vec::new());
     assert!(
         store
@@ -1057,7 +1041,8 @@ async fn cancelled_background_subagent_flushes_partial_progress_to_session_store
     });
     let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
         .with_session_store(Arc::clone(&store));
-    let team = TeamHandle::new(spawner);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let team = TeamHandle::new(spawner).with_event_sender(event_tx);
 
     let mut spec = SpawnSpec::new("long research", dir.path());
     spec.persistence = SpawnPersistence::PersistNew {
@@ -1069,7 +1054,22 @@ async fn cancelled_background_subagent_flushes_partial_progress_to_session_store
         .expect("spawn persisted background subagent");
 
     started.notified().await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(event) = event_rx.recv().await {
+            if matches!(
+                event,
+                TeamEvent::AgentEvent {
+                    name: ref ev_name,
+                    event: AgentEvent::TextDelta(ref text),
+                } if ev_name == &name && text == "partial findings so far"
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("background subagent should emit partial text before cancel");
+
     assert!(team.cancel_agent(&name));
 
     let cancelled = wait_for_snapshot(&team, &name, |s| s.state == TeammateState::Cancelled).await;
@@ -1099,4 +1099,63 @@ async fn cancelled_background_subagent_flushes_partial_progress_to_session_store
     );
 
     _ = team.shutdown().await;
+}
+
+struct PromoteGatedWire {
+    started: Arc<tokio::sync::Notify>,
+    gate: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Wire for PromoteGatedWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        let started = Arc::clone(&self.started);
+        let gate = Arc::clone(&self.gate);
+        let s = stream::unfold(0u8, move |step| {
+            let started = Arc::clone(&started);
+            let gate = Arc::clone(&gate);
+            async move {
+                match step {
+                    0 => {
+                        started.notify_one();
+                        Some((Ok(ResponseEvent::TextDelta("working...".into())), 1))
+                    }
+                    1 => {
+                        gate.notified().await;
+                        Some((Ok(ResponseEvent::TextDelta(" done!".into())), 2))
+                    }
+                    2 => Some((Ok(ResponseEvent::Done(StopReason::EndTurn)), 3)),
+                    _ => None,
+                }
+            }
+        });
+        Ok(Box::pin(s))
+    }
+}
+
+struct StreamingThenHangingWire {
+    started: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait]
+impl Wire for StreamingThenHangingWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        let started = Arc::clone(&self.started);
+        let s = stream::unfold(0u8, move |step| {
+            let started = Arc::clone(&started);
+            async move {
+                if step == 0 {
+                    started.notify_one();
+                    Some((
+                        Ok(ResponseEvent::TextDelta("partial findings so far".into())),
+                        1,
+                    ))
+                } else {
+                    std::future::pending::<()>().await;
+                    None
+                }
+            }
+        });
+        Ok(Box::pin(s))
+    }
 }
