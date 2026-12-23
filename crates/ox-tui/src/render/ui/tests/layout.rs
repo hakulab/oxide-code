@@ -2359,3 +2359,339 @@ fn render_pending_steering_strip_preserves_interleaved_text_and_attachment_order
         "expected ordered interleaved steering row in:\n{screen}"
     );
 }
+
+#[test]
+fn activity_indicator_adds_top_blank_row_when_height_allows_and_drops_when_cramped() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("first question"),
+        Message::assistant(indoc! {"
+            line 1
+            line 2
+            line 3
+            line 4
+            line 5
+            line 6
+            line 7
+            line 8"
+        }),
+    ]);
+    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
+    app.submit_user_message("run checks".into(), Vec::new());
+    app.set_turn_started_at(None);
+
+    let assert_heights = |app: &App, needle: &str| {
+        let roomy = render_to_string(app, 80, 12);
+        let roomy_y = find_row(&roomy, needle);
+        assert!(
+            roomy
+                .lines()
+                .nth(roomy_y - 1)
+                .expect("row above roomy activity")
+                .trim()
+                .is_empty(),
+            "roomy 80x12 viewport must leave 1 blank row above {needle}:\n{roomy}"
+        );
+        assert!(
+            !roomy
+                .lines()
+                .nth(roomy_y - 2)
+                .expect("transcript row above blank margin")
+                .trim()
+                .is_empty(),
+            "roomy 80x12 viewport must leave only 1 blank row above {needle}:\n{roomy}"
+        );
+
+        // At 80x9: transcript(3) + activity(1) + top_margin(1) + input(3) + statusline(1) = 9.
+        let exact = render_to_string(app, 80, 9);
+        let exact_y = find_row(&exact, needle);
+        assert!(
+            exact
+                .lines()
+                .nth(exact_y - 1)
+                .expect("row above exact-min activity")
+                .trim()
+                .is_empty(),
+            "exact-minimum 80x9 viewport must keep 1 blank row above {needle}:\n{exact}"
+        );
+
+        // At 80x8: min_rows(8) leaves no room for top margin, so the blank row is dropped.
+        let cramped = render_to_string(app, 80, 8);
+        let cramped_y = find_row(&cramped, needle);
+        assert!(
+            !cramped
+                .lines()
+                .nth(cramped_y - 1)
+                .expect("row above cramped activity")
+                .trim()
+                .is_empty(),
+            "cramped 80x8 viewport must drop optional blank row above {needle}:\n{cramped}"
+        );
+    };
+
+    assert_heights(&app, "Thinking...");
+
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
+    });
+    assert_heights(&app, "Running bash...");
+}
+
+#[test]
+fn activity_notice_row_top_margin_has_no_hit_target_and_omits_when_stacked() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("first question"),
+        Message::assistant(indoc! {"
+            line 1
+            line 2
+            line 3
+            line 4
+            line 5
+            line 6
+            line 7
+            line 8"
+        }),
+    ]);
+    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
+    app.submit_user_message("check status".into(), Vec::new());
+    app.set_turn_started_at(None);
+    app.notices_mut().upsert(
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
+    );
+
+    let wide = render_to_string(&app, 90, 12);
+    let activity_y = find_row(&wide, "Thinking...");
+    let notice_y = find_row(&wide, "proxy/db: failed");
+    assert_eq!(activity_y, notice_y);
+    assert!(
+        wide.lines()
+            .nth(activity_y - 1)
+            .expect("blank margin above co-located row")
+            .trim()
+            .is_empty(),
+        "wide co-located ActivityNoticeRow must leave 1 blank row above:\n{wide}"
+    );
+
+    let activity_row_u16 = u16::try_from(activity_y).expect("row fits u16");
+    let hits = app.hit_map().borrow();
+    assert_eq!(
+        hits.hit_test(88, activity_row_u16 - 1),
+        None,
+        "blank margin row above ActivityNoticeRow must not be clickable"
+    );
+    assert_eq!(
+        hits.hit_test(88, activity_row_u16),
+        Some(HitTarget::NoticeBar),
+        "NoticeBar hit target must sit on the rendered ActivityNoticeRow"
+    );
+    drop(hits);
+
+    let narrow = render_to_string(&app, 48, 12);
+    let narrow_notice_y = find_row(&narrow, "proxy/db: failed");
+    let narrow_activity_y = find_row(&narrow, "Thinking...");
+    assert_eq!(
+        narrow_notice_y + 1,
+        narrow_activity_y,
+        "stacked narrow layout must not insert a blank row between NoticeBar and ActivityIndicator:\n{narrow}"
+    );
+}
+
+#[test]
+fn activity_top_margin_accounts_for_pending_steering_rows() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("first question"),
+        Message::assistant(indoc! {"
+            line 1
+            line 2
+            line 3
+            line 4
+            line 5
+            line 6
+            line 7
+            line 8"
+        }),
+    ]);
+    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
+    app.submit_user_message("run checks".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, _rx) = steering_channel();
+    tx.send(
+        SteeringMessage::new("first follow-up", Vec::new()),
+        SteeringMode::Queue,
+    )
+    .expect("queue first steering");
+    tx.send(
+        SteeringMessage::new("second follow-up", Vec::new()),
+        SteeringMode::Queue,
+    )
+    .expect("queue second steering");
+    app.set_active_steering(Some(tx));
+
+    let roomy = render_to_string(&app, 80, 14);
+    let roomy_y = find_row(&roomy, "Thinking...");
+    assert!(
+        roomy
+            .lines()
+            .nth(roomy_y - 1)
+            .expect("row above roomy activity with steering")
+            .trim()
+            .is_empty(),
+        "roomy 80x14 viewport with queued steering must keep blank row above Thinking...:\n{roomy}"
+    );
+
+    // At 80x10: transcript(3) + activity(1) + steering(2) + input(3) + statusline(1) = 10,
+    // so no spare row remains for the optional activity top margin.
+    let cramped = render_to_string(&app, 80, 10);
+    let cramped_y = find_row(&cramped, "Thinking...");
+    assert!(
+        !cramped
+            .lines()
+            .nth(cramped_y - 1)
+            .expect("row above cramped activity with steering")
+            .trim()
+            .is_empty(),
+        "cramped 80x10 viewport with queued steering must drop blank row above Thinking...:\n{cramped}"
+    );
+}
+
+#[test]
+fn activity_top_margin_suppresses_with_overlay_or_transient_hint() {
+    let mut overlay_app = test_app().with_messages(vec![
+        Message::user("first question"),
+        Message::assistant(indoc! {"
+            line 1
+            line 2
+            line 3
+            line 4
+            line 5
+            line 6"
+        }),
+    ]);
+    overlay_app.submit_user_message("run checks".into(), Vec::new());
+    overlay_app.set_turn_started_at(None);
+    overlay_app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
+    let overlay_buf = render_buffer(&overlay_app, 80, 16);
+    let overlay_screen = buffer_text(&overlay_buf);
+    let (_, overlay_bottom_y) = super::rounded_box_bounds(&overlay_buf, "busy overlay");
+    let overlay_activity_y = u16::try_from(find_row(&overlay_screen, "Thinking...")).expect("y");
+    assert_eq!(
+        overlay_bottom_y + 1,
+        overlay_activity_y,
+        "active overlay must suppress extra blank row above Thinking...:\n{overlay_screen}"
+    );
+
+    // Active transient ContextualHint already supplies 1 bottom-padding row, so activity top margin
+    // must not double it to 2 blank rows.
+    let mut hint_app = test_app().with_messages(vec![
+        Message::user("first question"),
+        Message::assistant(indoc! {"
+            line 1
+            line 2
+            line 3
+            line 4
+            line 5
+            line 6"
+        }),
+    ]);
+    hint_app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
+    hint_app.submit_user_message("run checks".into(), Vec::new());
+    hint_app.set_turn_started_at(None);
+    activate_dynamic_hint(
+        &mut hint_app,
+        "test.activity_gap",
+        "Try /diff to inspect changes",
+    );
+    let hint_screen = render_to_string(&hint_app, 80, 14);
+    let tip_y = find_row(&hint_screen, " ✦ Tip  Try /diff to inspect changes");
+    let hint_activity_y = find_row(&hint_screen, "Thinking...");
+    assert_eq!(
+        tip_y + 2,
+        hint_activity_y,
+        "transient ContextualHint + busy must leave 1 blank row:\n{hint_screen}"
+    );
+}
+
+#[test]
+fn activity_top_margin_follows_preceding_visible_slot_and_non_empty_transcript() {
+    let mut custom_cfg = TuiConfig::default();
+    custom_cfg.layout.slots = vec![
+        LayoutSlot::Input,
+        LayoutSlot::Transcript,
+        LayoutSlot::Statusline,
+    ];
+    let mut custom_app = test_app().with_tui_config(custom_cfg).with_messages(vec![
+        Message::user("first question"),
+        Message::assistant(indoc! {"
+            line 1
+            line 2
+            line 3
+            line 4
+            line 5
+            line 6"
+        }),
+    ]);
+    custom_app.submit_user_message("run checks".into(), Vec::new());
+    custom_app.set_turn_started_at(None);
+    let custom_screen = render_to_string(&custom_app, 80, 12);
+    assert_eq!(
+        find_row(&custom_screen, "Thinking..."),
+        0,
+        "custom [Input, Transcript, Statusline] layout must not reserve a blank row above Thinking...:\n{custom_screen}"
+    );
+
+    let mut zero_height_slot_cfg = TuiConfig::default();
+    zero_height_slot_cfg.layout.slots = vec![
+        LayoutSlot::Transcript,
+        LayoutSlot::Statusline,
+        LayoutSlot::Input,
+    ];
+    let mut zero_height_slot_app = test_app()
+        .with_tui_config(zero_height_slot_cfg)
+        .with_messages(vec![
+            Message::user("first question"),
+            Message::assistant(indoc! {"
+                line 1
+                line 2
+                line 3
+                line 4
+                line 5
+                line 6
+                line 7
+                line 8"
+            }),
+        ]);
+    zero_height_slot_app.submit_user_message("run checks".into(), Vec::new());
+    zero_height_slot_app.set_turn_started_at(None);
+    let zero_height_screen = render_to_string(&zero_height_slot_app, 80, 12);
+    let zero_height_y = find_row(&zero_height_screen, "Thinking...");
+    assert!(
+        zero_height_screen
+            .lines()
+            .nth(zero_height_y - 1)
+            .expect("row above activity with zero-height Statusline slot")
+            .trim()
+            .is_empty(),
+        "zero-height Statusline between Transcript and Input must not suppress blank row:\n{zero_height_screen}"
+    );
+
+    let mut empty_app = test_app();
+    empty_app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
+    empty_app.apply_agent_event(AgentEvent::Compacting {
+        attempt: 1,
+        max_attempts: 3,
+    });
+    assert_eq!(empty_app.entries(), []);
+    let empty_screen = render_to_string(&empty_app, 80, 12);
+    let empty_activity_y = find_row(&empty_screen, "Compacting context");
+    assert_eq!(
+        empty_app.viewport_height(),
+        7,
+        "empty transcript while busy must not reserve a top margin row (12 - 3 input - 1 status - 1 activity = 7):\n{empty_screen}"
+    );
+    assert_eq!(empty_activity_y, 7);
+}
