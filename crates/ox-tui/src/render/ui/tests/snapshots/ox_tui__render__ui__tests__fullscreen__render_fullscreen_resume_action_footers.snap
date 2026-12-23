@@ -54,4 +54,4 @@ Delete session s-empty? [y/N]
                                              |
                                              |
 ---------------------------------------------+------------------------------------------------------
-Cannot delete the active session.
+! Cannot delete the active session.

@@ -13,7 +13,7 @@ commands).
 ╭ Command Palette ─╮
 │ ⌕  Type to filt… │
 │ ──────────────── │
-│ >  /archive      │
+│ ›  /archive      │
 │    /btw          │
 │    /clear        │
 │    /clear-screen │
@@ -35,7 +35,7 @@ begin (/help for commands).
 ╭ Command Palette ─────────────────────╮
 │ ⌕  Type to filter...                 │
 │ ──────────────────────────────────── │
-│ >  /archive       Archive the curre… │
+│ ›  /archive       Archive the curre… │
 │    /btw           Ask an ephemeral … │
 │    /clear         Clear the transcr… │
 │    /clear-screen  Redraw screen and… │
@@ -54,10 +54,10 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────╮
+╭ Command Palette (Enter run · Esc cancel) ────────────────────────────────────╮
 │ ⌕  Type to filter...                                                         │
 │ ──────────────────────────────────────────────────────────────────────────── │
-│ >  /archive       Archive the current session and start a new session        │
+│ ›  /archive       Archive the current session and start a new session        │
 │    /btw           Ask an ephemeral read-only side question without changing… │
 │    /clear         Clear the transcript and start a new session               │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)       │

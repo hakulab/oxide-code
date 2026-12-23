@@ -5,7 +5,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 === collapsed ===
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (1/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
->  ▶ Auth Refactor [current]                      │ Auth Refactor  (s-root)
+›  ▸ Auth Refactor [current]                      │ Auth Refactor  (s-root)
    just now · test-model · 4 msgs · 1 branch · 1… │
                                                   │ ↑ 1 compacted epoch (press → to expand)
                                                   │
@@ -21,7 +21,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 === expanded ===
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (2/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
->  ▼ Auth Refactor [current]                      │ Auth Refactor  (s-root)
+›  ▾ Auth Refactor [current]                      │ Auth Refactor  (s-root)
    just now · test-model · 4 msgs · 1 branch · 1… │
    ├─ ⏱ Epoch 1 · 2 msgs                          │ ▸  ✓ Compaction summary Compacted early auth
    │  early auth prompt                           │
@@ -37,9 +37,9 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 === epoch_selected ===
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (2/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
-   ▼ Auth Refactor [current]                      │ Epoch 1 (2 msgs)  (s-root)
+   ▾ Auth Refactor [current]                      │ Epoch 1 (2 msgs)  (s-root)
    just now · test-model · 4 msgs · 1 branch · 1… │ Summary: Compacted early auth
->  ├─ ⏱ Epoch 1 · 2 msgs                          │
+›  ├─ ⏱ Epoch 1 · 2 msgs                          │
    │  early auth prompt                           │ ❯ early auth prompt
    └─ OAuth Side Chat [fork]                      │
       just now · test-model · 0 msgs · /work/ox   │ early auth reply

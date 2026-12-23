@@ -4,7 +4,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::transcript::RawCodeBlockHit;
-use crate::render::wrapping::truncate_to_width;
+use crate::render::wrapping::{ellipsis_str, truncate_to_width};
 use crate::style::theme::Theme;
 
 pub(crate) const INLINE_HEAD_LINES: usize = 8;
@@ -60,7 +60,7 @@ pub(super) fn bound_inline_body_lines(
     let mut iter = body_lines.into_iter();
     out.extend(iter.by_ref().take(head_keep));
 
-    let ellipsis = if spec.ascii { "..." } else { "…" };
+    let ellipsis = ellipsis_str(spec.ascii);
     let omitted_noun = crate::pluralize(omitted, "line", "lines");
     let omitted_text = format!("{ellipsis} {omitted} {omitted_noun} omitted");
     if body_width > 0 {
@@ -188,7 +188,7 @@ pub(super) fn push_viewer_cap_notice(
     width: u16,
     ascii: bool,
 ) {
-    let ellipsis = if ascii { "..." } else { "…" };
+    let ellipsis = ellipsis_str(ascii);
     let noun = crate::pluralize(remaining, "line", "lines");
     let text = format!("{ellipsis} +{remaining} more {noun} (press c to copy full content)");
     let fitted = truncate_to_width(&text, usize::from(width), ascii);

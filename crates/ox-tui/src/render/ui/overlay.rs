@@ -22,7 +22,7 @@ use self::scrollable::{
     InfoView, build_inspector_lines, info_body_lines, render_info_overlay,
     render_inspector_overlay, scrollable_overlay_height,
 };
-use super::primitives::bordered_block;
+use super::primitives::{ScrollSummary, bordered_block};
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::{HitMap, HitTarget};
@@ -283,8 +283,11 @@ fn scroll_position_indicator(
     total_lines: usize,
     ascii: bool,
 ) -> String {
-    let first = usize::from(clamped_scroll) + 1;
-    let last = (usize::from(clamped_scroll) + visible_lines).min(total_lines);
+    let summary = ScrollSummary {
+        first_row: usize::from(clamped_scroll) + 1,
+        last_row: (usize::from(clamped_scroll) + visible_lines).min(total_lines),
+        total_rows: total_lines,
+    };
     let arrows = if clamped_scroll == 0 {
         if ascii { "v" } else { "↓" }
     } else if clamped_scroll >= max_scroll {
@@ -294,7 +297,8 @@ fn scroll_position_indicator(
     } else {
         "↑↓"
     };
-    format!(" {arrows} {first}-{last}/{total_lines} ")
+    let range = summary.format_range();
+    format!(" {arrows} {range} ")
 }
 
 fn format_overlay_title(title: &str, hint: &str, max_width: usize, ascii: bool) -> String {

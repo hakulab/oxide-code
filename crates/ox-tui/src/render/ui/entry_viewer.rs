@@ -1,16 +1,15 @@
 //! Fullscreen entry viewer for inspecting complete transcript entries.
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthStr as _;
 
 use super::disclosure::{ENTRY_VIEWER_MAX_LINES, push_capped_lines};
 use super::hint_bar::{HintItem, render_interactive_hint_bar};
 use super::primitives::{
-    render_divider, render_fullscreen_notice_footer, split_fullscreen_content,
+    ScrollSummary, render_divider, render_footer_with_scroll, render_fullscreen_notice_footer,
+    render_scrolled_lines, render_split_header, split_fullscreen_content,
 };
 use super::tool_call::{
     GutterCtx, ToolCallView, push_gutter_line, render_tool_call_full, sanitize_body_line,
@@ -23,7 +22,7 @@ use crate::app::{
 };
 use crate::render::hit_map::{EntryViewerFooterAction, HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
-use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
+use crate::render::wrapping::{WrapOptions, wrap_owned_line};
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme};
 
@@ -33,13 +32,6 @@ pub(super) struct EntryViewerRenderCtx<'a> {
     pub(super) state: &'a EntryViewerState,
     pub(super) render: RenderCtx<'a>,
     pub(super) config: &'a TuiConfig,
-}
-
-#[derive(Clone, Copy)]
-struct ScrollSummary {
-    first_row: usize,
-    last_row: usize,
-    total_rows: usize,
 }
 
 pub(super) fn render_entry_viewer(
@@ -303,48 +295,18 @@ fn render_header(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
-        return;
-    }
-
     let noun = crate::pluralize(total_rows, "line", "lines");
     let count_label = format!("{total_rows} {noun}");
-    let count_w = count_label.width();
-
-    let (left_area, right_area) = if count_w + 2 < width {
-        let right_w = u16::try_from(count_w).unwrap_or(area.width);
-        let [left, _, right] = Layout::horizontal([
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(right_w),
-        ])
-        .areas(area);
-        (left, Some(right))
-    } else {
-        (area, None)
-    };
-
     let title = format_entry_title(&view.state.entry, view.config);
-    let fitted = truncate_to_width(&title, usize::from(left_area.width), ascii);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            fitted,
-            view.render.theme.overlay.title,
-        ))),
-        left_area,
+    render_split_header(
+        &title,
+        view.render.theme.overlay.title,
+        Some(&count_label),
+        view.render.theme.chrome.muted,
+        ascii,
+        frame,
+        area,
     );
-
-    if let Some(right) = right_area {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                count_label,
-                view.render.theme.chrome.muted,
-            )))
-            .alignment(Alignment::Right),
-            right,
-        );
-    }
 }
 
 fn format_entry_title(entry: &TranscriptEntry, config: &TuiConfig) -> String {
@@ -402,28 +364,9 @@ fn format_entry_title(entry: &TranscriptEntry, config: &TuiConfig) -> String {
 }
 
 fn render_body(state: &EntryViewerState, frame: &mut Frame, area: Rect) -> Option<ScrollSummary> {
-    if area.width == 0 || area.height == 0 {
-        _ = state.scroll.record_viewport(0, 0);
-        return None;
-    }
-
     let cached = state.cache.borrow();
     let lines: &[Line<'static>] = cached.as_ref().map_or(&[], |entry| entry.lines.as_slice());
-    let total_rows = lines.len();
-    let viewport_rows = usize::from(area.height);
-    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_rows)).unwrap_or(u16::MAX);
-    let effective_scroll = usize::from(state.scroll.record_viewport(area.height, max_scroll));
-    let end = effective_scroll
-        .saturating_add(viewport_rows)
-        .min(total_rows);
-    let visible: Vec<Line<'static>> = lines[effective_scroll..end].to_vec();
-    frame.render_widget(Paragraph::new(visible), area);
-
-    (total_rows > viewport_rows).then_some(ScrollSummary {
-        first_row: effective_scroll + 1,
-        last_row: end,
-        total_rows,
-    })
+    render_scrolled_lines(lines, &state.scroll, frame, area)
 }
 
 fn render_footer(
@@ -434,70 +377,38 @@ fn render_footer(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
-    let scroll_text = scroll_summary.map(|summary| {
-        let ScrollSummary {
-            first_row,
-            last_row,
-            total_rows,
-        } = summary;
-        format!("{first_row}-{last_row} / {total_rows}")
-    });
-    let scroll_w = scroll_text.as_deref().map_or(0, str::width);
-
-    let (hint_area, scroll_area) = if let Some(ref text) = scroll_text
-        && usize::from(area.width) > scroll_w + 12
-    {
-        let sw = u16::try_from(scroll_w).unwrap_or(0);
-        let [left, _, right] = Layout::horizontal([
-            Constraint::Min(1),
-            Constraint::Length(2),
-            Constraint::Length(sw),
-        ])
-        .areas(area);
-        (left, Some((right, text.as_str())))
-    } else {
-        (area, None)
-    };
-
-    if let Some(notice) = view.app.fullscreen_notice() {
-        render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
-    } else {
-        let items = [
-            (HintItem::new("j/k scroll", 2), None),
-            (HintItem::new("PgUp/PgDn page", 4), None),
-            (HintItem::new("g/G top/end", 3), None),
-            (
-                HintItem::new("c copy", 1),
-                Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Copy)),
-            ),
-            (
-                HintItem::new("q/Esc close", 0),
-                Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Close)),
-            ),
-        ];
-        render_interactive_hint_bar(
-            None,
-            &items,
-            view.render.theme.chrome.muted,
-            ascii,
-            frame,
-            hint_area,
-            hits,
-        );
-    }
-
-    if let Some((right_rect, text)) = scroll_area {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                text.to_owned(),
-                view.render.theme.chrome.muted,
-            )))
-            .alignment(Alignment::Right),
-            right_rect,
-        );
-    }
+    render_footer_with_scroll(
+        scroll_summary,
+        view.render.theme.chrome.muted,
+        frame,
+        area,
+        |frame, hint_area| {
+            if let Some(notice) = view.app.fullscreen_notice() {
+                render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
+            } else {
+                let items = [
+                    (HintItem::new("j/k scroll", 2), None),
+                    (HintItem::new("PgUp/PgDn page", 4), None),
+                    (HintItem::new("g/G top/end", 3), None),
+                    (
+                        HintItem::new("c copy", 1),
+                        Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Copy)),
+                    ),
+                    (
+                        HintItem::new("q/Esc close", 0),
+                        Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Close)),
+                    ),
+                ];
+                render_interactive_hint_bar(
+                    None,
+                    &items,
+                    view.render.theme.chrome.muted,
+                    ascii,
+                    frame,
+                    hint_area,
+                    hits,
+                );
+            }
+        },
+    );
 }

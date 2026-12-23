@@ -47,7 +47,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-╭ Approve tool execution (y/n, Esc cancel) ────────────────────────────────────╮
+╭ Approve tool execution (y/n · Esc cancel) ───────────────────────────────────╮
 │ Allow bash to run a very long diagnostic command across the workspace?       │
 │                                                                              │
 │  [Yes]    [No]                                                               │

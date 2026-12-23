@@ -123,13 +123,13 @@ fn render_plugin_view_single_tab_shorthand_hides_tab_bar_and_shows_scroll_indica
     assert!(screen.contains("Live tail"));
     assert!(!screen.contains("[1 "));
     assert!(screen.contains("Row 01"));
-    assert!(screen.contains("1-8 / 30"));
+    assert!(screen.contains("1-8/30"));
 
     app.handle_key(key('j'));
     app.handle_key(key('j'));
     let scrolled = buffer_snapshot(&render_buffer(&app, 80, 12));
     assert!(scrolled.contains("Row 03"));
-    assert!(scrolled.contains("3-10 / 30"));
+    assert!(scrolled.contains("3-10/30"));
 }
 
 #[test]
@@ -239,10 +239,10 @@ fn render_fullscreen_notice_replaces_footer_hints_and_restores_on_clear() {
     let footer_row = scroll_screen.lines().last().expect("footer row");
     assert!(footer_row.contains("Copied 30 lines"));
     assert!(footer_row.contains("..."));
-    assert!(footer_row.contains("1-8 / 30"));
+    assert!(footer_row.contains("1-8/30"));
     assert!(
         footer_row.find("...").expect("ellipsis") + 3
-            < footer_row.find("1-8 / 30").expect("scroll indicator"),
+            < footer_row.find("1-8/30").expect("scroll indicator"),
         "truncated notice and scroll indicator must not overlap: {footer_row:?}"
     );
 }

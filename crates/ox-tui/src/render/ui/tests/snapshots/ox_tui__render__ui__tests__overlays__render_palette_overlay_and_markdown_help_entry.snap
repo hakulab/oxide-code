@@ -14,10 +14,10 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │ quit                 │ (unbound)                      │ Quit                           │
 └──────────────────────┴────────────────────────────────┴────────────────────────────────┘
 
-╭ Command Palette (Enter run, Esc cancel) ───────────────────────────────────────────────╮
+╭ Command Palette (Enter run · Esc cancel) ──────────────────────────────────────────────╮
 │ ⌕  Type to filter...                                                                   │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
-│ >  /archive       Archive the current session and start a new session                  │
+│ ›  /archive       Archive the current session and start a new session                  │
 │    /btw           Ask an ephemeral read-only side question without changing history    │
 │    /clear         Clear the transcript and start a new session                         │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                 │
@@ -45,7 +45,7 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │ quit                 │ (unbound)                      │ Quit                           │
 └──────────────────────┴────────────────────────────────┴────────────────────────────────┘
 
-╭ Command Palette (Enter run, Esc cancel) ───────────────────────────────────────────────╮
+╭ Command Palette (Enter run · Esc cancel) ──────────────────────────────────────────────╮
 │ ⌕  zzzz-no-match                                                                       │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
 │ (no matching commands)                                                                 │

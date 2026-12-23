@@ -15,8 +15,9 @@ use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
 };
 use super::{
-    App, AppAction, ExpandState, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
-    TaskPreviewState, TaskState, ToolCallStatus, TrackedEntries, TranscriptEntry,
+    App, AppAction, ExpandState, FocusTarget, FullscreenMode, LocalNotice, NormalFocus,
+    ScrollState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TrackedEntries,
+    TranscriptEntry,
 };
 use crate::input::keymap::CommandId;
 use crate::input::overlay::handle_text_cursor_key;
@@ -768,9 +769,9 @@ impl App {
         }
     }
 
-    pub fn set_task_preview_notice(&mut self, notice: impl Into<String>) {
+    pub fn set_task_preview_notice(&mut self, severity: NoticeSeverity, notice: impl Into<String>) {
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-            state.notice = Some(notice.into());
+            state.notice = Some(LocalNotice::new(severity, notice));
         }
     }
 
@@ -778,7 +779,7 @@ impl App {
     pub fn report_task_cancel_error(&mut self, message: impl Into<String>) {
         let message = message.into();
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
-            state.notice = Some(message);
+            state.notice = Some(LocalNotice::new(NoticeSeverity::Error, message));
         } else {
             self.upsert_notice(
                 Notice::new(TASK_CANCEL_ERROR_NOTICE_KEY, NoticeSeverity::Error, message)

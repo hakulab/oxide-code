@@ -189,6 +189,10 @@ fn fit_grapheme_prefix(text: &str, max_width: usize) -> String {
     out
 }
 
+pub(crate) const fn ellipsis_str(ascii: bool) -> &'static str {
+    if ascii { "..." } else { "…" }
+}
+
 pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
     if max_width == 0 {
         ""

@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use super::compact::cancel_active_recap;
 use super::session::sync_peer_session_metadata;
 use crate::app::{App, SideChatState, TaskId, with_session_store};
+use crate::notices::NoticeSeverity;
 use crate::runner::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, BackgroundEvent, LoopContext, RunnerHost,
 };
@@ -361,12 +362,15 @@ pub(super) fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) 
         .cloned()
         .or_else(|| app.team().map(|team| std::sync::Arc::clone(team.mailbox())));
     let Some(mailbox) = mailbox else {
-        app.set_task_preview_notice("mailbox unavailable");
+        app.set_task_preview_notice(NoticeSeverity::Error, "mailbox unavailable");
         return;
     };
     match mailbox.send(ROOT_PEER_ID, to, body) {
-        Ok(_) => app.set_task_preview_notice(format!("Sent message to {to}")),
-        Err(err) => app.set_task_preview_notice(format!("Failed to send message: {err}")),
+        Ok(_) => app.set_task_preview_notice(NoticeSeverity::Info, format!("Sent message to {to}")),
+        Err(err) => app.set_task_preview_notice(
+            NoticeSeverity::Error,
+            format!("Failed to send message: {err}"),
+        ),
     }
 }
 

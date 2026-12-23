@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
+use super::hint_bar::join_hints;
 use super::input::{
     CursorLayout, PromptInputStyles, build_prompted_input_lines, compute_input_cursor,
     compute_vertical_scroll, count_prompted_visual_lines, place_input_cursor,
@@ -20,8 +21,6 @@ use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
 const SIDE_COMPOSER_MAX_ROWS: u16 = 3;
-const SIDE_HEADER_HINT_WIDE: &str = "Alt+S switch, Esc main";
-const SIDE_HEADER_HINT_NARROW: &str = "Alt+S switch, Esc hide";
 
 #[derive(Clone, Copy)]
 pub(super) struct SideChatRenderCtx<'a> {
@@ -137,12 +136,9 @@ fn render_side_header(
     let app = view.app;
     let side = view.side;
     let config = view.config;
-    let hint = if view.wide {
-        SIDE_HEADER_HINT_WIDE
-    } else {
-        SIDE_HEADER_HINT_NARROW
-    };
     let ascii = config.glyphs.is_ascii();
+    let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
+    let hint = join_hints(&["Alt+S switch", esc_hint], ascii);
     let (mut spans, prefix_w, title_style) =
         begin_side_pane_header(app, ctx, config, focused, side.streaming);
     let clean_title = crate::sanitize_body_line(&side.title);

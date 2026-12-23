@@ -196,7 +196,15 @@ fn render_overlays_align_search_query_with_list_items_across_presets() {
         let palette_query_col = palette_query_row
             [..palette_query_row.find("Type to filter...").expect("query")]
             .width();
-        let after_marker = palette_item_row.find('>').expect("palette selected marker") + 1;
+        let marker = if palette_app.tui_config().glyphs.is_ascii() {
+            '>'
+        } else {
+            '›'
+        };
+        let after_marker = palette_item_row
+            .find(marker)
+            .expect("palette selected marker")
+            + marker.len_utf8();
         let item_start = after_marker
             + palette_item_row[after_marker..]
                 .find(|ch: char| ch != ' ')
@@ -222,7 +230,7 @@ fn render_overlay_and_completion_align_description_column() {
         AlignCase {
             name: "palette",
             setup: App::open_palette,
-            selected_prefix: "│ >  ",
+            selected_prefix: "│ ›  ",
             unselected_prefix: "│    ",
         },
         AlignCase {
@@ -230,7 +238,7 @@ fn render_overlay_and_completion_align_description_column() {
             setup: |app| {
                 app.handle_key(key(KeyCode::Char('/')));
             },
-            selected_prefix: "> /",
+            selected_prefix: "› /",
             unselected_prefix: "  /",
         },
     ];
@@ -247,9 +255,20 @@ fn render_overlay_and_completion_align_description_column() {
             })
             .collect();
         assert!(
-            entry_lines.len() >= 2,
-            "{}: expected multiple rows, got:\n{rendered}",
-            case.name
+            entry_lines
+                .iter()
+                .any(|line| line.contains(case.selected_prefix)),
+            "{}: expected a selected row with {:?}, got:\n{rendered}",
+            case.name,
+            case.selected_prefix
+        );
+        assert!(
+            entry_lines
+                .iter()
+                .any(|line| line.contains(case.unselected_prefix)),
+            "{}: expected an unselected row with {:?}, got:\n{rendered}",
+            case.name,
+            case.unselected_prefix
         );
 
         let desc_cols: Vec<usize> = entry_lines
@@ -381,7 +400,7 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
     let muted_style = app.theme().chrome.muted;
 
     let selected_y = (0..buf.area.height)
-        .find(|&y| row_text(&buf, y).contains("> [cmd]"))
+        .find(|&y| row_text(&buf, y).contains("› [cmd]"))
         .expect("selected completion row");
     let selected_line = row_text(&buf, selected_y);
     let tag = "[cmd]";
@@ -407,7 +426,7 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
     let unselected_y = (0..buf.area.height)
         .find(|&y| {
             let line = row_text(&buf, y);
-            line.contains("  [skill]") && !line.contains("> [skill]")
+            line.contains("  [skill]") && !line.contains("› [skill]")
         })
         .expect("unselected completion row");
     let unselected_line = row_text(&buf, unselected_y);
@@ -430,7 +449,9 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
 
 #[test]
 fn render_completion_popup_renders_top_divider_above_candidates() {
-    for (preset, divider) in [("default", "────"), ("ascii", "----")] {
+    for (preset, divider, expected_row) in
+        [("default", "────", "› /help"), ("ascii", "----", "> /help")]
+    {
         let preset_table = load_builtin_tui_preset(preset).expect("built-in preset");
         let cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
             .expect("resolve built-in preset");
@@ -439,7 +460,7 @@ fn render_completion_popup_renders_top_divider_above_candidates() {
 
         let buf = render_buffer(&app, 90, 24);
         let item_y = (0..buf.area.height)
-            .find(|&y| row_text(&buf, y).contains("> /help"))
+            .find(|&y| row_text(&buf, y).contains(expected_row))
             .expect("completion row");
         assert!(
             item_y > 0,
@@ -939,7 +960,7 @@ fn permission_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_expir
         "bash",
         json!({ "command": "cargo test" }),
         "Permission Required (keys guarded)",
-        "Permission Required (y/a/n/d, Esc cancel)",
+        "Permission Required (y/a/n/d · Esc cancel)",
         &[(
             "[y] Allow once",
             HitTarget::PermissionButton(PermissionChoice::AllowOnce),
@@ -954,7 +975,7 @@ fn exit_plan_mode_overlay_renders_keys_guarded_hint_and_restores_hotkeys_after_e
         EXIT_PLAN_MODE_TOOL_NAME,
         json!({ "summary": "Ready to implement" }),
         "Exit Plan Mode (keys guarded)",
-        "Exit Plan Mode (y/n, Esc cancel)",
+        "Exit Plan Mode (y/n · Esc cancel)",
         &[
             ("[y] Exit Plan", HitTarget::ConfirmButton(true), false),
             ("[n] Stay in Plan", HitTarget::ConfirmButton(false), true),
@@ -1342,6 +1363,30 @@ fn rendered_context_breakdown_places_total_used_inside_table_and_free_space_belo
     assert!(
         !free_space_line.contains('│'),
         "expected Free space outside table borders, got: {free_space_line:?}"
+    );
+}
+
+#[test]
+fn render_input_overlay_sanitizes_controls_and_applies_item_style() {
+    let mut app = test_app();
+    let value = "val\x1b[31m\tue\x1b[0m\x07";
+    app.open_overlay(Overlay::Input {
+        title: "Rename".into(),
+        value: value.into(),
+        cursor: value.len(),
+    });
+
+    let buf = render_buffer(&app, 80, 14);
+    let screen = render_to_string(&app, 80, 14);
+    assert!(
+        !screen.chars().any(|c| c.is_control() && c != '\n'),
+        "input overlay must not emit control characters:\n{screen}"
+    );
+    let (col, row) = find_text(&buf, "val    ue");
+    assert_eq!(
+        buf[(col, row)].style().fg,
+        app.theme().overlay.item.fg,
+        "input overlay text should use theme.overlay.item"
     );
 }
 

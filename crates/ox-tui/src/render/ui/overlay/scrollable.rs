@@ -13,8 +13,10 @@ use crate::app::{App, TopScrollState};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
-use crate::render::ui::hint_bar::hint_separator;
+use crate::render::ui::hint_bar::{hint_separator, join_hints, nav_vertical_key};
+use crate::render::ui::primitives::{disclosure_chevron, list_item_prefix};
 use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_markdown_lines};
+use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::RenderCtx;
 
 const MIN_INFO_BODY_LINES: u16 = 4;
@@ -63,7 +65,6 @@ pub(super) fn render_info_overlay(
         ctx,
         ascii,
     );
-    let sep = hint_separator(ascii);
     let inner = render_scrollable_overlay(
         ScrollableOverlay {
             title: view.title,
@@ -76,17 +77,20 @@ pub(super) fn render_info_overlay(
         |scrollable| {
             if view.streaming {
                 if view.spinner.is_empty() {
-                    format!("streaming...{sep}Esc cancel")
+                    join_hints(&["streaming...", "Esc cancel"], ascii)
                 } else {
-                    format!("{} streaming...{sep}Esc cancel", view.spinner)
+                    let spinner = view.spinner;
+                    let streaming_label = format!("{spinner} streaming...");
+                    join_hints(&[&streaming_label, "Esc cancel"], ascii)
                 }
             } else if view.body.is_empty() {
                 "Esc close".to_owned()
             } else if !scrollable {
-                format!("c copy{sep}Esc close")
+                join_hints(&["c copy", "Esc close"], ascii)
             } else {
-                let scroll_key = if ascii { "Up/Down" } else { "↑/↓" };
-                format!("{scroll_key} scroll{sep}c copy{sep}Esc close")
+                let nav = nav_vertical_key(ascii);
+                let scroll_hint = format!("{nav} scroll");
+                join_hints(&[&scroll_hint, "c copy", "Esc close"], ascii)
             }
         },
         frame,
@@ -205,7 +209,7 @@ fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
     let sep = hint_separator(ascii);
     let mut parts: Vec<String> = Vec::new();
     if state.items.len() > 1 {
-        let nav_key = if ascii { "Up/Down" } else { "↑/↓" };
+        let nav_key = nav_vertical_key(ascii);
         parts.push(format!("{nav_key} select"));
     }
     if let Some(selected) = state.selected_item() {
@@ -349,8 +353,7 @@ pub(super) struct StatusRow<'a> {
 }
 
 struct StatusGlyphs<'a> {
-    ok: &'a str,
-    error: &'a str,
+    cfg: &'a TuiGlyphsConfig,
     pending: &'a str,
     warn: &'a str,
     inactive: &'a str,
@@ -368,8 +371,7 @@ pub(super) fn build_inspector_lines(
     let cfg_glyphs = &app.tui_config().glyphs;
     let pending_fallback = if ascii { "~" } else { "↻" };
     let glyphs = StatusGlyphs {
-        ok: cfg_glyphs.tool_ok.as_str(),
-        error: cfg_glyphs.tool_error.as_str(),
+        cfg: cfg_glyphs,
         pending: if spinner.is_empty() {
             pending_fallback
         } else {
@@ -439,9 +441,9 @@ fn inspector_status_icon<'a>(
     ctx: RenderCtx<'_>,
 ) -> (&'a str, Style) {
     match status {
-        InspectorStatus::Ok => (glyphs.ok, ctx.theme.tool.ok),
+        InspectorStatus::Ok => (glyphs.cfg.tool_ok.as_str(), ctx.theme.tool.ok),
         InspectorStatus::Warn => (glyphs.warn, ctx.theme.tool.running),
-        InspectorStatus::Error => (glyphs.error, ctx.theme.tool.error),
+        InspectorStatus::Error => (glyphs.cfg.tool_error.as_str(), ctx.theme.tool.error),
         InspectorStatus::Inactive => (glyphs.inactive, ctx.theme.chrome.muted),
         InspectorStatus::Pending => (glyphs.pending, ctx.theme.tool.running),
     }
@@ -455,20 +457,12 @@ fn render_inspector_item_row(
     ctx: RenderCtx<'_>,
     max_w: usize,
 ) -> Line<'static> {
-    let gutter = if is_selected {
-        if glyphs.ascii { "> " } else { "› " }
-    } else {
-        "  "
-    };
+    let gutter = list_item_prefix(is_selected, 2, glyphs.ascii);
     let depth_indent = "  ".repeat(usize::from(item.depth));
     let chevron = if item.details.is_empty() {
-        "  "
-    } else if is_expanded {
-        if glyphs.ascii { "v " } else { "▾ " }
-    } else if glyphs.ascii {
-        "> "
+        " ".repeat(disclosure_chevron(glyphs.cfg, false).width())
     } else {
-        "▸ "
+        disclosure_chevron(glyphs.cfg, is_expanded)
     };
     let indent = format!("{gutter}{depth_indent}{chevron}");
     let (icon, icon_style) = inspector_status_icon(item.status, glyphs, ctx);

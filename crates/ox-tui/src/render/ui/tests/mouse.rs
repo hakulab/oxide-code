@@ -274,7 +274,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     type_text(&mut app, "/quit");
     let buf = render_buffer(&app, 100, 20);
-    let (quit_col, quit_row) = find_text(&buf, ">  /quit");
+    let (quit_col, quit_row) = find_text(&buf, "›  /quit");
 
     let quit_action = app.click(left_click(quit_col, quit_row));
 
@@ -411,7 +411,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
     assert!(app.scroll() > 0);
     assert!(app.active_trigger().is_some());
 
-    let (first_col, first_row) = find_text(&buf, "> /");
+    let (first_col, first_row) = find_text(&buf, "› /");
     assert!(
         first_row > 0,
         "completion popup should render a top divider"
@@ -712,13 +712,13 @@ fn resume_picker_chevron_click_toggles_expand_and_collapse() {
     let mut app = open_resume_app(store);
 
     let buf = render_buffer(&app, 120, 20);
-    let (chevron_col, chevron_row) = find_text(&buf, "▶");
+    let (chevron_col, chevron_row) = find_text(&buf, "▸");
 
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
     assert!(resume_state(&app).expanded_sessions.contains("s-third"));
 
     let buf = render_buffer(&app, 120, 20);
-    let (chevron_col, chevron_row) = find_text(&buf, "▼");
+    let (chevron_col, chevron_row) = find_text(&buf, "▾");
 
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
     assert!(!resume_state(&app).expanded_sessions.contains("s-third"));
@@ -735,7 +735,7 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
     let mut app = open_resume_app(Arc::clone(&store));
 
     let buf = render_buffer(&app, 120, 20);
-    let (chevron_col, chevron_row) = find_text(&buf, "▶");
+    let (chevron_col, chevron_row) = find_text(&buf, "▸");
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
 
     let buf = render_buffer(&app, 120, 20);
@@ -759,7 +759,7 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
 
     let mut app = open_resume_app(store);
     let buf = render_buffer(&app, 120, 20);
-    let (chevron_col, chevron_row) = find_text(&buf, "▶");
+    let (chevron_col, chevron_row) = find_text(&buf, "▸");
     assert_eq!(app.click(left_click(chevron_col, chevron_row)), None);
 
     let buf = render_buffer(&app, 120, 20);
@@ -1328,7 +1328,7 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     app.handle_key(key(KeyCode::Esc));
 
     let active_buf = render_buffer(&app, 80, 12);
-    let (kill_col, kill_row) = find_text(&active_buf, "k kill");
+    let (kill_col, kill_row) = find_text(&active_buf, "k cancel");
     assert_eq!(
         app.click(left_click(kill_col, kill_row)),
         Some(AppAction::CancelTask(TaskId::Subagent("reviewer".into())))
@@ -2557,7 +2557,7 @@ fn task_preview_resets_on_in_place_replacement_and_prunes_evicted_overrides() {
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.handle_key(key('m')), None);
     assert_eq!(app.handle_key(key('h')), None);
-    app.set_task_preview_notice("transient notice");
+    app.set_task_preview_notice(crate::notices::NoticeSeverity::Info, "transient notice");
     let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
         panic!("expected task preview before replacement");
     };
@@ -2596,7 +2596,7 @@ fn task_preview_resets_on_plugin_task_in_place_replacement() {
     assert!(app.open_task_preview(0));
     assert_eq!(app.handle_key(ctrl('o')), None);
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
-    app.set_task_preview_notice("plugin notice");
+    app.set_task_preview_notice(crate::notices::NoticeSeverity::Info, "plugin notice");
 
     app.apply_plugin_task_event(PluginTaskEvent::Started {
         plugin_name: "ox-bg".into(),

@@ -28,7 +28,7 @@ use self::chrome::{
     render_notice_bar, render_pending_steering, resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
-use self::hint_bar::{HintItem, render_interactive_hint_bar};
+use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::render_fullscreen_notice_footer;
 pub(crate) use self::side_pane::statusline_slot_width;
@@ -226,9 +226,13 @@ fn render_rewind_footer(
     } else {
         format!("Rewind [turn {selected}/{total}]")
     };
+    let ascii = config.glyphs.is_ascii();
+    let nav = nav_vertical_key(ascii);
+    let turn_hint = format!("{nav} turn");
+    let scroll_hint = format!("Shift+{nav} scroll");
     let items = [
-        (HintItem::new("↑/↓ turn", 2), None),
-        (HintItem::new("Shift+↑/↓ scroll", 4), None),
+        (HintItem::new(&turn_hint, 2), None),
+        (HintItem::new(&scroll_hint, 4), None),
         (
             HintItem::new("Ctrl+O expand", 5),
             Some(HitTarget::RewindAction(RewindFooterAction::ToggleExpand)),
@@ -250,7 +254,7 @@ fn render_rewind_footer(
         Some((&prefix, ctx.theme.overlay.title)),
         &items,
         ctx.theme.chrome.muted,
-        config.glyphs.is_ascii(),
+        ascii,
         frame,
         area,
         hits,

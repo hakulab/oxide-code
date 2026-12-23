@@ -4,15 +4,16 @@ use std::borrow::Cow;
 use std::time::Instant;
 
 use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
+use super::hint_bar::{
+    HintItem, hint_separator, nav_horizontal_key, nav_vertical_key, render_interactive_hint_bar,
+};
 use super::primitives::{
     InlineDraftFooter, render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
-    split_fullscreen_content,
+    render_notice_footer_message, render_split_header, split_fullscreen_content,
 };
 use super::transcript::{EntriesView, render_entries};
 use crate::app::{
@@ -84,26 +85,11 @@ fn render_header(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
+    if area.width == 0 || area.height == 0 {
         return;
     }
     let ascii = view.ascii();
-
     let counter = (total > 1).then(|| format!("[{}/{total}]", index + 1));
-    let (left_area, right_area) = match counter.as_deref() {
-        Some(label) if label.width() + 2 < width => {
-            let right_w = u16::try_from(label.width()).unwrap_or(area.width);
-            let [left, _, right] = Layout::horizontal([
-                Constraint::Min(1),
-                Constraint::Length(1),
-                Constraint::Length(right_w),
-            ])
-            .areas(area);
-            (left, Some((right, label)))
-        }
-        _ => (area, None),
-    };
 
     let sep = hint_separator(ascii);
     let clean_name = crate::sanitize_body_line(&record.name).into_owned();
@@ -146,28 +132,21 @@ fn render_header(
     parts.push(format_elapsed_compact(record.elapsed(now)));
 
     let header_text = parts.join(sep);
-    let fitted = truncate_to_width(&header_text, usize::from(left_area.width), ascii);
     let state_style = match record.state {
         TaskState::Running(_) => view.render.theme.overlay.title,
         TaskState::Completed => view.render.theme.tool.ok,
         TaskState::Failed(_) => view.render.theme.tool.error,
         TaskState::Waiting | TaskState::Cancelled => view.render.theme.chrome.muted,
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(fitted, state_style))),
-        left_area,
+    render_split_header(
+        &header_text,
+        state_style,
+        counter.as_deref(),
+        view.render.theme.chrome.muted,
+        ascii,
+        frame,
+        area,
     );
-
-    if let Some((right, label)) = right_area {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                label,
-                view.render.theme.chrome.muted,
-            )))
-            .alignment(Alignment::Right),
-            right,
-        );
-    }
 }
 
 fn render_body(
@@ -257,8 +236,7 @@ fn render_footer(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
+    if area.width == 0 || area.height == 0 {
         return;
     }
     let ascii = view.ascii();
@@ -284,12 +262,12 @@ fn render_footer(
     }
 
     if let Some(notice) = &view.state.notice {
-        let clean_notice = crate::sanitize_body_line(notice);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate_to_width(&clean_notice, width, ascii),
-                view.render.theme.overlay.selected,
-            ))),
+        render_notice_footer_message(
+            notice.severity,
+            &notice.message,
+            view.render,
+            view.config,
+            frame,
             area,
         );
         return;
@@ -307,27 +285,21 @@ fn render_footer(
     } else {
         "Ctrl+O expand"
     };
-    let switch_label = if ascii {
-        "<-/-> switch"
-    } else {
-        "←/→ switch"
-    };
-    let scroll_label = if ascii {
-        "Up/Dn scroll"
-    } else {
-        "↑/↓ scroll"
-    };
+    let h_nav = nav_horizontal_key(ascii);
+    let v_nav = nav_vertical_key(ascii);
+    let switch_label = format!("{h_nav} switch");
+    let scroll_label = format!("{v_nav} scroll");
 
     let mut items = Vec::with_capacity(6);
     if total > 1 {
         items.push((
-            HintItem::new(switch_label, 1),
+            HintItem::new(&switch_label, 1),
             Some(HitTarget::TaskPreviewAction(
                 TaskPreviewFooterAction::SwitchNext,
             )),
         ));
     }
-    items.push((HintItem::new(scroll_label, 4), None));
+    items.push((HintItem::new(&scroll_label, 4), None));
     items.push((
         HintItem::new(expand_label, 3),
         Some(HitTarget::TaskPreviewAction(
@@ -344,7 +316,7 @@ fn render_footer(
     }
     if is_active {
         items.push((
-            HintItem::new("k kill", 2),
+            HintItem::new("k cancel", 2),
             Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Kill)),
         ));
     }

@@ -13,7 +13,7 @@ commands).
 ╭ Select Active P… ╮
 │ ⌕  Type to filt… │
 │ ──────────────── │
-│ >  very-long-mo… │
+│ ›  very-long-mo… │
 │    short         │
 ╰──────────────────╯
 ────────────[MANUAL]
@@ -31,7 +31,7 @@ begin (/help for commands).
 ╭ Select Active Provider Model ────────╮
 │ ⌕  Type to filter...                 │
 │ ──────────────────────────────────── │
-│ >  very-long-model-identifier-with-… │
+│ ›  very-long-model-identifier-with-… │
 │    short                             │
 ╰──────────────────────────────────────╯
 ────────────────────────────────[MANUAL]
@@ -46,10 +46,10 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-╭ Select Active Provider Model (Enter select, Esc cancel) ─────────────────────╮
+╭ Select Active Provider Model (Enter select · Esc cancel) ────────────────────╮
 │ ⌕  Type to filter...                                                         │
 │ ──────────────────────────────────────────────────────────────────────────── │
-│ >  very-long-model-identifier-with-version-suffix-20260101                   │
+│ ›  very-long-model-identifier-with-version-suffix-20260101                   │
 │    short                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────[MANUAL]

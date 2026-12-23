@@ -984,7 +984,13 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
     assert_eq!(inbox[0].body, "focus on tests");
     match app.fullscreen() {
         Some(crate::app::FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(state.notice.as_deref(), Some("Sent message to worker-1"));
+            assert_eq!(
+                state.notice,
+                Some(crate::app::LocalNotice::new(
+                    crate::notices::NoticeSeverity::Info,
+                    "Sent message to worker-1",
+                ))
+            );
         }
         other => panic!("expected TaskPreview, got {other:?}"),
     }
@@ -999,10 +1005,10 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
     match app.fullscreen() {
         Some(crate::app::FullscreenMode::TaskPreview(state)) => {
             assert!(
-                state
-                    .notice
-                    .as_deref()
-                    .is_some_and(|msg| msg.starts_with("Failed to send message:")),
+                state.notice.as_ref().is_some_and(|n| {
+                    n.severity == crate::notices::NoticeSeverity::Error
+                        && n.message.starts_with("Failed to send message:")
+                }),
                 "unexpected notice: {:?}",
                 state.notice
             );
@@ -1032,7 +1038,13 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
         .expect("run_loop should report mailbox unavailable");
     match no_mailbox_app.fullscreen() {
         Some(crate::app::FullscreenMode::TaskPreview(state)) => {
-            assert_eq!(state.notice.as_deref(), Some("mailbox unavailable"));
+            assert_eq!(
+                state.notice,
+                Some(crate::app::LocalNotice::new(
+                    crate::notices::NoticeSeverity::Error,
+                    "mailbox unavailable",
+                ))
+            );
         }
         other => panic!("expected TaskPreview, got {other:?}"),
     }
@@ -1717,7 +1729,7 @@ async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
     assert!(redraw.last_draw.is_some());
     let unlocked_screen = buffer_text(terminal.backend().buffer());
     assert!(
-        unlocked_screen.contains("Permission Required (y/a/n/d, Esc cancel)"),
+        unlocked_screen.contains("Permission Required (y/a/n/d · Esc cancel)"),
         "expected unlocked permission hotkeys after expiry:\n{unlocked_screen}"
     );
     assert!(
@@ -1739,7 +1751,7 @@ async fn run_loop_expires_permission_guard_and_redraws_on_timer() {
             return false;
         }
         saw_guarded.load(std::sync::atomic::Ordering::SeqCst)
-            && text.contains("Permission Required (y/a/n/d, Esc cancel)")
+            && text.contains("Permission Required (y/a/n/d · Esc cancel)")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));

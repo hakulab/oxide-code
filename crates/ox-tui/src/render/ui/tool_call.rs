@@ -20,7 +20,7 @@ use super::disclosure::{
 };
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{
-    WrapOptions, ellipsis_for_width, truncate_to_width, wrap_owned_line,
+    WrapOptions, ellipsis_for_width, ellipsis_str, truncate_to_width, wrap_owned_line,
 };
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::{RenderCtx, Theme, fg_only};
@@ -1403,7 +1403,7 @@ pub(super) fn push_truncated_notice(
     omitted_lines: Option<usize>,
     gutter_ctx: &GutterCtx<'_>,
 ) {
-    let ellipsis = if gutter_ctx.ascii { "..." } else { "\u{2026}" };
+    let ellipsis = ellipsis_str(gutter_ctx.ascii);
     let text = match omitted_lines {
         Some(1) => format!("{ellipsis} +1 more line"),
         Some(n) if n > 1 => format!("{ellipsis} +{n} more lines"),

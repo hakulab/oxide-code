@@ -15,7 +15,7 @@ use crate::app::{App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{
-    WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_owned_line,
+    WrapOptions, clamp_wrapped_lines, ellipsis_str, truncate_to_width, wrap_owned_line,
 };
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
@@ -166,7 +166,7 @@ pub(super) fn prepare_contextual_hint(
             ctx.theme.overlay.item,
         ),
         Span::styled(hint_separator(ascii), ctx.theme.chrome.border),
-        Span::styled("Esc to dismiss", ctx.theme.chrome.muted),
+        Span::styled("Esc dismiss", ctx.theme.chrome.muted),
     ];
 
     // Reserve 1 separator column plus 2 columns so wide CJK glyphs fit beside the badge.
@@ -433,11 +433,8 @@ pub(super) fn render_pending_steering(
 
     if queued.len() > MAX_PENDING_STEERING_ROWS {
         let extra = queued.len() - visible_items;
-        let overflow = if ascii {
-            format!("  ... +{extra} more queued")
-        } else {
-            format!("  … +{extra} more queued")
-        };
+        let ellipsis = ellipsis_str(ascii);
+        let overflow = format!("  {ellipsis} +{extra} more queued");
         let fitted = truncate_to_width(&overflow, width, ascii);
         lines.push(Line::from(Span::styled(fitted, style)));
     }

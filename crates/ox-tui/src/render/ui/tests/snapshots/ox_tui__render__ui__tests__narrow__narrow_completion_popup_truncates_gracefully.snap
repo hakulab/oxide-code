@@ -15,7 +15,7 @@ commands).
 
 
 ────────────────────
-> @crates/ox-tui/sr…
+› @crates/ox-tui/sr…
 ────────────[MANUAL]
 ❯ Ask anything...
 ────────────────────
@@ -33,7 +33,7 @@ begin (/help for commands).
 
 
 ────────────────────────────────────────
-> @crates/ox-tui/src/render/statusline.…
+› @crates/ox-tui/src/render/statusline.…
 ────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
@@ -51,7 +51,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 ────────────────────────────────────────────────────────────────────────────────
-> @crates/ox-tui/src/render/statusline.rs  Built-in and external statusline ren…
+› @crates/ox-tui/src/render/statusline.rs  Built-in and external statusline ren…
 ────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────

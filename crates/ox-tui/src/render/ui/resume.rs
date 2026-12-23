@@ -7,16 +7,19 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
+use super::hint_bar::{
+    HintItem, hint_separator, nav_horizontal_key, nav_vertical_key, render_interactive_hint_bar,
+};
 use super::primitives::{
-    InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, list_item_prefix, place_line_cursor,
-    render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
-    search_icon_prefix, slice_sanitized_input_window, split_fullscreen_content, visible_window,
+    InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, disclosure_chevron, list_item_prefix,
+    place_line_cursor, render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
+    render_notice_footer_message, search_icon_prefix, slice_sanitized_input_window,
+    split_fullscreen_content, visible_window,
 };
 use super::transcript::render_preview_entries;
 use crate::app::{App, ResumeRow, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
-use crate::render::wrapping::{truncate_to_width, wrap_markdown_lines};
+use crate::render::wrapping::{ellipsis_str, truncate_to_width, wrap_markdown_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -369,7 +372,7 @@ fn render_session_list(
     let now = view.app.wall_clock_now_ms();
     let sep = hint_separator(ascii);
     let gutter_width = search_icon_prefix(&view.config.glyphs.search).width();
-    let meta_indent = list_item_prefix(false, gutter_width);
+    let meta_indent = list_item_prefix(false, gutter_width, ascii);
     let layout = RowListLayout {
         now,
         gutter_width,
@@ -516,7 +519,7 @@ fn build_session_title_line(
         clean_title.as_ref()
     };
 
-    let marker = list_item_prefix(layout.is_selected, layout.gutter_width);
+    let marker = list_item_prefix(layout.is_selected, layout.gutter_width, ascii);
     let tree_prefix = tree_row_prefix(
         layout.depth,
         layout.ancestor_continuations,
@@ -524,21 +527,9 @@ fn build_session_title_line(
         ascii,
     );
     let chevron = match layout.fold {
-        FoldState::Leaf => "",
-        FoldState::Collapsed => {
-            if ascii {
-                "> "
-            } else {
-                "▶ "
-            }
-        }
-        FoldState::Expanded => {
-            if ascii {
-                "v "
-            } else {
-                "▼ "
-            }
-        }
+        FoldState::Leaf => String::new(),
+        FoldState::Collapsed => disclosure_chevron(&view.config.glyphs, false),
+        FoldState::Expanded => disclosure_chevron(&view.config.glyphs, true),
     };
 
     let chevron_span = if matches!(layout.fold, FoldState::Leaf) {
@@ -652,7 +643,7 @@ fn build_epoch_lines(
 ) -> (Line<'static>, Line<'static>) {
     let ascii = view.config.glyphs.is_ascii();
     let sep = layout.sep;
-    let marker = list_item_prefix(is_selected, layout.gutter_width);
+    let marker = list_item_prefix(is_selected, layout.gutter_width, ascii);
     let tree_prefix = tree_row_prefix(depth, ancestor_continuations, is_last_sibling, ascii);
     let icon = if ascii { "" } else { "⏱ " };
     let msg_word = crate::pluralize(epoch.message_count, "msg", "msgs");
@@ -886,7 +877,6 @@ fn render_resume_footer(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let width = usize::from(area.width);
     let ascii = view.config.glyphs.is_ascii();
 
     if let Some(id) = &view.state.confirm_delete {
@@ -911,11 +901,14 @@ fn render_resume_footer(
     }
 
     if let Some(notice) = &view.state.notice {
-        let line = Line::from(Span::styled(
-            truncate_to_width(notice, width, ascii),
-            view.render.theme.overlay.selected,
-        ));
-        frame.render_widget(Paragraph::new(line), area);
+        render_notice_footer_message(
+            notice.severity,
+            &notice.message,
+            view.render,
+            view.config,
+            frame,
+            area,
+        );
         return;
     }
 
@@ -924,7 +917,17 @@ fn render_resume_footer(
         return;
     }
 
-    let items = build_resume_footer_hints(body_width, selected_is_epoch, selected_is_archived);
+    let v_nav = nav_vertical_key(ascii);
+    let h_nav = nav_horizontal_key(ascii);
+    let select_hint = format!("{v_nav} select");
+    let fold_hint = format!("{h_nav} fold");
+    let items = build_resume_footer_hints(
+        body_width,
+        selected_is_epoch,
+        selected_is_archived,
+        &select_hint,
+        &fold_hint,
+    );
 
     render_interactive_hint_bar(
         None,
@@ -937,14 +940,16 @@ fn render_resume_footer(
     );
 }
 
-fn build_resume_footer_hints(
+fn build_resume_footer_hints<'a>(
     body_width: u16,
     selected_is_epoch: bool,
     selected_is_archived: bool,
-) -> Vec<(HintItem<'static>, Option<HitTarget>)> {
+    select_hint: &'a str,
+    fold_hint: &'a str,
+) -> Vec<(HintItem<'a>, Option<HitTarget>)> {
     let mut items = vec![
-        (HintItem::new("↑/↓ select", 2), None),
-        (HintItem::new("←/→ fold", 3), None),
+        (HintItem::new(select_hint, 2), None),
+        (HintItem::new(fold_hint, 3), None),
         (
             HintItem::new("Tab scope", 4),
             Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleScope)),
@@ -1062,6 +1067,6 @@ fn shorten_path(path: &str, ascii: bool) -> String {
     let (Some(last), Some(prev), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
         return path.to_owned();
     };
-    let ellipsis = if ascii { "..." } else { "…" };
+    let ellipsis = ellipsis_str(ascii);
     format!("{ellipsis}/{prev}/{last}")
 }
