@@ -1,5 +1,4 @@
-//! Shared filesystem helpers for directory creation, atomic writes, non-blocking opens, and
-//! optional reads.
+//! Shared filesystem and path helpers.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -251,8 +250,8 @@ pub fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
         path.to_path_buf()
     };
 
-    let mut pending: VecDeque<OwnedComponent> = VecDeque::new();
-    push_components_back(&mut pending, &anchored);
+    let mut pending: VecDeque<OwnedComponent> =
+        anchored.components().map(OwnedComponent::from).collect();
 
     let mut resolved = PathBuf::new();
     let mut symlink_hops = 0usize;
@@ -286,7 +285,9 @@ pub fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
                     if link_target.is_absolute() {
                         resolved.clear();
                     }
-                    push_components_front(&mut pending, &link_target);
+                    for comp in link_target.components().rev() {
+                        pending.push_front(OwnedComponent::from(comp));
+                    }
                 }
             }
         }
@@ -315,19 +316,6 @@ impl From<Component<'_>> for OwnedComponent {
     }
 }
 
-fn push_components_back(queue: &mut VecDeque<OwnedComponent>, path: &Path) {
-    for comp in path.components() {
-        queue.push_back(OwnedComponent::from(comp));
-    }
-}
-
-fn push_components_front(queue: &mut VecDeque<OwnedComponent>, path: &Path) {
-    let items: Vec<OwnedComponent> = path.components().map(OwnedComponent::from).collect();
-    for comp in items.into_iter().rev() {
-        queue.push_front(comp);
-    }
-}
-
 /// Expands a leading `~` or `~/` prefix against `home`, trimming extra leading slashes after `~/`.
 ///
 /// Returns `None` when `path` starts with `~` or `~/` and `home` is `None`. Paths without a tilde
@@ -347,8 +335,8 @@ pub fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
 mod tests {
     use std::fs;
     use std::io::{ErrorKind, Read as _};
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::path::Path;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use indoc::indoc;
@@ -576,10 +564,10 @@ mod tests {
         let target = dir.path().join("target.txt");
         fs::write(&target, b"untouched").expect("write target");
         fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod target");
-        let symlink = dir.path().join("link.lock");
-        std::os::unix::fs::symlink(&target, &symlink).expect("create symlink");
+        let symlink_path = dir.path().join("link.lock");
+        symlink(&target, &symlink_path).expect("create symlink");
         assert!(
-            open_private_lock_file(&symlink).is_err(),
+            open_private_lock_file(&symlink_path).is_err(),
             "symlink lock path must be rejected via O_NOFOLLOW"
         );
         assert_mode(&target, 0o777, 0o644);
@@ -628,7 +616,7 @@ mod tests {
         assert_eq!(
             list_files_with_extension(&dir.path().join("missing"), "md")
                 .expect("missing dir returns empty"),
-            Vec::<std::path::PathBuf>::new()
+            Vec::<PathBuf>::new()
         );
 
         fs::write(dir.path().join("b.md"), "b").expect("write b.md");
@@ -651,14 +639,28 @@ mod tests {
         let real_target = real_parent.join("target");
         let real_sibling = real_parent.join("sibling");
         let link = dir.path().join("link");
+        let nested_holder = dir.path().join("nested");
+        let rel_link = nested_holder.join("rel_link");
+        let broken_link = dir.path().join("broken_link");
         fs::create_dir_all(&real_target).expect("create real_target");
         fs::create_dir_all(&real_sibling).expect("create real_sibling");
-        std::os::unix::fs::symlink(&real_target, &link).expect("create symlink");
+        fs::create_dir_all(&nested_holder).expect("create nested holder");
+        symlink(&real_target, &link).expect("create symlink");
+        symlink("../real_parent/target", &rel_link).expect("create relative symlink");
+        symlink(dir.path().join("missing_target"), &broken_link).expect("create broken symlink");
 
         let resolved_existing =
             canonicalize_best_effort(&link.join("../sibling")).expect("resolve existing sibling");
         let resolved_missing = canonicalize_best_effort(&link.join("../missing_sibling/file.txt"))
             .expect("resolve missing sibling");
+        let resolved_rel_symlink =
+            canonicalize_best_effort(&rel_link.join("../sibling")).expect("resolve rel symlink");
+        let resolved_broken_direct =
+            canonicalize_best_effort(&broken_link).expect("resolve broken symlink");
+        let resolved_broken_tail = canonicalize_best_effort(&broken_link.join("child/file.txt"))
+            .expect("resolve broken symlink tail");
+        let rel_probe = Path::new("nonexistent_ox_rel_probe");
+        let cwd = std::env::current_dir().expect("current_dir");
 
         assert_eq!(
             resolved_existing,
@@ -668,20 +670,36 @@ mod tests {
             resolved_missing,
             canonical_root.join("real_parent/missing_sibling/file.txt")
         );
+        assert_eq!(
+            resolved_rel_symlink,
+            canonical_root.join("real_parent/sibling")
+        );
+        assert_eq!(
+            resolved_broken_direct,
+            canonical_root.join("missing_target")
+        );
+        assert_eq!(
+            resolved_broken_tail,
+            canonical_root.join("missing_target/child/file.txt")
+        );
+        assert_eq!(
+            canonicalize_best_effort(rel_probe),
+            canonicalize_best_effort(&cwd.join(rel_probe))
+        );
 
         assert_eq!(
             canonicalize_best_effort(Path::new("/../nonexistent_ox_test_foo")),
-            Some(std::path::PathBuf::from("/nonexistent_ox_test_foo"))
+            Some(PathBuf::from("/nonexistent_ox_test_foo"))
         );
         assert_eq!(
             canonicalize_best_effort(Path::new("/a/../../nonexistent_ox_test_b")),
-            Some(std::path::PathBuf::from("/nonexistent_ox_test_b"))
+            Some(PathBuf::from("/nonexistent_ox_test_b"))
         );
 
         let loop_a = dir.path().join("loop_a");
         let loop_b = dir.path().join("loop_b");
-        std::os::unix::fs::symlink(&loop_b, &loop_a).expect("create loop_a");
-        std::os::unix::fs::symlink(&loop_a, &loop_b).expect("create loop_b");
+        symlink(&loop_b, &loop_a).expect("create loop_a");
+        symlink(&loop_a, &loop_b).expect("create loop_b");
 
         assert_eq!(canonicalize_best_effort(&loop_a), None);
     }
@@ -728,7 +746,7 @@ mod tests {
 
         for (label, input, home_opt, expected) in cases {
             let actual = expand_tilde(Path::new(input), home_opt);
-            let expected = expected.map(std::path::PathBuf::from);
+            let expected = expected.map(PathBuf::from);
             assert_eq!(actual, expected, "case `{label}`");
         }
     }

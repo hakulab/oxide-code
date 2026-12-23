@@ -114,10 +114,10 @@ fn sanitize_stop_reason(stop_reason: Option<&str>) -> Option<String> {
 
 fn redact_diagnostic_preview(input: &str) -> Option<String> {
     let end = input.floor_char_boundary(REDACT_PREFIX_BYTES);
-    let mut text = strip_ansi_escapes(&input[..end]).into_owned();
+    let mut text = strip_ansi_escapes(&input[..end]);
     for &(regex, replacement) in REDACTION_RULES {
         if let Cow::Owned(replaced) = regex.replace_all(&text, replacement) {
-            text = replaced;
+            text = Cow::Owned(replaced);
         }
     }
     sanitize_single_line_checked(&text, DIAGNOSTIC_PREVIEW_CHARS).0

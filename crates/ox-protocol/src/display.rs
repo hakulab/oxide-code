@@ -1,6 +1,7 @@
 //! Wire-neutral presentation payloads for tool invocations and results.
 
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use anstyle_parse::{Parser, Perform, Utf8Parser};
@@ -196,6 +197,51 @@ pub enum DisplayBlock {
     },
 }
 
+/// Streams plain characters from `input` after stripping 7-bit ANSI and 8-bit C1 escape
+/// sequences and control characters, mapping C0 control bytes through `map_control`.
+///
+/// Translates 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC` equivalents
+/// before parsing so 8-bit CSI, OSC, DCS, and ST sequences are stripped completely. Stops parsing
+/// immediately when `visit` returns [`ControlFlow::Break`].
+pub fn visit_plain_chars<B>(
+    input: &str,
+    map_control: impl Fn(u8) -> Option<char>,
+    visit: impl FnMut(char) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    let mut parser = Parser::<Utf8Parser>::new();
+    let mut collector = PlainTextVisitor {
+        map_control,
+        visit,
+        outcome: ControlFlow::Continue(()),
+    };
+    let mut utf8 = [0u8; 4];
+
+    for ch in input.chars() {
+        // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
+        // equivalents so `anstyle_parse`'s UTF-8 parser processes C1 control sequences instead
+        // of printing them as two-byte UTF-8 characters.
+        if let Ok(byte @ 0x80..=0x9f) = u8::try_from(ch) {
+            parser.advance(&mut collector, b'\x1b');
+            if collector.outcome.is_break() {
+                break;
+            }
+            parser.advance(&mut collector, byte - 0x40);
+        } else {
+            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
+                parser.advance(&mut collector, byte);
+                if collector.outcome.is_break() {
+                    break;
+                }
+            }
+        }
+        if collector.outcome.is_break() {
+            break;
+        }
+    }
+
+    collector.outcome
+}
+
 /// Strips 7-bit ANSI and 8-bit C1 escape sequences and control characters from `input`, mapping
 /// C0 control bytes through `map_control`.
 ///
@@ -206,52 +252,54 @@ pub fn strip_ansi_and_controls_with(
     input: &str,
     map_control: impl Fn(u8) -> Option<char>,
 ) -> Cow<'_, str> {
-    if input
-        .chars()
-        .all(|ch| !ch.is_control() || (ch.is_ascii() && map_control(ch as u8) == Some(ch)))
-    {
+    if input.chars().all(|ch| {
+        !ch.is_control()
+            || (!matches!(ch, '\x1b' | '\x7f')
+                && ch.is_ascii()
+                && map_control(ch as u8) == Some(ch))
+    }) {
         return Cow::Borrowed(input);
     }
 
-    let mut parser = Parser::<Utf8Parser>::new();
-    let mut collector = PlainTextCollector {
-        out: String::with_capacity(input.len()),
-        map_control,
-    };
-    let mut utf8 = [0u8; 4];
+    let mut out = String::with_capacity(input.len());
+    _ = visit_plain_chars(input, map_control, |ch| {
+        out.push(ch);
+        ControlFlow::<()>::Continue(())
+    });
+    Cow::Owned(out)
+}
 
-    for ch in input.chars() {
-        // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
-        // equivalents so `anstyle_parse`'s UTF-8 parser processes C1 control sequences instead
-        // of printing them as two-byte UTF-8 characters.
-        if let Ok(byte @ 0x80..=0x9f) = u8::try_from(ch) {
-            parser.advance(&mut collector, b'\x1b');
-            parser.advance(&mut collector, byte - 0x40);
-        } else {
-            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
-                parser.advance(&mut collector, byte);
-            }
+struct PlainTextVisitor<F, V, B> {
+    map_control: F,
+    visit: V,
+    outcome: ControlFlow<B>,
+}
+
+impl<F, V, B> PlainTextVisitor<F, V, B>
+where
+    V: FnMut(char) -> ControlFlow<B>,
+{
+    fn emit(&mut self, ch: char) {
+        if self.outcome.is_continue() {
+            self.outcome = (self.visit)(ch);
         }
     }
-
-    Cow::Owned(collector.out)
 }
 
-struct PlainTextCollector<F> {
-    out: String,
-    map_control: F,
-}
-
-impl<F: Fn(u8) -> Option<char>> Perform for PlainTextCollector<F> {
+impl<F, V, B> Perform for PlainTextVisitor<F, V, B>
+where
+    F: Fn(u8) -> Option<char>,
+    V: FnMut(char) -> ControlFlow<B>,
+{
     fn print(&mut self, c: char) {
         if !c.is_control() {
-            self.out.push(c);
+            self.emit(c);
         }
     }
 
     fn execute(&mut self, byte: u8) {
         if let Some(ch) = (self.map_control)(byte) {
-            self.out.push(ch);
+            self.emit(ch);
         }
     }
 }
@@ -274,37 +322,41 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
 /// non-whitespace characters remain, or `(None, true)` when `max_chars == 0` and non-whitespace
 /// characters were present.
 pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<String>, bool) {
-    let stripped = strip_ansi_and_controls_with(input, |_| Some(' '));
-    let mut normalized = String::with_capacity(stripped.len().min(max_chars.saturating_add(3)));
+    let mut normalized = String::with_capacity(input.len().min(max_chars.saturating_add(3)));
     let mut char_count = 0usize;
     let mut pending_space = false;
     let mut truncated = false;
 
-    for ch in stripped.chars() {
-        if ch.is_control() || ch.is_whitespace() {
-            if char_count > 0 {
-                pending_space = true;
+    _ = visit_plain_chars(
+        input,
+        |_| Some(' '),
+        |ch| {
+            if ch.is_control() || ch.is_whitespace() {
+                if char_count > 0 {
+                    pending_space = true;
+                }
+                return ControlFlow::Continue(());
             }
-            continue;
-        }
 
-        if pending_space {
-            if char_count.saturating_add(1) >= max_chars {
+            if pending_space {
+                if char_count.saturating_add(1) >= max_chars {
+                    truncated = true;
+                    return ControlFlow::Break(());
+                }
+                normalized.push(' ');
+                char_count += 1;
+                pending_space = false;
+            }
+
+            if char_count >= max_chars {
                 truncated = true;
-                break;
+                return ControlFlow::Break(());
             }
-            normalized.push(' ');
+            normalized.push(ch);
             char_count += 1;
-            pending_space = false;
-        }
-
-        if char_count >= max_chars {
-            truncated = true;
-            break;
-        }
-        normalized.push(ch);
-        char_count += 1;
-    }
+            ControlFlow::Continue(())
+        },
+    );
 
     if normalized.is_empty() {
         return (None, truncated);
@@ -729,6 +781,10 @@ mod tests {
         assert!(matches!(
             strip_ansi_and_controls_with("plain\ttext", tab_to_space),
             Cow::Owned(ref s) if s == "plain text"
+        ));
+        assert!(matches!(
+            strip_ansi_and_controls_with(concat!("\x1b[31m", "ok\x7f"), |b| Some(char::from(b))),
+            Cow::Owned(ref s) if s == "ok"
         ));
 
         let cases = [

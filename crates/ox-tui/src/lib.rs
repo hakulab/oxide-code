@@ -16,8 +16,9 @@ pub(crate) mod test_support;
 mod transcript;
 
 use std::borrow::Cow;
+use std::ops::ControlFlow;
 
-use ox_protocol::display::strip_ansi_and_controls_with;
+use ox_protocol::display::{strip_ansi_and_controls_with, visit_plain_chars};
 use unicode_width::UnicodeWidthStr as _;
 
 pub use app::{App, ModePolicySummary};
@@ -94,9 +95,18 @@ pub(crate) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
 /// escape sequences.
 #[must_use]
 pub(crate) fn has_visible_text(raw: &str) -> bool {
-    strip_ansi_and_controls(raw)
-        .chars()
-        .any(|ch| !ch.is_whitespace() && !ch.is_control())
+    visit_plain_chars(
+        raw,
+        |byte| (byte == b'\t').then_some('\t'),
+        |ch| {
+            if !ch.is_whitespace() && !ch.is_control() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    )
+    .is_break()
 }
 
 /// Strips ANSI escape sequences and control characters and collapses runs of whitespace into single
@@ -118,42 +128,51 @@ fn sanitize_single_line_inner(raw: &str, max_width: Option<usize>) -> Option<(St
         return has_visible_text(raw).then(|| (String::new(), true));
     }
 
-    let stripped = strip_ansi_and_controls_multiline(raw);
     let cap = match max_width {
-        Some(w) => stripped.len().min(w.saturating_mul(4).saturating_add(16)),
-        None => stripped.len(),
+        Some(w) => raw.len().min(w.saturating_mul(4).saturating_add(16)),
+        None => raw.len(),
     };
     let mut out = String::with_capacity(cap);
     let mut pending_space = false;
     let mut width = 0usize;
     let mut ascii_only = true;
 
-    for ch in stripped.chars() {
-        if ch.is_whitespace() {
-            pending_space = !out.is_empty();
-        } else if !ch.is_control() {
-            let had_space = pending_space;
-            if had_space {
-                out.push(' ');
-                pending_space = false;
-            }
-            out.push(ch);
+    let exceeded = visit_plain_chars(
+        raw,
+        |byte| matches!(byte, b'\n' | b'\r' | b'\t').then_some(char::from(byte)),
+        |ch| {
+            if ch.is_whitespace() {
+                pending_space = !out.is_empty();
+            } else if !ch.is_control() {
+                let had_space = pending_space;
+                if had_space {
+                    out.push(' ');
+                    pending_space = false;
+                }
+                out.push(ch);
 
-            if let Some(limit) = max_width {
-                if ascii_only && ch.is_ascii() {
-                    width += usize::from(had_space) + 1;
-                } else {
-                    ascii_only = false;
-                    width = out.width();
-                }
-                if width > limit {
-                    return Some((out, true));
+                if let Some(limit) = max_width {
+                    if ascii_only && ch.is_ascii() {
+                        width += usize::from(had_space) + 1;
+                    } else {
+                        ascii_only = false;
+                        width = out.width();
+                    }
+                    if width > limit {
+                        return ControlFlow::Break(());
+                    }
                 }
             }
-        }
+            ControlFlow::Continue(())
+        },
+    )
+    .is_break();
+
+    if exceeded {
+        Some((out, true))
+    } else {
+        (!out.is_empty()).then_some((out, false))
     }
-
-    (!out.is_empty()).then_some((out, false))
 }
 
 #[cfg(test)]

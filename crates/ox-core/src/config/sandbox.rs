@@ -337,6 +337,7 @@ fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
 mod tests {
     use std::collections::BTreeMap;
     use std::fs;
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
     use indoc::indoc;
@@ -602,6 +603,40 @@ mod tests {
         assert!(
             spec.read_only_subpaths
                 .contains(&canonical_common.join("config"))
+        );
+    }
+
+    #[test]
+    fn resolve_with_env_resolves_symlinks_before_parent_dir_and_follows_broken_symlinks() {
+        let dir = TempDir::new().expect("tempdir");
+        let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+        let workdir = dir.path().join("workspace");
+        let real_parent = dir.path().join("real_parent");
+        let real_target = real_parent.join("target");
+        let link = workdir.join("link");
+        let broken_secret = workdir.join("broken_secret");
+        fs::create_dir_all(&workdir).expect("create workdir");
+        fs::create_dir_all(&real_target).expect("create real_target");
+        symlink(&real_target, &link).expect("create symlink");
+        symlink(dir.path().join("vault/missing_key"), &broken_secret)
+            .expect("create broken symlink");
+
+        let cfg = SandboxConfig {
+            allow_tool_caches: false,
+            writable_paths: vec![PathBuf::from("link/../missing_sibling")],
+            deny_read_paths: vec![PathBuf::from("broken_secret")],
+            ..SandboxConfig::default()
+        };
+
+        let spec = cfg.resolve_with_env(&workdir, |_| None);
+
+        assert!(
+            spec.writable_roots
+                .contains(&canonical_root.join("real_parent/missing_sibling"))
+        );
+        assert!(
+            spec.deny_read_paths
+                .contains(&canonical_root.join("vault/missing_key"))
         );
     }
 
