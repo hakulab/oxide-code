@@ -185,14 +185,12 @@ fn render_side_transcript(
 ) {
     render_entries(
         EntriesView {
-            entries: &side.entries,
-            entry_revs: side.entry_revs().slice_from(0),
-            collection_rev: side.entry_revs().collection_rev(),
+            tracked: &side.entries,
+            slice_start: 0,
             entry_offset: 0,
             hidden_turns: 0,
             scroll: &side.scroll,
             expand_overrides: side.expand_overrides(),
-            expand_rev: side.expand_rev(),
             markdown_caches: side.markdown_caches(),
             render_cache: side.render_cache(),
             spinner_tick: app.spinner_tick(),

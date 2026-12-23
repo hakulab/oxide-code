@@ -8,7 +8,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::super::disclosure::{INLINE_HEAD_LINES, INLINE_MAX_BODY_LINES, INLINE_TAIL_LINES};
+use super::super::disclosure::{
+    INLINE_HEAD_LINES, INLINE_MAX_BODY_LINES, INLINE_TAIL_LINES, slice_inline_head_tail,
+};
 use super::{
     DiffStats, GutterCtx, digit_width, push_gutter_line, push_gutter_markdown_line,
     push_truncated_notice, sanitize_body_line,
@@ -76,11 +78,18 @@ pub(super) fn render_display_blocks(
     tool_target: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
     inline_bounded: bool,
+    max_lines: Option<usize>,
 ) -> usize {
     let mut emitted_any = false;
     let mut pre_omitted = 0usize;
     for block in blocks {
         if is_block_empty(block.as_ref(), tool_target) {
+            continue;
+        }
+        if let Some(limit) = max_lines
+            && out.len() >= limit
+        {
+            pre_omitted = pre_omitted.saturating_add(estimate_block_lines(block.as_ref()));
             continue;
         }
         if emitted_any {
@@ -90,93 +99,127 @@ pub(super) fn render_display_blocks(
                 out.push(Line::from(gutter_ctx.gutter.clone()));
             }
         }
-        let omitted = match block.as_ref() {
-            DisplayBlock::Code {
-                lang,
-                title,
-                start_line,
-                content,
-                truncated,
-                omitted_lines,
-            } => render_code_block(
-                out,
-                CodeBlock {
-                    lang: lang.as_deref(),
-                    title: title.as_deref(),
-                    start_line: *start_line,
-                    content,
-                    truncated: *truncated,
-                    omitted_lines: *omitted_lines,
-                },
-                gutter_ctx,
-                inline_bounded,
-            ),
-            DisplayBlock::Diff {
-                path,
-                lang,
-                additions,
-                deletions,
-                content,
-                truncated,
-                omitted_lines,
-                ..
-            } => render_diff_block(
-                out,
-                DiffBlock {
-                    path: path.as_deref(),
-                    lang: lang.as_deref(),
-                    additions: *additions,
-                    deletions: *deletions,
-                    content,
-                    truncated: *truncated,
-                    omitted_lines: *omitted_lines,
-                },
-                tool_target,
-                gutter_ctx,
-                inline_bounded,
-            ),
-            DisplayBlock::Markdown {
-                title,
-                content,
-                truncated,
-                omitted_lines,
-            } => {
-                render_markdown_block(
-                    out,
-                    title.as_deref(),
-                    content,
-                    *truncated,
-                    *omitted_lines,
-                    gutter_ctx,
-                );
-                0
-            }
-            DisplayBlock::Fields { title, fields } => {
-                render_fields_block(out, title.as_deref(), fields, gutter_ctx, inline_bounded)
-            }
-            DisplayBlock::Text {
-                title,
-                content,
-                is_error,
-                truncated,
-                omitted_lines,
-            } => render_text_block(
-                out,
-                TextBlock {
-                    title: title.as_deref(),
-                    content,
-                    is_error: *is_error,
-                    truncated: *truncated,
-                    omitted_lines: *omitted_lines,
-                },
-                gutter_ctx,
-                inline_bounded,
-            ),
-        };
+        let omitted = render_display_block(
+            out,
+            block.as_ref(),
+            tool_target,
+            gutter_ctx,
+            inline_bounded,
+            max_lines,
+        );
         pre_omitted = pre_omitted.saturating_add(omitted);
         emitted_any = true;
     }
     pre_omitted
+}
+
+fn render_display_block(
+    out: &mut Vec<Line<'static>>,
+    block: &DisplayBlock,
+    tool_target: Option<&str>,
+    gutter_ctx: &GutterCtx<'_>,
+    inline_bounded: bool,
+    max_lines: Option<usize>,
+) -> usize {
+    match block {
+        DisplayBlock::Code {
+            lang,
+            title,
+            start_line,
+            content,
+            truncated,
+            omitted_lines,
+        } => render_code_block(
+            out,
+            CodeBlock {
+                lang: lang.as_deref(),
+                title: title.as_deref(),
+                start_line: *start_line,
+                content,
+                truncated: *truncated,
+                omitted_lines: *omitted_lines,
+            },
+            gutter_ctx,
+            inline_bounded,
+            max_lines,
+        ),
+        DisplayBlock::Diff {
+            path,
+            lang,
+            additions,
+            deletions,
+            content,
+            truncated,
+            omitted_lines,
+            ..
+        } => render_diff_block(
+            out,
+            DiffBlock {
+                path: path.as_deref(),
+                lang: lang.as_deref(),
+                additions: *additions,
+                deletions: *deletions,
+                content,
+                truncated: *truncated,
+                omitted_lines: *omitted_lines,
+            },
+            tool_target,
+            gutter_ctx,
+            inline_bounded,
+            max_lines,
+        ),
+        DisplayBlock::Markdown {
+            title,
+            content,
+            truncated,
+            omitted_lines,
+        } => render_markdown_block(
+            out,
+            title.as_deref(),
+            content,
+            *truncated,
+            *omitted_lines,
+            gutter_ctx,
+            max_lines,
+        ),
+        DisplayBlock::Fields { title, fields } => render_fields_block(
+            out,
+            title.as_deref(),
+            fields,
+            gutter_ctx,
+            inline_bounded,
+            max_lines,
+        ),
+        DisplayBlock::Text {
+            title,
+            content,
+            is_error,
+            truncated,
+            omitted_lines,
+        } => render_text_block(
+            out,
+            TextBlock {
+                title: title.as_deref(),
+                content,
+                is_error: *is_error,
+                truncated: *truncated,
+                omitted_lines: *omitted_lines,
+            },
+            gutter_ctx,
+            inline_bounded,
+            max_lines,
+        ),
+    }
+}
+
+fn estimate_block_lines(block: &DisplayBlock) -> usize {
+    match block {
+        DisplayBlock::Code { content, .. }
+        | DisplayBlock::Diff { content, .. }
+        | DisplayBlock::Markdown { content, .. }
+        | DisplayBlock::Text { content, .. } => content.lines().count().max(1),
+        DisplayBlock::Fields { fields, .. } => fields.len().max(1),
+    }
 }
 
 pub(super) fn is_block_empty(block: &DisplayBlock, tool_target: Option<&str>) -> bool {
@@ -226,6 +269,7 @@ fn render_code_block(
     block: CodeBlock<'_>,
     gutter_ctx: &GutterCtx<'_>,
     inline_bounded: bool,
+    max_lines: Option<usize>,
 ) -> usize {
     let title = block.title.and_then(sanitize_single_line_text);
     let lang = block.lang.and_then(sanitize_single_line_text);
@@ -246,29 +290,8 @@ fn render_code_block(
         .as_deref()
         .map_or_else(HighlightState::default, HighlightState::for_lang);
     let total_raw = block.content.lines().count();
-    let bounded = inline_bounded && total_raw > INLINE_MAX_BODY_LINES;
-
-    let (line_pairs, skipped): (Vec<(usize, &str)>, usize) = if bounded {
-        let head = block.content.lines().take(INLINE_HEAD_LINES).enumerate();
-        let tail_start = total_raw - INLINE_TAIL_LINES;
-        let mut tail: Vec<&str> = block
-            .content
-            .lines()
-            .rev()
-            .take(INLINE_TAIL_LINES)
-            .collect();
-        tail.reverse();
-        let pairs = head
-            .chain(
-                tail.into_iter()
-                    .enumerate()
-                    .map(|(offset, line)| (tail_start + offset, line)),
-            )
-            .collect();
-        (pairs, total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES)
-    } else {
-        (block.content.lines().enumerate().collect(), 0)
-    };
+    let (line_pairs, mut skipped) = slice_inline_head_tail(block.content.lines(), inline_bounded);
+    let total_selected = line_pairs.len();
 
     if let Some(start) = block.start_line {
         let max_line_no = start.saturating_add(total_raw.saturating_sub(1));
@@ -281,7 +304,13 @@ fn render_code_block(
         );
         let fits_gutter_and_num = gutter_ctx.body_width > prefix_w;
 
-        for (idx, raw_line) in line_pairs {
+        for (pos, (idx, raw_line)) in line_pairs.into_iter().enumerate() {
+            if let Some(limit) = max_lines
+                && out.len() >= limit
+            {
+                skipped = skipped.saturating_add(total_selected - pos);
+                break;
+            }
             let line_no = start.saturating_add(idx);
             let num_prefix = Span::styled(
                 format!("{line_no:>num_w$} {sep}"),
@@ -301,17 +330,26 @@ fn render_code_block(
             }
         }
     } else {
-        for (_, raw_line) in line_pairs {
+        for (pos, (_, raw_line)) in line_pairs.into_iter().enumerate() {
+            if let Some(limit) = max_lines
+                && out.len() >= limit
+            {
+                skipped = skipped.saturating_add(total_selected - pos);
+                break;
+            }
             let code_spans = highlighter.highlight_line(raw_line, gutter_ctx.theme);
             push_gutter_line(out, Line::from(code_spans), gutter_ctx);
         }
     }
 
-    if !bounded && block.truncated {
-        push_truncated_notice(out, block.omitted_lines, gutter_ctx);
+    if skipped > 0 {
+        skipped.saturating_add(block.omitted_lines.unwrap_or(0))
+    } else {
+        if block.truncated {
+            push_truncated_notice(out, block.omitted_lines, gutter_ctx);
+        }
+        0
     }
-
-    skipped
 }
 
 fn render_diff_block(
@@ -320,6 +358,7 @@ fn render_diff_block(
     tool_target: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
     inline_bounded: bool,
+    max_lines: Option<usize>,
 ) -> usize {
     let theme = gutter_ctx.theme;
     let clean_path = block.path.and_then(sanitize_single_line_text);
@@ -344,53 +383,42 @@ fn render_diff_block(
 
     let hunks = parse_unified_hunks(block.content);
     let skipped = if hunks.is_empty() {
-        let total_raw = block.content.lines().count();
-        if inline_bounded && total_raw > INLINE_MAX_BODY_LINES {
-            let mut tail: Vec<&str> = block
-                .content
-                .lines()
-                .rev()
-                .take(INLINE_TAIL_LINES)
-                .collect();
-            tail.reverse();
-            for line in block.content.lines().take(INLINE_HEAD_LINES).chain(tail) {
-                let clean = sanitize_body_line(line);
-                let style = diff_fallback_line_style(&clean, theme);
-                push_gutter_line(
-                    out,
-                    Line::from(Span::styled(clean.into_owned(), style)),
-                    gutter_ctx,
-                );
+        let (selected, mut skipped) = slice_inline_head_tail(block.content.lines(), inline_bounded);
+        let total_selected = selected.len();
+        for (pos, (_, line)) in selected.into_iter().enumerate() {
+            if let Some(limit) = max_lines
+                && out.len() >= limit
+            {
+                skipped = skipped.saturating_add(total_selected - pos);
+                break;
             }
-            total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES
-        } else {
-            for line in block.content.lines() {
-                let clean = sanitize_body_line(line);
-                let style = diff_fallback_line_style(&clean, theme);
-                push_gutter_line(
-                    out,
-                    Line::from(Span::styled(clean.into_owned(), style)),
-                    gutter_ctx,
-                );
-            }
-            0
+            let clean = sanitize_body_line(line);
+            let style = diff_fallback_line_style(&clean, theme);
+            push_gutter_line(
+                out,
+                Line::from(Span::styled(clean.into_owned(), style)),
+                gutter_ctx,
+            );
         }
+        skipped
     } else {
         let total_diff_lines: usize = hunks.iter().map(|h| h.lines.len()).sum();
         if inline_bounded && total_diff_lines > INLINE_MAX_BODY_LINES {
             render_diff_hunks_bounded(out, &hunks, block.lang, gutter_ctx, total_diff_lines);
             total_diff_lines - INLINE_HEAD_LINES - INLINE_TAIL_LINES
         } else {
-            render_diff_hunks(out, &hunks, block.lang, gutter_ctx);
-            0
+            render_diff_hunks(out, &hunks, block.lang, gutter_ctx, max_lines)
         }
     };
 
-    if skipped == 0 && block.truncated {
-        push_truncated_notice(out, block.omitted_lines, gutter_ctx);
+    if skipped > 0 {
+        skipped.saturating_add(block.omitted_lines.unwrap_or(0))
+    } else {
+        if block.truncated {
+            push_truncated_notice(out, block.omitted_lines, gutter_ctx);
+        }
+        0
     }
-
-    skipped
 }
 
 fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
@@ -478,11 +506,19 @@ fn render_diff_hunks(
     hunks: &[DiffHunk<'_>],
     lang: Option<&str>,
     gutter_ctx: &GutterCtx<'_>,
-) {
+    max_lines: Option<usize>,
+) -> usize {
     let (num_w, prefix_w, fits_line_numbers) = diff_gutter_metrics(hunks, gutter_ctx);
     let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
+    let total_lines: usize = hunks.iter().map(|h| h.lines.len()).sum();
+    let mut emitted = 0usize;
 
     for (hunk_idx, hunk) in hunks.iter().enumerate() {
+        if let Some(limit) = max_lines
+            && out.len() >= limit
+        {
+            return total_lines.saturating_sub(emitted);
+        }
         if hunk_idx > 0 {
             push_diff_hunk_separator(out, num_w, fits_line_numbers, gutter_ctx);
         }
@@ -490,6 +526,11 @@ fn render_diff_hunks(
         let mut highlighter =
             clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
         for diff_line in &hunk.lines {
+            if let Some(limit) = max_lines
+                && out.len() >= limit
+            {
+                return total_lines.saturating_sub(emitted);
+            }
             push_diff_line(
                 out,
                 diff_line,
@@ -499,8 +540,10 @@ fn render_diff_hunks(
                 fits_line_numbers,
                 gutter_ctx,
             );
+            emitted += 1;
         }
     }
+    0
 }
 
 fn render_diff_hunks_bounded(
@@ -700,7 +743,8 @@ fn render_markdown_block(
     truncated: bool,
     omitted_lines: Option<usize>,
     gutter_ctx: &GutterCtx<'_>,
-) {
+    max_lines: Option<usize>,
+) -> usize {
     if let Some(t) = title.and_then(sanitize_single_line_text) {
         push_gutter_line(
             out,
@@ -709,6 +753,7 @@ fn render_markdown_block(
         );
     }
 
+    let mut skipped = 0usize;
     if !content.is_empty() {
         let md_width = u16::try_from(gutter_ctx.body_width).ok().filter(|&w| w > 0);
         let md_opts = MarkdownOptions::new(gutter_ctx.theme)
@@ -716,13 +761,25 @@ fn render_markdown_block(
             .width(md_width)
             .ascii(gutter_ctx.ascii);
         let md_lines = render_markdown(content, &md_opts);
-        for md_line in md_lines {
+        let total = md_lines.len();
+        for (pos, md_line) in md_lines.into_iter().enumerate() {
+            if let Some(limit) = max_lines
+                && out.len() >= limit
+            {
+                skipped = total - pos;
+                break;
+            }
             push_gutter_markdown_line(out, md_line, gutter_ctx);
         }
     }
 
-    if truncated {
-        push_truncated_notice(out, omitted_lines, gutter_ctx);
+    if skipped > 0 {
+        skipped.saturating_add(omitted_lines.unwrap_or(0))
+    } else {
+        if truncated {
+            push_truncated_notice(out, omitted_lines, gutter_ctx);
+        }
+        0
     }
 }
 
@@ -732,6 +789,7 @@ fn render_fields_block(
     fields: &[DisplayField],
     gutter_ctx: &GutterCtx<'_>,
     inline_bounded: bool,
+    max_lines: Option<usize>,
 ) -> usize {
     if let Some(t) = title.and_then(sanitize_single_line_text) {
         push_gutter_line(
@@ -759,21 +817,18 @@ fn render_fields_block(
         .min(MAX_FIELD_KEY_COLS)
         .min(gutter_ctx.body_width.saturating_sub(4).max(1));
 
-    let bounded = inline_bounded && sanitized.len() > INLINE_MAX_BODY_LINES;
-    if bounded {
-        for (key, value) in sanitized[..INLINE_HEAD_LINES]
-            .iter()
-            .chain(&sanitized[sanitized.len() - INLINE_TAIL_LINES..])
+    let (selected, mut skipped) = slice_inline_head_tail(sanitized.iter(), inline_bounded);
+    let total_selected = selected.len();
+    for (pos, (_, (key, value))) in selected.into_iter().enumerate() {
+        if let Some(limit) = max_lines
+            && out.len() >= limit
         {
-            push_field_row(out, key, value, key_col_w, gutter_ctx);
+            skipped = skipped.saturating_add(total_selected - pos);
+            break;
         }
-        sanitized.len() - INLINE_HEAD_LINES - INLINE_TAIL_LINES
-    } else {
-        for (key, value) in &sanitized {
-            push_field_row(out, key, value, key_col_w, gutter_ctx);
-        }
-        0
+        push_field_row(out, key, value, key_col_w, gutter_ctx);
     }
+    skipped
 }
 
 fn push_field_row(
@@ -821,6 +876,7 @@ fn render_text_block(
     block: TextBlock<'_>,
     gutter_ctx: &GutterCtx<'_>,
     inline_bounded: bool,
+    max_lines: Option<usize>,
 ) -> usize {
     let title_style = if block.is_error {
         gutter_ctx.theme.tool.error
@@ -837,42 +893,31 @@ fn render_text_block(
         push_gutter_line(out, Line::from(Span::styled(t, title_style)), gutter_ctx);
     }
 
-    let total_raw = block.content.lines().count();
-    let bounded = inline_bounded && total_raw > INLINE_MAX_BODY_LINES;
-    let skipped = if bounded {
-        let mut tail: Vec<&str> = block
-            .content
-            .lines()
-            .rev()
-            .take(INLINE_TAIL_LINES)
-            .collect();
-        tail.reverse();
-        for line in block.content.lines().take(INLINE_HEAD_LINES).chain(tail) {
-            let clean = sanitize_body_line(line);
-            push_gutter_line(
-                out,
-                Line::from(Span::styled(clean.into_owned(), body_style)),
-                gutter_ctx,
-            );
+    let (selected, mut skipped) = slice_inline_head_tail(block.content.lines(), inline_bounded);
+    let total_selected = selected.len();
+    for (pos, (_, line)) in selected.into_iter().enumerate() {
+        if let Some(limit) = max_lines
+            && out.len() >= limit
+        {
+            skipped = skipped.saturating_add(total_selected - pos);
+            break;
         }
-        total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES
-    } else {
-        for line in block.content.lines() {
-            let clean = sanitize_body_line(line);
-            push_gutter_line(
-                out,
-                Line::from(Span::styled(clean.into_owned(), body_style)),
-                gutter_ctx,
-            );
-        }
-        0
-    };
-
-    if !bounded && block.truncated {
-        push_truncated_notice(out, block.omitted_lines, gutter_ctx);
+        let clean = sanitize_body_line(line);
+        push_gutter_line(
+            out,
+            Line::from(Span::styled(clean.into_owned(), body_style)),
+            gutter_ctx,
+        );
     }
 
-    skipped
+    if skipped > 0 {
+        skipped.saturating_add(block.omitted_lines.unwrap_or(0))
+    } else {
+        if block.truncated {
+            push_truncated_notice(out, block.omitted_lines, gutter_ctx);
+        }
+        0
+    }
 }
 
 fn gutter_indent(gutter_ctx: &GutterCtx<'_>, extra: Span<'static>) -> Vec<Span<'static>> {

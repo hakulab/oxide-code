@@ -12,11 +12,11 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::disclosure::{
-    BoundedBodySpec, INLINE_HEAD_LINES, INLINE_MAX_BODY_LINES, INLINE_TAIL_LINES,
-    RenderedActionHit, bound_inline_body_lines,
+    BoundedBodySpec, RenderedActionHit, bound_inline_body_lines, slice_inline_head_tail,
 };
 use crate::app::{
-    App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, TranscriptEntry,
+    App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, TrackedEntries,
+    TranscriptEntry,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{
@@ -25,7 +25,7 @@ use crate::render::markdown::{
 };
 use crate::render::transcript_cache::{
     CachedActionHit, CachedCodeBlockHit, RenderedCachedEntry, TranscriptCacheSync,
-    TranscriptRenderCache, TranscriptStyleKey,
+    TranscriptRenderCache, TranscriptStyleView,
 };
 use crate::render::wrapping::{WrapOptions, truncate_spans_to_width, wrap_line, wrap_owned_line};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
@@ -59,14 +59,12 @@ pub(super) struct RawCodeBlockHit {
 
 #[derive(Clone, Copy)]
 pub(super) struct EntriesView<'a> {
-    pub(super) entries: &'a [TranscriptEntry],
-    pub(super) entry_revs: &'a [u64],
-    pub(super) collection_rev: u64,
+    pub(super) tracked: &'a TrackedEntries,
+    pub(super) slice_start: usize,
     pub(super) entry_offset: usize,
     pub(super) hidden_turns: usize,
     pub(super) scroll: &'a ScrollState,
     pub(super) expand_overrides: &'a ExpandOverrides,
-    pub(super) expand_rev: u64,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     pub(super) render_cache: &'a RefCell<TranscriptRenderCache>,
     pub(super) spinner_tick: usize,
@@ -74,6 +72,25 @@ pub(super) struct EntriesView<'a> {
     pub(super) copied_block: Option<CodeBlockId>,
     pub(super) pane_target: Option<HitTarget>,
     pub(super) now: Instant,
+}
+
+#[derive(Clone, Copy)]
+struct CachedSurfaceSpec<'a> {
+    tracked: &'a TrackedEntries,
+    slice_start: usize,
+    entry_offset: usize,
+    hidden_turns: usize,
+    default_expanded: bool,
+    expand_overrides: &'a ExpandOverrides,
+    markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
+    render_cache: &'a RefCell<TranscriptRenderCache>,
+    spinner_tick: usize,
+    surface: CodeBlockSurface,
+    copied_block: Option<CodeBlockId>,
+    copy_buttons: bool,
+    highlight_user_turn: Option<usize>,
+    rewind_file_counts: &'a [usize],
+    now: Instant,
 }
 
 pub(super) fn render_entries(
@@ -90,75 +107,29 @@ pub(super) fn render_entries(
     view.scroll.set_viewport_height(area.height);
 
     let inner_height = usize::from(area.height);
-    let copy_label = config.glyphs.code_copy_label();
-    let copied_label = config.glyphs.code_copied_label();
-    let running_glyph = config.glyphs.tool_running_frame(view.spinner_tick);
-    let surface_copied_block = view
-        .copied_block
-        .filter(|copied| copied.surface == view.surface);
-    let base_ctx = TranscriptCtx {
-        render: RenderCtx {
-            width: area.width,
-            ..ctx
-        },
-        config,
-        running_glyph,
-        inner_width: area.width,
-        ascii: config.glyphs.is_ascii(),
-        copy_label: Some(copy_label.as_ref()),
-        copied_label: Some(copied_label.as_ref()),
-        surface: view.surface,
-        copied_block: surface_copied_block,
-        now: view.now,
-        show_expand_hint: true,
-    };
-    let style = TranscriptStyleKey {
-        width: area.width,
-        density: config.chrome.density,
-        prefixes: config.chrome.prefixes.clone(),
-        glyphs: config.glyphs.clone(),
-        theme: ctx.theme.clone(),
-        copy_buttons: true,
-        show_expand_hint: true,
-    };
-
-    let mut md_caches = view.markdown_caches.borrow_mut();
-    if view.entries.is_empty() && view.hidden_turns == 0 {
-        md_caches.clear();
-    } else {
-        md_caches.resize_with(view.entries.len(), MarkdownCache::new);
-    }
-
-    let mut render_cache = view.render_cache.borrow_mut();
-    render_cache.sync(
-        TranscriptCacheSync {
-            entries: view.entries,
-            entry_revs: view.entry_revs,
-            collection_rev: view.collection_rev,
+    let render_cache = sync_transcript_cache(
+        CachedSurfaceSpec {
+            tracked: view.tracked,
+            slice_start: view.slice_start,
             entry_offset: view.entry_offset,
             hidden_turns: view.hidden_turns,
             default_expanded: ctx.expanded,
             expand_overrides: view.expand_overrides,
-            expand_rev: view.expand_rev,
-            surface_copied_block,
+            markdown_caches: view.markdown_caches,
+            render_cache: view.render_cache,
+            spinner_tick: view.spinner_tick,
+            surface: view.surface,
+            copied_block: view
+                .copied_block
+                .filter(|copied| copied.surface == view.surface),
+            copy_buttons: true,
             highlight_user_turn: None,
             rewind_file_counts: &[],
-            style: &style,
-            running_glyph,
             now: view.now,
         },
-        |idx, entry, expanded, selected, rewind_file_count| {
-            render_entry_for_cache(
-                entry,
-                view.entry_offset + idx,
-                expanded,
-                selected,
-                rewind_file_count,
-                &mut md_caches[idx],
-                base_ctx,
-            )
-        },
-        || build_preamble_lines(view.entries.is_empty(), view.hidden_turns, base_ctx),
+        ctx,
+        config,
+        area.width,
     );
 
     let max_scroll = render_cache.total_lines().saturating_sub(inner_height);
@@ -178,18 +149,18 @@ pub(super) fn render_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let entries = app.visible_entries();
-    let entry_offset = app.entries().len().saturating_sub(entries.len());
+    let slice_start = app
+        .entries()
+        .len()
+        .saturating_sub(app.visible_entries().len());
     render_entries(
         EntriesView {
-            entries,
-            entry_revs: app.entry_revs().slice_from(entry_offset),
-            collection_rev: app.entry_revs().collection_rev(),
-            entry_offset,
+            tracked: app.tracked_entries(),
+            slice_start,
+            entry_offset: slice_start,
             hidden_turns: app.hidden_turns(),
             scroll: app.scroll_state(),
             expand_overrides: app.expand_overrides(),
-            expand_rev: app.expand_revision(),
             markdown_caches: app.markdown_caches(),
             render_cache: app.transcript_render_cache(),
             spinner_tick: app.spinner_tick(),
@@ -217,72 +188,27 @@ pub(super) fn render_rewind_transcript(
 ) {
     app.set_viewport_height(area.height);
     let inner_height = usize::from(area.height);
-    let running_glyph = config.glyphs.tool_running_frame(app.spinner_tick());
-    let entries = app.entries();
-    let base_ctx = TranscriptCtx {
-        render: RenderCtx {
-            width: area.width,
-            expanded: state.expand.default_expanded(),
-            ..ctx
-        },
-        config,
-        running_glyph,
-        inner_width: area.width,
-        ascii: config.glyphs.is_ascii(),
-        copy_label: None,
-        copied_label: None,
-        surface: CodeBlockSurface::Transcript,
-        copied_block: None,
-        now: app.task_clock_now(),
-        show_expand_hint: true,
-    };
-    let style = TranscriptStyleKey {
-        width: area.width,
-        density: config.chrome.density,
-        prefixes: config.chrome.prefixes.clone(),
-        glyphs: config.glyphs.clone(),
-        theme: ctx.theme.clone(),
-        copy_buttons: false,
-        show_expand_hint: true,
-    };
-
-    let mut md_caches = app.markdown_caches().borrow_mut();
-    if entries.is_empty() {
-        md_caches.clear();
-    } else {
-        md_caches.resize_with(entries.len(), MarkdownCache::new);
-    }
-
-    let mut render_cache = app.transcript_render_cache().borrow_mut();
-    render_cache.sync(
-        TranscriptCacheSync {
-            entries,
-            entry_revs: app.entry_revs().slice_from(0),
-            collection_rev: app.entry_revs().collection_rev(),
+    let render_cache = sync_transcript_cache(
+        CachedSurfaceSpec {
+            tracked: app.tracked_entries(),
+            slice_start: 0,
             entry_offset: 0,
             hidden_turns: 0,
             default_expanded: state.expand.default_expanded(),
             expand_overrides: state.expand.overrides(),
-            expand_rev: state.expand.revision(),
-            surface_copied_block: None,
+            markdown_caches: app.markdown_caches(),
+            render_cache: app.transcript_render_cache(),
+            spinner_tick: app.spinner_tick(),
+            surface: CodeBlockSurface::Transcript,
+            copied_block: None,
+            copy_buttons: false,
             highlight_user_turn: Some(state.selected_turn),
             rewind_file_counts: state.per_turn_file_counts(),
-            style: &style,
-            running_glyph,
-            now: base_ctx.now,
+            now: app.task_clock_now(),
         },
-        |idx, entry, expanded, selected, rewind_file_count| {
-            render_entry_for_cache(
-                entry,
-                idx,
-                expanded,
-                selected,
-                rewind_file_count,
-                &mut md_caches[idx],
-                base_ctx,
-            )
-        },
-        || build_preamble_lines(entries.is_empty(), 0, base_ctx),
+        ctx,
+        config,
+        area.width,
     );
 
     let max_scroll = render_cache.total_lines().saturating_sub(inner_height);
@@ -305,6 +231,81 @@ pub(super) fn render_rewind_transcript(
 
     let visible = render_cache.collect_viewport(start, inner_height, area, hits);
     frame.render_widget(Paragraph::new(visible), area);
+}
+
+fn sync_transcript_cache<'a>(
+    spec: CachedSurfaceSpec<'a>,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    width: u16,
+) -> std::cell::RefMut<'a, TranscriptRenderCache> {
+    let copy_label = spec.copy_buttons.then(|| config.glyphs.code_copy_label());
+    let copied_label = spec.copy_buttons.then(|| config.glyphs.code_copied_label());
+    let running_glyph = config.glyphs.tool_running_frame(spec.spinner_tick);
+    let base_ctx = TranscriptCtx {
+        render: RenderCtx {
+            width,
+            expanded: spec.default_expanded,
+            ..ctx
+        },
+        config,
+        running_glyph,
+        inner_width: width,
+        ascii: config.glyphs.is_ascii(),
+        copy_label: copy_label.as_deref(),
+        copied_label: copied_label.as_deref(),
+        surface: spec.surface,
+        copied_block: spec.copied_block,
+        now: spec.now,
+        show_expand_hint: true,
+    };
+    let style = TranscriptStyleView {
+        width,
+        density: config.chrome.density,
+        prefixes: &config.chrome.prefixes,
+        glyphs: &config.glyphs,
+        theme: ctx.theme,
+        copy_buttons: spec.copy_buttons,
+    };
+
+    let visible_len = spec.tracked.len().saturating_sub(spec.slice_start);
+    let mut md_caches = spec.markdown_caches.borrow_mut();
+    if visible_len == 0 && spec.hidden_turns == 0 {
+        md_caches.clear();
+    } else {
+        md_caches.resize_with(visible_len, MarkdownCache::new);
+    }
+
+    let mut render_cache = spec.render_cache.borrow_mut();
+    render_cache.sync(
+        TranscriptCacheSync {
+            tracked: spec.tracked,
+            slice_start: spec.slice_start,
+            entry_offset: spec.entry_offset,
+            hidden_turns: spec.hidden_turns,
+            default_expanded: spec.default_expanded,
+            expand_overrides: spec.expand_overrides,
+            surface_copied_block: spec.copied_block,
+            highlight_user_turn: spec.highlight_user_turn,
+            rewind_file_counts: spec.rewind_file_counts,
+            style,
+            running_glyph,
+            now: spec.now,
+        },
+        |idx, entry, expanded, selected, rewind_file_count| {
+            render_entry_for_cache(
+                entry,
+                spec.entry_offset + idx,
+                expanded,
+                selected,
+                rewind_file_count,
+                &mut md_caches[idx],
+                base_ctx,
+            )
+        },
+        || build_preamble_lines(visible_len == 0, spec.hidden_turns, base_ctx),
+    );
+    render_cache
 }
 
 pub(super) fn render_preview_entries(
@@ -451,6 +452,7 @@ fn wrap_owned_lines_with_offsets(
     offsets.push(wrapped.len());
     (wrapped, offsets)
 }
+
 fn render_transcript_entry(
     lines: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
@@ -614,41 +616,22 @@ fn render_thinking_entry(
     let theme = ctx.render.theme;
     let prefix = &ctx.config.chrome.prefixes.thinking;
 
-    let total_raw = trimmed.split('\n').count();
+    let (selected, pre_omitted) = slice_inline_head_tail(trimmed.split('\n'), true);
     let mut body_lines = Vec::new();
-    let pre_omitted = if total_raw > INLINE_MAX_BODY_LINES {
-        let mut tail: Vec<&str> = trimmed.split('\n').rev().take(INLINE_TAIL_LINES).collect();
-        tail.reverse();
-        push_prefixed_wrapped_lines(
-            &mut body_lines,
-            trimmed
-                .split('\n')
-                .take(INLINE_HEAD_LINES)
-                .chain(tail)
-                .map(|raw_line| {
-                    Line::from(Span::styled(
-                        crate::sanitize_body_line(raw_line),
-                        theme.message.thinking_body,
-                    ))
-                }),
-            prefix,
-            theme.message.thinking_prefix,
-            ctx.inner_width,
-            false,
-            None,
-        );
-        total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES
-    } else {
-        push_prefixed_text(
-            &mut body_lines,
-            trimmed,
-            prefix,
-            theme.message.thinking_prefix,
-            theme.message.thinking_body,
-            ctx.inner_width,
-        );
-        0
-    };
+    push_prefixed_wrapped_lines(
+        &mut body_lines,
+        selected.into_iter().map(|(_, raw_line)| {
+            Line::from(Span::styled(
+                crate::sanitize_body_line(raw_line),
+                theme.message.thinking_body,
+            ))
+        }),
+        prefix,
+        theme.message.thinking_prefix,
+        ctx.inner_width,
+        false,
+        None,
+    );
 
     let cont = prefix.continuation();
     let prefix_width = cont.width();
@@ -971,31 +954,16 @@ fn render_expanded_shell_body(
     gutter_ctx: super::tool_call::GutterCtx<'_>,
     ctx: TranscriptCtx<'_>,
 ) -> Option<RenderedActionHit> {
-    let total_raw = output.lines().count();
+    let (selected, pre_omitted) = slice_inline_head_tail(output.lines(), true);
     let mut body_lines = Vec::new();
-    let pre_omitted = if total_raw > INLINE_MAX_BODY_LINES {
-        let mut tail: Vec<&str> = output.lines().rev().take(INLINE_TAIL_LINES).collect();
-        tail.reverse();
-        for line in output.lines().take(INLINE_HEAD_LINES).chain(tail) {
-            let clean = super::tool_call::sanitize_body_line(line);
-            super::tool_call::push_gutter_line(
-                &mut body_lines,
-                Line::from(Span::styled(clean.into_owned(), body_style)),
-                &gutter_ctx,
-            );
-        }
-        total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES
-    } else {
-        for line in output.lines() {
-            let clean = super::tool_call::sanitize_body_line(line);
-            super::tool_call::push_gutter_line(
-                &mut body_lines,
-                Line::from(Span::styled(clean.into_owned(), body_style)),
-                &gutter_ctx,
-            );
-        }
-        0
-    };
+    for (_, line) in selected {
+        let clean = super::tool_call::sanitize_body_line(line);
+        super::tool_call::push_gutter_line(
+            &mut body_lines,
+            Line::from(Span::styled(clean.into_owned(), body_style)),
+            &gutter_ctx,
+        );
+    }
     let prefix_width = gutter_ctx.gutter.content.width();
     bound_inline_body_lines(
         out,
@@ -1364,10 +1332,10 @@ mod tests {
     use ratatui::text::Line;
     use ratatui::widgets::Paragraph;
 
-    use crate::app::{ExpandOverrides, TranscriptEntry};
+    use crate::app::{ExpandOverrides, TrackedEntries, TranscriptEntry};
     use crate::render::hit_map::HitMap;
     use crate::render::transcript_cache::{
-        RenderedCachedEntry, TranscriptCacheSync, TranscriptRenderCache, TranscriptStyleKey,
+        RenderedCachedEntry, TranscriptCacheSync, TranscriptRenderCache, TranscriptStyleView,
     };
     use crate::style::config::{Density, TuiConfig};
     use crate::style::theme::Theme;
@@ -1376,36 +1344,32 @@ mod tests {
     #[test]
     fn transcript_render_cache_slices_past_u16_max_without_clamping() {
         let total = usize::from(u16::MAX) + 50;
-        let entries = vec![TranscriptEntry::System("synthetic".into())];
-        let revs = [1u64];
+        let entries = TrackedEntries::from_vec(vec![TranscriptEntry::System("synthetic".into())]);
         let theme = Theme::default();
         let config = TuiConfig::default();
-        let style = TranscriptStyleKey {
+        let style = TranscriptStyleView {
             width: 40,
             density: Density::Normal,
-            prefixes: config.chrome.prefixes.clone(),
-            glyphs: config.glyphs.clone(),
-            theme,
+            prefixes: &config.chrome.prefixes,
+            glyphs: &config.glyphs,
+            theme: &theme,
             copy_buttons: false,
-            show_expand_hint: true,
         };
 
         let mut cache = TranscriptRenderCache::new();
         let overrides = ExpandOverrides::new();
         cache.sync(
             TranscriptCacheSync {
-                entries: &entries,
-                entry_revs: &revs,
-                collection_rev: 1,
+                tracked: &entries,
+                slice_start: 0,
                 entry_offset: 0,
                 hidden_turns: 0,
                 default_expanded: false,
                 expand_overrides: &overrides,
-                expand_rev: 0,
                 surface_copied_block: None,
                 highlight_user_turn: None,
                 rewind_file_counts: &[],
-                style: &style,
+                style,
                 running_glyph: "*",
                 now: Instant::now(),
             },

@@ -14,10 +14,9 @@ use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateSta
 use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
 };
-use super::state::EntryRevisions;
 use super::{
     App, AppAction, ExpandState, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
-    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    TaskPreviewState, TaskState, ToolCallStatus, TrackedEntries, TranscriptEntry,
 };
 use crate::input::keymap::CommandId;
 use crate::input::overlay::handle_text_cursor_key;
@@ -62,9 +61,8 @@ pub struct BackgroundTaskRecord {
     pub started_at: Instant,
     /// Freezes elapsed duration once the task reaches a terminal state.
     pub finished_at: Option<Instant>,
-    pub entries: Vec<TranscriptEntry>,
+    pub entries: TrackedEntries,
     evicted_entries: usize,
-    entry_revs: EntryRevisions,
     preview_bytes: usize,
     finished_seq: Option<u64>,
 }
@@ -87,9 +85,8 @@ impl BackgroundTaskRecord {
             state,
             started_at: now,
             finished_at,
-            entries: Vec::new(),
+            entries: TrackedEntries::new(),
             evicted_entries: 0,
-            entry_revs: EntryRevisions::new(),
             preview_bytes: 0,
             finished_seq: None,
         }
@@ -123,16 +120,11 @@ impl BackgroundTaskRecord {
             state: TaskState::Running(String::new()),
             started_at: now,
             finished_at: None,
-            entries: Vec::new(),
+            entries: TrackedEntries::new(),
             evicted_entries: 0,
-            entry_revs: EntryRevisions::new(),
             preview_bytes: 0,
             finished_seq: None,
         }
-    }
-
-    pub(crate) const fn entry_revs(&self) -> &EntryRevisions {
-        &self.entry_revs
     }
 
     #[must_use]
@@ -209,7 +201,7 @@ impl BackgroundTaskRecord {
     }
 
     fn apply_agent_event(&mut self, event: AgentEvent, now: Instant) {
-        match apply_stream_event_to_entries(&mut self.entries, &mut self.entry_revs, event, now) {
+        match apply_stream_event_to_entries(&mut self.entries, event, now) {
             Ok(StreamEntryUpdate::RunningTool(tool_name)) => {
                 if matches!(self.state, TaskState::Running(_)) {
                     self.state = TaskState::Running(tool_name);
@@ -232,7 +224,6 @@ impl BackgroundTaskRecord {
                 let text = message_text(&message);
                 if !text.is_empty() {
                     self.entries.push(TranscriptEntry::User(text));
-                    self.entry_revs.push();
                 }
             }
             Err(
@@ -241,11 +232,9 @@ impl BackgroundTaskRecord {
                 self.entries.push(TranscriptEntry::System(format!(
                     "Blocked by hook: {reason}"
                 )));
-                self.entry_revs.push();
             }
             Err(AgentEvent::CompactionWarning(warning)) => {
                 self.entries.push(TranscriptEntry::System(warning));
-                self.entry_revs.push();
             }
             Err(AgentEvent::Done { reason, turns, .. }) => {
                 if let TaskKind::Subagent {
@@ -258,13 +247,11 @@ impl BackgroundTaskRecord {
                     self.entries.push(TranscriptEntry::System(format!(
                         "max turns ({turns}) reached"
                     )));
-                    self.entry_revs.push();
                 }
             }
             Err(AgentEvent::Error(err)) => {
                 self.entries
                     .push(TranscriptEntry::System(format!("error: {err}")));
-                self.entry_revs.push();
             }
             Err(
                 AgentEvent::TextDelta(_)
@@ -300,7 +287,7 @@ impl BackgroundTaskRecord {
             if self.finished_at.is_none() {
                 self.finished_at = Some(now);
             }
-            cancel_running_tool_calls(&mut self.entries, &mut self.entry_revs, now);
+            cancel_running_tool_calls(&mut self.entries, now);
             self.enforce_preview_bounds();
         } else {
             self.finished_at = None;
@@ -311,17 +298,21 @@ impl BackgroundTaskRecord {
         if chunk.is_empty() {
             return;
         }
-        if let Some(TranscriptEntry::Shell { output, .. }) = self.entries.last_mut() {
-            output.push_str(chunk);
-            self.entry_revs.mark_dirty(self.entries.len() - 1);
-        } else {
+        let appended = self.entries.mutate_last_if(|last| {
+            if let TranscriptEntry::Shell { output, .. } = last {
+                output.push_str(chunk);
+                true
+            } else {
+                false
+            }
+        });
+        if !appended {
             self.entries.push(TranscriptEntry::Shell {
                 command: self.name.clone(),
                 output: chunk.to_owned(),
                 exit_code: None,
                 injected: true,
             });
-            self.entry_revs.push();
         }
         self.enforce_preview_bounds();
     }
@@ -342,18 +333,19 @@ impl BackgroundTaskRecord {
             *exit_code = params.exit_code;
             summary.clone_from(&params.summary);
         }
-        for (idx, entry) in self.entries.iter_mut().enumerate() {
+        self.entries.mutate_each_if(|entry| {
             if let TranscriptEntry::Shell { exit_code, .. } = entry {
                 *exit_code = params.exit_code;
-                self.entry_revs.mark_dirty(idx);
+                true
+            } else {
+                false
             }
-        }
+        });
         if self.entries.is_empty()
             && let Some(summary) = params.summary
             && !summary.trim().is_empty()
         {
             self.entries.push(TranscriptEntry::System(summary));
-            self.entry_revs.push();
         }
         self.enforce_preview_bounds();
     }
@@ -361,25 +353,24 @@ impl BackgroundTaskRecord {
     fn enforce_preview_bounds(&mut self) {
         if self.entries.len() > MAX_TASK_PREVIEW_ENTRIES {
             let excess = self.entries.len() - MAX_TASK_PREVIEW_ENTRIES;
-            self.entries.drain(..excess);
+            self.entries.drain_prefix(excess);
             self.evicted_entries = self.evicted_entries.saturating_add(excess);
-            self.entry_revs.drain_prefix(excess);
         }
 
         let mut total_bytes: usize = self.entries.iter().map(transcript_entry_bytes).sum();
         while self.entries.len() > 1 && total_bytes > MAX_TASK_PREVIEW_BYTES {
             let removed = self.entries.remove(0);
             self.evicted_entries = self.evicted_entries.saturating_add(1);
-            self.entry_revs.remove(0);
             total_bytes = total_bytes.saturating_sub(transcript_entry_bytes(&removed));
         }
 
         if total_bytes > MAX_TASK_PREVIEW_BYTES
-            && let Some(only) = self.entries.first_mut()
+            && let Some(new_bytes) = self.entries.mutate_at(0, |only| {
+                truncate_entry_to_bytes(only, MAX_TASK_PREVIEW_BYTES);
+                transcript_entry_bytes(only)
+            })
         {
-            truncate_entry_to_bytes(only, MAX_TASK_PREVIEW_BYTES);
-            self.entry_revs.mark_dirty(0);
-            total_bytes = transcript_entry_bytes(only);
+            total_bytes = new_bytes;
         }
 
         self.preview_bytes = total_bytes;
@@ -823,7 +814,7 @@ impl App {
         }
     }
 
-    fn sync_task_preview_target(&mut self, replaced_task_id: Option<&TaskId>) {
+    pub(super) fn sync_task_preview_target(&mut self, replaced_task_id: Option<&TaskId>) {
         let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() else {
             return;
         };

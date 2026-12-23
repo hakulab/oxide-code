@@ -5,7 +5,7 @@ use std::time::Instant;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use crate::app::{CodeBlockId, ExpandOverrides, ToolCallStatus, TranscriptEntry};
+use crate::app::{CodeBlockId, ExpandOverrides, ToolCallStatus, TrackedEntries, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::ui::tool_call::format_duration;
 use crate::style::config::{Density, TuiGlyphsConfig, TuiPrefixesConfig};
@@ -19,7 +19,38 @@ pub(crate) struct TranscriptStyleKey {
     pub(crate) glyphs: TuiGlyphsConfig,
     pub(crate) theme: Theme,
     pub(crate) copy_buttons: bool,
-    pub(crate) show_expand_hint: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TranscriptStyleView<'a> {
+    pub(crate) width: u16,
+    pub(crate) density: Density,
+    pub(crate) prefixes: &'a TuiPrefixesConfig,
+    pub(crate) glyphs: &'a TuiGlyphsConfig,
+    pub(crate) theme: &'a Theme,
+    pub(crate) copy_buttons: bool,
+}
+
+impl TranscriptStyleView<'_> {
+    fn matches(&self, cached: &TranscriptStyleKey) -> bool {
+        self.width == cached.width
+            && self.density == cached.density
+            && self.copy_buttons == cached.copy_buttons
+            && self.prefixes == &cached.prefixes
+            && self.glyphs == &cached.glyphs
+            && self.theme == &cached.theme
+    }
+
+    fn to_owned(self) -> TranscriptStyleKey {
+        TranscriptStyleKey {
+            width: self.width,
+            density: self.density,
+            prefixes: self.prefixes.clone(),
+            glyphs: self.glyphs.clone(),
+            theme: self.theme.clone(),
+            copy_buttons: self.copy_buttons,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -68,18 +99,16 @@ struct EntrySpan {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TranscriptCacheSync<'a> {
-    pub(crate) entries: &'a [TranscriptEntry],
-    pub(crate) entry_revs: &'a [u64],
-    pub(crate) collection_rev: u64,
+    pub(crate) tracked: &'a TrackedEntries,
+    pub(crate) slice_start: usize,
     pub(crate) entry_offset: usize,
     pub(crate) hidden_turns: usize,
     pub(crate) default_expanded: bool,
     pub(crate) expand_overrides: &'a ExpandOverrides,
-    pub(crate) expand_rev: u64,
     pub(crate) surface_copied_block: Option<CodeBlockId>,
     pub(crate) highlight_user_turn: Option<usize>,
     pub(crate) rewind_file_counts: &'a [usize],
-    pub(crate) style: &'a TranscriptStyleKey,
+    pub(crate) style: TranscriptStyleView<'a>,
     pub(crate) running_glyph: &'a str,
     pub(crate) now: Instant,
 }
@@ -165,58 +194,66 @@ impl TranscriptRenderCache {
         FEntry: FnMut(usize, &TranscriptEntry, bool, bool, usize) -> RenderedCachedEntry,
         FPreamble: FnOnce() -> Vec<Line<'static>>,
     {
-        let revs_valid = sync.entry_revs.len() == sync.entries.len();
-        let style_changed = self.style.as_ref() != Some(sync.style);
+        let slice_start = sync.slice_start.min(sync.tracked.len());
+        let entries = &sync.tracked.as_slice()[slice_start..];
+        let entry_revs = sync.tracked.revs_from(slice_start);
+        let collection_rev = sync.tracked.collection_rev();
+        let expand_rev = sync.expand_overrides.revision();
+        let style_changed = !self
+            .style
+            .as_ref()
+            .is_some_and(|cached| sync.style.matches(cached));
         let offset_changed = self.entry_offset != sync.entry_offset;
 
         let all_clean = !style_changed
             && !offset_changed
-            && revs_valid
             && self.hidden_turns == sync.hidden_turns
-            && self.was_empty == sync.entries.is_empty()
-            && self.entries.len() == sync.entries.len()
-            && self.collection_rev == sync.collection_rev
-            && self.expand_rev == sync.expand_rev
+            && self.was_empty == entries.is_empty()
+            && self.entries.len() == entries.len()
+            && self.collection_rev == collection_rev
+            && self.expand_rev == expand_rev
             && self.default_expanded == sync.default_expanded
             && self.copied_block == sync.surface_copied_block
             && self.highlight_user_turn == sync.highlight_user_turn
             && self.rewind_file_counts.as_slice() == sync.rewind_file_counts;
 
         if all_clean {
-            self.sync_running_tools(sync, &mut render_entry);
+            self.sync_running_tools(entries, sync, &mut render_entry);
             return;
         }
 
         let preamble_dirty = style_changed
             || offset_changed
             || self.hidden_turns != sync.hidden_turns
-            || self.was_empty != sync.entries.is_empty();
+            || self.was_empty != entries.is_empty();
 
         if style_changed || offset_changed {
             self.entries.clear();
             self.offsets.clear();
-            self.style = Some(sync.style.clone());
+            if style_changed {
+                self.style = Some(sync.style.to_owned());
+            }
             self.entry_offset = sync.entry_offset;
         }
 
-        let mut first_dirty_offset = self.entries.len().min(sync.entries.len());
+        let mut first_dirty_offset = self.entries.len().min(entries.len());
         if preamble_dirty {
             self.preamble = render_preamble();
             self.hidden_turns = sync.hidden_turns;
-            self.was_empty = sync.entries.is_empty();
+            self.was_empty = entries.is_empty();
             first_dirty_offset = 0;
         }
 
-        if sync.entries.len() < self.entries.len() {
-            self.entries.truncate(sync.entries.len());
-            first_dirty_offset = first_dirty_offset.min(sync.entries.len());
+        if entries.len() < self.entries.len() {
+            self.entries.truncate(entries.len());
+            first_dirty_offset = first_dirty_offset.min(entries.len());
         }
 
-        let first_entry_dirty = self.sync_entries(sync, revs_valid, &mut render_entry);
+        let first_entry_dirty = self.sync_entries(entries, entry_revs, sync, &mut render_entry);
         first_dirty_offset = first_dirty_offset.min(first_entry_dirty);
 
-        self.collection_rev = if revs_valid { sync.collection_rev } else { 0 };
-        self.expand_rev = sync.expand_rev;
+        self.collection_rev = collection_rev;
+        self.expand_rev = expand_rev;
         self.default_expanded = sync.default_expanded;
         self.copied_block = sync.surface_copied_block;
         self.highlight_user_turn = sync.highlight_user_turn;
@@ -326,6 +363,7 @@ impl TranscriptRenderCache {
 
     fn sync_running_tools<FEntry>(
         &mut self,
+        entries: &[TranscriptEntry],
         sync: TranscriptCacheSync<'_>,
         render_entry: &mut FEntry,
     ) where
@@ -336,7 +374,7 @@ impl TranscriptRenderCache {
         }
         let mut first_dirty_offset = self.entries.len();
         for &idx in &self.running_indices {
-            let entry = &sync.entries[idx];
+            let entry = &entries[idx];
             let snapshot = running_tool_snapshot(entry, sync.running_glyph, sync.now);
             if self.entries[idx].running_snapshot != snapshot {
                 let cached = &mut self.entries[idx];
@@ -366,8 +404,9 @@ impl TranscriptRenderCache {
 
     fn sync_entries<FEntry>(
         &mut self,
+        entries: &[TranscriptEntry],
+        entry_revs: &[u64],
         sync: TranscriptCacheSync<'_>,
-        revs_valid: bool,
         render_entry: &mut FEntry,
     ) -> usize
     where
@@ -375,12 +414,12 @@ impl TranscriptRenderCache {
     {
         self.running_indices.clear();
         self.entry_turn_indices.clear();
-        self.entry_turn_indices.reserve(sync.entries.len());
+        self.entry_turn_indices.reserve(entries.len());
         self.selected_entry_idx = None;
 
-        let mut first_dirty_offset = sync.entries.len();
+        let mut first_dirty_offset = entries.len();
         let mut next_turn_idx = 0usize;
-        for (idx, entry) in sync.entries.iter().enumerate() {
+        for (idx, entry) in entries.iter().enumerate() {
             let abs_idx = sync.entry_offset + idx;
             let is_turn = entry.is_user_turn_entry();
             let turn_idx = if is_turn {
@@ -414,16 +453,15 @@ impl TranscriptRenderCache {
                 self.running_indices.push(idx);
             }
 
-            let entry_rev = if revs_valid { sync.entry_revs[idx] } else { 0 };
-            let is_hit = revs_valid
-                && self.entries.get(idx).is_some_and(|cached| {
-                    cached.rev == entry_rev
-                        && cached.expanded == expanded
-                        && cached.selected == selected
-                        && cached.rewind_file_count == rewind_file_count
-                        && cached.copied_block_idx == copied_block_idx
-                        && cached.running_snapshot == running_snapshot
-                });
+            let entry_rev = entry_revs[idx];
+            let is_hit = self.entries.get(idx).is_some_and(|cached| {
+                cached.rev == entry_rev
+                    && cached.expanded == expanded
+                    && cached.selected == selected
+                    && cached.rewind_file_count == rewind_file_count
+                    && cached.copied_block_idx == copied_block_idx
+                    && cached.running_snapshot == running_snapshot
+            });
             if is_hit {
                 continue;
             }
@@ -503,82 +541,48 @@ mod tests {
 
     use super::{
         CachedActionHit, RenderedCachedEntry, TranscriptCacheSync, TranscriptRenderCache,
-        TranscriptStyleKey,
+        TranscriptStyleView,
     };
-    use crate::app::{ExpandOverrides, TranscriptEntry};
+    use crate::app::{ExpandOverrides, TrackedEntries, TranscriptEntry};
     use crate::render::hit_map::{HitMap, HitTarget};
     use crate::style::config::{Density, TuiConfig};
     use crate::style::theme::Theme;
     use crate::test_support::line_text;
 
-    fn test_style(density: Density) -> TranscriptStyleKey {
-        let config = TuiConfig::default();
-        TranscriptStyleKey {
-            width: 80,
-            density,
-            prefixes: config.chrome.prefixes,
-            glyphs: config.glyphs,
-            theme: Theme::default(),
-            copy_buttons: true,
-            show_expand_hint: true,
-        }
-    }
-
     #[test]
     fn large_transcript_slices_top_middle_separator_and_bottom_and_records_visible_hits_only() {
         let entry_count = 500usize;
         let lines_per_entry = 21usize;
-        let entries: Vec<TranscriptEntry> = (0..entry_count)
-            .map(|idx| TranscriptEntry::System(format!("entry-{idx}")))
-            .collect();
-        let revs: Vec<u64> = (1..=u64::try_from(entry_count).expect("fits u64")).collect();
-        let style = test_style(Density::Normal);
-        let now = Instant::now();
+        let entries = TrackedEntries::from_vec(
+            (0..entry_count)
+                .map(|idx| TranscriptEntry::System(format!("entry-{idx}")))
+                .collect(),
+        );
 
         let mut cache = TranscriptRenderCache::new();
-        let overrides = ExpandOverrides::new();
-        cache.sync(
-            TranscriptCacheSync {
-                entries: &entries,
-                entry_revs: &revs,
-                collection_rev: 1,
-                entry_offset: 0,
-                hidden_turns: 0,
-                default_expanded: false,
-                expand_overrides: &overrides,
-                expand_rev: 0,
-                surface_copied_block: None,
-                highlight_user_turn: None,
-                rewind_file_counts: &[],
-                style: &style,
-                running_glyph: "*",
-                now,
-            },
-            |idx, _, _, _, _| {
-                if idx == 250 {
-                    return RenderedCachedEntry {
-                        lines: Vec::new(),
-                        code_hits: Vec::new(),
-                        show_all_hit: None,
-                        toggleable: false,
-                    };
-                }
-                let lines = (0..lines_per_entry)
-                    .map(|row| Line::raw(format!("e{idx}-r{row}")))
-                    .collect();
-                RenderedCachedEntry {
-                    lines,
+        sync_default_cache(&mut cache, &entries, Density::Normal, |idx, _, _, _, _| {
+            if idx == 250 {
+                return RenderedCachedEntry {
+                    lines: Vec::new(),
                     code_hits: Vec::new(),
-                    show_all_hit: Some(CachedActionHit {
-                        row: lines_per_entry - 1,
-                        col_offset: 3,
-                        width: 10,
-                    }),
-                    toggleable: true,
-                }
-            },
-            Vec::new,
-        );
+                    show_all_hit: None,
+                    toggleable: false,
+                };
+            }
+            let lines = (0..lines_per_entry)
+                .map(|row| Line::raw(format!("e{idx}-r{row}")))
+                .collect();
+            RenderedCachedEntry {
+                lines,
+                code_hits: Vec::new(),
+                show_all_hit: Some(CachedActionHit {
+                    row: lines_per_entry - 1,
+                    col_offset: 3,
+                    width: 10,
+                }),
+                toggleable: true,
+            }
+        });
 
         let expected_total = (entry_count - 1) * lines_per_entry + (entry_count - 1);
         assert_eq!(cache.total_lines(), expected_total);
@@ -634,28 +638,34 @@ mod tests {
     }
 
     #[test]
-    fn mismatched_entry_revs_length_bypasses_fast_path_safely() {
-        let mut entries = vec![TranscriptEntry::System("first".into())];
-        let revs = vec![1u64];
-        let style = test_style(Density::Compact);
+    fn tracked_entries_sync_rerenders_only_newly_pushed_entry() {
+        let mut entries = TrackedEntries::from_vec(vec![TranscriptEntry::System("first".into())]);
+        let config = TuiConfig::default();
+        let theme = Theme::default();
+        let style = TranscriptStyleView {
+            width: 80,
+            density: Density::Compact,
+            prefixes: &config.chrome.prefixes,
+            glyphs: &config.glyphs,
+            theme: &theme,
+            copy_buttons: true,
+        };
         let now = Instant::now();
 
         let mut cache = TranscriptRenderCache::new();
         let overrides = ExpandOverrides::new();
         cache.sync(
             TranscriptCacheSync {
-                entries: &entries,
-                entry_revs: &revs,
-                collection_rev: 1,
+                tracked: &entries,
+                slice_start: 0,
                 entry_offset: 0,
                 hidden_turns: 0,
                 default_expanded: false,
                 expand_overrides: &overrides,
-                expand_rev: 0,
                 surface_copied_block: None,
                 highlight_user_turn: None,
                 rewind_file_counts: &[],
-                style: &style,
+                style,
                 running_glyph: "*",
                 now,
             },
@@ -673,18 +683,16 @@ mod tests {
         cache.reset_render_count();
         cache.sync(
             TranscriptCacheSync {
-                entries: &entries,
-                entry_revs: &revs,
-                collection_rev: 1,
+                tracked: &entries,
+                slice_start: 0,
                 entry_offset: 0,
                 hidden_turns: 0,
                 default_expanded: false,
                 expand_overrides: &overrides,
-                expand_rev: 0,
                 surface_copied_block: None,
                 highlight_user_turn: None,
                 rewind_file_counts: &[],
-                style: &style,
+                style,
                 running_glyph: "*",
                 now,
             },
@@ -696,7 +704,45 @@ mod tests {
             },
             Vec::new,
         );
-        assert_eq!(cache.render_count(), 2);
+        assert_eq!(cache.render_count(), 1);
         assert_eq!(cache.total_lines(), 2);
+    }
+
+    fn sync_default_cache<F>(
+        cache: &mut TranscriptRenderCache,
+        entries: &TrackedEntries,
+        density: Density,
+        render_entry: F,
+    ) where
+        F: FnMut(usize, &TranscriptEntry, bool, bool, usize) -> RenderedCachedEntry,
+    {
+        let config = TuiConfig::default();
+        let theme = Theme::default();
+        let overrides = ExpandOverrides::new();
+        cache.sync(
+            TranscriptCacheSync {
+                tracked: entries,
+                slice_start: 0,
+                entry_offset: 0,
+                hidden_turns: 0,
+                default_expanded: false,
+                expand_overrides: &overrides,
+                surface_copied_block: None,
+                highlight_user_turn: None,
+                rewind_file_counts: &[],
+                style: TranscriptStyleView {
+                    width: 80,
+                    density,
+                    prefixes: &config.chrome.prefixes,
+                    glyphs: &config.glyphs,
+                    theme: &theme,
+                    copy_buttons: true,
+                },
+                running_glyph: "*",
+                now: Instant::now(),
+            },
+            render_entry,
+            Vec::new,
+        );
     }
 }

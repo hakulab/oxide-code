@@ -471,6 +471,35 @@ pub(crate) struct CachedEntryViewerLines {
     pub(crate) lines: Vec<Line<'static>>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct ViewerLinesCache(RefCell<Option<Box<CachedEntryViewerLines>>>);
+
+impl ViewerLinesCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn borrow(&self) -> std::cell::Ref<'_, Option<Box<CachedEntryViewerLines>>> {
+        self.0.borrow()
+    }
+
+    pub(crate) fn borrow_mut(&self) -> std::cell::RefMut<'_, Option<Box<CachedEntryViewerLines>>> {
+        self.0.borrow_mut()
+    }
+}
+
+impl Clone for ViewerLinesCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for ViewerLinesCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntryViewerState {
     pub source: EntryViewerSource,
@@ -478,7 +507,7 @@ pub struct EntryViewerState {
     pub entry: TranscriptEntry,
     pub scroll: TopScrollState,
     pub(crate) return_to: Option<Box<FullscreenMode>>,
-    pub(crate) cache: RefCell<Option<Box<CachedEntryViewerLines>>>,
+    pub(crate) cache: ViewerLinesCache,
 }
 
 #[derive(Debug, Clone, PartialEq)]

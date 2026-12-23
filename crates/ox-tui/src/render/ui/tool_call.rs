@@ -15,8 +15,8 @@ use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
 use super::disclosure::{
-    BoundedBodySpec, INLINE_HEAD_LINES, INLINE_MAX_BODY_LINES, INLINE_TAIL_LINES,
-    RenderedActionHit, bound_inline_body_lines, push_viewer_cap_notice,
+    BoundedBodySpec, INLINE_MAX_BODY_LINES, RenderedActionHit, bound_inline_body_lines,
+    cap_viewer_lines, push_capped_lines, push_viewer_cap_notice, slice_inline_head_tail,
 };
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{
@@ -306,6 +306,7 @@ fn render_expanded_tool_body(
                 target,
                 gutter_ctx,
                 true,
+                None,
             );
         }
 
@@ -319,22 +320,14 @@ fn render_expanded_tool_body(
                 body_lines.push(Line::from(gutter_ctx.gutter.clone()));
             }
             if let Some(json_value) = parse_inline_json_output(text, output_is_error) {
-                let pretty = serde_json::to_string_pretty(&json_value)
-                    .unwrap_or_else(|_| json_value.to_string());
-                let block = DisplayBlock::Code {
-                    lang: Some("json".to_owned()),
-                    title: None,
-                    start_line: None,
-                    content: pretty,
-                    truncated: false,
-                    omitted_lines: None,
-                };
+                let block = build_json_code_block(None, &json_value, false);
                 pre_omitted += render_display_blocks(
                     &mut body_lines,
                     &[Cow::Owned(block)],
                     target,
                     gutter_ctx,
                     true,
+                    None,
                 );
             } else {
                 let total_raw = text.lines().count();
@@ -344,9 +337,8 @@ fn render_expanded_tool_body(
                     theme.tool.body
                 };
                 if total_raw > INLINE_MAX_BODY_LINES {
-                    let mut tail: Vec<&str> = text.lines().rev().take(INLINE_TAIL_LINES).collect();
-                    tail.reverse();
-                    for line in text.lines().take(INLINE_HEAD_LINES).chain(tail) {
+                    let (selected, skipped) = slice_inline_head_tail(text.lines(), true);
+                    for (_, line) in selected {
                         let clean = sanitize_body_line(line);
                         push_gutter_line(
                             &mut body_lines,
@@ -354,7 +346,7 @@ fn render_expanded_tool_body(
                             gutter_ctx,
                         );
                     }
-                    pre_omitted += total_raw - INLINE_HEAD_LINES - INLINE_TAIL_LINES;
+                    pre_omitted += skipped;
                 } else {
                     let block = clamped_text_block(None, text, output_is_error);
                     pre_omitted += render_display_blocks(
@@ -363,6 +355,7 @@ fn render_expanded_tool_body(
                         target,
                         gutter_ctx,
                         true,
+                        None,
                     );
                 }
             }
@@ -374,7 +367,8 @@ fn render_expanded_tool_body(
             blocks.push(Cow::Owned(overflow));
         }
         blocks.extend(explicit_blocks);
-        pre_omitted += render_display_blocks(&mut body_lines, &blocks, target, gutter_ctx, true);
+        pre_omitted +=
+            render_display_blocks(&mut body_lines, &blocks, target, gutter_ctx, true, None);
     }
 
     (body_lines, pre_omitted)
@@ -399,18 +393,27 @@ pub(super) fn render_tool_call_full(
             blocks.push(Cow::Owned(overflow));
         }
         blocks.extend(explicit_blocks);
-        _ = render_display_blocks(out, &blocks, target.as_deref(), &gutter_ctx, false);
-        cap_viewer_lines(out, max_lines, theme, width, ascii);
+        let omitted = render_display_blocks(
+            out,
+            &blocks,
+            target.as_deref(),
+            &gutter_ctx,
+            false,
+            Some(max_lines),
+        );
+        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
         return;
     }
 
+    let mut omitted = 0usize;
     if let Some(overflow) = args_overflow {
-        _ = render_display_blocks(
+        omitted += render_display_blocks(
             out,
             &[Cow::Owned(overflow)],
             target.as_deref(),
             &gutter_ctx,
             false,
+            Some(max_lines),
         );
     }
 
@@ -419,6 +422,7 @@ pub(super) fn render_tool_call_full(
             if out.is_empty() {
                 out.push(Line::from(Span::styled("Running...", theme.tool.running)));
             }
+            finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
             return;
         }
         ToolCallStatus::Ok(output) if !output.is_empty() => Some((output.as_str(), false)),
@@ -430,32 +434,31 @@ pub(super) fn render_tool_call_full(
         if out.is_empty() {
             out.push(Line::from(Span::styled("(no output)", theme.chrome.muted)));
         }
+        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
         return;
     };
+
+    if out.len() >= max_lines {
+        let remaining = omitted.saturating_add(text.lines().count());
+        finalize_viewer_cap(out, max_lines, remaining, theme, width, ascii);
+        return;
+    }
 
     if !out.is_empty() {
         out.push(Line::default());
     }
 
     if let Some(json_value) = parse_inline_json_output(text, is_error) {
-        let pretty =
-            serde_json::to_string_pretty(&json_value).unwrap_or_else(|_| json_value.to_string());
-        let block = DisplayBlock::Code {
-            lang: Some("json".to_owned()),
-            title: None,
-            start_line: None,
-            content: pretty,
-            truncated: false,
-            omitted_lines: None,
-        };
-        _ = render_display_blocks(
+        let block = build_json_code_block(None, &json_value, false);
+        omitted += render_display_blocks(
             out,
             &[Cow::Owned(block)],
             target.as_deref(),
             &gutter_ctx,
             false,
+            Some(max_lines),
         );
-        cap_viewer_lines(out, max_lines, theme, width, ascii);
+        finalize_viewer_cap(out, max_lines, omitted, theme, width, ascii);
         return;
     }
 
@@ -464,52 +467,52 @@ pub(super) fn render_tool_call_full(
     } else {
         theme.tool.body
     };
-    let mut raw_iter = text.lines();
-    let mut remaining_raw = 0usize;
-    for raw_line in raw_iter.by_ref() {
-        if out.len() >= max_lines {
-            remaining_raw = 1 + raw_iter.count();
-            break;
-        }
-        let clean = sanitize_body_line(raw_line);
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(clean.into_owned(), body_style)),
-            &gutter_ctx,
-        );
-    }
-    let wrapped_overflow = out.len().saturating_sub(max_lines);
-    let total_remaining = remaining_raw.saturating_add(wrapped_overflow);
-    if total_remaining > 0 {
-        out.truncate(max_lines);
-        push_viewer_cap_notice(out, total_remaining, theme, width, ascii);
-    }
+    push_capped_lines(
+        out,
+        text.lines(),
+        max_lines,
+        theme,
+        width,
+        ascii,
+        |dst, raw_line| {
+            let clean = sanitize_body_line(raw_line);
+            push_gutter_line(
+                dst,
+                Line::from(Span::styled(clean.into_owned(), body_style)),
+                &gutter_ctx,
+            );
+        },
+    );
 }
 
-pub(super) fn tool_call_title_target(call: ToolCallView<'_>) -> Option<String> {
-    if let Some(explicit) = call
-        .display
-        .and_then(|d| d.summary.as_deref())
-        .and_then(sanitize_single_line_text)
-        .or_else(|| call.summary.and_then(sanitize_single_line_text))
-    {
-        return Some(explicit);
-    }
-    summarize_args_with_options(call.arguments, 80, false, false, true).0
-}
-
-fn cap_viewer_lines(
+fn finalize_viewer_cap(
     out: &mut Vec<Line<'static>>,
     max_lines: usize,
+    extra_omitted: usize,
     theme: &Theme,
     width: u16,
     ascii: bool,
 ) {
-    if out.len() > max_lines {
-        let remaining = out.len() - max_lines;
+    if extra_omitted > 0 {
+        let overflow = out.len().saturating_sub(max_lines);
         out.truncate(max_lines);
-        push_viewer_cap_notice(out, remaining, theme, width, ascii);
+        push_viewer_cap_notice(
+            out,
+            extra_omitted.saturating_add(overflow),
+            theme,
+            width,
+            ascii,
+        );
+    } else {
+        cap_viewer_lines(out, max_lines, theme, width, ascii);
     }
+}
+
+pub(super) fn tool_call_title_target(call: ToolCallView<'_>) -> Option<String> {
+    if let Some(explicit) = explicit_summary(call) {
+        return Some(explicit);
+    }
+    summarize_args_with_options(call.arguments, 80, false, false, true).0
 }
 
 fn normalize_tool_call_header<'a>(
@@ -556,17 +559,19 @@ fn collect_explicit_blocks<'a>(
         .unwrap_or_default()
 }
 
+fn explicit_summary(call: ToolCallView<'_>) -> Option<String> {
+    call.display
+        .and_then(|d| d.summary.as_deref())
+        .and_then(sanitize_single_line_text)
+        .or_else(|| call.summary.and_then(sanitize_single_line_text))
+}
+
 fn resolve_target_and_args_full(
     call: ToolCallView<'_>,
     max_width: usize,
     ascii: bool,
 ) -> (Option<String>, Option<DisplayBlock>) {
-    if let Some(explicit) = call
-        .display
-        .and_then(|d| d.summary.as_deref())
-        .and_then(sanitize_single_line_text)
-        .or_else(|| call.summary.and_then(sanitize_single_line_text))
-    {
+    if let Some(explicit) = explicit_summary(call) {
         return (Some(explicit), None);
     }
     summarize_args_with_options(call.arguments, max_width, ascii, true, false)
@@ -701,12 +706,7 @@ fn resolve_target_and_args(
     ctx: ToolCallCtx<'_>,
     build_overflow: bool,
 ) -> (Option<String>, Option<DisplayBlock>) {
-    if let Some(explicit) = call
-        .display
-        .and_then(|d| d.summary.as_deref())
-        .and_then(sanitize_single_line_text)
-        .or_else(|| call.summary.and_then(sanitize_single_line_text))
-    {
+    if let Some(explicit) = explicit_summary(call) {
         return (Some(explicit), None);
     }
 

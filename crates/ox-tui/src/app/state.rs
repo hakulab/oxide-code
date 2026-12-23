@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -258,10 +259,19 @@ impl SessionMeta {
 }
 
 /// Per-entry expand overrides keyed by absolute transcript entry index.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ExpandOverrides {
     entries: HashSet<usize>,
+    revision: u64,
 }
+
+impl PartialEq for ExpandOverrides {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for ExpandOverrides {}
 
 impl ExpandOverrides {
     #[must_use]
@@ -275,8 +285,12 @@ impl ExpandOverrides {
     }
 
     #[must_use]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+    pub(crate) const fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) const fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
     }
 
     #[must_use]
@@ -288,60 +302,232 @@ impl ExpandOverrides {
         if !self.entries.remove(&entry_idx) {
             _ = self.entries.insert(entry_idx);
         }
+        self.bump_revision();
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            self.bump_revision();
+        }
     }
 
     pub fn truncate(&mut self, len: usize) {
+        let before = self.entries.len();
         self.entries.retain(|&idx| idx < len);
+        if self.entries.len() != before {
+            self.bump_revision();
+        }
     }
 
     pub fn prune_before(&mut self, min_idx: usize) {
+        let before = self.entries.len();
         self.entries.retain(|&idx| idx >= min_idx);
+        if self.entries.len() != before {
+            self.bump_revision();
+        }
     }
 
     pub fn remove_at(&mut self, pos: usize) {
-        self.entries = self
-            .entries
-            .drain()
-            .filter_map(|idx| match idx.cmp(&pos) {
-                Ordering::Less => Some(idx),
-                Ordering::Equal => None,
-                Ordering::Greater => Some(idx - 1),
-            })
-            .collect();
+        if !self.entries.is_empty() {
+            self.entries = self
+                .entries
+                .drain()
+                .filter_map(|idx| match idx.cmp(&pos) {
+                    Ordering::Less => Some(idx),
+                    Ordering::Equal => None,
+                    Ordering::Greater => Some(idx - 1),
+                })
+                .collect();
+            self.bump_revision();
+        }
     }
 }
 
-/// Per-entry and collection revision counters for incremental transcript render caching.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EntryRevisions {
+/// Transcript entry list paired with per-entry and collection revision counters so mutations
+/// cannot drift from render-cache invalidation.
+#[derive(Debug, Clone)]
+pub struct TrackedEntries {
+    entries: Vec<TranscriptEntry>,
+    revs: Vec<u64>,
     next_rev: u64,
     collection_rev: u64,
-    per_entry: Vec<u64>,
 }
 
-impl Default for EntryRevisions {
+impl Default for TrackedEntries {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl EntryRevisions {
-    pub(crate) const fn new() -> Self {
+impl PartialEq for TrackedEntries {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl Eq for TrackedEntries {}
+
+impl PartialEq<Vec<TranscriptEntry>> for TrackedEntries {
+    fn eq(&self, other: &Vec<TranscriptEntry>) -> bool {
+        self.entries == *other
+    }
+}
+
+impl PartialEq<[TranscriptEntry]> for TrackedEntries {
+    fn eq(&self, other: &[TranscriptEntry]) -> bool {
+        self.entries.as_slice() == other
+    }
+}
+
+impl Deref for TrackedEntries {
+    type Target = [TranscriptEntry];
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl TrackedEntries {
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
+            entries: Vec::new(),
+            revs: Vec::new(),
             next_rev: 1,
             collection_rev: 1,
-            per_entry: Vec::new(),
         }
     }
 
-    pub(crate) fn with_len(len: usize) -> Self {
-        let mut revs = Self::new();
-        revs.reset_len(len);
-        revs
+    #[must_use]
+    pub fn from_vec(entries: Vec<TranscriptEntry>) -> Self {
+        let mut tracked = Self::new();
+        tracked.replace_all(entries);
+        tracked
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[TranscriptEntry] {
+        &self.entries
+    }
+
+    pub(crate) const fn collection_rev(&self) -> u64 {
+        self.collection_rev
+    }
+
+    pub(crate) fn revs_from(&self, offset: usize) -> &[u64] {
+        &self.revs[offset.min(self.revs.len())..]
+    }
+
+    pub(crate) fn push(&mut self, entry: TranscriptEntry) {
+        let rev = self.alloc_rev();
+        self.entries.push(entry);
+        self.revs.push(rev);
+        self.bump_collection();
+    }
+
+    pub(crate) fn remove(&mut self, idx: usize) -> TranscriptEntry {
+        let removed = self.entries.remove(idx);
+        _ = self.revs.remove(idx);
+        self.bump_collection();
+        removed
+    }
+
+    pub(crate) fn drain_prefix(&mut self, count: usize) {
+        let n = count.min(self.entries.len());
+        if n > 0 {
+            self.entries.drain(..n);
+            self.revs.drain(..n);
+            self.bump_collection();
+        }
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        if len < self.entries.len() {
+            self.entries.truncate(len);
+            self.revs.truncate(len);
+            self.bump_collection();
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            self.revs.clear();
+            self.bump_collection();
+        }
+    }
+
+    pub(crate) fn replace_all(&mut self, entries: Vec<TranscriptEntry>) {
+        self.entries = entries;
+        self.revs.clear();
+        self.revs.reserve(self.entries.len());
+        for _ in 0..self.entries.len() {
+            let rev = self.alloc_rev();
+            self.revs.push(rev);
+        }
+        self.bump_collection();
+    }
+
+    pub(crate) fn mutate_at<R>(
+        &mut self,
+        idx: usize,
+        f: impl FnOnce(&mut TranscriptEntry) -> R,
+    ) -> Option<R> {
+        let entry = self.entries.get_mut(idx)?;
+        let result = f(entry);
+        let rev = self.alloc_rev();
+        self.revs[idx] = rev;
+        self.bump_collection();
+        Some(result)
+    }
+
+    pub(crate) fn mutate_last_if(&mut self, f: impl FnOnce(&mut TranscriptEntry) -> bool) -> bool {
+        let Some(last) = self.entries.last_mut() else {
+            return false;
+        };
+        if !f(last) {
+            return false;
+        }
+        let rev = self.alloc_rev();
+        let last_idx = self.revs.len() - 1;
+        self.revs[last_idx] = rev;
+        self.bump_collection();
+        true
+    }
+
+    pub(crate) fn mutate_rev_find(
+        &mut self,
+        predicate: impl Fn(&TranscriptEntry) -> bool,
+        f: impl FnOnce(&mut TranscriptEntry),
+    ) -> bool {
+        let Some((idx, entry)) = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find(|(_, entry)| predicate(entry))
+        else {
+            return false;
+        };
+        f(entry);
+        let rev = self.alloc_rev();
+        self.revs[idx] = rev;
+        self.bump_collection();
+        true
+    }
+
+    pub(crate) fn mutate_each_if(&mut self, mut f: impl FnMut(&mut TranscriptEntry) -> bool) {
+        let mut any_dirty = false;
+        for idx in 0..self.entries.len() {
+            if f(&mut self.entries[idx]) {
+                self.revs[idx] = self.alloc_rev();
+                any_dirty = true;
+            }
+        }
+        if any_dirty {
+            self.bump_collection();
+        }
     }
 
     const fn alloc_rev(&mut self) -> u64 {
@@ -359,65 +545,6 @@ impl EntryRevisions {
             self.collection_rev = 1;
         }
     }
-
-    pub(crate) fn push(&mut self) {
-        let rev = self.alloc_rev();
-        self.per_entry.push(rev);
-        self.bump_collection();
-    }
-
-    pub(crate) fn mark_dirty(&mut self, idx: usize) {
-        if idx < self.per_entry.len() {
-            let rev = self.alloc_rev();
-            self.per_entry[idx] = rev;
-            self.bump_collection();
-        }
-    }
-
-    pub(crate) fn remove(&mut self, idx: usize) {
-        if idx < self.per_entry.len() {
-            self.per_entry.remove(idx);
-            self.bump_collection();
-        }
-    }
-
-    pub(crate) fn drain_prefix(&mut self, count: usize) {
-        let n = count.min(self.per_entry.len());
-        if n > 0 {
-            self.per_entry.drain(..n);
-            self.bump_collection();
-        }
-    }
-
-    pub(crate) fn truncate(&mut self, len: usize) {
-        if len < self.per_entry.len() {
-            self.per_entry.truncate(len);
-            self.bump_collection();
-        }
-    }
-
-    pub(crate) fn reset_len(&mut self, len: usize) {
-        self.per_entry.clear();
-        self.per_entry.reserve(len);
-        for _ in 0..len {
-            let rev = self.alloc_rev();
-            self.per_entry.push(rev);
-        }
-        self.bump_collection();
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.per_entry.clear();
-        self.bump_collection();
-    }
-
-    pub(crate) const fn collection_rev(&self) -> u64 {
-        self.collection_rev
-    }
-
-    pub(crate) fn slice_from(&self, offset: usize) -> &[u64] {
-        &self.per_entry[offset.min(self.per_entry.len())..]
-    }
 }
 
 /// Default expand state with per-entry overrides keyed by absolute transcript entry index.
@@ -425,7 +552,6 @@ impl EntryRevisions {
 pub struct ExpandState {
     default_expanded: bool,
     overrides: ExpandOverrides,
-    revision: u64,
 }
 
 impl ExpandState {
@@ -434,7 +560,6 @@ impl ExpandState {
         Self {
             default_expanded,
             overrides: ExpandOverrides::new(),
-            revision: 0,
         }
     }
 
@@ -448,25 +573,16 @@ impl ExpandState {
         &self.overrides
     }
 
-    #[must_use]
-    pub(crate) const fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    pub(crate) const fn bump_revision(&mut self) {
-        self.revision = self.revision.wrapping_add(1);
-    }
-
     pub fn set_default(&mut self, expanded: bool) {
         self.default_expanded = expanded;
         self.overrides.clear();
-        self.bump_revision();
+        self.overrides.bump_revision();
     }
 
     pub fn toggle_all(&mut self) {
         self.default_expanded = !self.default_expanded;
         self.overrides.clear();
-        self.bump_revision();
+        self.overrides.bump_revision();
     }
 
     #[must_use]
@@ -476,44 +592,28 @@ impl ExpandState {
 
     pub fn toggle_entry(&mut self, entry_idx: usize) {
         self.overrides.toggle(entry_idx);
-        self.bump_revision();
     }
 
     pub fn clear_overrides(&mut self) {
-        if !self.overrides.is_empty() {
-            self.overrides.clear();
-            self.bump_revision();
-        }
+        self.overrides.clear();
     }
 
     pub fn truncate(&mut self, len: usize) {
-        let before = self.overrides.len();
         self.overrides.truncate(len);
-        if self.overrides.len() != before {
-            self.bump_revision();
-        }
     }
 
     pub fn prune_before(&mut self, min_idx: usize) {
-        let before = self.overrides.len();
         self.overrides.prune_before(min_idx);
-        if self.overrides.len() != before {
-            self.bump_revision();
-        }
     }
 
     pub fn remove_at(&mut self, pos: usize) {
-        if !self.overrides.is_empty() {
-            self.overrides.remove_at(pos);
-            self.bump_revision();
-        }
+        self.overrides.remove_at(pos);
     }
 }
 
 #[derive(Debug)]
 pub(super) struct TranscriptState {
-    pub(super) entries: Vec<TranscriptEntry>,
-    pub(super) entry_revs: EntryRevisions,
+    pub(super) entries: TrackedEntries,
     visible_start: usize,
     hidden_turns: usize,
     pub(super) clear_keep_turns: usize,
@@ -528,8 +628,7 @@ pub(super) struct TranscriptState {
 impl Default for TranscriptState {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
-            entry_revs: EntryRevisions::new(),
+            entries: TrackedEntries::new(),
             visible_start: 0,
             hidden_turns: 0,
             clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
@@ -588,8 +687,7 @@ impl TranscriptState {
             return;
         };
         self.messages.remove(msg_pos);
-        self.entries.remove(entry_pos);
-        self.entry_revs.remove(entry_pos);
+        _ = self.entries.remove(entry_pos);
         self.expand.remove_at(entry_pos);
         if entry_pos < self.visible_start {
             self.visible_start -= 1;
@@ -609,8 +707,10 @@ impl TranscriptState {
         has_leading_compaction_summary: bool,
     ) {
         let has_leading_compaction_summary = has_leading_compaction_summary && !messages.is_empty();
-        self.entries = messages_to_transcript_entries(&messages, has_leading_compaction_summary);
-        self.entry_revs.reset_len(self.entries.len());
+        self.entries.replace_all(messages_to_transcript_entries(
+            &messages,
+            has_leading_compaction_summary,
+        ));
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.scroll.reset();
@@ -631,22 +731,29 @@ impl TranscriptState {
             return;
         };
         *text = rewrite_archive_pointer_session(text, parent_id, new_id);
-        if let Some(entry @ TranscriptEntry::CompactionSummary { .. }) = self.entries.first_mut() {
-            *entry = compaction_summary_entry(text.clone());
-            self.entry_revs.mark_dirty(0);
+        let updated = self
+            .entries
+            .mutate_at(0, |entry| {
+                if matches!(entry, TranscriptEntry::CompactionSummary { .. }) {
+                    *entry = compaction_summary_entry(text.clone());
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if updated {
             self.markdown_caches.borrow_mut().clear();
         }
     }
 
     pub(super) fn push_system_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::System(msg.into()));
-        self.entry_revs.push();
         self.scroll.reset();
     }
 
     pub(super) fn push_markdown_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::Markdown(msg.into()));
-        self.entry_revs.push();
         self.scroll.reset();
     }
 
@@ -654,7 +761,6 @@ impl TranscriptState {
         self.entries.push(TranscriptEntry::Recap {
             content: content.into(),
         });
-        self.entry_revs.push();
         self.scroll.reset();
     }
 
@@ -680,7 +786,6 @@ impl TranscriptState {
             exit_code,
             injected,
         });
-        self.entry_revs.push();
         self.scroll.reset();
     }
 
@@ -711,7 +816,6 @@ impl TranscriptState {
 
     pub(super) fn clear(&mut self) {
         self.entries.clear();
-        self.entry_revs.clear();
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.messages.clear();
@@ -743,7 +847,6 @@ impl TranscriptState {
             let old_visible_start = self.visible_start;
             self.messages.truncate(msg_idx);
             self.entries.truncate(idx);
-            self.entry_revs.truncate(idx);
             self.expand.truncate(idx);
             self.visible_start = self.visible_start.min(self.entries.len());
             self.hidden_turns = self

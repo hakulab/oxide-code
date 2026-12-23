@@ -1336,44 +1336,6 @@ fn tier1_inline_disclosure_bounds_thinking_and_remaps_compaction_summary_code_hi
     );
 }
 
-fn seed_cached_transcript_app() -> crate::app::App {
-    let mut app = test_app();
-    app.set_task_clock_override(Some(std::time::Instant::now()));
-    app.submit_user_message("turn 1".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
-    app.apply_agent_event(AgentEvent::TextDelta("```rs\nfn cached() {}\n```".into()));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: vec![Message::user("turn 1"), Message::assistant("done")],
-    });
-    app.submit_user_message("turn 2".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "t1".into(),
-        name: "read".into(),
-        arguments: serde_json::json!({"path": "a.rs"}),
-        summary: Some("a.rs".into()),
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "t1".into(),
-        name: "read".into(),
-        content: "ok".into(),
-        is_error: false,
-        display: None,
-    });
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: vec![
-            Message::user("turn 1"),
-            Message::assistant("done"),
-            Message::user("turn 2"),
-            Message::assistant("done 2"),
-        ],
-    });
-    app
-}
-
 #[test]
 fn transcript_render_cache_tracks_exact_rerender_counts_on_scroll_spinner_and_deltas() {
     let mut app = seed_cached_transcript_app();
@@ -1532,6 +1494,11 @@ fn transcript_render_cache_invalidates_on_style_changes_and_mutations() {
         TeammateState::Running,
     ));
     assert!(task_app.open_task_preview(0));
+    task_app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
+        name: "worker".into(),
+        event: AgentEvent::Error("initial-warm".into()),
+    });
+    _ = render_buffer(&task_app, 90, 16);
     for i in 0..(crate::app::MAX_TASK_PREVIEW_ENTRIES + 5) {
         task_app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
             name: "worker".into(),
@@ -1546,4 +1513,42 @@ fn transcript_render_cache_invalidates_on_style_changes_and_mutations() {
         )),
         "task preview cache must stay in sync after enforce_preview_bounds:\n{task_view}"
     );
+}
+
+fn seed_cached_transcript_app() -> crate::app::App {
+    let mut app = test_app();
+    app.set_task_clock_override(Some(std::time::Instant::now()));
+    app.submit_user_message("turn 1".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
+    app.apply_agent_event(AgentEvent::TextDelta("```rs\nfn cached() {}\n```".into()));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("turn 1"), Message::assistant("done")],
+    });
+    app.submit_user_message("turn 2".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "a.rs"}),
+        summary: Some("a.rs".into()),
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "t1".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![
+            Message::user("turn 1"),
+            Message::assistant("done"),
+            Message::user("turn 2"),
+            Message::assistant("done 2"),
+        ],
+    });
+    app
 }

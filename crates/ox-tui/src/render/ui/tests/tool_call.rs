@@ -661,6 +661,139 @@ fn tier1_inline_disclosure_bounds_json_code_and_diff_blocks() {
 }
 
 #[test]
+fn tier1_inline_disclosure_bounds_multi_hunk_diff_blocks() {
+    let multi_hunk_diff = indoc! {"
+        @@ -1,4 +1,9 @@
+        +hunk1-a1
+        +hunk1-a2
+        +hunk1-a3
+        +hunk1-a4
+        +hunk1-a5
+        +hunk1-a6
+        +hunk1-a7
+        +hunk1-a8
+        +hunk1-a9
+        @@ -20,2 +25,9 @@
+        +hunk2-b1
+        +hunk2-b2
+        +hunk2-b3
+        +hunk2-b4
+        +hunk2-b5
+        +hunk2-b6
+        +hunk2-b7
+        +hunk2-b8
+        +hunk2-b9
+        @@ -40,2 +50,8 @@
+        +hunk3-c1
+        +hunk3-c2
+        +hunk3-c3
+        +hunk3-c4
+        +hunk3-c5
+        +hunk3-c6
+        +hunk3-c7
+        +hunk3-c8
+    "};
+    let mut multi_diff_app = test_app();
+    multi_diff_app.set_expanded(true);
+    multi_diff_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c_mh".into(),
+        name: "patch".into(),
+        arguments: serde_json::json!({}),
+        summary: Some("src/multi.rs".into()),
+    });
+    multi_diff_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c_mh".into(),
+        name: "patch".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: serde_json::to_value(ToolDisplay::default().with_block(diff_block(
+            "src/multi.rs",
+            "rs",
+            None,
+            26,
+            0,
+            multi_hunk_diff.to_owned(),
+            false,
+        )))
+        .ok(),
+    });
+    let mh_view = render_to_string(&multi_diff_app, 80, 28);
+    assert!(mh_view.contains("hunk1-a1") && mh_view.contains("hunk1-a8"));
+    assert!(!mh_view.contains("hunk2-b5"));
+    assert!(mh_view.contains("hunk3-c3") && mh_view.contains("hunk3-c8"));
+    assert!(mh_view.contains("[Show all 26 lines]"));
+}
+
+#[test]
+fn tier1_inline_disclosure_bounds_fields_and_text_blocks_folding_omitted_lines() {
+    let fields_24: Vec<DisplayField> = (1..=24)
+        .map(|i| DisplayField {
+            key: format!("field_{i:02}"),
+            value: format!("val_{i:02}"),
+        })
+        .collect();
+    let mut fields_app = test_app();
+    fields_app.set_expanded(true);
+    fields_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c_fields".into(),
+        name: "inspect".into(),
+        arguments: serde_json::json!({}),
+        summary: Some("meta".into()),
+    });
+    fields_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c_fields".into(),
+        name: "inspect".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: serde_json::to_value(ToolDisplay::default().with_block(DisplayBlock::Fields {
+            title: None,
+            fields: fields_24,
+        }))
+        .ok(),
+    });
+    let fields_view = render_to_string(&fields_app, 80, 28);
+    assert!(fields_view.contains("field_01") && fields_view.contains("field_08"));
+    assert!(!fields_view.contains("field_12"));
+    assert!(fields_view.contains("field_19") && fields_view.contains("field_24"));
+    assert!(fields_view.contains("[Show all 24 lines]"));
+
+    let text_25: String = (1..=25)
+        .map(|i| format!("text-block-row-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut text_app = test_app();
+    text_app.set_expanded(true);
+    text_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "c_text".into(),
+        name: "log".into(),
+        arguments: serde_json::json!({}),
+        summary: Some("out.log".into()),
+    });
+    text_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "c_text".into(),
+        name: "log".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: serde_json::to_value(ToolDisplay::default().with_block(DisplayBlock::Text {
+            title: None,
+            content: text_25,
+            is_error: false,
+            truncated: true,
+            omitted_lines: Some(10),
+        }))
+        .ok(),
+    });
+    let text_view = render_to_string(&text_app, 80, 28);
+    assert!(text_view.contains("text-block-row-01") && text_view.contains("text-block-row-08"));
+    assert!(!text_view.contains("text-block-row-12"));
+    assert!(text_view.contains("text-block-row-20") && text_view.contains("text-block-row-25"));
+    assert!(
+        text_view.contains("21 lines omitted") && text_view.contains("[Show all 35 lines]"),
+        "upstream omitted_lines must fold into inline disclosure counts:\n{text_view}"
+    );
+}
+
+#[test]
 fn tier1_inline_disclosure_bounds_single_wrapped_line_and_narrow_widths() {
     let mut long_line_app = test_app();
     long_line_app.set_expanded(true);

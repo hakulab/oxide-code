@@ -1,4 +1,4 @@
-//! Fullscreen Tier 2 viewer for inspecting full transcript entries.
+//! Fullscreen entry viewer for inspecting complete transcript entries.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::disclosure::{ENTRY_VIEWER_MAX_LINES, push_viewer_cap_notice};
+use super::disclosure::{ENTRY_VIEWER_MAX_LINES, push_capped_lines};
 use super::hint_bar::{HintItem, render_interactive_hint_bar};
 use super::primitives::{
     render_divider, render_fullscreen_notice_footer, split_fullscreen_content,
@@ -91,207 +91,7 @@ fn ensure_cached_lines(state: &EntryViewerState, width: u16, theme: &Theme, asci
     }));
 }
 
-fn render_header(
-    view: EntryViewerRenderCtx<'_>,
-    total_rows: usize,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
-        return;
-    }
-
-    let noun = crate::pluralize(total_rows, "line", "lines");
-    let count_label = format!("{total_rows} {noun}");
-    let count_w = count_label.width();
-
-    let (left_area, right_area) = if count_w + 2 < width {
-        let right_w = u16::try_from(count_w).unwrap_or(area.width);
-        let [left, _, right] = Layout::horizontal([
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(right_w),
-        ])
-        .areas(area);
-        (left, Some(right))
-    } else {
-        (area, None)
-    };
-
-    let title = format_entry_title(&view.state.entry, view.config);
-    let fitted = truncate_to_width(&title, usize::from(left_area.width), ascii);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            fitted,
-            view.render.theme.overlay.title,
-        ))),
-        left_area,
-    );
-
-    if let Some(right) = right_area {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                count_label,
-                view.render.theme.chrome.muted,
-            )))
-            .alignment(Alignment::Right),
-            right,
-        );
-    }
-}
-
-fn render_body(state: &EntryViewerState, frame: &mut Frame, area: Rect) -> Option<ScrollSummary> {
-    if area.width == 0 || area.height == 0 {
-        _ = state.scroll.record_viewport(0, 0);
-        return None;
-    }
-
-    let cached = state.cache.borrow();
-    let lines: &[Line<'static>] = cached.as_ref().map_or(&[], |entry| entry.lines.as_slice());
-    let total_rows = lines.len();
-    let viewport_rows = usize::from(area.height);
-    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_rows)).unwrap_or(u16::MAX);
-    let effective_scroll = usize::from(state.scroll.record_viewport(area.height, max_scroll));
-    let end = effective_scroll
-        .saturating_add(viewport_rows)
-        .min(total_rows);
-    let visible: Vec<Line<'static>> = lines[effective_scroll..end].to_vec();
-    frame.render_widget(Paragraph::new(visible), area);
-
-    (total_rows > viewport_rows).then_some(ScrollSummary {
-        first_row: effective_scroll + 1,
-        last_row: end,
-        total_rows,
-    })
-}
-
-fn render_footer(
-    view: EntryViewerRenderCtx<'_>,
-    scroll_summary: Option<ScrollSummary>,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
-    let scroll_text =
-        scroll_summary.map(|s| format!("{}-{} / {}", s.first_row, s.last_row, s.total_rows));
-    let scroll_w = scroll_text.as_deref().map_or(0, str::width);
-
-    let (hint_area, scroll_area) = if let Some(ref text) = scroll_text
-        && usize::from(area.width) > scroll_w + 12
-    {
-        let sw = u16::try_from(scroll_w).unwrap_or(0);
-        let [left, _, right] = Layout::horizontal([
-            Constraint::Min(1),
-            Constraint::Length(2),
-            Constraint::Length(sw),
-        ])
-        .areas(area);
-        (left, Some((right, text.as_str())))
-    } else {
-        (area, None)
-    };
-
-    if let Some(notice) = view.app.fullscreen_notice() {
-        render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
-    } else {
-        let items = [
-            (HintItem::new("j/k scroll", 2), None),
-            (HintItem::new("PgUp/PgDn page", 4), None),
-            (HintItem::new("g/G top/end", 3), None),
-            (
-                HintItem::new("c copy", 1),
-                Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Copy)),
-            ),
-            (
-                HintItem::new("q/Esc close", 0),
-                Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Close)),
-            ),
-        ];
-        render_interactive_hint_bar(
-            None,
-            &items,
-            view.render.theme.chrome.muted,
-            ascii,
-            frame,
-            hint_area,
-            hits,
-        );
-    }
-
-    if let Some((right_rect, text)) = scroll_area {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                text.to_owned(),
-                view.render.theme.chrome.muted,
-            )))
-            .alignment(Alignment::Right),
-            right_rect,
-        );
-    }
-}
-
-fn format_entry_title(entry: &TranscriptEntry, config: &TuiConfig) -> String {
-    match entry {
-        TranscriptEntry::ToolCall {
-            name,
-            arguments,
-            summary,
-            status,
-            display,
-            started_at,
-            duration,
-            ..
-        } => {
-            let icon = match status {
-                ToolCallStatus::Running(_) => config.glyphs.tool_running_frame(0),
-                ToolCallStatus::Ok(_) => config.glyphs.tool_ok.as_str(),
-                ToolCallStatus::Error(_) => config.glyphs.tool_error.as_str(),
-            };
-            let view = ToolCallView {
-                name,
-                arguments,
-                summary: summary.as_deref(),
-                status,
-                display: display.as_ref(),
-                started_at: *started_at,
-                duration: *duration,
-            };
-            let clean_name = sanitize_body_line(name);
-            match tool_call_title_target(view) {
-                Some(target) => format!("{icon} {clean_name}  {target}"),
-                None => format!("{icon} {clean_name}"),
-            }
-        }
-        TranscriptEntry::Thinking(_) => "Thinking".to_owned(),
-        TranscriptEntry::Shell {
-            command, exit_code, ..
-        } => {
-            let clean_cmd = sanitize_body_line(command);
-            let exit = exit_code.map_or_else(|| "err".to_owned(), |c| format!("exit {c}"));
-            format!("!{clean_cmd} ({exit})")
-        }
-        TranscriptEntry::CompactionSummary {
-            archived_seq_range, ..
-        } => match archived_seq_range {
-            Some((start, end)) => format!("Compaction summary (seq {start}..={end})"),
-            None => "Compaction summary".to_owned(),
-        },
-        TranscriptEntry::User(_) => "User message".to_owned(),
-        TranscriptEntry::Assistant(_) => "Assistant message".to_owned(),
-        TranscriptEntry::System(_) => "System message".to_owned(),
-        TranscriptEntry::Markdown(_) => "Markdown".to_owned(),
-        TranscriptEntry::Recap { .. } => "Session recap".to_owned(),
-    }
-}
-
-fn build_entry_viewer_lines(
+pub(crate) fn build_entry_viewer_lines(
     entry: &TranscriptEntry,
     width: u16,
     theme: &Theme,
@@ -404,6 +204,33 @@ fn build_entry_viewer_lines(
     out
 }
 
+fn push_capped_raw_lines<'a>(
+    out: &mut Vec<Line<'static>>,
+    lines: impl Iterator<Item = &'a str>,
+    style: Style,
+    theme: &Theme,
+    width: u16,
+    ascii: bool,
+) {
+    let gutter_ctx = GutterCtx::plain(theme, width, ascii);
+    push_capped_lines(
+        out,
+        lines,
+        ENTRY_VIEWER_MAX_LINES,
+        theme,
+        width,
+        ascii,
+        |dst, raw_line| {
+            let clean = sanitize_body_line(raw_line);
+            push_gutter_line(
+                dst,
+                Line::from(Span::styled(clean.into_owned(), style)),
+                &gutter_ctx,
+            );
+        },
+    );
+}
+
 fn push_compaction_summary_viewer_lines(
     out: &mut Vec<Line<'static>>,
     summary: &str,
@@ -447,36 +274,6 @@ fn push_non_empty_markdown(
     }
 }
 
-fn push_capped_raw_lines<'a>(
-    out: &mut Vec<Line<'static>>,
-    mut lines: impl Iterator<Item = &'a str>,
-    style: Style,
-    theme: &Theme,
-    width: u16,
-    ascii: bool,
-) {
-    let gutter_ctx = GutterCtx::plain(theme, width, ascii);
-    let mut remaining_raw = 0usize;
-    for raw_line in lines.by_ref() {
-        if out.len() >= ENTRY_VIEWER_MAX_LINES {
-            remaining_raw = 1 + lines.count();
-            break;
-        }
-        let clean = sanitize_body_line(raw_line);
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(clean.into_owned(), style)),
-            &gutter_ctx,
-        );
-    }
-    let wrapped_overflow = out.len().saturating_sub(ENTRY_VIEWER_MAX_LINES);
-    let total_remaining = remaining_raw.saturating_add(wrapped_overflow);
-    if total_remaining > 0 {
-        out.truncate(ENTRY_VIEWER_MAX_LINES);
-        push_viewer_cap_notice(out, total_remaining, theme, width, ascii);
-    }
-}
-
 fn push_capped_markdown(
     out: &mut Vec<Line<'static>>,
     text: &str,
@@ -487,19 +284,219 @@ fn push_capped_markdown(
     let md_opts = MarkdownOptions::new(theme).width(Some(width)).ascii(ascii);
     let rendered = render_markdown(text, &md_opts);
     let options = WrapOptions::new(usize::from(width)).hanging_indent(true);
-    let mut iter = rendered.into_iter();
-    let mut remaining = 0usize;
-    for line in iter.by_ref() {
-        if out.len() >= ENTRY_VIEWER_MAX_LINES {
-            remaining = 1 + iter.count();
-            break;
-        }
-        out.extend(wrap_owned_line(line, &options));
+    push_capped_lines(
+        out,
+        rendered.into_iter(),
+        ENTRY_VIEWER_MAX_LINES,
+        theme,
+        width,
+        ascii,
+        |dst, line| dst.extend(wrap_owned_line(line, &options)),
+    );
+}
+
+fn render_header(
+    view: EntryViewerRenderCtx<'_>,
+    total_rows: usize,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
     }
-    let wrapped_overflow = out.len().saturating_sub(ENTRY_VIEWER_MAX_LINES);
-    let total_remaining = remaining.saturating_add(wrapped_overflow);
-    if total_remaining > 0 {
-        out.truncate(ENTRY_VIEWER_MAX_LINES);
-        push_viewer_cap_notice(out, total_remaining, theme, width, ascii);
+
+    let noun = crate::pluralize(total_rows, "line", "lines");
+    let count_label = format!("{total_rows} {noun}");
+    let count_w = count_label.width();
+
+    let (left_area, right_area) = if count_w + 2 < width {
+        let right_w = u16::try_from(count_w).unwrap_or(area.width);
+        let [left, _, right] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(right_w),
+        ])
+        .areas(area);
+        (left, Some(right))
+    } else {
+        (area, None)
+    };
+
+    let title = format_entry_title(&view.state.entry, view.config);
+    let fitted = truncate_to_width(&title, usize::from(left_area.width), ascii);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            fitted,
+            view.render.theme.overlay.title,
+        ))),
+        left_area,
+    );
+
+    if let Some(right) = right_area {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                count_label,
+                view.render.theme.chrome.muted,
+            )))
+            .alignment(Alignment::Right),
+            right,
+        );
+    }
+}
+
+fn format_entry_title(entry: &TranscriptEntry, config: &TuiConfig) -> String {
+    match entry {
+        TranscriptEntry::ToolCall {
+            name,
+            arguments,
+            summary,
+            status,
+            display,
+            started_at,
+            duration,
+            ..
+        } => {
+            let icon = match status {
+                ToolCallStatus::Running(_) => config.glyphs.tool_running_frame(0),
+                ToolCallStatus::Ok(_) => config.glyphs.tool_ok.as_str(),
+                ToolCallStatus::Error(_) => config.glyphs.tool_error.as_str(),
+            };
+            let view = ToolCallView {
+                name,
+                arguments,
+                summary: summary.as_deref(),
+                status,
+                display: display.as_ref(),
+                started_at: *started_at,
+                duration: *duration,
+            };
+            let clean_name = sanitize_body_line(name);
+            match tool_call_title_target(view) {
+                Some(target) => format!("{icon} {clean_name}  {target}"),
+                None => format!("{icon} {clean_name}"),
+            }
+        }
+        TranscriptEntry::Thinking(_) => "Thinking".to_owned(),
+        TranscriptEntry::Shell {
+            command, exit_code, ..
+        } => {
+            let clean_cmd = sanitize_body_line(command);
+            let exit = exit_code.map_or_else(|| "err".to_owned(), |c| format!("exit {c}"));
+            format!("!{clean_cmd} ({exit})")
+        }
+        TranscriptEntry::CompactionSummary {
+            archived_seq_range, ..
+        } => match archived_seq_range {
+            Some((start, end)) => format!("Compaction summary (seq {start}..={end})"),
+            None => "Compaction summary".to_owned(),
+        },
+        TranscriptEntry::User(_) => "User message".to_owned(),
+        TranscriptEntry::Assistant(_) => "Assistant message".to_owned(),
+        TranscriptEntry::System(_) => "System message".to_owned(),
+        TranscriptEntry::Markdown(_) => "Markdown".to_owned(),
+        TranscriptEntry::Recap { .. } => "Session recap".to_owned(),
+    }
+}
+
+fn render_body(state: &EntryViewerState, frame: &mut Frame, area: Rect) -> Option<ScrollSummary> {
+    if area.width == 0 || area.height == 0 {
+        _ = state.scroll.record_viewport(0, 0);
+        return None;
+    }
+
+    let cached = state.cache.borrow();
+    let lines: &[Line<'static>] = cached.as_ref().map_or(&[], |entry| entry.lines.as_slice());
+    let total_rows = lines.len();
+    let viewport_rows = usize::from(area.height);
+    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_rows)).unwrap_or(u16::MAX);
+    let effective_scroll = usize::from(state.scroll.record_viewport(area.height, max_scroll));
+    let end = effective_scroll
+        .saturating_add(viewport_rows)
+        .min(total_rows);
+    let visible: Vec<Line<'static>> = lines[effective_scroll..end].to_vec();
+    frame.render_widget(Paragraph::new(visible), area);
+
+    (total_rows > viewport_rows).then_some(ScrollSummary {
+        first_row: effective_scroll + 1,
+        last_row: end,
+        total_rows,
+    })
+}
+
+fn render_footer(
+    view: EntryViewerRenderCtx<'_>,
+    scroll_summary: Option<ScrollSummary>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+
+    let scroll_text = scroll_summary.map(|summary| {
+        let ScrollSummary {
+            first_row,
+            last_row,
+            total_rows,
+        } = summary;
+        format!("{first_row}-{last_row} / {total_rows}")
+    });
+    let scroll_w = scroll_text.as_deref().map_or(0, str::width);
+
+    let (hint_area, scroll_area) = if let Some(ref text) = scroll_text
+        && usize::from(area.width) > scroll_w + 12
+    {
+        let sw = u16::try_from(scroll_w).unwrap_or(0);
+        let [left, _, right] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(2),
+            Constraint::Length(sw),
+        ])
+        .areas(area);
+        (left, Some((right, text.as_str())))
+    } else {
+        (area, None)
+    };
+
+    if let Some(notice) = view.app.fullscreen_notice() {
+        render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
+    } else {
+        let items = [
+            (HintItem::new("j/k scroll", 2), None),
+            (HintItem::new("PgUp/PgDn page", 4), None),
+            (HintItem::new("g/G top/end", 3), None),
+            (
+                HintItem::new("c copy", 1),
+                Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Copy)),
+            ),
+            (
+                HintItem::new("q/Esc close", 0),
+                Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Close)),
+            ),
+        ];
+        render_interactive_hint_bar(
+            None,
+            &items,
+            view.render.theme.chrome.muted,
+            ascii,
+            frame,
+            hint_area,
+            hits,
+        );
+    }
+
+    if let Some((right_rect, text)) = scroll_area {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                text.to_owned(),
+                view.render.theme.chrome.muted,
+            )))
+            .alignment(Alignment::Right),
+            right_rect,
+        );
     }
 }

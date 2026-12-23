@@ -45,15 +45,16 @@ use tokio::sync::{Notify, mpsc};
 
 pub use self::diff_pane::DiffPaneState;
 use self::doctor_inspector::DoctorInspectorState;
+#[cfg(test)]
+pub(crate) use self::entry_viewer::entry_viewer_copy_text;
 pub(crate) use self::events::format_attachment_label;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
 use self::state::{
-    ActivityState, ComposerState, EntryRevisions, SessionMeta, StatuslineState, TranscriptState,
-    UsageState,
+    ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
-pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState};
+pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState, TrackedEntries};
 use self::tasks::BackgroundTaskStripState;
 #[cfg(test)]
 pub(crate) use self::tasks::MAX_TASK_PREVIEW_ENTRIES;
@@ -75,7 +76,7 @@ pub use self::types::{
     CODE_BLOCK_COPIED_TTL, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, QUIT_CONFIRM_WINDOW,
 };
 pub(crate) use self::types::{
-    CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind,
+    CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind, ViewerLinesCache,
 };
 use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
@@ -952,12 +953,8 @@ impl App {
         self.transcript.expand.overrides()
     }
 
-    pub(crate) const fn expand_revision(&self) -> u64 {
-        self.transcript.expand.revision()
-    }
-
-    pub(crate) const fn entry_revs(&self) -> &EntryRevisions {
-        &self.transcript.entry_revs
+    pub(crate) const fn tracked_entries(&self) -> &TrackedEntries {
+        &self.transcript.entries
     }
 
     pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {

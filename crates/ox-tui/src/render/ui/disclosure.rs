@@ -1,4 +1,4 @@
-//! Tier 1 bounded inline disclosure and Tier 2 viewer cap helpers.
+//! Bounded inline disclosure and fullscreen entry-viewer line-capping helpers.
 
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
@@ -113,6 +113,72 @@ pub(super) fn bound_inline_body_lines(
     }
 
     None
+}
+
+/// Selects the head and tail items when `inline_bounded` is true and the count exceeds
+/// `INLINE_MAX_BODY_LINES`, returning `(selected_pairs, skipped_count)` where each pair holds
+/// `(original_index, item)`.
+pub(super) fn slice_inline_head_tail<'a, T>(
+    iter: impl DoubleEndedIterator<Item = T> + Clone + 'a,
+    inline_bounded: bool,
+) -> (Vec<(usize, T)>, usize) {
+    let total = iter.clone().count();
+    if inline_bounded && total > INLINE_MAX_BODY_LINES {
+        let tail_start = total - INLINE_TAIL_LINES;
+        let mut tail: Vec<T> = iter.clone().rev().take(INLINE_TAIL_LINES).collect();
+        tail.reverse();
+        let pairs = iter
+            .take(INLINE_HEAD_LINES)
+            .enumerate()
+            .chain(
+                tail.into_iter()
+                    .enumerate()
+                    .map(|(offset, item)| (tail_start + offset, item)),
+            )
+            .collect();
+        (pairs, total - INLINE_HEAD_LINES - INLINE_TAIL_LINES)
+    } else {
+        (iter.enumerate().collect(), 0)
+    }
+}
+
+pub(super) fn push_capped_lines<T>(
+    out: &mut Vec<Line<'static>>,
+    mut items: impl Iterator<Item = T>,
+    max_lines: usize,
+    theme: &Theme,
+    width: u16,
+    ascii: bool,
+    mut push_item: impl FnMut(&mut Vec<Line<'static>>, T),
+) {
+    let mut remaining = 0usize;
+    for item in items.by_ref() {
+        if out.len() >= max_lines {
+            remaining = 1 + items.count();
+            break;
+        }
+        push_item(out, item);
+    }
+    let wrapped_overflow = out.len().saturating_sub(max_lines);
+    let total_remaining = remaining.saturating_add(wrapped_overflow);
+    if total_remaining > 0 {
+        out.truncate(max_lines);
+        push_viewer_cap_notice(out, total_remaining, theme, width, ascii);
+    }
+}
+
+pub(super) fn cap_viewer_lines(
+    out: &mut Vec<Line<'static>>,
+    max_lines: usize,
+    theme: &Theme,
+    width: u16,
+    ascii: bool,
+) {
+    if out.len() > max_lines {
+        let remaining = out.len() - max_lines;
+        out.truncate(max_lines);
+        push_viewer_cap_notice(out, remaining, theme, width, ascii);
+    }
 }
 
 pub(super) fn push_viewer_cap_notice(

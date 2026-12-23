@@ -1,13 +1,11 @@
 //! Fullscreen entry viewer state, copy extraction, and keyboard dispatch for [`App`].
 
-use std::cell::RefCell;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_protocol::display::DisplayBlock;
 
 use super::{
     App, AppAction, EntryViewerSource, EntryViewerState, FullscreenMode, ToolCallStatus,
-    TopScrollState, TranscriptEntry,
+    TopScrollState, TranscriptEntry, ViewerLinesCache,
 };
 
 impl EntryViewerState {
@@ -23,7 +21,7 @@ impl EntryViewerState {
             entry,
             scroll: TopScrollState::new(),
             return_to,
-            cache: RefCell::new(None),
+            cache: ViewerLinesCache::new(),
         }
     }
 
@@ -84,7 +82,11 @@ pub(crate) fn entry_viewer_copy_text(entry: &TranscriptEntry) -> Option<String> 
                         DisplayBlock::Fields { fields, .. } if !fields.is_empty() => {
                             let joined = fields
                                 .iter()
-                                .map(|field| format!("{}: {}", field.key, field.value))
+                                .map(|field| {
+                                    let key = &field.key;
+                                    let value = &field.value;
+                                    format!("{key}: {value}")
+                                })
                                 .collect::<Vec<_>>()
                                 .join("\n");
                             parts.push(joined);
@@ -136,7 +138,11 @@ impl App {
             return false;
         }
         let entry = match source {
-            EntryViewerSource::Transcript | EntryViewerSource::Rewind => {
+            EntryViewerSource::Transcript => self.transcript.entries.get(entry_idx).cloned(),
+            EntryViewerSource::Rewind => {
+                if !matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
+                    return false;
+                }
                 self.transcript.entries.get(entry_idx).cloned()
             }
             EntryViewerSource::SideChat => self
@@ -186,7 +192,11 @@ impl App {
         self.fullscreen_notice = None;
         self.last_click = None;
         if let Some(previous) = state.return_to {
+            let restored_task_preview = matches!(*previous, FullscreenMode::TaskPreview(_));
             self.fullscreen = Some(*previous);
+            if restored_task_preview {
+                self.sync_task_preview_target(None);
+            }
         } else if self.overlay.is_none() && self.active_permission.is_none() {
             self.promote_next_permission();
         }

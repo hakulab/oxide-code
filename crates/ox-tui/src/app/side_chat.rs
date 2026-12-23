@@ -11,9 +11,9 @@ use super::dispatch::apply_text_input_command;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, messages_to_transcript_entries,
 };
-use super::state::EntryRevisions;
 use super::{
-    App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TranscriptEntry,
+    App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
+    TranscriptEntry,
 };
 use crate::input::keymap::CommandId;
 use crate::input::paste::normalize_pasted_text;
@@ -29,12 +29,10 @@ pub struct SideChatState {
     pub title: String,
     pub messages: Vec<Message>,
     /// Starts with the fork divider followed by side-chat turns only.
-    pub entries: Vec<TranscriptEntry>,
-    pub(crate) entry_revs: EntryRevisions,
+    pub entries: TrackedEntries,
     pub(crate) input: TextInput,
     pub scroll: ScrollState,
     expand_overrides: ExpandOverrides,
-    pub(crate) expand_rev: u64,
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     pub(crate) render_cache: RefCell<TranscriptRenderCache>,
     pub streaming: bool,
@@ -59,17 +57,14 @@ impl SideChatState {
             &messages[clamped_prefix..],
             clamped_prefix == 0 && has_leading_compaction_summary,
         ));
-        let entry_revs = EntryRevisions::with_len(entries.len());
         Self {
             session_id,
             title,
             messages,
-            entries,
-            entry_revs,
+            entries: TrackedEntries::from_vec(entries),
             input: TextInput::default(),
             scroll: ScrollState::new(),
             expand_overrides: ExpandOverrides::new(),
-            expand_rev: 0,
             markdown_caches: RefCell::new(Vec::new()),
             render_cache: RefCell::new(TranscriptRenderCache::new()),
             streaming: false,
@@ -93,22 +88,10 @@ impl SideChatState {
         if entry_idx < self.entries.len() {
             self.expand_overrides.toggle(entry_idx);
         }
-        self.expand_rev = self.expand_rev.wrapping_add(1);
     }
 
     pub(crate) fn clear_expand_overrides(&mut self) {
-        if !self.expand_overrides.is_empty() {
-            self.expand_overrides.clear();
-            self.expand_rev = self.expand_rev.wrapping_add(1);
-        }
-    }
-
-    pub(crate) const fn entry_revs(&self) -> &EntryRevisions {
-        &self.entry_revs
-    }
-
-    pub(crate) const fn expand_rev(&self) -> u64 {
-        self.expand_rev
+        self.expand_overrides.clear();
     }
 
     pub(crate) const fn render_cache(&self) -> &RefCell<TranscriptRenderCache> {
@@ -148,7 +131,7 @@ impl SideChatState {
     }
 
     fn apply_agent_event_at(&mut self, event: AgentEvent, now: Instant) {
-        match apply_stream_event_to_entries(&mut self.entries, &mut self.entry_revs, event, now) {
+        match apply_stream_event_to_entries(&mut self.entries, event, now) {
             Err(AgentEvent::Done {
                 reason,
                 turns,
@@ -160,7 +143,6 @@ impl SideChatState {
                     self.entries.push(TranscriptEntry::System(format!(
                         "max turns ({turns}) reached"
                     )));
-                    self.entry_revs.push();
                 }
             }
 
@@ -171,12 +153,8 @@ impl SideChatState {
                     .iter()
                     .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
                 {
-                    self.entries.remove(pos);
-                    self.entry_revs.remove(pos);
-                    if !self.expand_overrides.is_empty() {
-                        self.expand_overrides.remove_at(pos);
-                        self.expand_rev = self.expand_rev.wrapping_add(1);
-                    }
+                    _ = self.entries.remove(pos);
+                    self.expand_overrides.remove_at(pos);
                     let mut caches = self.markdown_caches.borrow_mut();
                     if pos < caches.len() {
                         caches.remove(pos);
@@ -185,21 +163,18 @@ impl SideChatState {
                 self.entries.push(TranscriptEntry::System(format!(
                     "Blocked by hook: {reason}"
                 )));
-                self.entry_revs.push();
             }
 
             Err(AgentEvent::SteeringRejected { reason }) => {
                 self.entries.push(TranscriptEntry::System(format!(
                     "Blocked by hook: {reason}"
                 )));
-                self.entry_revs.push();
             }
 
             Err(AgentEvent::Error(err)) => {
                 self.streaming = false;
                 self.entries
                     .push(TranscriptEntry::System(format!("error: {err}")));
-                self.entry_revs.push();
             }
 
             Ok(_)
@@ -229,13 +204,12 @@ impl SideChatState {
 
     fn interrupt_at(&mut self, now: Instant) {
         self.streaming = false;
-        cancel_running_tool_calls(&mut self.entries, &mut self.entry_revs, now);
+        cancel_running_tool_calls(&mut self.entries, now);
         self.push_system_message("Interrupted.");
     }
 
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::System(msg.into()));
-        self.entry_revs.push();
         self.scroll.reset();
     }
 }
@@ -416,7 +390,6 @@ impl App {
         }
         self.activity.clear_typing();
         side.entries.push(TranscriptEntry::User(prompt.clone()));
-        side.entry_revs.push();
         side.streaming = true;
         side.scroll.reset();
         Some(AppAction::SubmitSideChat { prompt })
