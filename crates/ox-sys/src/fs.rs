@@ -1,15 +1,18 @@
-//! Shared filesystem helpers for directory creation, atomic writes, non-blocking opens, and
-//! optional reads.
+//! Shared filesystem and path helpers.
 
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
 use tempfile::NamedTempFile;
+
+const MAX_SYMLINK_DEPTH: usize = 40;
 
 /// Ensures `dir` exists as a private (`0o700`) directory.
 ///
@@ -235,12 +238,105 @@ pub fn list_files_with_extension(dir: &Path, ext: &str) -> io::Result<Vec<PathBu
     Ok(files)
 }
 
+/// Resolves symlinks (including broken symlinks) and normalizes `.` / `..` components even when
+/// trailing path segments do not yet exist on disk.
+///
+/// Relative paths are anchored against the current working directory when available. Returns
+/// `None` if symlink depth exceeds 40 hops or reading a link fails.
+pub fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
+    let anchored = if path.is_relative() {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut pending: VecDeque<OwnedComponent> =
+        anchored.components().map(OwnedComponent::from).collect();
+
+    let mut resolved = PathBuf::new();
+    let mut symlink_hops = 0usize;
+
+    while let Some(comp) = pending.pop_front() {
+        match comp {
+            OwnedComponent::Prefix(prefix) => resolved.push(prefix),
+            OwnedComponent::RootDir => resolved.push(Component::RootDir.as_os_str()),
+            OwnedComponent::CurDir => {}
+            OwnedComponent::ParentDir => {
+                if matches!(
+                    resolved.components().next_back(),
+                    Some(Component::Normal(_))
+                ) {
+                    _ = resolved.pop();
+                } else if !resolved.has_root() {
+                    resolved.push(Component::ParentDir.as_os_str());
+                }
+            }
+            OwnedComponent::Normal(seg) => {
+                resolved.push(&seg);
+                if let Ok(meta) = fs::symlink_metadata(&resolved)
+                    && meta.file_type().is_symlink()
+                {
+                    symlink_hops += 1;
+                    if symlink_hops > MAX_SYMLINK_DEPTH {
+                        return None;
+                    }
+                    let link_target = fs::read_link(&resolved).ok()?;
+                    _ = resolved.pop();
+                    if link_target.is_absolute() {
+                        resolved.clear();
+                    }
+                    for comp in link_target.components().rev() {
+                        pending.push_front(OwnedComponent::from(comp));
+                    }
+                }
+            }
+        }
+    }
+
+    Some(resolved)
+}
+
+enum OwnedComponent {
+    Prefix(OsString),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+impl From<Component<'_>> for OwnedComponent {
+    fn from(comp: Component<'_>) -> Self {
+        match comp {
+            Component::Prefix(p) => Self::Prefix(p.as_os_str().to_owned()),
+            Component::RootDir => Self::RootDir,
+            Component::CurDir => Self::CurDir,
+            Component::ParentDir => Self::ParentDir,
+            Component::Normal(seg) => Self::Normal(seg.to_owned()),
+        }
+    }
+}
+
+/// Expands a leading `~` or `~/` prefix against `home`, trimming extra leading slashes after `~/`.
+///
+/// Returns `None` when `path` starts with `~` or `~/` and `home` is `None`. Paths without a tilde
+/// prefix (including non-UTF-8 paths and `~user/...`) are returned unchanged.
+pub fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let raw = path.to_str();
+    if raw == Some("~") {
+        return home.map(Path::to_path_buf);
+    }
+    if let Some(rest) = raw.and_then(|s| s.strip_prefix("~/")) {
+        return home.map(|dir| dir.join(rest.trim_start_matches('/')));
+    }
+    Some(path.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
     use std::io::{ErrorKind, Read as _};
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::path::Path;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use indoc::indoc;
@@ -248,8 +344,9 @@ mod tests {
 
     use super::{
         atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
-        ensure_private_dir, ensure_private_parent_dir, list_files_with_extension,
-        open_private_lock_file, open_regular_nonblocking, read_optional, set_private_file_mode,
+        canonicalize_best_effort, ensure_private_dir, ensure_private_parent_dir, expand_tilde,
+        list_files_with_extension, open_private_lock_file, open_regular_nonblocking, read_optional,
+        set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -467,10 +564,10 @@ mod tests {
         let target = dir.path().join("target.txt");
         fs::write(&target, b"untouched").expect("write target");
         fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod target");
-        let symlink = dir.path().join("link.lock");
-        std::os::unix::fs::symlink(&target, &symlink).expect("create symlink");
+        let symlink_path = dir.path().join("link.lock");
+        symlink(&target, &symlink_path).expect("create symlink");
         assert!(
-            open_private_lock_file(&symlink).is_err(),
+            open_private_lock_file(&symlink_path).is_err(),
             "symlink lock path must be rejected via O_NOFOLLOW"
         );
         assert_mode(&target, 0o777, 0o644);
@@ -519,7 +616,7 @@ mod tests {
         assert_eq!(
             list_files_with_extension(&dir.path().join("missing"), "md")
                 .expect("missing dir returns empty"),
-            Vec::<std::path::PathBuf>::new()
+            Vec::<PathBuf>::new()
         );
 
         fs::write(dir.path().join("b.md"), "b").expect("write b.md");
@@ -532,5 +629,125 @@ mod tests {
             files,
             vec![dir.path().join("a.MD"), dir.path().join("b.md")]
         );
+    }
+
+    #[test]
+    fn canonicalize_best_effort_resolves_symlink_before_parent_dir_and_handles_missing_tails() {
+        let dir = TempDir::new().expect("tempdir");
+        let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+        let real_parent = dir.path().join("real_parent");
+        let real_target = real_parent.join("target");
+        let real_sibling = real_parent.join("sibling");
+        let link = dir.path().join("link");
+        let nested_holder = dir.path().join("nested");
+        let rel_link = nested_holder.join("rel_link");
+        let broken_link = dir.path().join("broken_link");
+        fs::create_dir_all(&real_target).expect("create real_target");
+        fs::create_dir_all(&real_sibling).expect("create real_sibling");
+        fs::create_dir_all(&nested_holder).expect("create nested holder");
+        symlink(&real_target, &link).expect("create symlink");
+        symlink("../real_parent/target", &rel_link).expect("create relative symlink");
+        symlink(dir.path().join("missing_target"), &broken_link).expect("create broken symlink");
+
+        let resolved_existing =
+            canonicalize_best_effort(&link.join("../sibling")).expect("resolve existing sibling");
+        let resolved_missing = canonicalize_best_effort(&link.join("../missing_sibling/file.txt"))
+            .expect("resolve missing sibling");
+        let resolved_rel_symlink =
+            canonicalize_best_effort(&rel_link.join("../sibling")).expect("resolve rel symlink");
+        let resolved_broken_direct =
+            canonicalize_best_effort(&broken_link).expect("resolve broken symlink");
+        let resolved_broken_tail = canonicalize_best_effort(&broken_link.join("child/file.txt"))
+            .expect("resolve broken symlink tail");
+        let rel_probe = Path::new("nonexistent_ox_rel_probe");
+        let cwd = std::env::current_dir().expect("current_dir");
+
+        assert_eq!(
+            resolved_existing,
+            canonical_root.join("real_parent/sibling")
+        );
+        assert_eq!(
+            resolved_missing,
+            canonical_root.join("real_parent/missing_sibling/file.txt")
+        );
+        assert_eq!(
+            resolved_rel_symlink,
+            canonical_root.join("real_parent/sibling")
+        );
+        assert_eq!(
+            resolved_broken_direct,
+            canonical_root.join("missing_target")
+        );
+        assert_eq!(
+            resolved_broken_tail,
+            canonical_root.join("missing_target/child/file.txt")
+        );
+        assert_eq!(
+            canonicalize_best_effort(rel_probe),
+            canonicalize_best_effort(&cwd.join(rel_probe))
+        );
+
+        assert_eq!(
+            canonicalize_best_effort(Path::new("/../nonexistent_ox_test_foo")),
+            Some(PathBuf::from("/nonexistent_ox_test_foo"))
+        );
+        assert_eq!(
+            canonicalize_best_effort(Path::new("/a/../../nonexistent_ox_test_b")),
+            Some(PathBuf::from("/nonexistent_ox_test_b"))
+        );
+
+        let loop_a = dir.path().join("loop_a");
+        let loop_b = dir.path().join("loop_b");
+        symlink(&loop_b, &loop_a).expect("create loop_a");
+        symlink(&loop_a, &loop_b).expect("create loop_b");
+
+        assert_eq!(canonicalize_best_effort(&loop_a), None);
+    }
+
+    #[test]
+    fn expand_tilde_handles_home_repeated_slashes_missing_home_and_literal_paths() {
+        let home = Path::new("/home/u");
+        let cases = [
+            ("bare tilde", "~", Some(home), Some("/home/u")),
+            ("tilde subpath", "~/.ssh", Some(home), Some("/home/u/.ssh")),
+            (
+                "tilde with extra slashes",
+                "~///notes",
+                Some(home),
+                Some("/home/u/notes"),
+            ),
+            (
+                "tilde with trailing slash",
+                "~/",
+                Some(home),
+                Some("/home/u"),
+            ),
+            ("tilde without home", "~", None, None),
+            ("tilde subpath without home", "~/.ssh", None, None),
+            (
+                "other user tilde unchanged",
+                "~other/dir",
+                Some(home),
+                Some("~other/dir"),
+            ),
+            (
+                "absolute path unchanged",
+                "/var/tmp",
+                None,
+                Some("/var/tmp"),
+            ),
+            (
+                "relative path unchanged",
+                "src/lib.rs",
+                None,
+                Some("src/lib.rs"),
+            ),
+        ];
+
+        for (label, input, home_opt, expected) in cases {
+            let actual = expand_tilde(Path::new(input), home_opt);
+            let expected = expected.map(PathBuf::from);
+            assert_eq!(actual, expected, "case `{label}`");
+        }
     }
 }

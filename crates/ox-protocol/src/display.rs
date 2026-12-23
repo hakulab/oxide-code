@@ -1,7 +1,10 @@
 //! Wire-neutral presentation payloads for tool invocations and results.
 
+use std::borrow::Cow;
+use std::ops::ControlFlow;
 use std::path::Path;
 
+use anstyle_parse::{Parser, Perform, Utf8Parser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -194,11 +197,118 @@ pub enum DisplayBlock {
     },
 }
 
+/// Streams plain characters from `input` after stripping 7-bit ANSI and 8-bit C1 escape
+/// sequences and control characters, mapping C0 control bytes through `map_control`.
+///
+/// Translates 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC` equivalents
+/// before parsing so 8-bit CSI, OSC, DCS, and ST sequences are stripped completely. Stops parsing
+/// immediately when `visit` returns [`ControlFlow::Break`].
+pub fn visit_plain_chars<B>(
+    input: &str,
+    map_control: impl Fn(u8) -> Option<char>,
+    visit: impl FnMut(char) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    let mut parser = Parser::<Utf8Parser>::new();
+    let mut collector = PlainTextVisitor {
+        map_control,
+        visit,
+        outcome: ControlFlow::Continue(()),
+    };
+    let mut utf8 = [0u8; 4];
+
+    for ch in input.chars() {
+        // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
+        // equivalents so `anstyle_parse`'s UTF-8 parser processes C1 control sequences instead
+        // of printing them as two-byte UTF-8 characters.
+        if let Ok(byte @ 0x80..=0x9f) = u8::try_from(ch) {
+            parser.advance(&mut collector, b'\x1b');
+            if collector.outcome.is_break() {
+                break;
+            }
+            parser.advance(&mut collector, byte - 0x40);
+        } else {
+            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
+                parser.advance(&mut collector, byte);
+                if collector.outcome.is_break() {
+                    break;
+                }
+            }
+        }
+        if collector.outcome.is_break() {
+            break;
+        }
+    }
+
+    collector.outcome
+}
+
+/// Strips 7-bit ANSI and 8-bit C1 escape sequences and control characters from `input`, mapping
+/// C0 control bytes through `map_control`.
+///
+/// Translates 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC` equivalents
+/// before parsing so 8-bit CSI, OSC, DCS, and ST sequences are stripped completely. Returns
+/// [`Cow::Borrowed`] when `input` contains no control characters that need stripping or remapping.
+pub fn strip_ansi_and_controls_with(
+    input: &str,
+    map_control: impl Fn(u8) -> Option<char>,
+) -> Cow<'_, str> {
+    if input.chars().all(|ch| {
+        !ch.is_control()
+            || (!matches!(ch, '\x1b' | '\x7f')
+                && ch.is_ascii()
+                && map_control(ch as u8) == Some(ch))
+    }) {
+        return Cow::Borrowed(input);
+    }
+
+    let mut out = String::with_capacity(input.len());
+    _ = visit_plain_chars(input, map_control, |ch| {
+        out.push(ch);
+        ControlFlow::<()>::Continue(())
+    });
+    Cow::Owned(out)
+}
+
+struct PlainTextVisitor<F, V, B> {
+    map_control: F,
+    visit: V,
+    outcome: ControlFlow<B>,
+}
+
+impl<F, V, B> PlainTextVisitor<F, V, B>
+where
+    V: FnMut(char) -> ControlFlow<B>,
+{
+    fn emit(&mut self, ch: char) {
+        if self.outcome.is_continue() {
+            self.outcome = (self.visit)(ch);
+        }
+    }
+}
+
+impl<F, V, B> Perform for PlainTextVisitor<F, V, B>
+where
+    F: Fn(u8) -> Option<char>,
+    V: FnMut(char) -> ControlFlow<B>,
+{
+    fn print(&mut self, c: char) {
+        if !c.is_control() {
+            self.emit(c);
+        }
+    }
+
+    fn execute(&mut self, byte: u8) {
+        if let Some(ch) = (self.map_control)(byte) {
+            self.emit(ch);
+        }
+    }
+}
+
 /// Normalizes `input` to one trimmed line capped at [`MAX_SUMMARY_CHARS`] Unicode scalar values.
 ///
-/// Strips 7-bit ANSI escape sequences, collapses control characters and runs of whitespace into
-/// single spaces, and appends `"..."` when shortened. Returns `None` if no non-whitespace
-/// characters remain.
+/// Strips 7-bit ANSI and 8-bit C1 escape sequences, collapses control characters and runs of
+/// whitespace into single spaces, and appends `"..."` when shortened. Returns `None` if no
+/// non-whitespace characters remain.
 pub fn sanitize_single_line(input: &str) -> Option<String> {
     sanitize_single_line_checked(input, MAX_SUMMARY_CHARS).0
 }
@@ -206,48 +316,47 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
 /// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values,
 /// returning `(sanitized, was_truncated)`.
 ///
-/// Strips 7-bit ANSI escape sequences, collapses control characters and runs of whitespace into
-/// single spaces, and appends `"..."` when shortened and `max_chars >= 3`. The returned string
-/// never exceeds `max_chars` scalar values. Returns `(None, false)` if no non-whitespace
-/// characters remain, or `(None, true)` when `max_chars == 0` and non-whitespace characters
-/// were present.
+/// Strips 7-bit ANSI and 8-bit C1 escape sequences, collapses control characters and runs of
+/// whitespace into single spaces, and appends `"..."` when shortened and `max_chars >= 3`. The
+/// returned string never exceeds `max_chars` scalar values. Returns `(None, false)` if no
+/// non-whitespace characters remain, or `(None, true)` when `max_chars == 0` and non-whitespace
+/// characters were present.
 pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<String>, bool) {
     let mut normalized = String::with_capacity(input.len().min(max_chars.saturating_add(3)));
     let mut char_count = 0usize;
     let mut pending_space = false;
     let mut truncated = false;
-    let mut chars = input.chars().peekable();
 
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            skip_ansi_escape(&mut chars);
-            continue;
-        }
-
-        if ch.is_control() || ch.is_whitespace() {
-            if char_count > 0 {
-                pending_space = true;
+    _ = visit_plain_chars(
+        input,
+        |_| Some(' '),
+        |ch| {
+            if ch.is_control() || ch.is_whitespace() {
+                if char_count > 0 {
+                    pending_space = true;
+                }
+                return ControlFlow::Continue(());
             }
-            continue;
-        }
 
-        if pending_space {
-            if char_count.saturating_add(1) >= max_chars {
+            if pending_space {
+                if char_count.saturating_add(1) >= max_chars {
+                    truncated = true;
+                    return ControlFlow::Break(());
+                }
+                normalized.push(' ');
+                char_count += 1;
+                pending_space = false;
+            }
+
+            if char_count >= max_chars {
                 truncated = true;
-                break;
+                return ControlFlow::Break(());
             }
-            normalized.push(' ');
+            normalized.push(ch);
             char_count += 1;
-            pending_space = false;
-        }
-
-        if char_count >= max_chars {
-            truncated = true;
-            break;
-        }
-        normalized.push(ch);
-        char_count += 1;
-    }
+            ControlFlow::Continue(())
+        },
+    );
 
     if normalized.is_empty() {
         return (None, truncated);
@@ -262,56 +371,6 @@ pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<St
     }
 
     (Some(normalized), truncated)
-}
-
-/// Consumes the remainder of a 7-bit ANSI escape sequence immediately after `'\x1b'`.
-pub fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.peek().copied() {
-        Some('[') => {
-            _ = chars.next();
-            while let Some(&next) = chars.peek() {
-                if next == '\x1b' {
-                    break;
-                }
-                _ = chars.next();
-                if matches!(next, '@'..='~') {
-                    break;
-                }
-            }
-        }
-
-        Some(']') => {
-            _ = chars.next();
-            while let Some(next) = chars.next() {
-                if next == '\x07' {
-                    break;
-                }
-                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
-                    break;
-                }
-            }
-        }
-
-        Some('P' | 'X' | '^' | '_') => {
-            _ = chars.next();
-            while let Some(next) = chars.next() {
-                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
-                    break;
-                }
-            }
-        }
-
-        Some('(' | ')' | '*' | '+') => {
-            _ = chars.next();
-            _ = chars.next_if(|&next| !next.is_control() && !next.is_whitespace());
-        }
-
-        Some('0'..='~') => {
-            _ = chars.next();
-        }
-
-        Some(_) | None => {}
-    }
 }
 
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
@@ -541,13 +600,16 @@ fn bound_diff_texts(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+
     use indoc::indoc;
     use serde_json::json;
 
     use super::{
         DisplayBlock, DisplayField, MAX_DIFF_TEXT_BYTES, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES,
         MAX_SUMMARY_CHARS, ToolDisplay, extract_display_summary, lang_from_path,
-        sanitize_single_line, sanitize_single_line_checked, truncate_display_text,
+        sanitize_single_line, sanitize_single_line_checked, strip_ansi_and_controls_with,
+        truncate_display_text,
     };
 
     #[test]
@@ -708,11 +770,49 @@ mod tests {
     }
 
     #[test]
+    fn strip_ansi_and_controls_with_borrows_clean_input_and_strips_7bit_and_8bit_sequences() {
+        let keep_tab = |byte: u8| (byte == b'\t').then_some('\t');
+        let tab_to_space = |byte: u8| (byte == b'\t').then_some(' ');
+
+        assert!(matches!(
+            strip_ansi_and_controls_with("plain\ttext", keep_tab),
+            Cow::Borrowed("plain\ttext")
+        ));
+        assert!(matches!(
+            strip_ansi_and_controls_with("plain\ttext", tab_to_space),
+            Cow::Owned(ref s) if s == "plain text"
+        ));
+        assert!(matches!(
+            strip_ansi_and_controls_with(concat!("\x1b[31m", "ok\x7f"), |b| Some(char::from(b))),
+            Cow::Owned(ref s) if s == "ok"
+        ));
+
+        let cases = [
+            ("7-bit CSI", concat!("\x1b[31m", "red", "\x1b[0m"), "red"),
+            (
+                "8-bit CSI",
+                concat!("\u{009b}31m", "red", "\u{009b}0m"),
+                "red",
+            ),
+            ("8-bit OSC and ST", "a\u{009d}0;title\u{009c}b", "ab"),
+            ("8-bit DCS and ST", "a\u{0090}ignored\u{009c}b", "ab"),
+            ("bare C1 controls", "a\u{0085}b\u{0088}c\u{009b}", "abc"),
+            ("C0 controls dropped", "a\x00\x07\nb", "ab"),
+        ];
+
+        for (label, input, expected) in cases {
+            let stripped = strip_ansi_and_controls_with(input, keep_tab);
+            assert!(matches!(stripped, Cow::Owned(_)), "{label}");
+            assert_eq!(stripped, expected, "{label}");
+        }
+    }
+
+    #[test]
     fn sanitize_single_line_collapses_controls_whitespace_and_clamps_unicode() {
         assert_eq!(sanitize_single_line(""), None);
         assert_eq!(sanitize_single_line("   \t\r\n\x1b\x00  "), None);
         assert_eq!(
-            sanitize_single_line("  cargo\ttest\r\n--all\x07\u{009B}targets  "),
+            sanitize_single_line("  cargo\ttest\r\n--all\x07\u{0085}targets  "),
             Some("cargo test --all targets".into())
         );
 
@@ -775,12 +875,24 @@ mod tests {
             Some("foobar".into())
         );
         assert_eq!(
-            sanitize_single_line(concat!("foo\x1b\n", "bar")),
+            sanitize_single_line(concat!("foo\x1bM\n", "bar")),
             Some("foo bar".into())
         );
         assert_eq!(
             sanitize_single_line(concat!("foo\x1b(\x1b[31m", "bar")),
             Some("foobar".into())
+        );
+        assert_eq!(
+            sanitize_single_line(concat!("\u{009b}31m", "red", "\u{009b}0m")),
+            Some("red".into())
+        );
+        assert_eq!(
+            sanitize_single_line("a \u{009d}0;title\u{009c} b"),
+            Some("a b".into())
+        );
+        assert_eq!(
+            sanitize_single_line("a \u{0090}ignored\u{009c} b"),
+            Some("a b".into())
         );
     }
 

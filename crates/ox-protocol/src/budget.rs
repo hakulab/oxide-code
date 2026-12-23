@@ -73,7 +73,7 @@ pub fn truncate_chars_with_marker(text: &str, max_chars: usize, marker: &str) ->
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{allocate_fair_budgets, truncate_chars_with_marker};
 
     #[test]
     fn allocate_fair_budgets_cases() {

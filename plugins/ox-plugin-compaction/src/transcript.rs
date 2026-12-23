@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
 
 use indoc::formatdoc;
+use ox_protocol::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use serde_json::Value;
 
 use crate::protocol::{WireContentBlock, WireMessage, WireRole};
@@ -166,66 +167,6 @@ fn strip_delimited_blocks(text: &str, open: &str, close: &str) -> String {
     out
 }
 
-fn allocate_fair_budgets(lengths: &[usize], total_budget: usize) -> Vec<usize> {
-    if lengths.is_empty() {
-        return Vec::new();
-    }
-
-    let mut allocations = vec![0usize; lengths.len()];
-    let mut remaining: Vec<usize> = (0..lengths.len()).collect();
-    let mut budget = total_budget;
-
-    while !remaining.is_empty() && budget > 0 {
-        let fair_share = budget / remaining.len();
-        let mut next_remaining = Vec::with_capacity(remaining.len());
-        let mut settled_any = false;
-
-        for &idx in &remaining {
-            if lengths[idx] <= fair_share {
-                allocations[idx] = lengths[idx];
-                budget -= lengths[idx];
-                settled_any = true;
-            } else {
-                next_remaining.push(idx);
-            }
-        }
-
-        if !settled_any {
-            let remainder = budget % remaining.len();
-            for (pos, &idx) in remaining.iter().enumerate() {
-                allocations[idx] = fair_share + usize::from(pos < remainder);
-            }
-            break;
-        }
-
-        remaining = next_remaining;
-    }
-
-    allocations
-}
-
-fn truncate_chars_with_marker(text: &str, max_chars: usize, marker: &str) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
-    }
-
-    let marker_chars = marker.chars().count();
-    if max_chars <= marker_chars {
-        return marker.chars().take(max_chars).collect();
-    }
-
-    let keep = max_chars - marker_chars;
-    let byte_end = text
-        .char_indices()
-        .nth(keep)
-        .map_or(text.len(), |(idx, _)| idx);
-
-    let mut out = String::with_capacity(byte_end + marker.len());
-    out.push_str(&text[..byte_end]);
-    out.push_str(marker);
-    out
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct ExtractedFiles {
     modified: BTreeSet<String>,
@@ -355,8 +296,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        ExtractedFiles, MAX_COMPACTION_TOOL_PAYLOAD_CHARS, allocate_fair_budgets, extract_files,
-        format_summary, format_transcript, sanitize_model_summary, truncate_chars_with_marker,
+        ExtractedFiles, MAX_COMPACTION_TOOL_PAYLOAD_CHARS, extract_files, format_summary,
+        format_transcript, sanitize_model_summary,
     };
     use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
@@ -526,39 +467,6 @@ mod tests {
         assert!(sanitized_prose.contains("## Goal\nShip it."));
         assert!(sanitized_prose.contains("Here is the updated summary:"));
         assert!(sanitized_prose.contains("Let me know if you need anything else."));
-    }
-
-    #[test]
-    fn allocate_fair_budgets_distributes_surplus_and_remainder() {
-        let cases: &[(&str, &[usize], usize, &[usize])] = &[
-            ("empty", &[], 10, &[]),
-            ("all_fit", &[3, 4], 10, &[3, 4]),
-            ("even_remainder", &[10, 10, 10], 10, &[4, 3, 3]),
-            ("small_plus_remainder", &[2, 10, 10], 11, &[2, 5, 4]),
-            ("zero_budget", &[5, 5], 0, &[0, 0]),
-        ];
-
-        for &(name, lengths, total_budget, expected) in cases {
-            let actual = allocate_fair_budgets(lengths, total_budget);
-
-            assert_eq!(actual, expected, "case `{name}`");
-        }
-    }
-
-    #[test]
-    fn truncate_chars_with_marker_respects_utf8_boundaries() {
-        let cases = [
-            ("fits_exact", "é🚀漢", 3, "...", "é🚀漢"),
-            ("multibyte_cut", "é🚀漢字ab", 5, "...", "é🚀..."),
-            ("tiny_budget", "é🚀漢字", 2, "...", ".."),
-            ("zero_budget", "é🚀漢字", 0, "...", ""),
-        ];
-
-        for (name, text, max_chars, marker, expected) in cases {
-            let actual = truncate_chars_with_marker(text, max_chars, marker);
-
-            assert_eq!(actual, expected, "case `{name}`");
-        }
     }
 
     #[test]

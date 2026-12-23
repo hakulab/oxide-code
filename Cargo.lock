@@ -2096,13 +2096,13 @@ dependencies = [
 name = "ox-plugin-guard"
 version = "0.2.0"
 dependencies = [
- "anstyle-parse",
  "anyhow",
  "clap",
  "globset",
  "indoc",
  "ox-jsonrpc",
  "ox-protocol",
+ "ox-sys",
  "regex",
  "serde",
  "serde_json",
@@ -2209,6 +2209,7 @@ dependencies = [
 name = "ox-protocol"
 version = "0.2.0"
 dependencies = [
+ "anstyle-parse",
  "indoc",
  "ox-jsonrpc",
  "schemars",
