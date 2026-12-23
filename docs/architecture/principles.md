@@ -1,45 +1,70 @@
 ---
 title: Architectural Principles
-description: Minimal orthogonal primitives inside ox-core, familiar ergonomics outside, and the external plugin boundary.
+description: Minimal core, orthogonal primitives, single source of truth, and the out-of-process plugin boundary.
 sidebar:
   order: 2
 ---
 
 `oxide-code` (`ox`) separates user-facing ergonomics from core runtime mechanics. Dedicated subsystems with separate discovery rules, state stores, and execution paths compound complexity across a harness.
 
-`ox` keeps `ox-core` small by projecting familiar configuration surfaces onto orthogonal primitives and pushing domain capabilities across an out-of-process plugin boundary.
+`ox` keeps `ox-core` small by converging overlapping features onto orthogonal primitives, keeping one canonical source of truth with one-way projections, and isolating domain capabilities behind an out-of-process plugin boundary.
 
-## Core Primitives
+## Minimal Core and Out-of-Process Extensions
 
-- **Context Unit**
+`ox-core` owns only the universal session loop, provider wire adapters, SQLite persistence, tool registry, and extension hosts. Domain capabilities such as filesystem and shell tools, MCP server bridging, conversation compaction, guardrails, telemetry, and TUI statuslines ship as standalone executables under `plugins/` communicating over [`ox-protocol`][Plugin Protocol] JSON-RPC with zero Rust crate dependency on `ox-core` internals (see [Architecture Overview]).
 
-  - Assembles ordered named prompt sections through `SystemPromptBuilder` and a shared template renderer.
-  - Feeds `AGENTS.md`, `SKILL.md`, `.ox/prompts/*.md` overrides, plugin sections, and CLI `--system` text through one pipeline. See [System Prompt] and [Skills].
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 260
+---
+flowchart LR
+  Frontends["Frontends<br/>ox-tui / ox-acp / ox run"] --> Core["ox-core<br/>Loop, wires, SQLite, hosts"]
+  Core -. "stdio NDJSON-RPC 2.0<br/>(ox-protocol)" .-> Plugins["Out-of-process plugins<br/>tools, mcp, compaction, guard, stats, memory"]
+  Plugins -. "opaque JSON<br/>(ToolDisplay, PluginViewPayload)" .-> Core
+  Core -. "pass-through" .-> Frontends
+```
 
-- **Tool**
+Before adding a feature to `ox-core`, check these questions:
 
-  - Registers typed `ToolDefinition` entries in `ToolRegistry` with JSON Schema inputs, optional deferred loading, and `ToolDisplay` metadata.
-  - Exposes core tools from `ox-plugin-tools` and bridged MCP tools from `ox-plugin-mcp` through one interface. See [Official Plugins].
+1. Can an out-of-process plugin implement it over [`ox-protocol`][Plugin Protocol] using existing host callbacks?
+2. Can it be expressed as a configuration parameter, profile field, or override on an existing primitive?
+3. Does it require direct access to core loop state or the SQLite transcript that no existing hook or callback exposes?
 
-- **Lifecycle Hook**
+If the first or second answer is yes, keep it outside `ox-core`.
 
-  - Gates agent-loop events including `PreToolUse` and `PermissionRequest` to inspect payloads, block operations, rewrite inputs, or inject context.
-  - Runs shell commands via `[[hooks]]` and out-of-process LLM prompt or agent checks via [`ox-plugin-guard`][Guard Plugin]. See [Hooks].
+## Orthogonal Primitives
 
-- **Execution Profile**
+`ox-core` projects familiar harness workflows onto a small set of composable primitives:
 
-  - Bundles model, reasoning effort, tool allowlist, `read_only` flag, turn cap, system prompt, and pinned skills into `AgentProfile`.
-  - Shares one schema, trust-gated discovery, and lookup path between `ox --profile` and `invoke_subagent`. See [Configuration] and [Subagents].
+- **Context Unit**: Assembles ordered named prompt sections through `SystemPromptBuilder` and a shared template renderer, feeding `AGENTS.md`, `SKILL.md`, `.ox/prompts/*.md` overrides, plugin sections, and CLI `--system` text through one pipeline (see [System Prompt] and [Skills]).
+- **Tool**: Registers typed `ToolDefinition` entries in `ToolRegistry` with JSON Schema inputs, optional deferred loading, and `ToolDisplay` metadata, exposing core tools from [`ox-plugin-tools`][Tools Plugin] and bridged MCP tools from [`ox-plugin-mcp`][MCP Plugin] through one interface (see [Official Plugins]).
+- **Lifecycle Hook**: Gates agent-loop events including `PreToolUse` and `PermissionRequest` to inspect payloads, block operations, rewrite inputs, or inject context, running shell commands via `[[hooks]]` and LLM prompt or agent checks via [`ox-plugin-guard`][Guard Plugin] (see [Hooks]).
+- **Execution Profile**: Bundles model, reasoning effort, tool allowlist, `read_only` flag, turn cap, system prompt, and pinned skills into `AgentProfile`, sharing one schema, trust-gated discovery, and lookup path between `ox --profile` and `invoke_subagent` (see [Configuration] and [Subagents]).
+- **Session and Agent Lifecycle**: Stores SQLite transcripts supporting append, rewind, non-destructive fork, and compaction epochs, and delegates subagents recursively via `AgentSpawner` with depth limits and monotonically narrowing tool allowlists (see [Sessions], [Compaction], and [Subagents]).
+- **External Plugin Protocol**: Runs standalone JSON-RPC executables over [`ox-protocol`][Plugin Protocol] to supply tools, slash commands, guardrails, compaction, statistics, and custom TUI views (see [Plugin Protocol] and [Plugin UI]).
 
-- **Session and Agent Lifecycle**
+### Shipped Convergences
 
-  - Stores SQLite transcripts supporting append, rewind, non-destructive fork, and compaction epochs.
-  - Delegates subagents recursively via `AgentSpawner` with depth limits and monotonically narrowing tool allowlists. See [Sessions], [Compaction], and [Subagents].
+Three concrete designs in the current codebase illustrate how overlapping features collapse onto shared primitives:
 
-- **External Plugin Protocol**
+- **Unified attachments (`ContentBlock::Attachment`)**: File attachments, clipboard images, and large bracketed text pastes (`text/plain` via [`insert_pasted_text`][tokens-rs]) all flow through [`ContentBlock::Attachment`][message-rs] and the content-addressed `blobs` table. Large pastes require no separate paste store, custom replay path, or special token accounting (see [TUI][tui-attachments] and [Sessions]).
+- **Cooperative background promotion (`DetachHandle` + `BackgroundTaskStore`)**: Foreground and background execution share one task model. Arming a [`DetachHandle`][agent-rs] lets an interactive frontend signal `task/detach` (`Ctrl+B Ctrl+B`) to promote a running `bash` command into [`BackgroundTaskStore`][tools-tasks] or promote a foreground `invoke_subagent` call into a background subagent while keeping live output intact (see [Subagents] and [Plugin Methods]).
+- **Opaque UI pass-through (`ox-protocol`)**: Tool `display` payloads (`ToolDisplay`) and fullscreen plugin `view` payloads (`PluginViewPayload`) are defined in [`ox-protocol`][ox-protocol] and pass through `ox-core` as opaque JSON. `ox-core` stays frontend-agnostic while `ox-tui` decodes, sanitizes, and clamps UI payloads to terminal bounds (see [Plugin UI]).
 
-  - Runs standalone JSON-RPC executables over [`ox-protocol`][Plugin Protocol] with no Rust crate dependency on `ox-core`.
-  - Supplies tools, slash commands, guardrails, compaction, statistics, and custom TUI views. See [Plugin Protocol] and [Plugin UI].
+> [!NOTE]
+> An open RFC in [#1846][issue-1846] (Unified Session Host Daemon) explores extending this orthogonal-primitives decomposition to session hosting (`Session`, `Daemon`, and `Client`) so TUI, CLI, and ACP clients can share one daemon-managed session lifecycle. That proposal is under design and is not shipped.
+
+## Single Source of Truth and One-Way Projections
+
+Derived views, prompt blocks, and wire schemas are projected one-way from a single canonical source so consumers never drift or parse formatted prose back into structured state:
+
+| Canonical Source                                                       | One-Way Projection                                                                                      | Invariant Protected                                                                                          |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| [`SessionContextSnapshot`][protocol-commands] raw token counters       | `SessionContextSnapshot::reconcile()` returning `ReconciledSessionContext`                              | TUI `/context`, ACP `usage_update`, and plugins share one calculation for totals, provider delta, and window |
+| SQLite `messages.loaded_skills` and `compactions` (`CompactionInsert`) | `<compaction-summary>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` prompt XML | Compaction and replay reconstruct XML deterministically without parsing prompt prose (see [Compaction])      |
+| Rust `JsonSchema` wire types in [`ox-protocol`][ox-protocol]           | Committed [`wire-schema.json`][wire-schema] verified by [`wire_schema_matches_golden`][schema-tests]    | Breaking protocol v1 wire changes fail CI automatically (see [Testing] and [Plugin Protocol])                |
 
 ## Mapping Familiar Concepts
 
@@ -65,28 +90,30 @@ In `oxide-code`, familiar concepts from Claude Code, Codex, Cursor, DeepSeek Har
 | Statusline and custom UI       | Pi custom UI, statusline scripts                                                       | **Plugin Protocol**: live footer via `ox-plugin-statusline` and interactive [Plugin UI] views                                                                            |
 | Packages and extensions        | Claude Code plugins / marketplaces, Pi extensions and packages, DSH / OpenCode plugins | **Plugin Protocol + Config**: out-of-process `ox-protocol` v1 `[[plugins]]` and declarative `package_roots`                                                              |
 
-## Plugin Boundary
-
-`ox-core` owns the agent loop, provider wire adapters, SQLite persistence, tool registry, and extension hosts. Official plugins under `plugins/` are standalone executables that depend only on shared leaf crates with no Rust crate dependency on `ox-core` internals. See [Architecture Overview].
-
-Before adding a feature to `ox-core`, check these questions:
-
-1. Can an out-of-process plugin implement it over [`ox-protocol`][Plugin Protocol] using existing host callbacks?
-2. Can it be expressed as a configuration parameter, profile field, or override on an existing primitive?
-3. Does it require direct access to core loop state or the SQLite transcript that no existing hook or callback exposes?
-
-If the first or second answer is yes, keep it outside `ox-core`.
-
+[agent-rs]: ../../crates/ox-core/src/agent.rs
 [Architecture Overview]: overview.md
 [Compaction]: ../reference/core/compaction.md
 [Configuration]: ../reference/core/configuration.md
 [Guard Plugin]: ../../plugins/ox-plugin-guard/README.md
 [Hooks]: ../reference/extensions/hooks.md
+[issue-1846]: https://github.com/hakulab/oxide-code/issues/1846
+[MCP Plugin]: ../../plugins/ox-plugin-mcp/README.md
+[message-rs]: ../../crates/ox-core/src/message.rs
 [Official Plugins]: ../reference/plugins/index.md
 [ox-plugin-memory]: https://github.com/hakulab/agent-memory
+[ox-protocol]: ../../crates/ox-protocol/Cargo.toml
+[Plugin Methods]: ../reference/plugins/methods.md#taskdetach
 [Plugin Protocol]: ../reference/plugins/protocol.md
 [Plugin UI]: ../reference/plugins/ui.md
+[protocol-commands]: ../../crates/ox-protocol/src/plugin/commands.rs
+[schema-tests]: ../../crates/ox-protocol/src/schema_tests.rs
 [Sessions]: ../reference/core/sessions.md
 [Skills]: ../reference/extensions/skills.md
 [Subagents]: ../reference/extensions/subagents.md
 [System Prompt]: ../reference/core/system-prompt.md
+[Testing]: ../testing.md#wire-schema-compatibility
+[tokens-rs]: ../../crates/ox-tui/src/input/tokens.rs
+[Tools Plugin]: ../../plugins/ox-plugin-tools/README.md
+[tools-tasks]: ../../plugins/ox-plugin-tools/src/tasks.rs
+[tui-attachments]: ../reference/tui/tui.md#inline-attachments-and-large-pastes
+[wire-schema]: ../../crates/ox-protocol/schemas/v1/wire-schema.json

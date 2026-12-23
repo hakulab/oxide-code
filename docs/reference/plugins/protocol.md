@@ -36,7 +36,7 @@ sequenceDiagram
 
 ## Configuration
 
-Plugins are configured in `config.toml` via `[[plugins]]` entries:
+Plugins are configured in [`config.toml`][Configuration] via `[[plugins]]` entries:
 
 ```toml title="config.toml"
 [[plugins]]
@@ -176,7 +176,7 @@ Response:
 Each entry in `tools` accepts these optional fields:
 
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
-- `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when `read_only` filtering is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
+- `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when [`read_only` filtering][Subagents] is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
 - `backgroundable` (`boolean`, default `false`): When `true` and the plugin advertises `capabilities.task_detach`, the host can promote an active foreground `tool/call` for this tool to a background task via `task/detach`.
 - `display_arg` (`string`, optional): Argument property name whose value summarizes the call in UI headers while running. The host extracts strings, string arrays (joined with `", "`), numbers, or booleans, normalizes to one line (max 120 chars), and omits `display_arg` from model provider requests.
 
@@ -207,7 +207,7 @@ On version mismatch, `ox` terminates the child process and reports an incompatib
 | `background_tasks`        | Streams background task notifications and handles `task/cancel`                           |
 | `task_detach`             | Handles `task/detach` requests to promote foreground `tool/call` runs to background tasks |
 | `service_restart`         | Supports restarting individual sub-services via `service/restart`                         |
-| `permission_classifier`   | Acts as a permission classifier and unlocks `Auto` session mode                           |
+| `permission_classifier`   | Acts as a permission classifier and unlocks [`Auto` session mode][Permissions]            |
 
 ### `shutdown`
 
@@ -309,7 +309,7 @@ Within protocol v1, wire messages follow strict additive-evolution rules:
 
 - **Unknown fields**: Ignored during deserialization.
 - **Additive changes**: Permitted within v1, including new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable.
-- **Breaking changes**: Rejected by the protocol v1 schema compatibility gate, including removing a message type, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`.
+- **Breaking changes**: Rejected by the protocol v1 [schema compatibility gate][Testing], including removing a message type, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`.
 
 ## Conformance Test Harness (`ox plugin test`)
 
@@ -333,6 +333,7 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [command-list]: methods.md#commandlist
 [Commands]: ../tui/commands.md#plugin-commands
 [compaction-compact]: methods.md#compactioncompact
+[Configuration]: ../core/configuration.md#plugins
 [hook-invoke]: methods.md#hookinvoke
 [host-ask-perm]: callbacks.md#hostask_permission
 [host-complete]: callbacks.md#hostcomplete
@@ -341,13 +342,16 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [host-list-peers]: callbacks.md#hostlist_peers
 [host-log]: callbacks.md#hostlog
 [host-send-message]: callbacks.md#hostsend_message
+[Permissions]: ../core/permissions.md#session-modes
 [Plugin Callbacks]: callbacks.md
 [Plugin Methods]: methods.md
 [prompt-sections]: methods.md#promptsections
 [service-restart]: methods.md#servicerestart
+[Subagents]: ../extensions/subagents.md#depth-enforcement-and-tool-filtering
 [task-cancel]: methods.md#taskcancel
 [task-detach]: methods.md#taskdetach
 [task-finished]: callbacks.md#taskfinished
 [task-output]: callbacks.md#taskoutput
 [task-started]: callbacks.md#taskstarted
+[Testing]: ../../testing.md#wire-schema-compatibility
 [tool-call]: methods.md#toolcall

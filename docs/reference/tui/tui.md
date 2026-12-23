@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-The `ox` TUI supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`][tui-dir].
+The `ox` TUI supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in [`config.toml`][Configuration] and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`][tui-dir].
 
 ## Precedence
 
@@ -89,7 +89,7 @@ diff_pane = false
 
 #### `[tui.input.history]`
 
-Persists composer prompt history per canonicalized working directory in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`, coordinated by `history.lock`). Press `Ctrl+R` (or run `/history`) to search history; multiline prompts display with `↵` separators, and `Tab` toggles between the current project and all projects.
+Persists composer prompt history per canonicalized working directory in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`, coordinated by `history.lock`). Press `Ctrl+R` (or run `/history`) to search history, where multiline prompts display with `↵` separators and `Tab` toggles between the current project and all projects.
 
 | Field             | Type      | Default | Description                                                            |
 | ----------------- | --------- | ------- | ---------------------------------------------------------------------- |
@@ -165,7 +165,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`).
+Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`), including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
 
 Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, manual compaction, or queued submission or compaction handles it (including while the agent is busy). Display counts and dismissals persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
 
@@ -227,7 +227,7 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Mouse Interaction
 
-[`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, mouse scrolling, clicking, and left-button drag-to-select copy work across the transcript, side panes, inline overlays, input box, completion popups, and fullscreen modes. Dragging copies the selected cells on release via OSC 52 (with a best-effort local OS clipboard write outside SSH), pauses transcript auto-follow while dragging, and cancels on `Esc`, right-click, scroll, resize, or focus loss. At runtime, run `/mouse` (see [Commands]) or bind `toggle-mouse-capture` (see [Keybindings]) to toggle capture for the current session without modifying `config.toml`. See [Mouse][keybindings-mouse] for the full interaction table, session toggle details, and `Shift` / `Option` native text-selection bypass.
+[`[tui.input.mouse]`][tui-input-mouse] sets whether terminal mouse capture starts enabled. While capture is enabled, scrolling, clicking controls, and drag-to-select copy work across TUI surfaces, and you can toggle capture per session via `/mouse` (see [Commands]) or `toggle-mouse-capture` (see [Keybindings]). See [Mouse][keybindings-mouse] for the full interaction table, drag-selection rules, and `Shift` / `Option` native text-selection bypass.
 
 ## Notices and Startup
 
@@ -261,9 +261,11 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 - [Keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
 
 [Commands]: commands.md
+[Configuration]: ../core/configuration.md
 [Keybindings]: keybindings.md
 [keybindings-inspector]: keybindings.md#inspector-overlay-plugin-and-doctor
 [keybindings-mouse]: keybindings.md#mouse
+[Plugin Callbacks]: ../plugins/callbacks.md#hostemit_hint
 [preset-ascii]: ../../../crates/ox-tui/tui/ascii.toml
 [preset-default]: ../../../crates/ox-tui/tui/default.toml
 [preset-nerd]: ../../../crates/ox-tui/tui/nerd.toml

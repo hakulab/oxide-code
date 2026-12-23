@@ -20,7 +20,7 @@ timeout_ms = 5000
 on_error = "block"
 ```
 
-MCP tools use the qualified name `<server>__<tool>`, so `github__*` matches all tools from the `github` server.
+[MCP tools][MCP Plugin] use the qualified name `<server>__<tool>`, so `github__*` matches all tools from the `github` server.
 
 | Field        | Type                  | Default   | Description                                                                                                     |
 | ------------ | --------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
@@ -35,12 +35,12 @@ MCP tools use the qualified name `<server>__<tool>`, so `github__*` matches all 
 | Event                      | When It Fires                                                                                                    | Blocking | Context Injection                                               |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------- |
 | `SessionStart`             | Before the first turn of a session run                                                                           | No       | Appended to system instruction                                  |
-| `UserPromptSubmit`         | Before an initial user prompt or user-originated mid-turn steering message is sent to the model                  | Yes      | Appended to that user message                                   |
+| `UserPromptSubmit`         | Before an initial user prompt or user-originated [mid-turn steering][Steering] message is sent to the model      | Yes      | Appended to that user message                                   |
 | `PreToolUse`               | Before a tool call executes                                                                                      | Yes      | Appended to tool result                                         |
 | `PermissionRequest`        | Before a tool call executes, to decide allow, deny, or ask                                                       | Yes      | Ignored                                                         |
 | `PostToolUse`              | After a tool call finishes executing                                                                             | No       | Appended to tool result                                         |
-| `PreCompact`               | Before conversation compaction runs                                                                              | No       | Returned as compaction guidance                                 |
-| `SubagentStop`             | When a spawned subagent finishes executing                                                                       | No       | Ignored                                                         |
+| `PreCompact`               | Before [conversation compaction][Compaction] runs                                                                | No       | Returned as compaction guidance                                 |
+| `SubagentStop`             | When a spawned [subagent][Subagents] finishes executing                                                          | No       | Ignored                                                         |
 | `TurnEnd`                  | After each model turn finishes (normal or error)                                                                 | No       | Ignored                                                         |
 | `Stop`                     | When the agent loop prepares to finish                                                                           | Yes      | Block reason injected as user message (up to `max_stop_blocks`) |
 | `PromptWait`[^prompt-wait] | When the interactive TUI transitions to idle (`idle_prompt`) or opens a permission dialog (`permission_confirm`) | No       | Ignored                                                         |
@@ -94,7 +94,7 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 
 Optional and event-specific fields are omitted when absent:
 
-- **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted).
+- **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted, see [Project Trust]).
 - **`session_id`**: Active session identifier across lifecycle and tool hooks when a persistent session is attached.
 - **`session_mode`**: Active session permission posture (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`) when set.
 - **`prompt`**: User prompt text on `UserPromptSubmit`.
@@ -161,13 +161,19 @@ command = "/usr/local/bin/notify-permission.sh"
 
 ## Diagnostic Logging
 
-`ox` writes a structured event to `$XDG_STATE_HOME/ox/logs/ox.log` for each matching command and plugin hook invocation, following [Logging]. Failures are logged at `warn`, interventions (blocks, denials, and rewritten inputs) at `info`, and normal pass-through outcomes at `debug`. Set `OX_LOG=ox_core::hooks=debug` when troubleshooting pass-through invocations.
+`ox` writes a structured event to `$XDG_STATE_HOME/ox/logs/ox.log` for each matching command and [plugin hook][Plugin Methods] invocation, following [Logging]. Failures are logged at `warn`, interventions (blocks, denials, and rewritten inputs) at `info`, and normal pass-through outcomes at `debug`. Set `OX_LOG=ox_core::hooks=debug` when troubleshooting pass-through invocations.
 
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox` agent loop diagram below.
 
+[Compaction]: ../core/compaction.md
 [Configuration]: ../core/configuration.md#top-level-fields
 [hook payload schema]: ../../../crates/ox-protocol/src/plugin/hooks.rs
 [Lifecycle Events]: #lifecycle-events
 [Logging]: ../core/cli.md#logging
+[MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [Permissions]: ../core/permissions.md
+[Plugin Methods]: ../plugins/methods.md#hookinvoke
+[Project Trust]: ../core/trust.md
+[Steering]: ../core/steering.md
+[Subagents]: subagents.md

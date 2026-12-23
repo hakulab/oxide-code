@@ -101,7 +101,7 @@ See the [Configuration Reference] for all supported wires, credential sources, a
 
 ## First Run
 
-Run `ox doctor` to verify your configuration, credentials, plugins, and storage paths offline before starting a session:
+Run [`ox doctor`][cli-doctor] to verify your configuration, credentials, plugins, and storage paths offline before starting a session:
 
 ```bash
 ox doctor
@@ -124,7 +124,7 @@ ox complete -p "Explain Rust lifetimes in three sentences"
 
 When you open an untrusted workspace interactively, `ox` asks whether to load project-local resources. It saves approvals in `$XDG_STATE_HOME/ox/trusted.toml` and asks again on the next interactive launch if you decline (see [Project Trust]).
 
-Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `--profile` to select a discovered profile that specifies a model.
+Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `--profile` to select a discovered [profile][Subagents] that specifies a [model][Models].
 
 ## Next Steps
 
@@ -135,6 +135,7 @@ Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `
 - [TUI] and [Themes]: layout presets, statusline styles, and color palettes
 - [Official Plugins]: enabling MCP servers, `/stats`, guard hooks, or custom compaction
 
+[cli-doctor]: ../reference/core/cli.md#ox-doctor
 [CLI Reference]: ../reference/core/cli.md
 [Commands]: ../reference/tui/commands.md
 [Comparison & Migration]: migrating/index.md
@@ -142,8 +143,10 @@ Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `
 [Credential Resolution Precedence]: ../reference/core/configuration.md#credential-resolution-precedence
 [GitHub Releases]: https://github.com/hakulab/oxide-code/releases
 [Keybindings]: ../reference/tui/keybindings.md
+[Models]: ../reference/core/models.md
 [Nix]: nix.md
 [Official Plugins]: ../reference/plugins/index.md
 [Project Trust]: ../reference/core/trust.md
+[Subagents]: ../reference/extensions/subagents.md
 [Themes]: ../reference/tui/themes.md
 [TUI]: ../reference/tui/tui.md

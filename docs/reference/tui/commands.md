@@ -19,18 +19,18 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/context`                               | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio              |
 | `/copy [code [n]]`                       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52 and best-effort local OS write[^osc52]                  |
 | `/diff [close \| refresh]`               | Toggle, refresh, or close the right-hand Git diff sidebar (working tree vs `Branch vs main`, auto-refreshes after `write`, `edit`, and `bash`)    |
-| `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay                                            |
-| `/effort [level]`                        | Select or set the session reasoning effort level (clamped to the active model's supported levels)                                                 |
+| `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay (see [`ox doctor`][cli-doctor])            |
+| `/effort [level]`                        | Select or set the session [reasoning effort][Models] level (clamped to the active model's supported levels)                                       |
 | `/export [path]`                         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                |
-| `/fork [turn]`                           | Fork the active session, optionally up to a zero-based user turn index                                                                            |
+| `/fork [turn]`                           | [Fork][Sessions] the active session, optionally up to a zero-based user turn index                                                                |
 | `/help`                                  | Show available slash commands and keybindings                                                                                                     |
 | `/history [clear [--all]]`               | Open reverse history search (`Tab` toggles current project / all projects), or clear history for the current project or all projects              |
-| `/mode [auto \| plan \| manual \| yolo]` | Switch session mode directly or open the interactive mode selector showing active hooks and guard rules                                           |
+| `/mode [auto \| plan \| manual \| yolo]` | Switch [session mode][Permissions] directly or open the interactive mode selector showing active hooks and guard rules                            |
 | `/model [name]`                          | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                             |
 | `/mouse [on \| off \| toggle]`           | Toggle or set terminal [mouse capture][mouse] for the current session without modifying `config.toml`, restoring native text selection when off   |
 | `/palette`                               | Open searchable command palette                                                                                                                   |
-| `/peers`                                 | List active in-process peers and other running `ox` sessions                                                                                      |
-| `/plugin [reload]`                       | Open the live inline plugin and child-service status overlay, or pass `reload` to restart and reload all configured plugins in the background     |
+| `/peers`                                 | List active in-process [peers][Subagents] and other running `ox` sessions                                                                         |
+| `/plugin [reload]`                       | Open the live inline [plugin][Official Plugins] and child-service status overlay, or pass `reload` to restart and reload configured plugins       |
 | `/quit`                                  | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                             |
 | `/recap`                                 | Generate a read-only session recap card without modifying history or invalidating the prompt cache (see [`[tui.recap]`][tui-recap])               |
 | `/resume [id]`                           | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id` |
@@ -81,11 +81,10 @@ Open the fullscreen searchable session picker with `/resume` to browse a collaps
 
 ### Transcript Rewind
 
-Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point (see [Rewind Mode] for navigation shortcuts).
+Open fullscreen transcript rewind mode with `/rewind [--no-prefill]` (or `Esc Esc`) to browse earlier user turns and rewind or fork from any point (see [Rewind Mode] for navigation shortcuts and [Sessions][sessions-rewind] for snapshot, drift, and rewind semantics).
 
-- **File badges**: Turns that modified files via `edit` or `write` display a `[N files]` badge, and the footer shows the cumulative file count to restore for the selected turn. Files larger than 10 MiB before editing are skipped.
-- **Restore modes**: Confirming a turn with recorded file snapshots opens a picker to choose between `Rewind chat + restore files`, `Rewind chat only`, and `Restore files only`.
-- **Drift and shell warnings**: When external edits or deletions are detected, the picker prompts to skip or force-restore each affected file. Any `bash` commands in the rewound range are noted as not undone automatically.
+- **File badges**: Turns that modified files via `edit` or `write` display a `[N files]` badge, and the footer shows the cumulative file count to restore for the selected turn.
+- **Restore modes**: Confirming a turn with recorded file snapshots opens a picker to choose between `Rewind chat + restore files`, `Rewind chat only`, and `Restore files only`, prompting to skip or force-restore if external drift is detected.
 
 ![Fullscreen transcript rewind mode selecting an earlier user turn](../../assets/tui/rewind-picker.webp)
 
@@ -95,13 +94,13 @@ Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` 
 
 ![Inline trigger completion popup showing filtered file candidates](../../assets/tui/trigger-completion.webp)
 
-| Prefix  | Scope      | Behavior                                                                                                                     |
-| ------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `/cmd`  | Line-start | Execute a slash command (completion popup shows matching slash commands)                                                     |
-| `!cmd`  | Line-start | Execute `sh -c <cmd>` locally in `cwd` (bounded to 64 KiB) and inject output into context when `shell_inject_default = true` |
-| `!!cmd` | Line-start | Execute `sh -c <cmd>` locally and invert `shell_inject_default` (local-only by default)                                      |
-| `@path` | Inline     | Workspace file completion (skips `.git`, `target`, and `node_modules`)                                                       |
-| `$name` | Inline     | Skill completion and submit-time expansion for known `user-invocable` skills (unknown tokens like `$HOME` stay untouched)    |
+| Prefix  | Scope      | Behavior                                                                                                                            |
+| ------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `/cmd`  | Line-start | Execute a slash command (completion popup shows matching slash commands)                                                            |
+| `!cmd`  | Line-start | Execute `sh -c <cmd>` locally in `cwd` (bounded to 64 KiB) and inject output into context when `shell_inject_default = true`        |
+| `!!cmd` | Line-start | Execute `sh -c <cmd>` locally and invert `shell_inject_default` (local-only by default)                                             |
+| `@path` | Inline     | Workspace file completion (skips `.git`, `target`, and `node_modules`)                                                              |
+| `$name` | Inline     | [Skill][Skills] completion and submit-time expansion for known `user-invocable` skills (unknown tokens like `$HOME` stay untouched) |
 
 Trigger scope follows each `[tui.input.triggers]` key: `command` and local `shell` triggers apply only at line start, while inline `file` and `skill` triggers activate at the start of input or after whitespace, CJK and other wide characters, or boundary punctuation. Inline triggers are suppressed when the input starts with the local shell trigger.
 
@@ -113,13 +112,21 @@ See [Overlays and Completion] for completion popup navigation keys.
 
 [^export]: `/export [path]` writes user messages, assistant replies, collapsible `<details>` tool calls, and local shell commands as GitHub Flavored Markdown, skipping thinking blocks, system notices, and rendered help or stats panels. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
 
+[cli-doctor]: ../core/cli.md#ox-doctor
 [Compaction]: ../core/compaction.md
 [Keybindings]: keybindings.md
 [keybindings-session-picker]: keybindings.md#session-picker
+[Models]: ../core/models.md#reasoning-effort-clamping
 [mouse]: keybindings.md#mouse
+[Official Plugins]: ../plugins/index.md
 [Overlays and Completion]: keybindings.md#overlays-and-completion
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
+[Permissions]: ../core/permissions.md#session-modes
 [Rewind Mode]: keybindings.md#rewind-mode
+[Sessions]: ../core/sessions.md
+[sessions-rewind]: ../core/sessions.md#rewind-semantics
+[Skills]: ../extensions/skills.md
+[Subagents]: ../extensions/subagents.md
 [themes]: themes.md#selecting-a-theme
 [TUI]: tui.md#tuiinputtriggers
 [tui-recap]: tui.md#tuirecap

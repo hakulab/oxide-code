@@ -25,8 +25,8 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | _(unbound)_                   | `toggle-mouse-capture` | Toggle terminal mouse capture for native text selection (also available via `/mouse`, command palette, or custom `[keybindings]`)                                                |
 | `Alt+M`                       | `select-model`         | Open the filterable model picker to switch the active model for the current session                                                                                              |
 | `Alt+T`                       | `cycle-effort`         | Cycle through the active model's supported reasoning effort levels for the current session                                                                                       |
-| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active session mode (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` when a permission classifier is active)                                  |
-| `Ctrl+B Ctrl+B`               | `detach-task`          | Move a running foreground `bash` command or subagent to the background (press twice within 2s, or rebind under `[keybindings]` if `Ctrl+B` is your `tmux` prefix)                |
+| `Shift+Tab`                   | `cycle-session-mode`   | Cycle the active [session mode][Permissions] (`Manual → Plan → YOLO → Manual`, or `Auto → Plan → Manual → YOLO → Auto` with a classifier)                                        |
+| `Ctrl+B Ctrl+B`               | `detach-task`          | Move a running foreground `bash` command or [subagent][Subagents] to the background (press twice within 2s, or rebind under `[keybindings]`)                                     |
 | `Esc`                         | `dismiss-overlay`      | Dismiss active overlay, popup, or hint, or return focus to main (hiding narrow drawer without cancelling side chat)                                                              |
 | `Ctrl+Z`                      | `suspend`              | Suspend the TUI to the background (`SIGTSTP`)                                                                                                                                    |
 | `Ctrl+C`                      | `interrupt`            | Dismiss overlay or popup, cancel focused side-chat stream, clear input, or hide pane, or interrupt main turn / double-press exit (warns when background tasks are still running) |
@@ -73,7 +73,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 | `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
 | `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over persistent prompt history (`Tab` toggles current project / all projects)                                                        |
 | `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
-| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as steering                                                                                                   |
+| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering]                                                                                       |
 | `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |
 
 ## Overlays and Completion
@@ -249,7 +249,7 @@ Incoming permission confirmation prompts close the preview automatically so appr
 
 ### Plugin View
 
-Opened by plugin slash commands that return a fullscreen view (such as `/stats`). Copying while a fullscreen view is active displays transient confirmation or error feedback directly in the view footer without modifying the inline transcript.
+Opened by plugin slash commands that return a [fullscreen view][Plugin UI] (such as `/stats`). Copying while a fullscreen view is active displays transient confirmation or error feedback directly in the view footer without modifying the inline transcript.
 
 | Key                      | Description                                                          |
 | ------------------------ | -------------------------------------------------------------------- |
@@ -301,7 +301,7 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 | Diff side pane                                 | Click file, scope badge, or wheel                                        | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff        |
 | Background task strip                          | Click task row                                                           | Open the fullscreen live preview for that background task                                                   |
 | Notice bar                                     | Click notice pill                                                        | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                     |
-| Statusline                                     | Click `context` segment                                                  | Open the Context Breakdown overlay (`/context`)                                                             |
+| [Statusline]                                   | Click `context` segment                                                  | Open the Context Breakdown overlay (`/context`)                                                             |
 | Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, expand or collapse all entries, or trigger footer actions                        |
 | Plugin view                                    | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions            |
 | Entry viewer                                   | Scroll wheel or click footer actions                                     | Scroll the entry body, copy full raw content (`c copy`), or close the viewer (`q/Esc close`)                |
@@ -326,6 +326,11 @@ Separate multi-chord sequences with spaces. Modifier names are case-insensitive:
 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings
+[Permissions]: ../core/permissions.md#session-modes
+[Plugin UI]: ../plugins/ui.md#fullscreen-plugin-view-shell
+[Statusline]: statusline.md
+[Steering]: ../core/steering.md
+[Subagents]: ../extensions/subagents.md
 [tui-inline-tokens]: tui.md#inline-attachments-and-large-pastes
 [tui-input-mouse]: tui.md#tuiinputmouse
 [tui-tasks]: tui.md#tuitasks

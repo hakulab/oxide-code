@@ -70,10 +70,10 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ## Architecture
 
-| Document     | Topic                                                                   |
-| ------------ | ----------------------------------------------------------------------- |
-| [Overview]   | Workspace crate layout and dependency boundaries                        |
-| [Principles] | Minimal orthogonal primitives, plugin boundary, and industry comparison |
+| Document     | Topic                                                                         |
+| ------------ | ----------------------------------------------------------------------------- |
+| [Overview]   | Workspace crate layout and dependency boundaries                              |
+| [Principles] | Minimal core, orthogonal primitives, one-way projections, and plugin boundary |
 
 ## Contributing
 

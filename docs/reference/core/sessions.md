@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-`ox` persists conversations in a local SQLite database and supports consistent `/rewind`, `/fork`, and `ox sessions` operations across the CLI, interactive TUI, and ACP. For mid-stream steering persistence, see [Mid-Stream Steering].
+`ox` persists conversations in a local SQLite database and supports consistent [`/rewind`][Commands], `/fork`, and [`ox sessions`][cli-sessions] operations across the CLI, interactive TUI, and [ACP]. For mid-stream steering persistence, see [Mid-Stream Steering].
 
 ## SQLite Schema
 
@@ -29,15 +29,15 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 ### `messages`
 
-| Column          | Type         | Description                                                                |
-| --------------- | ------------ | -------------------------------------------------------------------------- |
-| `id`            | `INTEGER PK` | Auto-incrementing row identifier                                           |
-| `session_id`    | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)               |
-| `seq`           | `INTEGER`    | Zero-based sequence number within the session                              |
-| `role`          | `TEXT`       | `"user"` or `"assistant"`                                                  |
-| `content`       | `TEXT`       | JSON-encoded array of message content blocks                               |
-| `loaded_skills` | `TEXT`       | JSON-encoded array of host-tracked loaded skill names (defaults to `'[]'`) |
-| `created_at`    | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                             |
+| Column          | Type         | Description                                                                          |
+| --------------- | ------------ | ------------------------------------------------------------------------------------ |
+| `id`            | `INTEGER PK` | Auto-incrementing row identifier                                                     |
+| `session_id`    | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)                         |
+| `seq`           | `INTEGER`    | Zero-based sequence number within the session                                        |
+| `role`          | `TEXT`       | `"user"` or `"assistant"`                                                            |
+| `content`       | `TEXT`       | JSON-encoded array of message content blocks                                         |
+| `loaded_skills` | `TEXT`       | JSON-encoded array of host-tracked loaded [skill][Skills] names (defaults to `'[]'`) |
+| `created_at`    | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                       |
 
 `UNIQUE (session_id, seq)` enforces a single ordered message per sequence slot within each session.
 
@@ -53,21 +53,21 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 ### `compactions`
 
-| Column                | Type         | Description                                                                        |
-| --------------------- | ------------ | ---------------------------------------------------------------------------------- |
-| `id`                  | `INTEGER PK` | Auto-incrementing row identifier                                                   |
-| `session_id`          | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)                       |
-| `up_to_seq`           | `INTEGER`    | Inclusive sequence number of the last compacted message                            |
-| `summary`             | `TEXT`       | Plain Markdown compaction summary body                                             |
-| `trigger`             | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                                        |
-| `active_skills`       | `TEXT`       | JSON-encoded array of preserved on-demand skill names (defaults to `'[]'`)         |
-| `archived_start_seq`  | `INTEGER`    | First inclusive sequence number covered by the archived transcript (`NULL` unset)  |
-| `archived_end_seq`    | `INTEGER`    | Last inclusive sequence number covered by the archived transcript (`NULL` unset)   |
-| `active_skills_block` | `TEXT`       | Pre-formatted `<active-skills>` XML block carried across compaction (`NULL` unset) |
-| `subagent_outputs`    | `TEXT`       | JSON-encoded array of preserved subagent output objects (defaults to `'[]'`)       |
-| `modified_files`      | `TEXT`       | JSON-encoded array of modified file paths (defaults to `'[]'`)                     |
-| `read_files`          | `TEXT`       | JSON-encoded array of read-only file paths (defaults to `'[]'`)                    |
-| `created_at`          | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                     |
+| Column                | Type         | Description                                                                               |
+| --------------------- | ------------ | ----------------------------------------------------------------------------------------- |
+| `id`                  | `INTEGER PK` | Auto-incrementing row identifier                                                          |
+| `session_id`          | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)                              |
+| `up_to_seq`           | `INTEGER`    | Inclusive sequence number of the last compacted message                                   |
+| `summary`             | `TEXT`       | Plain Markdown compaction summary body                                                    |
+| `trigger`             | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                                               |
+| `active_skills`       | `TEXT`       | JSON-encoded array of preserved on-demand skill names (defaults to `'[]'`)                |
+| `archived_start_seq`  | `INTEGER`    | First inclusive sequence number covered by the archived transcript (`NULL` unset)         |
+| `archived_end_seq`    | `INTEGER`    | Last inclusive sequence number covered by the archived transcript (`NULL` unset)          |
+| `active_skills_block` | `TEXT`       | Pre-formatted `<active-skills>` XML block carried across compaction (`NULL` unset)        |
+| `subagent_outputs`    | `TEXT`       | JSON-encoded array of preserved [subagent][Subagents] output objects (defaults to `'[]'`) |
+| `modified_files`      | `TEXT`       | JSON-encoded array of modified file paths (defaults to `'[]'`)                            |
+| `read_files`          | `TEXT`       | JSON-encoded array of read-only file paths (defaults to `'[]'`)                           |
+| `created_at`          | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                            |
 
 An index on `compactions` backs loading the latest compaction record and listing session epochs in sequence order.
 
@@ -134,7 +134,7 @@ Forking creates a new independent session from an existing parent session withou
 
 ## Compaction Epochs
 
-Compaction records in the `compactions` table partition a session's messages into chronological epochs without deleting earlier messages.
+Compaction records in the `compactions` table partition a session's messages into chronological epochs without deleting earlier messages (see [Compaction]).
 
 ```mermaid
 ---
@@ -186,5 +186,10 @@ Session retention, orphan blob cleanup, and database compaction preserve referen
 - **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and surviving `file_snapshots` for `pre_blob_sha256` references, then deletes unreferenced rows from `blobs`.
 - **SQLite compaction**: `ox sessions vacuum` runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed pages and truncate the `-wal` sidecar. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB.
 
+[ACP]: ../extensions/acp.md
 [cli-sessions]: cli.md#ox-sessions
+[Commands]: ../tui/commands.md
+[Compaction]: compaction.md
 [Mid-Stream Steering]: steering.md
+[Skills]: ../extensions/skills.md
+[Subagents]: ../extensions/subagents.md

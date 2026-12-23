@@ -58,7 +58,7 @@ During threshold-triggered automatic compaction, `[compaction].max_attempts` lim
 
 The high-water circuit breaker pauses threshold-triggered automatic compaction across turns when attempts fail or usage remains high. It resets when usage drops below the threshold, manual or idle compaction succeeds, or you clear the transcript, rewind, or switch sessions.
 
-- If all attempts fail, `ox` reports the error in the TUI transcript or on `stderr` in `ox run`.
+- If all attempts fail, `ox` reports the error in the TUI transcript or on `stderr` in [`ox run`][CLI].
 - If the next turn after automatic compaction still reports usage at or above the threshold, `ox` warns that the fixed prompt or tool overhead may be too large or the threshold too low.
 
 ### Idle
@@ -83,7 +83,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 `ox` owns the `<compaction-summary>` XML sentinel envelope and reconstructs critical session state deterministically alongside the model-generated summary:
 
-- **System prompt**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, `always` skills, pinned profile skills, and `SessionStart` hook context current without duplicating startup context inside conversation messages.
+- **System prompt**: Refreshed from disk on compaction and sent outside the compacted message history, keeping [system prompt sections][System Prompt], `AGENTS.md`, `always` [skills][Skills], pinned profile skills, and `SessionStart` hook context current without duplicating startup context inside conversation messages.
 
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 
@@ -95,7 +95,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 - **Recent subagent outputs (`<subagent-outputs>`)**: Collected structurally by the host and rendered one-way inside `<compaction-summary>`:
 
-  1. Merges structured prior subagent output records with successful, non-empty `invoke_subagent` tool results in the compacted prefix.
+  1. Merges structured prior subagent output records with successful, non-empty [`invoke_subagent`][Subagents] tool results in the compacted prefix.
   2. Retains the most recent outputs up to the preserved-subagent count and character limits using fair water-filling allocation, truncating oversized outputs with `\n[truncated]`.
   3. Formats each entry as `<subagent [profile="..."] task="...">...</subagent>` with XML-escaped attributes when rendering the prompt message.
 
@@ -126,15 +126,20 @@ Additional customization hooks into the same pipeline:
 
 Compaction appends a boundary record to the SQLite `compactions` table while leaving all original rows in `messages` intact.
 
-In the TUI, compaction clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card. The same card appears when restoring compacted history via `/resume`, `--session`, `--continue`, or `/rewind`. Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with `Ctrl+O` or a mouse click.
+In the TUI, compaction clears pre-compaction turns from the active viewport and renders the summary as a collapsible `Compaction summary` card. The same card appears when restoring compacted history via `/resume`, `--session`, `--continue`, or `/rewind`. Each card starts collapsed with a single-line preview and archival lookup hint, and expands or collapses with [`Ctrl+O`][Keybindings] or a mouse click.
 
 ![Collapsible compaction summary card expanding via Ctrl+O](../../assets/tui/compaction-card.webp)
 
 Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions] for the SQLite schema and rewind semantics.
 
+[CLI]: cli.md#ox-run
 [Commands]: ../tui/commands.md
 [Configuration]: configuration.md#compaction
 [Hooks]: ../extensions/hooks.md
+[Keybindings]: ../tui/keybindings.md#global-and-session
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
 [Plugin Methods]: ../plugins/methods.md#compactioncompact
 [Sessions]: sessions.md
+[Skills]: ../extensions/skills.md
+[Subagents]: ../extensions/subagents.md
+[System Prompt]: system-prompt.md

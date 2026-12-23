@@ -7,9 +7,9 @@ description: Layered test pyramid covering unit, integration, and live provider 
 
 ## Test Layers
 
-- **Layer 1 (Unit)**: in-module `#[cfg(test)]` tests covering pure logic, parsers, SQLite stores, `Agent` and `PluginClient` protocol edge cases with scripted doubles, `ox-acp` stdio framing, and `ox-tui` / `ox-tui-svg` rendering.
+- **Layer 1 (Unit)**: in-module `#[cfg(test)]` tests covering pure logic, parsers, SQLite stores, `Agent` and `PluginClient` protocol edge cases with scripted doubles, `ox-acp` stdio framing, and `ox-tui` / `ox-tui-svg` rendering (see [Architecture Overview]).
 - **Layer 2 (Offline integration)**: `tests/*.rs` suites running offline to exercise CLI binaries, real POSIX child processes, real-PTY interactive TUI smoke flows, wire serialization against local `wiremock` servers, and repository guardrails.
-- **Layer 3 (Opt-in live smoke)**: `#[ignore]` integration tests verifying real LLM provider wire contracts and end-to-end `ox run` execution.
+- **Layer 3 (Opt-in live smoke)**: `#[ignore]` integration tests verifying real LLM provider wire contracts and end-to-end [`ox run`][CLI] execution.
 
 Run Layers 1 and 2 together across all workspace crates:
 
@@ -40,7 +40,7 @@ UPDATE_WIRE_SCHEMA=1 cargo test -p ox-protocol
 
 ## Opt-in Live Smoke Tests
 
-Run the `live` target in `ox-core` for provider wire contracts, usage, and prompt caching, or `live_cli` in `ox` for end-to-end `ox run` text and tool-call roundtrips, using any valid local `ox` TOML configuration file (never committed to the repository):
+Run the `live` target in `ox-core` for provider wire contracts, usage, and prompt caching, or `live_cli` in `ox` for end-to-end `ox run` text and tool-call roundtrips, using any valid local `ox` [TOML configuration][Configuration] file (never committed to the repository):
 
 ```bash
 OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignored --nocapture
@@ -62,7 +62,7 @@ Keep multi-line, control-flow, reused, or protocol shell fixtures in `tests/fixt
 
 ## Benchmarks
 
-Criterion microbenchmarks measure latency and throughput on core parsing and TUI rendering hot paths. Run `cargo bench -- --list` to inspect the current targets and benchmark groups.
+Criterion microbenchmarks measure latency and throughput on core parsing and TUI rendering hot paths (see [Performance] for published measurements). Run `cargo bench -- --list` to inspect the current targets and benchmark groups.
 
 ```bash
 # Compile-check all benchmark targets without running them
@@ -81,5 +81,9 @@ cargo bench --bench hot_paths --bench render -- --baseline before
 
 In CI, `.github/workflows/benchmarks.yml` compile-checks both targets on pull requests that touch workspace manifests, `crates/*/benches/**`, or the workflow itself, and runs the full suite weekly (Monday 03:00 UTC) or via `workflow_dispatch`.
 
+[Architecture Overview]: architecture/overview.md
+[CLI]: reference/core/cli.md#ox-run
+[Configuration]: reference/core/configuration.md
 [insta]: https://insta.rs/
+[Performance]: reference/core/performance.md
 [Plugin Protocol]: reference/plugins/protocol.md#wire-compatibility-and-schema-diff-gate

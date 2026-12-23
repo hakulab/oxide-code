@@ -17,19 +17,19 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 
 ## Where `ox` Stores Files
 
-| Path                                                 | Mode       | Purpose                                                                           |
-| ---------------------------------------------------- | ---------- | --------------------------------------------------------------------------------- |
-| `$XDG_CONFIG_HOME/ox/config.toml`, `config.d/*.toml` | Read-only  | Primary TOML configuration and lexicographically merged preference drop-ins       |
-| `$XDG_CONFIG_HOME/ox/<kind>/`                        | Read-only  | User providers, models, profiles, hooks, plugins, themes, TUI presets, and skills |
-| `$XDG_CONFIG_HOME/ox/models.toml`, `.ox/models.toml` | Read-only  | Local model catalog and pricing overrides (project file requires workspace trust) |
-| `.ox/` and `.agents/skills/`                         | Read-only  | Project prompts, profiles, skills, guard, and MCP configs (requires trust)        |
-| `$XDG_DATA_HOME/ox/sessions.db`                      | Read-write | SQLite session transcripts, blobs, and compaction epochs (`--session-db`)         |
-| `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by `ox-plugin-stats` (`OX_STATS_DB`)      |
-| `$XDG_STATE_HOME/ox/reports/`                        | Read-write | Self-contained HTML reports written by `/stats report` (`OX_STATS_REPORT_DIR`)    |
-| `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts and permanent dismissals                       |
-| `$XDG_STATE_HOME/ox/history.jsonl`                   | Read-write | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)   |
-| `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])    |
-| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                 |
+| Path                                                 | Mode       | Purpose                                                                                      |
+| ---------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------- |
+| `$XDG_CONFIG_HOME/ox/config.toml`, `config.d/*.toml` | Read-only  | Primary TOML configuration and lexicographically merged preference drop-ins                  |
+| `$XDG_CONFIG_HOME/ox/<kind>/`                        | Read-only  | User providers, models, profiles, hooks, plugins, themes, TUI presets, and skills            |
+| `$XDG_CONFIG_HOME/ox/models.toml`, `.ox/models.toml` | Read-only  | Local model catalog and pricing overrides (project file requires workspace trust)            |
+| `.ox/` and `.agents/skills/`                         | Read-only  | Project prompts, profiles, skills, guard, and MCP configs (requires trust)                   |
+| `$XDG_DATA_HOME/ox/sessions.db`                      | Read-write | SQLite session transcripts, blobs, and compaction epochs (`--session-db`, see [Sessions])    |
+| `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by [`ox-plugin-stats`][Stats Plugin] (`OX_STATS_DB`) |
+| `$XDG_STATE_HOME/ox/reports/`                        | Read-write | Self-contained HTML reports written by `/stats report` (`OX_STATS_REPORT_DIR`)               |
+| `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts and permanent dismissals                                  |
+| `$XDG_STATE_HOME/ox/history.jsonl`                   | Read-write | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)              |
+| `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])               |
+| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                            |
 
 ## Directory Layout and Layering
 
@@ -279,7 +279,7 @@ Both `--profile` and `invoke_subagent` report available profile names when a req
 
 ### `[attachments]`
 
-Optional multimodal attachment resolution settings controlling how non-text attachments are validated, passed through natively, or converted by plugins.
+Optional multimodal attachment resolution settings controlling how non-text attachments are validated, passed through natively, or converted by plugins (see [`attachment/convert`][attachment-convert]).
 
 | Field        | Type                  | Default    | Description                                                                                            |
 | ------------ | --------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
@@ -357,6 +357,7 @@ Optional TUI statusline layout style, segment configuration, context usage thres
 Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings] for action names and chord syntax.
 
 [Agent Behavior]: #agent-behavior
+[attachment-convert]: ../plugins/methods.md#attachmentconvert
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
@@ -371,7 +372,9 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping
+[Sessions]: sessions.md
 [Skills]: ../extensions/skills.md
+[Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md
 [Statusline]: ../tui/statusline.md
 [Subagents]: ../extensions/subagents.md
 [System Prompt]: system-prompt.md

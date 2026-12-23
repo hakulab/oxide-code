@@ -11,7 +11,7 @@ The `ox` TUI delegates statusline rendering out of process to the official [`ox-
 
 ## Configuration (`[statusline]`)
 
-The `ox` TUI reads these host-level fields under `[statusline]` in `config.toml`:
+The `ox` TUI reads these host-level fields under `[statusline]` in [`config.toml`][Configuration]:
 
 | Field     | Type       | Default | Description                                                                              |
 | --------- | ---------- | ------- | ---------------------------------------------------------------------------------------- |
@@ -72,7 +72,7 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
 
 ## ANSI SGR Parsing
 
-Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.
+Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers (see [Plugin UI] for the shared ANSI render contract and [Themes] for statusline style slots).
 
 ## Clickable Regions
 
@@ -93,6 +93,10 @@ Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-co
 }
 ```
 
-The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists only `slash_command` actions targeting `"/context"`. Clicking the rendered `context` segment opens the Context Breakdown overlay (equivalent to `/context`), and clicking outside the overlay dismisses it. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
+The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists only `slash_command` actions targeting `"/context"`. Clicking the rendered `context` segment opens the Context Breakdown overlay (equivalent to [`/context`][Commands]), and clicking outside the overlay dismisses it. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
 
+[Commands]: commands.md
+[Configuration]: ../core/configuration.md#statusline
 [ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
+[Plugin UI]: ../plugins/ui.md#statusline-ansi-lines
+[Themes]: themes.md#semantic-slots

@@ -15,8 +15,8 @@ This page records only the rules specific to `oxide-code`.
 
 ## Architecture and Boundaries
 
-- **Minimal core**: Keep `ox-core` small and free of terminal UI dependencies. Follow the one-way dependency graph in [Architecture Overview][dependency-boundaries].
-- **Out-of-process extensions**: Official plugins under `plugins/` are standalone executables with no Rust crate dependency on `ox-core` internals.
+- **Minimal core**: Keep `ox-core` small and free of terminal UI dependencies. Follow the one-way dependency graph in [Architecture Overview][dependency-boundaries] and the design criteria in [Architectural Principles].
+- **Out-of-process extensions**: [Official plugins][Official Plugins] under `plugins/` are standalone executables with no Rust crate dependency on `ox-core` internals.
 
 ## Documentation
 
@@ -26,6 +26,8 @@ This page records only the rules specific to `oxide-code`.
 - **RFCs in GitHub Issues**: Track design proposals and surveys as GitHub issues (`rfc`, `design` labels).
 
 [agents-nix]: https://github.com/hakulab/agents.nix
+[Architectural Principles]: architecture/principles.md
 [dependency-boundaries]: architecture/overview.md#dependency-boundaries
 [devkit]: https://github.com/hakulab/devkit
+[Official Plugins]: reference/plugins/index.md
 [plugins]: https://github.com/hakulab/plugins

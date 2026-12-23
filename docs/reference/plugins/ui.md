@@ -9,7 +9,7 @@ The core plugin wire protocol stays UI-agnostic, while the interactive TUI and o
 
 ## Shared Render Context
 
-Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`][command-invoke] (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, glyph preset, and theme without coupling to a UI toolkit.
+Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`][command-invoke] (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, [glyph preset][TUI], and [theme][Themes] without coupling to a UI toolkit.
 
 ```jsonc
 {
@@ -65,7 +65,7 @@ When `command/invoke` returns a `view` object alongside `content` and `mode`, th
 
 ![Fullscreen plugin view shell rendering the multi-tab /stats view](../../assets/plugins/stats-command.webp)
 
-Plugins can also return clickable `file://` links to self-contained offline HTML reports (for example `/stats report`), adapting automatically to light and dark color schemes:
+Plugins can also return clickable `file://` links to self-contained offline HTML reports (for example [`/stats`][Stats Plugin] `report`), adapting automatically to light and dark color schemes:
 
 ![Self-contained /stats report HTML analytics view in light mode](../../assets/plugins/stats-report-light.webp)
 
@@ -217,6 +217,9 @@ Before rendering, the host clamps `display` payloads to these limits:
 [Plugin Methods]: methods.md
 [Plugin Protocol]: protocol.md
 [plugin view style slot]: ../../../crates/ox-protocol/src/tui.rs
+[Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md
 [Statusline]: ../tui/statusline.md
 [statusline-clickable-regions]: ../tui/statusline.md#clickable-regions
+[Themes]: ../tui/themes.md
 [tool-call]: methods.md#toolcall
+[TUI]: ../tui/tui.md#presets

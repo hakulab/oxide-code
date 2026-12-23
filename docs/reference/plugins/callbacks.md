@@ -88,7 +88,7 @@ Response:
 
 ## `host/invoke_tool`
 
-Invokes another tool registered in the host tool registry after passing through `PreToolUse` hooks and the unified permission gate (see [Permissions]):
+Invokes another tool registered in the host tool registry after passing through [`PreToolUse` hooks][Hooks] and the unified permission gate (see [Permissions]):
 
 - `PreToolUse` hooks run before permission evaluation and tool execution. A hook may rewrite `arguments` (passed to both the permission gate and the target tool) or block the call (`is_error: true`). Any `system_message` returned by a `PreToolUse` hook is omitted from `host/invoke_tool` results to preserve structured tool outputs.
 - `is_error` defaults to `false` when omitted, and denied or unapproved calls return `is_error: true`.
@@ -126,7 +126,7 @@ Response:
 
 ## `host/complete`
 
-Requests a one-shot LLM completion through the host's configured `[profiles]`, `[models]`, and `[providers]` tables. `profile` and `model` are mutually exclusive.
+Requests a one-shot LLM completion through the host's configured [`[profiles]`, `[models]`, and `[providers]`][Configuration] tables. `profile` and `model` are mutually exclusive.
 
 Request:
 
@@ -162,7 +162,7 @@ Response:
 
 ## `host/emit_hint`
 
-Queues a dynamic contextual hint for the TUI hint bar. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
+Queues a dynamic contextual hint for the [TUI hint bar][TUI Hints]. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
 
 Request:
 
@@ -194,7 +194,7 @@ Response:
 
 ## `host/send_message`
 
-Delivers a message through the active agent mailbox:
+Delivers a message through the active [agent mailbox][Subagents]:
 
 - **Direct delivery**: Sends to a registered in-process peer or another live `ox` session (`session:<id>`).
 - **Broadcast (`"*"`)**: Sends to every registered in-process peer other than the sender, without crossing process boundaries.
@@ -272,7 +272,7 @@ Response:
 
 ## `task/started`
 
-Notification emitted by a plugin (without `id`) when a background task starts. The host attributes the task to the sending plugin, tracks it until `task/finished` or plugin disconnect, and surfaces it in the interactive TUI background task strip.
+Notification emitted by a plugin (without `id`) when a background task starts. The host attributes the task to the sending plugin, tracks it until `task/finished` or plugin disconnect, and surfaces it in the interactive [TUI background task strip][TUI Tasks].
 
 Notification:
 
@@ -330,6 +330,8 @@ Notification:
 }
 ```
 
+[Configuration]: ../core/configuration.md#models-and-providers
+[Hooks]: ../extensions/hooks.md
 [host-ask-permission]: #hostask_permission
 [host-complete]: #hostcomplete
 [host-emit-hint]: #hostemit_hint
@@ -340,6 +342,9 @@ Notification:
 [Permissions]: ../core/permissions.md
 [Plugin Methods]: methods.md
 [Plugin Protocol]: protocol.md#plugin-to-host-callbacks
+[Subagents]: ../extensions/subagents.md#background-execution-and-live-preview
 [task-finished]: #taskfinished
 [task-output]: #taskoutput
 [task-started]: #taskstarted
+[TUI Hints]: ../tui/tui.md#tuihints
+[TUI Tasks]: ../tui/tui.md#tuitasks

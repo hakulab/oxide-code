@@ -5,7 +5,7 @@ sidebar:
   order: 10
 ---
 
-This page records measured binary size, startup latency, memory footprint, and Criterion microbenchmark numbers for `ox`, along with how to reproduce them locally.
+This page records measured binary size, startup latency, memory footprint, and Criterion microbenchmark numbers for `ox`, along with how to reproduce them locally (see [Testing][testing-benchmarks] for Criterion benchmark commands and [Architecture Overview] for workspace crate boundaries).
 
 ## Methodology and Test Environment
 
@@ -88,6 +88,8 @@ Benchmarks in [`crates/ox-tui/benches/render.rs`][bench-render] (under `ox_tui/*
 
 At 175.20 µs per full 120×40 frame draw (~1.1% of the 16.67 ms 60 FPS frame budget) and 2.37 µs for warm incremental Markdown updates, frame rendering stays well under a 60 FPS budget.
 
+[Architecture Overview]: ../../architecture/overview.md
 [bench-footprint]: ../../../scripts/bench-footprint.nu
 [bench-hot-paths]: ../../../crates/ox-core/benches/hot_paths.rs
 [bench-render]: ../../../crates/ox-tui/benches/render.rs
+[testing-benchmarks]: ../../testing.md#benchmarks

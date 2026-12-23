@@ -41,7 +41,7 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 ### Clean XDG State & Predictable Permissions
 
-`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), executing `[[hooks]]` command hooks directly in the host and evaluating declarative `guard.toml` rules (including the opt-in `[auto_classifier]` preset) via [`ox-plugin-guard`][Guard Plugin]. This avoids:
+`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from [trust state][Project Trust] (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), executing `[[hooks]]` command hooks directly in the host and evaluating declarative `guard.toml` rules (including the opt-in `[auto_classifier]` preset, see [Permissions]) via [`ox-plugin-guard`][Guard Plugin]. This avoids:
 
 - Mutable `~/.claude.json` [bloat][claude-code-5024], [parallel-write corruption][claude-code-29217], and [wiped `mcpServers`][claude-code-73590]
 - [Deleted symlinks][claude-code-88307] and [`EROFS` errors][claude-code-78162] on Nix / Home Manager, [hook bricking on invalid matchers][claude-code-75071], and [TUI flicker][claude-code-769]
@@ -50,7 +50,7 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 ### Deferred MCP, Native ACP & Corporate TLS
 
-`ox-plugin-mcp` defers tool schemas (`defer_tools = true`), `ox acp` speaks ACP natively, and `[[hooks]]` enforce `timeout_ms`, defaulting to fail-open (`on_error = "allow"`) unless `on_error = "block"` is configured on blocking-capable events.
+`ox-plugin-mcp` defers tool schemas (`defer_tools = true`), [`ox acp`][ACP] speaks ACP natively, and `[[hooks]]` enforce `timeout_ms`, defaulting to fail-open (`on_error = "allow"`) unless `on_error = "block"` is configured on blocking-capable events.
 
 - Remote Streamable HTTP MCP servers configure `url` alongside corporate TLS and bearer-token settings (see [`ox-plugin-mcp`][MCP Plugin]), avoiding the proxy and CA failures seen when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
 - Planned: remote MCP OAuth 2.1[^mcp-oauth] and OS-level tool sandboxing[^sandbox].
@@ -98,6 +98,7 @@ In `ox`, third-party extensions run as standalone executables over the [plugin p
 
 [^web-tools]: Planned web search and web fetch external plugins, tracked in [#309][Issue 309].
 
+[ACP]: ../../reference/extensions/acp.md
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [Claude Code]: https://github.com/anthropics/claude-code
@@ -150,7 +151,9 @@ In `ox`, third-party extensions run as standalone executables over the [plugin p
 [Memory Plugin]: https://github.com/hakulab/agent-memory
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Performance]: ../../reference/core/performance.md
+[Permissions]: ../../reference/core/permissions.md
 [Plugin Protocol]: ../../reference/plugins/protocol.md
+[Project Trust]: ../../reference/core/trust.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md
 [Statusline]: ../../reference/tui/statusline.md
