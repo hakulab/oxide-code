@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use anstyle_parse::{Parser, Perform};
+use anstyle_parse::{Parser, Perform, Utf8Parser};
 use anyhow::{Error, anyhow};
 use ox_protocol::display::sanitize_single_line_checked;
 use regex::Regex;
@@ -11,6 +11,14 @@ use regex::Regex;
 const REDACT_PREFIX_BYTES: usize = 4_096;
 const DIAGNOSTIC_PREVIEW_CHARS: usize = 160;
 const STOP_REASON_MAX_CHARS: usize = 64;
+
+// Matches double-quoted, single-quoted, and JSON-escaped secret values, including values truncated
+// before their closing quote or on an unpaired trailing backslash.
+const QUOTED_SECRET_VALUE: &str = r#"\\"(?:[^"\\]|\\[^"])*(?:\\"|"|\\?$)|"(?:(?s:\\.)|[^"\\])*(?:"|\\?$)|'(?:(?s:\\.)|[^'\\])*(?:'|\\?$)"#;
+
+// Matches a prior `[REDACTED]` placeholder case-sensitively so unquoted value classes consume it
+// whole without leaving a stray `]` or stopping before a trailing secret suffix.
+const REDACTED_TOKEN: &str = r"(?-i:\[REDACTED\])";
 
 // Matches PEM private key blocks, including truncated blocks extending to end of input.
 static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -22,9 +30,9 @@ static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 // Matches Authorization headers (quoted, unquoted, or JSON-escaped) and Bearer / Basic credentials.
 static AUTH_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(\bauthorization\\?["']?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\r\n}\]]+)|(?i)(\bbearer\s+)[^\s"'\\,;}\]]+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{12,}"#,
-    )
+    Regex::new(&format!(
+        r#"(?i)(\bauthorization\\?["']?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|(?:{REDACTED_TOKEN}|[^\r\n}}\]])+)|(?i)(\bbearer\s+)(?:{REDACTED_TOKEN}|[^\s"'\\,;}}\]])+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{{12,}}"#,
+    ))
     .expect("valid auth credential regex")
 });
 
@@ -45,9 +53,9 @@ static KNOWN_SECRET_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 // Matches key-value secret assignments, including JSON-escaped and truncated quoted values.
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}\]]+)"#,
-    )
+    Regex::new(&format!(
+        r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b(?:\\?["'])?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|(?:{REDACTED_TOKEN}|[^\s,;}}\]])+)"#,
+    ))
     .expect("valid key-value secret regex")
 });
 
@@ -119,32 +127,22 @@ fn redact_diagnostic_preview(input: &str) -> Option<String> {
 }
 
 fn strip_ansi_escapes(input: &str) -> String {
-    let mut parser: Parser = Parser::default();
+    let mut parser = Parser::<Utf8Parser>::new();
     let mut collector = PlainTextCollector {
         out: String::with_capacity(input.len()),
     };
     let mut utf8 = [0u8; 4];
 
     for ch in input.chars() {
-        match u32::from(ch) {
-            code @ 0x00..=0x7f => {
-                if let Ok(byte) = u8::try_from(code) {
-                    parser.advance(&mut collector, byte);
-                }
-            }
-            // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
-            // equivalents so `anstyle_parse`'s UTF-8 parser strips C1 control sequences
-            // (it otherwise prints them as two-byte UTF-8 characters).
-            code @ 0x80..=0x9f => {
-                if let Ok(byte) = u8::try_from(code - 0x40) {
-                    parser.advance(&mut collector, b'\x1b');
-                    parser.advance(&mut collector, byte);
-                }
-            }
-            _ => {
-                for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
-                    parser.advance(&mut collector, byte);
-                }
+        // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
+        // equivalents so `anstyle_parse`'s UTF-8 parser strips C1 control sequences.
+        // Without translation, it prints them as two-byte UTF-8 characters.
+        if let Ok(byte @ 0x80..=0x9f) = u8::try_from(ch) {
+            parser.advance(&mut collector, b'\x1b');
+            parser.advance(&mut collector, byte - 0x40);
+        } else {
+            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
+                parser.advance(&mut collector, byte);
             }
         }
     }
@@ -232,8 +230,27 @@ mod tests {
                 r#"{\"Authorization\": [REDACTED], \"ok\": true}"#,
             ),
             (
+                "truncated Authorization ending with trailing backslash",
+                r#"{"Authorization": "Bearer secret}tail\"#,
+                r#"{"Authorization": [REDACTED]"#,
+            ),
+            (
+                "Authorization with PEM private key avoids trailing bracket",
+                indoc! {"
+                    Authorization: -----BEGIN PRIVATE KEY-----
+                    FAKE_PEM_BODY_123456
+                    -----END PRIVATE KEY-----"
+                },
+                "Authorization: [REDACTED]",
+            ),
+            (
                 "standalone Bearer",
                 "prefix Bearer bearer_secret_xyz987 suffix",
+                "prefix Bearer [REDACTED] suffix",
+            ),
+            (
+                "standalone Bearer with prior redaction and suffix",
+                "prefix Bearer [REDACTED]/secret_tail suffix",
                 "prefix Bearer [REDACTED] suffix",
             ),
             (
@@ -251,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn redacts_known_prefixes_and_kv_secrets_while_preserving_benign_text() {
+    fn redacts_known_secret_prefixes_and_jwt_tokens() {
         // cspell:ignore AKIAFAKEAWSKEY glpat xoxb
         assert_redacted_cases(&[
             (
@@ -290,6 +307,12 @@ mod tests {
                 "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.FAKESIG",
                 "jwt [REDACTED]",
             ),
+        ]);
+    }
+
+    #[test]
+    fn redacts_kv_secrets_and_truncated_quoted_values() {
+        assert_redacted_cases(&[
             (
                 "JSON api_key preserves max_tokens",
                 r#"{"api_key": "kv_secret_value_abc", "max_tokens": 4096}"#,
@@ -309,6 +332,44 @@ mod tests {
                 "truncated JSON-escaped api_key",
                 r#"{\"api_key\": \"secret"#,
                 r#"{\"api_key\": [REDACTED]"#,
+            ),
+            (
+                "truncated double-quoted api_key ending with trailing backslash",
+                r#"{"api_key": "secret word\"#,
+                r#"{"api_key": [REDACTED]"#,
+            ),
+            (
+                "truncated single-quoted api_key ending with trailing backslash",
+                r"api_key='secret word\",
+                "api_key=[REDACTED]",
+            ),
+            (
+                "truncated JSON-escaped api_key ending with trailing backslash",
+                r#"{\"api_key\": \"secret word\"#,
+                r#"{\"api_key\": [REDACTED]"#,
+            ),
+            (
+                "kv assignment with known prefix avoids double redaction",
+                "api_key=sk-liveFAKEKEY1234567890 other=1",
+                "api_key=[REDACTED] other=1",
+            ),
+            (
+                "kv assignment with known prefix and trailing suffix redacts whole value",
+                "api_key=sk-liveFAKEKEY1234567890/secret_tail other=1",
+                "api_key=[REDACTED] other=1",
+            ),
+            (
+                "kv assignment with prefix before known token redacts whole value",
+                "api_key=prefix/sk-liveFAKEKEY1234567890 other=1",
+                "api_key=[REDACTED] other=1",
+            ),
+            (
+                "multiline quoted secret with backslash newline",
+                indoc! {r#"
+                    {"api_key": "line1\
+                    line2", "ok": true}"#
+                },
+                r#"{"api_key": [REDACTED], "ok": true}"#,
             ),
             (
                 "AWS_SECRET_ACCESS_KEY",

@@ -160,15 +160,21 @@ fn parse_payload<T: DeserializeOwned>(
         return Ok(value);
     }
 
-    let (cleaned, stripped_thinking) = strip_thinking_blocks(trimmed);
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() && stripped_thinking {
+    let thinking = strip_thinking_blocks(trimmed);
+    let cleaned = thinking.text.trim();
+    if cleaned.is_empty() && thinking.stripped {
         return Err(format_thinking_only_failure(label, raw, stop_reason));
     }
 
-    if !is_max_tokens(stop_reason)
-        && let Some(value) = try_extract_payload::<T>(cleaned, stripped_thinking)
+    let max_tokens = is_max_tokens(stop_reason);
+    if thinking.stripped
+        && (!max_tokens || (thinking.only_leading && !thinking.had_unclosed))
+        && let Some(value) = try_parse_candidate::<T>(cleaned)
     {
+        return Ok(value);
+    }
+
+    if !max_tokens && let Some(value) = try_extract_payload::<T>(cleaned) {
         return Ok(value);
     }
 
@@ -258,7 +264,14 @@ fn normalize_json_candidate(input: &str) -> Option<String> {
     Some(out)
 }
 
-fn strip_thinking_blocks(input: &str) -> (Cow<'_, str>, bool) {
+struct StrippedThinking<'a> {
+    text: Cow<'a, str>,
+    stripped: bool,
+    only_leading: bool,
+    had_unclosed: bool,
+}
+
+fn strip_thinking_blocks(input: &str) -> StrippedThinking<'_> {
     let bytes = input.as_bytes();
     let mut out: Option<String> = None;
     let mut copy_from = 0usize;
@@ -266,6 +279,8 @@ fn strip_thinking_blocks(input: &str) -> (Cow<'_, str>, bool) {
     let mut brace_depth = 0usize;
     let mut in_string = false;
     let mut escaped = false;
+    let mut only_leading = true;
+    let mut had_unclosed = false;
 
     while i < bytes.len() {
         let b = bytes[i];
@@ -286,6 +301,9 @@ fn strip_thinking_blocks(input: &str) -> (Cow<'_, str>, bool) {
         {
             let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
             buf.push_str(&input[copy_from..i]);
+            if !buf.trim().is_empty() {
+                only_leading = false;
+            }
             let after_open = i + open_len;
 
             if let Some(rel_end) = find_ascii_case_insensitive(&input[after_open..], close_tag) {
@@ -294,6 +312,7 @@ fn strip_thinking_blocks(input: &str) -> (Cow<'_, str>, bool) {
                 continue;
             }
 
+            had_unclosed = true;
             copy_from = bytes.len();
             break;
         }
@@ -308,10 +327,20 @@ fn strip_thinking_blocks(input: &str) -> (Cow<'_, str>, bool) {
     }
 
     let Some(mut stripped) = out else {
-        return (Cow::Borrowed(input), false);
+        return StrippedThinking {
+            text: Cow::Borrowed(input),
+            stripped: false,
+            only_leading: false,
+            had_unclosed: false,
+        };
     };
     stripped.push_str(&input[copy_from..]);
-    (Cow::Owned(stripped), true)
+    StrippedThinking {
+        text: Cow::Owned(stripped),
+        stripped: true,
+        only_leading,
+        had_unclosed,
+    }
 }
 
 fn match_thinking_open_tag(rest: &str) -> Option<(usize, &'static str)> {
@@ -339,11 +368,7 @@ fn is_max_tokens(stop_reason: Option<&str>) -> bool {
     stop_reason.is_some_and(|reason| reason.trim().eq_ignore_ascii_case("max_tokens"))
 }
 
-fn try_extract_payload<T: DeserializeOwned>(cleaned: &str, try_whole: bool) -> Option<T> {
-    if try_whole && let Some(value) = try_parse_candidate::<T>(cleaned) {
-        return Some(value);
-    }
-
+fn try_extract_payload<T: DeserializeOwned>(cleaned: &str) -> Option<T> {
     let fenced =
         extract_fenced_blocks(cleaned)
             .into_iter()
@@ -967,7 +992,39 @@ mod tests {
         .expect("direct complete guard JSON should succeed even with max_tokens");
         assert!(direct_guard.ok);
 
+        let think_then_direct_perm = parse_permission_verdict(
+            indoc! {r#"
+                <think>Checked command</think>
+                {"decision": "allow", "reason": "Complete after closed think"}"#
+            },
+            Some("max_tokens"),
+        )
+        .expect("closed thinking followed by direct complete JSON should succeed with max_tokens");
+        assert_eq!(
+            think_then_direct_perm
+                .hook_specific_output
+                .and_then(|s| s.permission_decision),
+            Some(PermissionDecision::Allow)
+        );
+
         let perm_decoys = [
+            (
+                "unclosed think after decoy JSON",
+                r#"{"decision": "allow", "reason": "early"} <think>wait, reconsidering"#,
+            ),
+            (
+                "closed think after decoy JSON",
+                r#"{"decision": "allow", "reason": "early"} <think>reconsidering</think>"#,
+            ),
+            (
+                "closed think followed by fenced decoy",
+                indoc! {r#"
+                    <think>reasoning</think>
+                    ```json
+                    {"decision": "allow", "reason": "fenced"}
+                    ```"#
+                },
+            ),
             (
                 "fenced decoy",
                 indoc! {r#"
@@ -987,6 +1044,10 @@ mod tests {
             let err = parse_permission_verdict(raw, Some("max_tokens"))
                 .expect_err(label)
                 .to_string();
+            assert!(
+                err.contains("did not contain a valid JSON verdict object"),
+                "case `{label}`"
+            );
             assert!(err.contains("stop_reason=max_tokens"), "case `{label}`");
         }
 
@@ -1010,6 +1071,10 @@ mod tests {
             let err = parse_verdict(raw, Some("  MAX_TOKENS  "))
                 .expect_err(label)
                 .to_string();
+            assert!(
+                err.contains("did not contain a valid JSON verdict object"),
+                "case `{label}`"
+            );
             assert!(err.contains("stop_reason=MAX_TOKENS"), "case `{label}`");
         }
     }
