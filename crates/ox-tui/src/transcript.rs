@@ -137,7 +137,7 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
 
 fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> String {
     let status_label = match status {
-        ToolCallStatus::Running => "running",
+        ToolCallStatus::Running(_) => "running",
         ToolCallStatus::Ok(_) => "ok",
         ToolCallStatus::Error(_) => "error",
     };
@@ -164,7 +164,7 @@ fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> Str
     }
 
     match status {
-        ToolCallStatus::Running => {}
+        ToolCallStatus::Running(_) => {}
 
         ToolCallStatus::Ok(body) => {
             if !body.is_empty() {

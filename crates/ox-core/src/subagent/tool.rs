@@ -303,7 +303,11 @@ impl Tool for InvokeSubagentTool {
         }
 
         let options = RunOptions::default().with_cancel(ctx.cancel.clone());
-        match self.spawner.spawn_with_options(spec, options).await {
+        match self
+            .spawner
+            .spawn_with_progress(spec, options, ctx.progress.clone())
+            .await
+        {
             Ok(result) => Ok(ToolOutput::ok(result.text)),
             Err(err) => Ok(ToolOutput::error(err.to_string())),
         }

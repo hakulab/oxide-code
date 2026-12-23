@@ -256,6 +256,7 @@ impl BackgroundTaskRecord {
                 AgentEvent::TextDelta(_)
                 | AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
+                | AgentEvent::ToolProgress { .. }
                 | AgentEvent::ToolResult { .. },
             ) => unreachable!("streaming events handled above"),
         }
@@ -1080,7 +1081,7 @@ fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
             ..
         } => {
             let status_bytes = match status {
-                ToolCallStatus::Running => 0,
+                ToolCallStatus::Running(progress) => progress.as_deref().map_or(0, str::len),
                 ToolCallStatus::Ok(s) | ToolCallStatus::Error(s) => s.len(),
             };
             id.len()
@@ -1122,8 +1123,10 @@ fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
             truncate_head_utf8(arguments, args_budget);
             let status_budget = budget.saturating_sub(arguments.len());
             match status {
-                ToolCallStatus::Running => {}
-                ToolCallStatus::Ok(s) | ToolCallStatus::Error(s) => {
+                ToolCallStatus::Running(None) => {}
+                ToolCallStatus::Running(Some(s))
+                | ToolCallStatus::Ok(s)
+                | ToolCallStatus::Error(s) => {
                     truncate_head_utf8(s, status_budget);
                 }
             }
@@ -1173,7 +1176,7 @@ mod tests {
 
     use super::{
         App, BackgroundTaskRecord, FullscreenMode, TaskKind, ToolCallStatus, TranscriptEntry,
-        truncate_entry_to_bytes, truncate_head_utf8,
+        transcript_entry_bytes, truncate_entry_to_bytes, truncate_head_utf8,
     };
 
     #[test]
@@ -1307,6 +1310,27 @@ mod tests {
             }
             other => panic!("unexpected tool entry: {other:?}"),
         }
+
+        let mut running_tool = TranscriptEntry::ToolCall {
+            id: "1".into(),
+            name: "t".into(),
+            arguments: "ab".into(),
+            summary: None,
+            status: ToolCallStatus::Running(Some("é🦀".into())),
+            display: None,
+            started_at: None,
+            duration: None,
+        };
+        assert_eq!(transcript_entry_bytes(&running_tool), 10);
+        truncate_entry_to_bytes(&mut running_tool, 8);
+        assert_eq!(transcript_entry_bytes(&running_tool), 6);
+        assert!(matches!(
+            &running_tool,
+            TranscriptEntry::ToolCall {
+                status: ToolCallStatus::Running(Some(progress)),
+                ..
+            } if progress == "é"
+        ));
 
         let mut shell = TranscriptEntry::Shell {
             command: "cmd".into(),

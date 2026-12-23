@@ -181,7 +181,7 @@ pub(super) fn render_tool_call(
         ctx.glyphs.tool_collapsed.as_str()
     };
     let (icon, header_style) = match call.status {
-        ToolCallStatus::Running => (ctx.running_glyph, theme.tool.running),
+        ToolCallStatus::Running(_) => (ctx.running_glyph, theme.tool.running),
         ToolCallStatus::Ok(_) => (ctx.glyphs.tool_ok.as_str(), theme.tool.ok),
         ToolCallStatus::Error(_) => (ctx.glyphs.tool_error.as_str(), theme.tool.error),
     };
@@ -229,7 +229,7 @@ fn normalize_tool_call<'a>(
     icon: &str,
     ctx: ToolCallCtx<'_>,
 ) -> NormalizedToolCall<'a> {
-    let badge = resolve_badge(call, ctx.render.theme);
+    let badge = resolve_badge(call, ctx.render.theme, ctx.glyphs);
     let duration = effective_duration(call, ctx.now);
     let (target, args_overflow) =
         resolve_target_and_args(call, marker, icon, badge.as_ref(), duration.as_deref(), ctx);
@@ -261,7 +261,7 @@ fn normalize_tool_call<'a>(
             ToolCallStatus::Error(err) if !err.is_empty() => {
                 Some(synthesize_output_block(err, true))
             }
-            ToolCallStatus::Running | ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => None,
+            ToolCallStatus::Running(_) | ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => None,
         };
         if let Some(block) = synthesized
             && !is_block_empty(&block, target.as_deref())
@@ -289,9 +289,17 @@ fn normalize_tool_call<'a>(
     }
 }
 
-fn resolve_badge(call: ToolCallView<'_>, theme: &Theme) -> Option<HeaderBadge<'static>> {
+fn resolve_badge(
+    call: ToolCallView<'_>,
+    theme: &Theme,
+    glyphs: &TuiGlyphsConfig,
+) -> Option<HeaderBadge<'static>> {
     let (is_error, style) = match call.status {
-        ToolCallStatus::Running => return None,
+        ToolCallStatus::Running(live_progress) => {
+            let detail = sanitize_single_line_text(live_progress.as_deref()?)?;
+            let label = detail.replace(" · ", &glyphs.status_separator);
+            return Some(HeaderBadge::Text(Cow::Owned(label), theme.tool.running));
+        }
         ToolCallStatus::Ok(_) => (false, theme.chrome.muted),
         ToolCallStatus::Error(_) => (true, theme.tool.error),
     };
@@ -320,7 +328,7 @@ fn resolve_badge(call: ToolCallView<'_>, theme: &Theme) -> Option<HeaderBadge<'s
     }
 
     match call.status {
-        ToolCallStatus::Running | ToolCallStatus::Error(_) => None,
+        ToolCallStatus::Running(_) | ToolCallStatus::Error(_) => None,
         ToolCallStatus::Ok(output) => match output.lines().count() {
             0 => None,
             1 => Some(HeaderBadge::Text(
@@ -364,7 +372,7 @@ fn collect_diff_stats(display: Option<&ToolDisplay>) -> Option<DiffStats> {
 
 fn effective_duration(call: ToolCallView<'_>, now: Instant) -> Option<String> {
     match call.status {
-        ToolCallStatus::Running => call
+        ToolCallStatus::Running(_) => call
             .started_at
             .and_then(|started| format_duration(now.saturating_duration_since(started))),
         ToolCallStatus::Ok(_) | ToolCallStatus::Error(_) => call.duration.and_then(format_duration),

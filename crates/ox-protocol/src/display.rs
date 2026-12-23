@@ -196,8 +196,9 @@ pub enum DisplayBlock {
 
 /// Normalizes `input` to one trimmed line capped at [`MAX_SUMMARY_CHARS`] Unicode scalar values.
 ///
-/// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
-/// shortened. Returns `None` if no non-whitespace characters remain.
+/// Strips 7-bit ANSI escape sequences, collapses control characters and runs of whitespace into
+/// single spaces, and appends `"..."` when shortened. Returns `None` if no non-whitespace
+/// characters remain.
 pub fn sanitize_single_line(input: &str) -> Option<String> {
     sanitize_single_line_checked(input, MAX_SUMMARY_CHARS).0
 }
@@ -205,17 +206,24 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
 /// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values,
 /// returning `(sanitized, was_truncated)`.
 ///
-/// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
-/// shortened and `max_chars >= 3`. The returned string never exceeds `max_chars` scalar values.
-/// Returns `(None, false)` if no non-whitespace characters remain, or `(None, true)` when
-/// `max_chars == 0` and non-whitespace characters were present.
+/// Strips 7-bit ANSI escape sequences, collapses control characters and runs of whitespace into
+/// single spaces, and appends `"..."` when shortened and `max_chars >= 3`. The returned string
+/// never exceeds `max_chars` scalar values. Returns `(None, false)` if no non-whitespace
+/// characters remain, or `(None, true)` when `max_chars == 0` and non-whitespace characters
+/// were present.
 pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<String>, bool) {
     let mut normalized = String::with_capacity(input.len().min(max_chars.saturating_add(3)));
     let mut char_count = 0usize;
     let mut pending_space = false;
     let mut truncated = false;
+    let mut chars = input.chars().peekable();
 
-    for ch in input.chars() {
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            skip_ansi_escape(&mut chars);
+            continue;
+        }
+
         if ch.is_control() || ch.is_whitespace() {
             if char_count > 0 {
                 pending_space = true;
@@ -254,6 +262,56 @@ pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<St
     }
 
     (Some(normalized), truncated)
+}
+
+/// Consumes the remainder of a 7-bit ANSI escape sequence immediately after `'\x1b'`.
+pub fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.peek().copied() {
+        Some('[') => {
+            _ = chars.next();
+            while let Some(&next) = chars.peek() {
+                if next == '\x1b' {
+                    break;
+                }
+                _ = chars.next();
+                if matches!(next, '@'..='~') {
+                    break;
+                }
+            }
+        }
+
+        Some(']') => {
+            _ = chars.next();
+            while let Some(next) = chars.next() {
+                if next == '\x07' {
+                    break;
+                }
+                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
+                    break;
+                }
+            }
+        }
+
+        Some('P' | 'X' | '^' | '_') => {
+            _ = chars.next();
+            while let Some(next) = chars.next() {
+                if next == '\x1b' && chars.next_if_eq(&'\\').is_some() {
+                    break;
+                }
+            }
+        }
+
+        Some('(' | ')' | '*' | '+') => {
+            _ = chars.next();
+            _ = chars.next_if(|&next| !next.is_control() && !next.is_whitespace());
+        }
+
+        Some('0'..='~') => {
+            _ = chars.next();
+        }
+
+        Some(_) | None => {}
+    }
 }
 
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
@@ -667,6 +725,63 @@ mod tests {
         assert_eq!(clamped.chars().count(), MAX_SUMMARY_CHARS);
         assert!(clamped.ends_with("..."));
         assert!(clamped.starts_with(&"🦀".repeat(MAX_SUMMARY_CHARS - 3)));
+    }
+
+    #[test]
+    fn sanitize_single_line_strips_ansi_escape_sequences() {
+        assert_eq!(
+            sanitize_single_line(concat!("foo\x1b[31m", "bar\x1b[0m")),
+            Some("foobar".into())
+        );
+        assert_eq!(
+            sanitize_single_line(concat!("\x1b[31m", "turn 1\n·\tread\x1b[0m")),
+            Some("turn 1 · read".into())
+        );
+        assert_eq!(sanitize_single_line("\x1b[31m   \x1b[0m"), None);
+        assert_eq!(
+            sanitize_single_line(concat!("title\x1b]0;window title\x07", " ok")),
+            Some("title ok".into())
+        );
+        assert_eq!(
+            sanitize_single_line(concat!(
+                "link \x1b]8;;https://example.com\x1b\\",
+                "here\x1b]8;;\x1b\\"
+            )),
+            Some("link here".into())
+        );
+        assert_eq!(
+            sanitize_single_line(concat!(
+                "a-\x1bP",
+                "ignored\x1b\\",
+                "b-\x1b_",
+                "app data\x1b\\",
+                "c-\x1b(B",
+                "d-\x1bM",
+                "e"
+            )),
+            Some("a-b-c-d-e".into())
+        );
+        assert_eq!(
+            sanitize_single_line_checked(concat!("\x1b[31m", "abc\x1b[0m"), 3),
+            (Some("abc".into()), false)
+        );
+        assert_eq!(sanitize_single_line("ok\x1b[31"), Some("ok".into()));
+        assert_eq!(
+            sanitize_single_line(concat!("foo\x1b\x1b[31m", "bar\x1b[0m")),
+            Some("foobar".into())
+        );
+        assert_eq!(
+            sanitize_single_line(concat!("foo\x1b[1\x1b[31m", "bar")),
+            Some("foobar".into())
+        );
+        assert_eq!(
+            sanitize_single_line(concat!("foo\x1b\n", "bar")),
+            Some("foo bar".into())
+        );
+        assert_eq!(
+            sanitize_single_line(concat!("foo\x1b(\x1b[31m", "bar")),
+            Some("foobar".into())
+        );
     }
 
     #[test]

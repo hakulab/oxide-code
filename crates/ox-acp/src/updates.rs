@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateState};
-use ox_protocol::display::{DisplayBlock, ToolDisplay};
+use ox_protocol::display::{DisplayBlock, ToolDisplay, sanitize_single_line};
 use serde_json::{Value, json};
 
 /// Rendered `content` and `locations` arrays for an ACP `tool_call_update` notification.
@@ -24,6 +24,22 @@ pub(crate) fn extract_tool_locations(arguments: &Value, workdir: &Path) -> Vec<V
     let resolved = resolve_location_path(raw_path, workdir);
     let line = extract_positive_line(arguments);
     vec![build_location_value(&resolved, line)]
+}
+
+/// Builds an ACP `in_progress` `tool_call_update` payload carrying a live progress detail.
+#[must_use]
+pub(crate) fn build_tool_progress_update(
+    call_id: &str,
+    base_title: &str,
+    detail: &str,
+) -> Option<Value> {
+    let clean = sanitize_single_line(detail)?;
+    Some(json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": call_id,
+        "title": format!("{base_title} ({clean})"),
+        "status": "in_progress",
+    }))
 }
 
 /// Builds rich `content` (`ToolCallContent::Diff` or text fallback) and `locations` for a
@@ -394,8 +410,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        build_prompt_response_usage, build_team_update, build_tool_result_updates,
-        build_usage_update, extract_tool_locations,
+        build_prompt_response_usage, build_team_update, build_tool_progress_update,
+        build_tool_result_updates, build_usage_update, extract_tool_locations,
     };
 
     #[test]
@@ -417,6 +433,58 @@ mod tests {
         assert_eq!(
             extract_tool_locations(&json!({ "command": "ls" }), workdir),
             Vec::<serde_json::Value>::new()
+        );
+    }
+
+    #[test]
+    fn build_tool_progress_update_sanitizes_detail_and_drops_blank_input() {
+        assert_eq!(
+            build_tool_progress_update("call_1", "invoke_subagent: search", "turn 1 · grep"),
+            Some(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_1",
+                "title": "invoke_subagent: search (turn 1 · grep)",
+                "status": "in_progress",
+            }))
+        );
+        assert_eq!(
+            build_tool_progress_update("call_2", "invoke_subagent", "  turn 2\n\t·\x07 read  "),
+            Some(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_2",
+                "title": "invoke_subagent (turn 2 · read)",
+                "status": "in_progress",
+            }))
+        );
+        assert_eq!(
+            build_tool_progress_update(
+                "call_3",
+                "invoke_subagent",
+                concat!(
+                    "\x1b[31m",
+                    "turn 3\x1b[0m · \x1b]0;title\x07",
+                    "edit\x1b]8;;https://example.com\x1b\\",
+                    " file\x1b]8;;\x1b\\"
+                ),
+            ),
+            Some(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_3",
+                "title": "invoke_subagent (turn 3 · edit file)",
+                "status": "in_progress",
+            }))
+        );
+        assert_eq!(
+            build_tool_progress_update("call_4", "invoke_subagent", ""),
+            None
+        );
+        assert_eq!(
+            build_tool_progress_update("call_4", "invoke_subagent", "  \t\r\n\x07 "),
+            None
+        );
+        assert_eq!(
+            build_tool_progress_update("call_4", "invoke_subagent", "\x1b[31m   \x1b[0m"),
+            None
         );
     }
 

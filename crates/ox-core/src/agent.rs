@@ -151,6 +151,15 @@ pub enum AgentEvent {
         /// Optional concise single-line summary extracted from the tool arguments.
         summary: Option<String>,
     },
+    /// Concise live progress update for an in-flight tool call.
+    ToolProgress {
+        /// Call identifier matching [`AgentEvent::ToolCallStart::id`].
+        call_id: String,
+        /// Tool name.
+        name: String,
+        /// Sanitized single-line status detail.
+        detail: String,
+    },
     /// A tool call finished executing.
     ToolResult {
         /// Call identifier matching [`AgentEvent::ToolCallStart::id`].

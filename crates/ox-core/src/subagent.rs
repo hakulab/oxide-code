@@ -1,5 +1,6 @@
 //! Unified subagent spawning (`Agent` + [`SpawnSpec`]) and the `invoke_subagent` tool.
 
+mod progress;
 mod resolver;
 mod spec;
 pub mod team;
@@ -10,9 +11,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use futures_util::StreamExt as _;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 
+#[cfg(test)]
+use self::progress::{DEFAULT_PROGRESS_THROTTLE, MAX_PROGRESS_DETAIL_CHARS};
+use self::progress::{SubagentProgressTracker, next_event_with_progress};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, DEFAULT_MAX_STOP_BLOCKS, PermissionHandler, RunOptions,
 };
@@ -28,7 +31,7 @@ use crate::permissions::SessionMode;
 use crate::plugin::PluginManager;
 use crate::session::{ForkPoint, SessionError, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 
 pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
 pub use self::spec::{
@@ -294,6 +297,17 @@ impl AgentSpawner {
         spec: SpawnSpec,
         options: RunOptions,
     ) -> Result<SpawnResult, SpawnError> {
+        self.spawn_with_progress(spec, options, None).await
+    }
+
+    /// Spawns an [`Agent`] configured by `spec` and `options`, forwarding throttled live
+    /// progress updates to `progress` while running to completion.
+    pub async fn spawn_with_progress(
+        &self,
+        spec: SpawnSpec,
+        options: RunOptions,
+        progress: Option<ToolProgressSink>,
+    ) -> Result<SpawnResult, SpawnError> {
         let subagent_cwd = spec.cwd.clone();
         let effective_trust = spec.trusted.or(self.trusted);
         let spec_session_id = spec.session_id.clone();
@@ -308,15 +322,21 @@ impl AgentSpawner {
         let SpawnRun {
             mut stream,
             session_id,
-            model: _,
+            ..
         } = self.spawn_stream(spec, options)?;
+
+        let mut progress = progress.map(SubagentProgressTracker::started);
 
         let mut usage = Usage::default();
         let mut fallback_text = String::new();
         let mut compacted = false;
         let mut outcome = Err(SpawnError::UnexpectedEnd);
 
-        while let Some(event) = stream.next().await {
+        while let Some(event) = next_event_with_progress(&mut stream, progress.as_mut()).await {
+            if let Some(tracker) = &mut progress {
+                tracker.observe(&event);
+            }
+
             match event {
                 AgentEvent::TextDelta(delta) => fallback_text.push_str(&delta),
 
@@ -329,35 +349,25 @@ impl AgentSpawner {
                     turns,
                     messages,
                 } => {
-                    let (to_persist, persisted_prefix_len) = if is_new_session && !compacted {
-                        let skip = prefix_len.min(messages.len());
-                        (&messages[skip..], 0)
-                    } else {
-                        (messages.as_slice(), prefix_len)
-                    };
-                    if let Err(err) = self.persist_spawn_messages_with_compaction(
-                        session_id.as_deref(),
-                        to_persist,
-                        persisted_prefix_len,
-                        compacted,
-                    ) {
-                        outcome = Err(err);
-                        break;
-                    }
-
-                    let text = extract_final_assistant_text(&messages).unwrap_or(fallback_text);
-                    let returned_messages = match lifecycle {
-                        SpawnLifecycle::OneShot => Vec::new(),
-                        SpawnLifecycle::Persistent => messages,
-                    };
-                    outcome = Ok(SpawnResult {
-                        text,
-                        usage,
-                        turns,
-                        stop_reason: reason,
-                        messages: returned_messages,
-                        session_id: session_id.clone(),
-                    });
+                    outcome = self
+                        .persist_completed_spawn(
+                            session_id.as_deref(),
+                            &messages,
+                            is_new_session,
+                            prefix_len,
+                            compacted,
+                        )
+                        .map(|()| SpawnResult {
+                            text: extract_final_assistant_text(&messages).unwrap_or(fallback_text),
+                            usage,
+                            turns,
+                            stop_reason: reason,
+                            messages: match lifecycle {
+                                SpawnLifecycle::OneShot => Vec::new(),
+                                SpawnLifecycle::Persistent => messages,
+                            },
+                            session_id: session_id.clone(),
+                        });
                     break;
                 }
 
@@ -373,6 +383,7 @@ impl AgentSpawner {
 
                 AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
+                | AgentEvent::ToolProgress { .. }
                 | AgentEvent::ToolResult { .. }
                 | AgentEvent::SteeringInjected { .. }
                 | AgentEvent::SteeringRejected { .. }
@@ -387,8 +398,8 @@ impl AgentSpawner {
             let last_assistant_message = outcome
                 .as_ref()
                 .ok()
-                .map(|result| result.text.clone())
-                .filter(|text| !text.is_empty());
+                .filter(|result| !result.text.is_empty())
+                .map(|result| result.text.clone());
             let hook_session_id = session_id
                 .as_deref()
                 .or(spec_session_id.as_deref())
@@ -551,6 +562,28 @@ impl AgentSpawner {
         store
             .append_turn_messages(session_id, messages, prefix_len, compacted)
             .map_err(|err| SpawnError::SessionError(err.to_string()))
+    }
+
+    fn persist_completed_spawn(
+        &self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        is_new_session: bool,
+        prefix_len: usize,
+        compacted: bool,
+    ) -> Result<(), SpawnError> {
+        let (to_persist, persisted_prefix_len) = if is_new_session && !compacted {
+            let skip = prefix_len.min(messages.len());
+            (&messages[skip..], 0)
+        } else {
+            (messages, prefix_len)
+        };
+        self.persist_spawn_messages_with_compaction(
+            session_id,
+            to_persist,
+            persisted_prefix_len,
+            compacted,
+        )
     }
 
     async fn run_subagent_stop_hook(

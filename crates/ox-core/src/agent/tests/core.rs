@@ -1,24 +1,31 @@
 use std::io::Write as _;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use futures_util::StreamExt as _;
+use futures_util::{StreamExt as _, stream};
 use serde_json::{Value, json};
 use tempfile::tempdir;
+use tokio::sync::Notify;
 
-use super::super::{AgentConfig, AgentEvent, AgentStopReason, RunOptions};
+use super::super::{
+    AgentConfig, AgentEvent, AgentStopReason, RunOptions, SessionMode, SteeringMode,
+    steering_channel,
+};
 use super::stub_file_tools_registry;
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
-use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
+use crate::client::{
+    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
+};
 use crate::config::{AttachmentPolicy, AttachmentsConfig};
-use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::{PluginManager, PluginManifest};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
     events_turn, stream_events_turn, test_manifest, text_turn, tool_call_turn,
 };
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolProgressSink, ToolRegistry};
 
 #[tokio::test]
 async fn single_turn_text_and_thinking() {
@@ -108,7 +115,7 @@ async fn multi_turn_tool_call_roundtrip() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(stub_file_tools_registry())
-        .session_mode(super::super::SessionMode::Yolo)
+        .session_mode(SessionMode::Yolo)
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -319,7 +326,7 @@ async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(registry)
-        .session_mode(super::super::SessionMode::Yolo)
+        .session_mode(SessionMode::Yolo)
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -359,7 +366,7 @@ async fn tool_error_is_returned_to_model_without_crashing() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
         .tools(stub_file_tools_registry())
-        .session_mode(super::super::SessionMode::Yolo)
+        .session_mode(SessionMode::Yolo)
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -1207,6 +1214,188 @@ async fn agent_ingests_file_snapshots_on_success_and_always_unlinks_staged_temps
     );
 }
 
+#[tokio::test]
+async fn tool_progress_sanitizes_drops_blank_and_suppresses_post_completion_updates() {
+    let dir = tempdir().expect("create tempdir");
+    let captured_sink: Arc<Mutex<Option<ToolProgressSink>>> = Arc::new(Mutex::new(None));
+    let second_turn_gate = Arc::new(Notify::new());
+    let wire = Arc::new(GatedSecondTurnWire {
+        turn: AtomicUsize::new(0),
+        call_id: "call_1",
+        tool_name: "progress_tool",
+        second_turn_gate: Arc::clone(&second_turn_gate),
+    });
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(ProgressReportingTool {
+        captured_sink: Arc::clone(&captured_sink),
+    }));
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(registry)
+        .session_mode(SessionMode::Yolo)
+        .build();
+
+    let mut stream = agent.run(vec![Message::user("run progress")], RunOptions::default());
+    let mut before_result = Vec::new();
+    while let Some(event) = stream.next().await {
+        let is_result = matches!(event, AgentEvent::ToolResult { .. });
+        before_result.push(event);
+        if is_result {
+            break;
+        }
+    }
+
+    let sink = captured_sink
+        .lock()
+        .expect("lock captured_sink")
+        .clone()
+        .expect("tool should receive progress sink");
+    sink.report("late after completion");
+    second_turn_gate.notify_one();
+
+    let mut after_result = Vec::new();
+    while let Some(event) = stream.next().await {
+        after_result.push(event);
+    }
+
+    assert_eq!(
+        before_result,
+        vec![
+            AgentEvent::ToolCallStart {
+                id: "call_1".into(),
+                name: "progress_tool".into(),
+                arguments: json!({}),
+                summary: None,
+            },
+            AgentEvent::ToolProgress {
+                call_id: "call_1".into(),
+                name: "progress_tool".into(),
+                detail: "scanning files".into(),
+            },
+            AgentEvent::ToolProgress {
+                call_id: "call_1".into(),
+                name: "progress_tool".into(),
+                detail: "step 2".into(),
+            },
+            AgentEvent::ToolResult {
+                call_id: "call_1".into(),
+                name: "progress_tool".into(),
+                content: "done".into(),
+                is_error: false,
+                display: None,
+            },
+        ]
+    );
+    assert!(
+        !after_result
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ToolProgress { .. })),
+        "progress reported after tool completion must be dropped: {after_result:?}"
+    );
+    assert!(
+        after_result
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Done { .. }))
+    );
+}
+
+#[tokio::test]
+async fn tool_progress_suppresses_updates_after_cancellation() {
+    let dir = tempdir().expect("create tempdir");
+    let started = Arc::new(Notify::new());
+    let captured_sink: Arc<Mutex<Option<ToolProgressSink>>> = Arc::new(Mutex::new(None));
+    let second_turn_gate = Arc::new(Notify::new());
+    let wire = Arc::new(GatedSecondTurnWire {
+        turn: AtomicUsize::new(0),
+        call_id: "call_cancel",
+        tool_name: "slow_tool",
+        second_turn_gate: Arc::clone(&second_turn_gate),
+    });
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(CancellableProgressTool {
+        started: Arc::clone(&started),
+        captured_sink: Arc::clone(&captured_sink),
+    }));
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(registry)
+        .session_mode(SessionMode::Yolo)
+        .build();
+    let (steering_tx, steering_rx) = steering_channel();
+
+    let mut stream = agent.run(
+        vec![Message::user("run slow tool")],
+        RunOptions::default().with_steering(steering_rx),
+    );
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let saw_working = matches!(
+            &event,
+            AgentEvent::ToolProgress {
+                call_id,
+                name,
+                detail,
+            } if call_id == "call_cancel" && name == "slow_tool" && detail == "working"
+        );
+        events.push(event);
+        if saw_working {
+            break;
+        }
+    }
+    started.notified().await;
+    steering_tx
+        .send("switch task", SteeringMode::Interrupt)
+        .expect("send interrupt steering");
+
+    while let Some(event) = stream.next().await {
+        let is_result = matches!(event, AgentEvent::ToolResult { .. });
+        events.push(event);
+        if is_result {
+            break;
+        }
+    }
+
+    let sink = captured_sink
+        .lock()
+        .expect("lock captured_sink")
+        .clone()
+        .expect("slow tool should receive progress sink");
+    sink.report("late after cancel");
+    second_turn_gate.notify_one();
+
+    while let Some(event) = stream.next().await {
+        events.push(event);
+    }
+
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::ToolResult {
+            call_id,
+            is_error: true,
+            content,
+            ..
+        } if call_id == "call_cancel" && content == crate::CANCELLED_BY_USER_MESSAGE
+    )));
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolProgress { detail, .. } if detail == "late after cancel"
+        )),
+        "progress reported after cancellation must be dropped: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                ..
+            }
+        )),
+        "second turn should complete after interrupt steering: {events:?}"
+    );
+}
+
 struct SnapshotTestTool {
     is_error: bool,
     staged_path: std::path::PathBuf,
@@ -1256,4 +1445,90 @@ fn write_test_staged_snapshot() -> std::path::PathBuf {
         .expect("tempfile");
     temp.write_all(b"prior").expect("write");
     temp.into_temp_path().keep().expect("keep")
+}
+
+struct GatedSecondTurnWire {
+    turn: AtomicUsize,
+    call_id: &'static str,
+    tool_name: &'static str,
+    second_turn_gate: Arc<Notify>,
+}
+
+#[async_trait]
+impl Wire for GatedSecondTurnWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        if self.turn.fetch_add(1, Ordering::SeqCst) == 0 {
+            let events = vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: self.call_id.into(),
+                    name: self.tool_name.into(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ];
+            return Ok(Box::pin(stream::iter(events)));
+        }
+
+        self.second_turn_gate.notified().await;
+        let events = vec![
+            Ok(ResponseEvent::TextDelta("finished".into())),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ];
+        Ok(Box::pin(stream::iter(events)))
+    }
+}
+
+struct ProgressReportingTool {
+    captured_sink: Arc<Mutex<Option<ToolProgressSink>>>,
+}
+
+#[async_trait]
+impl Tool for ProgressReportingTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "progress_tool".into(),
+            description: "reports live progress updates".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        *self.captured_sink.lock().expect("lock captured_sink") = ctx.progress.clone();
+        ctx.report_progress("  scanning\n\tfiles\x07  ");
+        ctx.report_progress("   \t\r\n  ");
+        ctx.report_progress("\x1b[31m   \x1b[0m");
+        ctx.report_progress(concat!("\x1b[31m", "step 2\x1b[0m"));
+        Ok(ToolOutput::ok("done"))
+    }
+}
+
+struct CancellableProgressTool {
+    started: Arc<Notify>,
+    captured_sink: Arc<Mutex<Option<ToolProgressSink>>>,
+}
+
+#[async_trait]
+impl Tool for CancellableProgressTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "slow_tool".into(),
+            description: "blocks until cancelled".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        *self.captured_sink.lock().expect("lock captured_sink") = ctx.progress.clone();
+        ctx.report_progress("working");
+        self.started.notify_one();
+        std::future::pending::<()>().await;
+        unreachable!()
+    }
 }

@@ -420,6 +420,65 @@ fn render_shell_entry_supports_collapsed_preview_and_expanded_output() {
     assert!(!expanded.contains("+2 more lines"));
 }
 
+#[test]
+fn render_running_tool_call_live_progress_updates_and_clears_on_result() {
+    let mut app = test_app();
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "sub_1".into(),
+        name: "invoke_subagent".into(),
+        arguments: serde_json::json!({"prompt": "audit crate"}),
+        summary: Some("audit crate".into()),
+    });
+    app.apply_agent_event(AgentEvent::ToolProgress {
+        call_id: "sub_1".into(),
+        name: "invoke_subagent".into(),
+        detail: concat!("\x1b[31m", "turn 1\n·\tread\x1b[0m").into(),
+    });
+
+    let running = render_to_string(&app, 90, 12);
+    let collapsed_rows: Vec<&str> = running
+        .lines()
+        .filter(|line| line.starts_with('▸'))
+        .collect();
+    assert_eq!(
+        collapsed_rows.len(),
+        1,
+        "running tool call must render on a single collapsed row:\n{running}"
+    );
+    let tool_row = collapsed_rows[0];
+    assert!(
+        tool_row.contains("invoke_subagent audit crate") && tool_row.contains("turn 1 · read"),
+        "expected sanitized live progress badge on collapsed tool row, got: {tool_row:?}"
+    );
+    assert!(
+        !running.contains('│'),
+        "collapsed running tool call must not render body lines:\n{running}"
+    );
+    assert!(
+        !running.contains('\x1b') && !tool_row.contains("[31m") && !tool_row.contains("[0m"),
+        "rendered frame must contain no ANSI remnants, got: {tool_row:?}"
+    );
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "sub_1".into(),
+        name: "invoke_subagent".into(),
+        content: "all checks passed".into(),
+        is_error: false,
+        display: None,
+    });
+    finish_turn(&mut app);
+
+    let finished = render_to_string(&app, 90, 12);
+    assert!(
+        finished.contains("▸  ✓ invoke_subagent audit crate"),
+        "expected completed tool row after ToolResult:\n{finished}"
+    );
+    assert!(
+        !finished.contains("turn 1 · read"),
+        "live progress badge must disappear after ToolResult:\n{finished}"
+    );
+}
+
 fn finish_turn(app: &mut App) {
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),

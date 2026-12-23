@@ -7,7 +7,7 @@ use ox_core::compaction::{extract_prior_summary, parse_compaction_summary};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
-use ox_protocol::display::ToolDisplay;
+use ox_protocol::display::{ToolDisplay, sanitize_single_line};
 
 use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
@@ -17,6 +17,14 @@ pub(super) enum StreamEntryUpdate {
     Thinking,
     RunningTool(String),
     Unchanged,
+}
+
+struct ToolResultUpdate {
+    call_id: String,
+    name: String,
+    content: String,
+    is_error: bool,
+    display: Option<serde_json::Value>,
 }
 
 impl App {
@@ -103,6 +111,7 @@ impl App {
                 AgentEvent::TextDelta(_)
                 | AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
+                | AgentEvent::ToolProgress { .. }
                 | AgentEvent::ToolResult { .. },
             ) => unreachable!("streaming events handled above"),
         }
@@ -457,12 +466,19 @@ pub(super) fn apply_stream_event_to_entries(
                 name,
                 arguments: arguments.to_string(),
                 summary,
-                status: ToolCallStatus::Running,
+                status: ToolCallStatus::Running(None),
                 display: None,
                 started_at: Some(now),
                 duration: None,
             });
             Ok(StreamEntryUpdate::RunningTool(status_name))
+        }
+
+        AgentEvent::ToolProgress {
+            call_id, detail, ..
+        } => {
+            apply_tool_progress_to_entries(entries, &call_id, &detail);
+            Ok(StreamEntryUpdate::Unchanged)
         }
 
         AgentEvent::ToolResult {
@@ -472,50 +488,84 @@ pub(super) fn apply_stream_event_to_entries(
             is_error,
             display,
         } => {
-            let next_status = if is_error {
-                ToolCallStatus::Error(content)
-            } else {
-                ToolCallStatus::Ok(content)
-            };
-            let next_display = display.and_then(|raw| match ToolDisplay::from_value(raw) {
-                Ok(parsed) => (!parsed.is_empty()).then_some(parsed),
-                Err(err) => {
-                    tracing::debug!(
-                        tool = %name,
-                        error = %err,
-                        "ignoring invalid tool display payload"
-                    );
-                    None
-                }
-            });
-            if let Some(TranscriptEntry::ToolCall {
-                status,
-                display,
-                started_at,
-                duration,
-                ..
-            }) = entries.iter_mut().rev().find(
-                |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &call_id),
-            ) {
-                *status = next_status;
-                *display = next_display;
-                *duration = started_at.map(|started| now.saturating_duration_since(started));
-            } else {
-                entries.push(TranscriptEntry::ToolCall {
-                    id: call_id,
+            apply_tool_result_to_entries(
+                entries,
+                ToolResultUpdate {
+                    call_id,
                     name,
-                    arguments: String::new(),
-                    summary: None,
-                    status: next_status,
-                    display: next_display,
-                    started_at: None,
-                    duration: None,
-                });
-            }
+                    content,
+                    is_error,
+                    display,
+                },
+                now,
+            );
             Ok(StreamEntryUpdate::Thinking)
         }
 
         other => Err(other),
+    }
+}
+
+fn apply_tool_progress_to_entries(entries: &mut [TranscriptEntry], call_id: &str, detail: &str) {
+    if let Some(clean) = sanitize_single_line(detail)
+        && let Some(TranscriptEntry::ToolCall {
+            status: ToolCallStatus::Running(progress),
+            ..
+        }) = entries
+            .iter_mut()
+            .rev()
+            .find(|entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == call_id))
+    {
+        *progress = Some(clean);
+    }
+}
+
+fn apply_tool_result_to_entries(
+    entries: &mut Vec<TranscriptEntry>,
+    result: ToolResultUpdate,
+    now: Instant,
+) {
+    let next_status = if result.is_error {
+        ToolCallStatus::Error(result.content)
+    } else {
+        ToolCallStatus::Ok(result.content)
+    };
+    let next_display = result
+        .display
+        .and_then(|raw| match ToolDisplay::from_value(raw) {
+            Ok(parsed) => (!parsed.is_empty()).then_some(parsed),
+            Err(err) => {
+                tracing::debug!(
+                    tool = %result.name,
+                    error = %err,
+                    "ignoring invalid tool display payload"
+                );
+                None
+            }
+        });
+    if let Some(TranscriptEntry::ToolCall {
+        status,
+        display,
+        started_at,
+        duration,
+        ..
+    }) = entries.iter_mut().rev().find(
+        |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &result.call_id),
+    ) {
+        *status = next_status;
+        *display = next_display;
+        *duration = started_at.map(|started| now.saturating_duration_since(started));
+    } else {
+        entries.push(TranscriptEntry::ToolCall {
+            id: result.call_id,
+            name: result.name,
+            arguments: String::new(),
+            summary: None,
+            status: next_status,
+            display: next_display,
+            started_at: None,
+            duration: None,
+        });
     }
 }
 
@@ -527,7 +577,7 @@ pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry], now: In
             duration,
             ..
         } = entry
-            && matches!(status, ToolCallStatus::Running)
+            && matches!(status, ToolCallStatus::Running(_))
         {
             *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
             *duration = started_at.map(|started| now.saturating_duration_since(started));

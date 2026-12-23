@@ -21,8 +21,8 @@ use super::registry::permission_options_for;
 use crate::config::{SessionConfigOption, build_config_options};
 use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
 use crate::updates::{
-    ToolResultUpdate, build_team_update, build_tool_result_updates, build_usage_update,
-    extract_tool_locations,
+    ToolResultUpdate, build_team_update, build_tool_progress_update, build_tool_result_updates,
+    build_usage_update, extract_tool_locations,
 };
 use crate::writer::{OutboundWriter, WriteStatus};
 
@@ -36,6 +36,14 @@ pub(crate) struct ToolCallStartInput<'a> {
     pub(crate) name: &'a str,
     pub(crate) summary: Option<&'a str>,
     pub(crate) arguments: Value,
+}
+
+struct ToolCallResultInput<'a> {
+    call_id: &'a str,
+    name: &'a str,
+    content: &'a str,
+    is_error: bool,
+    display: Option<Value>,
 }
 
 struct ToolCallStart<'a> {
@@ -193,6 +201,13 @@ impl SessionWorker {
                 .await
             }
 
+            AgentEvent::ToolProgress {
+                call_id, detail, ..
+            } => {
+                self.write_tool_call_progress(tool_calls, &call_id, &detail)
+                    .await
+            }
+
             AgentEvent::ToolResult {
                 call_id,
                 name,
@@ -200,26 +215,15 @@ impl SessionWorker {
                 is_error,
                 display,
             } => {
-                let in_flight = tool_calls.remove(&call_id);
-                let title = in_flight
-                    .as_ref()
-                    .map_or_else(|| format_tool_title(&name, None), |t| t.title.clone());
-                let workdir = self.session.agent().workdir();
-                let update = build_tool_result_updates(
-                    in_flight.as_ref().map(|t| &t.arguments),
-                    &content,
-                    is_error,
-                    display,
-                    workdir,
-                );
-                write_tool_call_result(
-                    &self.writer,
-                    &self.session_id,
-                    &call_id,
-                    &title,
-                    &content,
-                    is_error,
-                    update,
+                self.write_tool_call_result_event(
+                    tool_calls,
+                    ToolCallResultInput {
+                        call_id: &call_id,
+                        name: &name,
+                        content: &content,
+                        is_error,
+                        display,
+                    },
                 )
                 .await
             }
@@ -261,6 +265,50 @@ impl SessionWorker {
             | AgentEvent::PromptRejected { .. }
             | AgentEvent::Error(_) => WriteStatus::Written,
         }
+    }
+
+    async fn write_tool_call_progress(
+        &mut self,
+        tool_calls: &HashMap<String, InFlightToolCall>,
+        call_id: &str,
+        detail: &str,
+    ) -> WriteStatus {
+        let Some(in_flight) = tool_calls.get(call_id) else {
+            return WriteStatus::Written;
+        };
+        let Some(update) = build_tool_progress_update(call_id, &in_flight.title, detail) else {
+            return WriteStatus::Written;
+        };
+        self.send_session_update(update).await
+    }
+
+    async fn write_tool_call_result_event(
+        &mut self,
+        tool_calls: &mut HashMap<String, InFlightToolCall>,
+        input: ToolCallResultInput<'_>,
+    ) -> WriteStatus {
+        let in_flight = tool_calls.remove(input.call_id);
+        let title = in_flight
+            .as_ref()
+            .map_or_else(|| format_tool_title(input.name, None), |t| t.title.clone());
+        let workdir = self.session.agent().workdir();
+        let update = build_tool_result_updates(
+            in_flight.as_ref().map(|t| &t.arguments),
+            input.content,
+            input.is_error,
+            input.display,
+            workdir,
+        );
+        write_tool_call_result(
+            &self.writer,
+            &self.session_id,
+            input.call_id,
+            &title,
+            input.content,
+            input.is_error,
+            update,
+        )
+        .await
     }
 
     async fn write_steering_injected(

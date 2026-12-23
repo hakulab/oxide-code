@@ -2219,3 +2219,167 @@ async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
             .contains("Check edge cases.")
     );
 }
+
+#[tokio::test]
+async fn tool_progress_updates_in_flight_title_and_restores_base_title_on_result() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-tool-progress", Vec::new(), None, false);
+    let tools = ToolRegistry::new();
+    let mut tool_calls = HashMap::new();
+
+    assert_eq!(
+        worker
+            .write_agent_update(
+                &tools,
+                &mut tool_calls,
+                AgentEvent::ToolCallStart {
+                    id: "call_1".to_owned(),
+                    name: "invoke_subagent".to_owned(),
+                    arguments: json!({ "prompt": "audit crate" }),
+                    summary: Some("audit crate".to_owned()),
+                },
+            )
+            .await,
+        WriteStatus::Written
+    );
+    let start_msg = recv_json(&mut out_rx, "tool_call start").await;
+    assert_eq!(
+        start_msg["params"]["update"]["title"],
+        json!("invoke_subagent: audit crate")
+    );
+
+    assert_eq!(
+        worker
+            .write_agent_update(
+                &tools,
+                &mut tool_calls,
+                AgentEvent::ToolProgress {
+                    call_id: "call_1".to_owned(),
+                    name: "invoke_subagent".to_owned(),
+                    detail: "turn 1 · grep".to_owned(),
+                },
+            )
+            .await,
+        WriteStatus::Written
+    );
+    let progress_msg = recv_json(&mut out_rx, "tool_call_update progress").await;
+    assert_eq!(
+        progress_msg["params"]["update"],
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "title": "invoke_subagent: audit crate (turn 1 · grep)",
+            "status": "in_progress",
+        })
+    );
+
+    assert_eq!(
+        worker
+            .write_agent_update(
+                &tools,
+                &mut tool_calls,
+                AgentEvent::ToolResult {
+                    call_id: "call_1".to_owned(),
+                    name: "invoke_subagent".to_owned(),
+                    content: "done".to_owned(),
+                    is_error: false,
+                    display: None,
+                },
+            )
+            .await,
+        WriteStatus::Written
+    );
+    let result_msg = recv_json(&mut out_rx, "tool_call_update result").await;
+    assert_eq!(
+        result_msg["params"]["update"]["sessionUpdate"],
+        json!("tool_call_update")
+    );
+    assert_eq!(
+        result_msg["params"]["update"]["toolCallId"],
+        json!("call_1")
+    );
+    assert_eq!(
+        result_msg["params"]["update"]["title"],
+        json!("invoke_subagent: audit crate")
+    );
+    assert_eq!(result_msg["params"]["update"]["status"], json!("completed"));
+}
+
+#[tokio::test]
+async fn tool_progress_ignores_unknown_blank_and_post_result_updates() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        make_worker(dir.path(), "s-tool-progress-drop", Vec::new(), None, false);
+    let tools = ToolRegistry::new();
+    let mut tool_calls = HashMap::new();
+
+    assert_eq!(
+        worker
+            .write_agent_update(
+                &tools,
+                &mut tool_calls,
+                AgentEvent::ToolCallStart {
+                    id: "call_1".to_owned(),
+                    name: "invoke_subagent".to_owned(),
+                    arguments: json!({ "prompt": "audit crate" }),
+                    summary: Some("audit crate".to_owned()),
+                },
+            )
+            .await,
+        WriteStatus::Written
+    );
+    _ = recv_json(&mut out_rx, "tool_call start").await;
+
+    for (call_id, detail) in [("unknown", "turn 1 · thinking"), ("call_1", "   \n\t ")] {
+        assert_eq!(
+            worker
+                .write_agent_update(
+                    &tools,
+                    &mut tool_calls,
+                    AgentEvent::ToolProgress {
+                        call_id: call_id.to_owned(),
+                        name: "invoke_subagent".to_owned(),
+                        detail: detail.to_owned(),
+                    },
+                )
+                .await,
+            WriteStatus::Written
+        );
+    }
+    assert_eq!(drain_outbound(&mut out_rx), Vec::<Value>::new());
+
+    assert_eq!(
+        worker
+            .write_agent_update(
+                &tools,
+                &mut tool_calls,
+                AgentEvent::ToolResult {
+                    call_id: "call_1".to_owned(),
+                    name: "invoke_subagent".to_owned(),
+                    content: "done".to_owned(),
+                    is_error: false,
+                    display: None,
+                },
+            )
+            .await,
+        WriteStatus::Written
+    );
+    _ = recv_json(&mut out_rx, "tool_call_update result").await;
+
+    assert_eq!(
+        worker
+            .write_agent_update(
+                &tools,
+                &mut tool_calls,
+                AgentEvent::ToolProgress {
+                    call_id: "call_1".to_owned(),
+                    name: "invoke_subagent".to_owned(),
+                    detail: "turn 2 · late".to_owned(),
+                },
+            )
+            .await,
+        WriteStatus::Written
+    );
+    assert_eq!(drain_outbound(&mut out_rx), Vec::<Value>::new());
+}

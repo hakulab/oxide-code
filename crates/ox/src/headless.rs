@@ -433,13 +433,11 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                     self.wrote_text = true;
                     self.ends_with_newline = text.ends_with('\n');
                 }
-                Ok(())
             }
 
             AgentEvent::ToolCallStart { name, .. } => {
                 self.ensure_newline()?;
                 writeln!(self.stderr, "[tool] {name}")?;
-                Ok(())
             }
 
             AgentEvent::ToolResult {
@@ -451,7 +449,6 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                 if is_error {
                     writeln!(self.stderr, "[tool:error] {name}: {content}")?;
                 }
-                Ok(())
             }
 
             AgentEvent::Compacted {
@@ -468,7 +465,6 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                     self.stderr,
                     "[compacted] ({trigger_label}) {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
                 )?;
-                Ok(())
             }
 
             AgentEvent::CompactionFailed { error, attempts } => {
@@ -478,13 +474,11 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                     self.stderr,
                     "[compaction:error] automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting, and automatic compaction is paused until context usage drops below the threshold."
                 )?;
-                Ok(())
             }
 
             AgentEvent::CompactionWarning(warning) => {
                 self.ensure_newline()?;
                 writeln!(self.stderr, "[compaction:warning] {warning}")?;
-                Ok(())
             }
 
             AgentEvent::Done {
@@ -497,23 +491,21 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                 if matches!(reason, AgentStopReason::MaxTurnsReached) {
                     writeln!(self.stderr, "warning: max turns ({turns}) reached")?;
                 }
-                Ok(())
             }
 
             AgentEvent::PromptRejected { reason } => {
                 self.ensure_newline()?;
-                Err(anyhow!("Blocked by hook: {reason}"))
+                return Err(anyhow!("Blocked by hook: {reason}"));
             }
 
             AgentEvent::SteeringRejected { reason } => {
                 self.ensure_newline()?;
                 writeln!(self.stderr, "[hook:blocked] {reason}")?;
-                Ok(())
             }
 
             AgentEvent::Error(err) => {
                 self.ensure_newline()?;
-                Err(anyhow!("{err}"))
+                return Err(anyhow!("{err}"));
             }
 
             AgentEvent::SteeringInjected { message, .. } => {
@@ -528,14 +520,15 @@ impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
                     .collect::<Vec<_>>()
                     .join("\n");
                 writeln!(self.stderr, "[peer] {text}")?;
-                Ok(())
             }
 
             AgentEvent::ThinkingDelta(_)
+            | AgentEvent::ToolProgress { .. }
             | AgentEvent::TurnUsage(_)
             | AgentEvent::Compacting { .. }
-            | AgentEvent::SessionModeChanged(_) => Ok(()),
+            | AgentEvent::SessionModeChanged(_) => {}
         }
+        Ok(())
     }
 
     fn finish(self) -> Result<(Vec<Message>, bool)> {
@@ -1091,6 +1084,11 @@ mod tests {
                 name: "read".into(),
                 arguments: json!({"path": "a.txt"}),
                 summary: None,
+            },
+            AgentEvent::ToolProgress {
+                call_id: "c1".into(),
+                name: "read".into(),
+                detail: "turn 1 · read".into(),
             },
             AgentEvent::ToolResult {
                 call_id: "c1".into(),

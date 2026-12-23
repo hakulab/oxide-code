@@ -1229,3 +1229,108 @@ fn side_chat_prompt_rejected_removes_user_entry_and_cache_and_steering_rejected_
         ))
     );
 }
+
+#[test]
+fn apply_agent_event_tool_progress_updates_running_call_and_clears_on_result_or_cancel() {
+    let mut app = test_app();
+
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "sub_1".into(),
+        name: "invoke_subagent".into(),
+        arguments: serde_json::json!({"prompt": "audit crate"}),
+        summary: Some("audit crate".into()),
+    });
+    assert!(matches!(
+        &app.entries()[0],
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Running(None),
+            ..
+        } if id == "sub_1"
+    ));
+
+    app.apply_agent_event(AgentEvent::ToolProgress {
+        call_id: "sub_1".into(),
+        name: "invoke_subagent".into(),
+        detail: "  turn 1\n·\tgrep  ".into(),
+    });
+    assert!(matches!(
+        &app.entries()[0],
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Running(Some(progress)),
+            ..
+        } if id == "sub_1" && progress == "turn 1 · grep"
+    ));
+
+    for (call_id, detail) in [
+        ("sub_1", concat!("\x1b[31m", "turn 1 · read\x1b[0m")),
+        ("sub_1", "\x1b[31m   \x1b[0m"),
+        ("sub_1", "   \n\t "),
+        ("unknown", "turn 1 · ignored"),
+    ] {
+        app.apply_agent_event(AgentEvent::ToolProgress {
+            call_id: call_id.into(),
+            name: "invoke_subagent".into(),
+            detail: detail.into(),
+        });
+    }
+
+    assert_eq!(
+        app.status(),
+        &AppStatus::RunningTool("invoke_subagent".into())
+    );
+    assert_eq!(app.entries().len(), 1);
+    assert!(matches!(
+        &app.entries()[0],
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Running(Some(progress)),
+            ..
+        } if id == "sub_1" && progress == "turn 1 · read"
+    ));
+
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "sub_1".into(),
+        name: "invoke_subagent".into(),
+        content: "done".into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolProgress {
+        call_id: "sub_1".into(),
+        name: "invoke_subagent".into(),
+        detail: "turn 2 · late".into(),
+    });
+
+    assert!(matches!(
+        &app.entries()[0],
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Ok(out),
+            ..
+        } if id == "sub_1" && out == "done"
+    ));
+
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "sub_2".into(),
+        name: "invoke_subagent".into(),
+        arguments: serde_json::json!({"prompt": "long task"}),
+        summary: Some("long task".into()),
+    });
+    app.apply_agent_event(AgentEvent::ToolProgress {
+        call_id: "sub_2".into(),
+        name: "invoke_subagent".into(),
+        detail: "turn 1 · thinking".into(),
+    });
+    app.interrupt_active_turn();
+
+    assert!(matches!(
+        &app.entries()[1],
+        TranscriptEntry::ToolCall {
+            id,
+            status: ToolCallStatus::Error(err),
+            ..
+        } if id == "sub_2" && err == ox_core::CANCELLED_BY_USER_MESSAGE
+    ));
+}
