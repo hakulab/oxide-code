@@ -1011,7 +1011,6 @@ fn replace_transcript_from_messages_projects_compaction_summary_across_reset_pat
     };
     let summary_msg = Message::user(ox_core::compaction::render_compaction_summary(
         &summary_meta,
-        None,
     ))
     .with_compaction(summary_meta);
     let expected_entries = vec![

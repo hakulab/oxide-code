@@ -65,7 +65,7 @@ fn bench_compaction(c: &mut Criterion) {
 
     let prior = sample_compaction_metadata();
     group.bench_function("render_compaction_summary", |b| {
-        b.iter(|| render_compaction_summary(black_box(&prior), black_box(None)));
+        b.iter(|| render_compaction_summary(black_box(&prior)));
     });
 
     group.finish();
@@ -222,6 +222,7 @@ fn sample_compaction_metadata() -> CompactionMetadata {
         summary: "## Goal\nRefactor streaming parsers.".to_owned(),
         archived_session_id: Some("bench-session".to_owned()),
         archived_seq_range: Some((0, 47)),
+        active_skills_block: None,
         subagent_outputs: Vec::new(),
         modified_files,
         read_files,

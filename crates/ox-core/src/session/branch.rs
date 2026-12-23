@@ -1,6 +1,6 @@
 //! Session rewind and forking operations.
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
@@ -252,38 +252,26 @@ fn copy_forked_compactions(
     limit: i64,
     exclude_boundary_compaction: bool,
 ) -> Result<(), SessionError> {
-    let sql = if exclude_boundary_compaction {
-        indoc! {"
-            INSERT INTO compactions (
-                session_id, up_to_seq, summary, trigger, active_skills,
-                archived_start_seq, archived_end_seq, subagent_outputs,
-                modified_files, read_files, created_at
-            )
-            SELECT
-                ?1, up_to_seq, summary, trigger, active_skills,
-                archived_start_seq, archived_end_seq, subagent_outputs,
-                modified_files, read_files, created_at
-            FROM compactions
-            WHERE session_id = ?2 AND up_to_seq < ?3
-            ORDER BY id ASC
-        "}
+    let cmp = if exclude_boundary_compaction {
+        "<"
     } else {
-        indoc! {"
-            INSERT INTO compactions (
-                session_id, up_to_seq, summary, trigger, active_skills,
-                archived_start_seq, archived_end_seq, subagent_outputs,
-                modified_files, read_files, created_at
-            )
-            SELECT
-                ?1, up_to_seq, summary, trigger, active_skills,
-                archived_start_seq, archived_end_seq, subagent_outputs,
-                modified_files, read_files, created_at
-            FROM compactions
-            WHERE session_id = ?2 AND up_to_seq <= ?3
-            ORDER BY id ASC
-        "}
+        "<="
     };
-    tx.execute(sql, params![new_id, source_id, limit])?;
+    let sql = formatdoc! {"
+        INSERT INTO compactions (
+            session_id, up_to_seq, summary, trigger, active_skills,
+            archived_start_seq, archived_end_seq, active_skills_block,
+            subagent_outputs, modified_files, read_files, created_at
+        )
+        SELECT
+            ?1, up_to_seq, summary, trigger, active_skills,
+            archived_start_seq, archived_end_seq, active_skills_block,
+            subagent_outputs, modified_files, read_files, created_at
+        FROM compactions
+        WHERE session_id = ?2 AND up_to_seq {cmp} ?3
+        ORDER BY id ASC
+    "};
+    tx.execute(&sql, params![new_id, source_id, limit])?;
     Ok(())
 }
 

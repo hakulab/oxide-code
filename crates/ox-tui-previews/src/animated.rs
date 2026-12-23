@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
+use ox_core::compaction::{CompactionMetadata, render_compaction_summary};
 use ox_core::message::Message;
 use ox_core::plugin::PluginTaskEvent;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
@@ -212,17 +213,21 @@ pub fn render_animated_previews() -> AnimatedPreviews {
 fn build_compaction_card_preview() -> AnimatedPreview {
     let mut recorder =
         FrameRecorder::new(PREVIEW_COLS, 20, "ox - compaction summary", mocha_canvas());
-    let summary_msg = Message::user(indoc! {r#"
-        <compaction-summary>
-        Hardened plugin RPC timeouts and added session permission rules.
+    let summary_meta = CompactionMetadata {
+        summary: indoc! {"
+            Hardened plugin RPC timeouts and added session permission rules.
 
-        - Wrapped `transport.request` with `tokio::time::timeout` and `PluginError::Timeout`
-        - Added 4-option permission prompts with per-session rule caching
-        - Verified `cargo test --workspace` passes with zero warnings
-
-        <archived-transcript session="s-rpc-timeout" seq="1..=18" command="ox sessions show s-rpc-timeout --full" />
-        </compaction-summary>"#
-    });
+            - Wrapped `transport.request` with `tokio::time::timeout` and `PluginError::Timeout`
+            - Added 4-option permission prompts with per-session rule caching
+            - Verified `cargo test --workspace` passes with zero warnings"
+        }
+        .to_owned(),
+        archived_session_id: Some("s-rpc-timeout".to_owned()),
+        archived_seq_range: Some((1, 18)),
+        ..CompactionMetadata::default()
+    };
+    let summary_msg =
+        Message::user(render_compaction_summary(&summary_meta)).with_compaction(summary_meta);
     let mut app = base_app(mocha_theme(), false).with_messages(vec![
         summary_msg,
         Message::user("Continue with the remaining ACP session/resume tests."),

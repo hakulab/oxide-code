@@ -508,6 +508,7 @@ fn persist_compaction(
             summary: &output.outcome.metadata.summary,
             trigger: output.outcome.trigger.as_str(),
             active_skills: &output.outcome.active_skills,
+            active_skills_block: output.outcome.metadata.active_skills_block.as_deref(),
             archived_seq_range: output.outcome.metadata.archived_seq_range,
             subagent_outputs: &output.outcome.metadata.subagent_outputs,
             modified_files: &output.outcome.metadata.modified_files,
@@ -515,10 +516,7 @@ fn persist_compaction(
         },
     )?;
 
-    let rendered = render_compaction_summary(
-        &output.outcome.metadata,
-        output.active_skills_block.as_deref(),
-    );
+    let rendered = render_compaction_summary(&output.outcome.metadata);
     output.outcome.summary.clone_from(&rendered);
     if let Some(first) = output.next_messages.first_mut() {
         *first = Message::user(rendered)

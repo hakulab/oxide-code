@@ -319,8 +319,8 @@ impl App {
     }
 
     /// Clears the active transcript and projects `messages` into transcript entries using an
-    /// explicit `has_compaction_summary` flag so an ordinary user prompt containing literal
-    /// `<compaction-summary>` tags in a non-compacted session is not misclassified.
+    /// explicit `has_compaction_summary` flag (overriding automatic [`Message::compaction`]
+    /// detection when callers already know whether the leading message is a compaction summary).
     pub fn replace_transcript_from_messages_with_compaction(
         &mut self,
         messages: Vec<Message>,

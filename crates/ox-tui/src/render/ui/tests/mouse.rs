@@ -1823,8 +1823,13 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     );
 
     // Expanded Compaction Summary: copy button wins painter's order over TranscriptToggleEntry.
-    let summary_md = "Earlier context summary:\n\n```rust\ncompacted();\n```\n";
-    let mut compact_app = test_app().with_messages(vec![compaction_summary_message(summary_md)]);
+    let mut compact_app = test_app().with_messages(vec![compaction_summary_message(indoc! {"
+        Earlier context summary:
+
+        ```rust
+        compacted();
+        ```
+    "})]);
     compact_app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     assert!(compact_app.expanded() && compact_app.is_entry_expanded(0));
 

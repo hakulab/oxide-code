@@ -111,11 +111,11 @@ fn spawn_detached_compact<B: Backend, H: RunnerHost<B>>(
     let tx = tx.clone();
     tokio::spawn(async move {
         if let Some(result) = fut.await {
-            _ = tx.send(BackgroundEvent::Compact(CompactOutcome {
+            _ = tx.send(BackgroundEvent::Compact(Box::new(CompactOutcome {
                 generation,
                 manual,
                 result,
-            }));
+            })));
         }
     });
     true

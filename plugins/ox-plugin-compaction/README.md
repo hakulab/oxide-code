@@ -16,7 +16,7 @@ When `ox` invokes `compaction/compact`, `ox-plugin-compaction` runs these steps:
 1. **Prompt resolution and incremental merge**: Resolves the summarizer system prompt and switches from the initial compaction template to an incremental merge prompt when `previous_summary` is present so summaries update across cycles while dropping obsolete details.
 2. **Transcript formatting and fair tool-payload budgeting**: Formats the compacted prefix, prepending `[PREVIOUS SUMMARY]` when `previous_summary` is present. Serialized tool call arguments and tool result bodies share a fair water-filling character budget so small payloads stay intact while oversized ones truncate with `\n[truncated]`.
 3. **Host completion**: Sends the resolved system prompt and formatted transcript back to the host via `host/complete`.
-4. **File tracking and summary formatting**: Strips any model-echoed summary wrappers or XML metadata blocks from the reply, extracts successful modified and read file paths merged with prior summary lists (omitting modified paths from `<read-files>` and skipping failed tool calls), and appends `<modified-files>` and `<read-files>` blocks to non-empty summary prose. The host then wraps the returned summary inside `<compaction-summary>` alongside active skills, subagent outputs, and the archived transcript pointer.
+4. **File tracking and summary sanitization**: Strips any model-echoed summary wrappers or XML metadata blocks from the reply, merges successful modified and read file paths with `previous_modified_files` and `previous_read_files` (omitting modified paths from `read_files` and skipping failed tool calls), and returns plain summary prose alongside structured `modified_files` and `read_files` arrays. The host renders the `<compaction-summary>` envelope one-way from the structured fields alongside active skills, subagent outputs, and the archived transcript pointer.
 
 See [`src/transcript.rs`](src/transcript.rs) for the character budget constant and tracked read / write tool names.
 
@@ -54,7 +54,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 ## Protocol Behavior
 
 - **`initialize`**: Reads `config.max_tokens` and returns a plugin manifest advertising `"compaction": true` and protocol version `1`.
-- **`compaction/compact`**: Rejects empty `messages` without a `previous_summary`, resolves the system prompt, formats the transcript with fair tool-payload budgets plus optional focus and hook guidance, calls `host/complete`, strips echoed wrappers, extracts file lists, and returns `{ summary }` as plain Markdown prose with file-list blocks.
+- **`compaction/compact`**: Rejects empty `messages` without a `previous_summary`, resolves the system prompt, formats the transcript with fair tool-payload budgets plus optional focus and hook guidance, calls `host/complete`, strips echoed wrappers, extracts file lists, and returns `{ summary, modified_files, read_files }` with plain Markdown prose and structured file arrays.
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Compaction]: ../../docs/reference/core/compaction.md

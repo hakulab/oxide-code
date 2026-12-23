@@ -150,7 +150,7 @@ fn render_compaction_summary_formats_structured_metadata_one_way() {
         ..CompactionMetadata::default()
     };
     assert_eq!(
-        render_compaction_summary(&plain, None),
+        render_compaction_summary(&plain),
         indoc! {"
             <compaction-summary>
             ## Goal
@@ -163,6 +163,16 @@ fn render_compaction_summary_formats_structured_metadata_one_way() {
         summary: "## Goal\nShip compaction epochs.".to_owned(),
         archived_session_id: Some(r#"s&"1"<2>"#.to_owned()),
         archived_seq_range: Some((0, 7)),
+        active_skills_block: Some(
+            indoc! {r#"
+                <active-skills>
+                <skill name="rust">
+                Use indoc.
+                </skill>
+                </active-skills>"#
+            }
+            .to_owned(),
+        ),
         subagent_outputs: vec![CompactedSubagentOutput {
             profile: Some("reviewer".to_owned()),
             task: "Audit".to_owned(),
@@ -171,16 +181,7 @@ fn render_compaction_summary_formats_structured_metadata_one_way() {
         modified_files: vec!["src/lib.rs".to_owned()],
         read_files: vec!["Cargo.toml".to_owned()],
     };
-    let rendered = render_compaction_summary(
-        &full,
-        Some(indoc! {r#"
-            <active-skills>
-            <skill name="rust">
-            Use indoc.
-            </skill>
-            </active-skills>"#
-        }),
-    );
+    let rendered = render_compaction_summary(&full);
     assert_eq!(
         rendered,
         indoc! {r#"
@@ -484,6 +485,7 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
         summary: "## Goal\nInitial summary".to_owned(),
         archived_session_id: Some("s1".to_owned()),
         archived_seq_range: Some((0, 2)),
+        active_skills_block: None,
         subagent_outputs: vec![CompactedSubagentOutput {
             profile: Some("reviewer".to_owned()),
             task: "Initial audit".to_owned(),
@@ -492,7 +494,7 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
         modified_files: vec!["src/lib.rs".to_owned()],
         read_files: vec!["README.md".to_owned()],
     };
-    let prior_msg = Message::user(render_compaction_summary(&prior_meta, None))
+    let prior_msg = Message::user(render_compaction_summary(&prior_meta))
         .with_loaded_skills(vec!["rust-style".into()])
         .with_compaction(prior_meta.clone());
     let messages = vec![

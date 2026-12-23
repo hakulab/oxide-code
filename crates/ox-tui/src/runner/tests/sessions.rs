@@ -329,7 +329,7 @@ async fn head_fork_refreshes_compaction_pointer_and_preserves_live_entries() {
         archived_seq_range: Some((0, 1)),
         ..CompactionMetadata::default()
     };
-    let live_summary = ox_core::compaction::render_compaction_summary(&live_meta, None);
+    let live_summary = ox_core::compaction::render_compaction_summary(&live_meta);
     let mut app = app.with_session_id("s-src").with_messages(vec![
         Message::user(&live_summary).with_compaction(live_meta),
         Message::user("recent question"),
@@ -359,7 +359,7 @@ async fn head_fork_refreshes_compaction_pointer_and_preserves_live_entries() {
         archived_seq_range: Some((0, 1)),
         ..CompactionMetadata::default()
     };
-    let expected_rendered = ox_core::compaction::render_compaction_summary(&expected_meta, None);
+    let expected_rendered = ox_core::compaction::render_compaction_summary(&expected_meta);
     assert_eq!(
         app.messages(),
         &[
@@ -749,7 +749,7 @@ fn resume_and_manual_compact_project_compaction_summary_card_identically() {
         archived_seq_range: Some((1, 4)),
         ..CompactionMetadata::default()
     };
-    let wrapped_summary = ox_core::compaction::render_compaction_summary(&summary_meta, None);
+    let wrapped_summary = ox_core::compaction::render_compaction_summary(&summary_meta);
     let active_messages = vec![
         Message::user(&wrapped_summary).with_compaction(summary_meta),
         Message::user("recent question"),
@@ -1603,7 +1603,7 @@ fn assert_transition_persisted_history(
                 ..CompactionMetadata::default()
             };
             vec![
-                Message::user(ox_core::compaction::render_compaction_summary(&meta, None))
+                Message::user(ox_core::compaction::render_compaction_summary(&meta))
                     .with_compaction(meta),
                 Message::user("after prompt"),
                 Message::assistant("after transition"),
@@ -1673,7 +1673,7 @@ fn compact_main_session_for_test(
         .record_compaction("s-main", 3, "Compacted earlier turns", trigger.as_str())
         .expect("record compaction");
     let metadata = record.metadata();
-    let rendered = ox_core::compaction::render_compaction_summary(&metadata, None);
+    let rendered = ox_core::compaction::render_compaction_summary(&metadata);
     let next_messages = vec![record.to_summary_message()];
     let outcome = CompactionOutcome {
         before_messages: messages.len(),

@@ -750,10 +750,11 @@ impl TranscriptState {
         let Some(meta) = first.compaction.as_deref_mut() else {
             return;
         };
-        if meta.archived_session_id.as_deref() == Some(parent_id) {
-            meta.archived_session_id = Some(new_id.to_owned());
+        if meta.archived_session_id.as_deref() != Some(parent_id) {
+            return;
         }
-        let rendered = render_compaction_summary(meta, None);
+        meta.archived_session_id = Some(new_id.to_owned());
+        let rendered = render_compaction_summary(meta);
         first.content = vec![ContentBlock::Text { text: rendered }];
         let replacement = compaction_summary_entry(first);
         let updated = self

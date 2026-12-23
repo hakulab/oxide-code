@@ -364,6 +364,8 @@ Request:
     "cwd": "/workspace",
     "trusted": true, // omitted or false means untrusted workspace
     "previous_summary": "## Goal\nInvestigate parser regressions.",
+    "previous_modified_files": ["src/parser.rs"],
+    "previous_read_files": ["Cargo.toml"],
     "focus": "Preserve file paths and error messages",
     "hook_guidance": "Keep open test failures and file paths.",
     "prompt_file": "/workspace/prompts/compact.md",
@@ -375,19 +377,22 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 9,
   "result": {
-    "summary": "## Goal\nFix the failing parser test..."
+    "summary": "## Goal\nFix the failing parser test...",
+    // Optional (omitted when empty)
+    "modified_files": ["src/parser.rs"],
+    "read_files": ["Cargo.toml"]
   }
 }
 ```
 
-The host owns the `<compaction-summary>` XML envelope and its deterministic `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks.
+The host owns the `<compaction-summary>` XML envelope and renders `<modified-files>`, `<read-files>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks one-way from structured compaction metadata.
 
-Plugins receive unwrapped prior summary prose in `previous_summary` (the leading prior summary message is omitted from `messages`) and return plain prose in `summary`, which the host wraps before inserting or persisting it.
+Plugins receive plain prior summary prose in `previous_summary` together with structured `previous_modified_files` and `previous_read_files` arrays (omitting the leading prior summary message from `messages`), and return plain Markdown prose in `summary` with structured `modified_files` and `read_files` arrays.
 
 ## `task/cancel`
 

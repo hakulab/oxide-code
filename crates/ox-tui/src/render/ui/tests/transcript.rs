@@ -987,7 +987,6 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
     };
     let summary_msg = Message::user(ox_core::compaction::render_compaction_summary(
         &summary_meta,
-        None,
     ))
     .with_compaction(summary_meta);
     let mut app = test_app().with_messages(vec![
@@ -1073,7 +1072,6 @@ fn render_compaction_summary_card_toggles_via_ctrl_o_and_mouse_click() {
     let without_pointer = test_app().with_messages(vec![
         Message::user(ox_core::compaction::render_compaction_summary(
             &without_pointer_meta,
-            None,
         ))
         .with_compaction(without_pointer_meta),
     ]);
@@ -1317,7 +1315,7 @@ fn tier1_inline_disclosure_bounds_thinking_and_remaps_compaction_summary_code_hi
         summary: summary_md,
         ..ox_core::compaction::CompactionMetadata::default()
     };
-    let wrapped_summary = ox_core::compaction::render_compaction_summary(&summary_meta, None);
+    let wrapped_summary = ox_core::compaction::render_compaction_summary(&summary_meta);
 
     let mut compact_app = test_app().with_messages_and_compaction(
         vec![Message::user(wrapped_summary).with_compaction(summary_meta)],

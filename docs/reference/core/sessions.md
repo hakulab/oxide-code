@@ -53,15 +53,21 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 ### `compactions`
 
-| Column          | Type         | Description                                                                |
-| --------------- | ------------ | -------------------------------------------------------------------------- |
-| `id`            | `INTEGER PK` | Auto-incrementing row identifier                                           |
-| `session_id`    | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)               |
-| `up_to_seq`     | `INTEGER`    | Inclusive sequence number of the last compacted message                    |
-| `summary`       | `TEXT`       | Persisted `<compaction-summary>` payload                                   |
-| `trigger`       | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                                |
-| `active_skills` | `TEXT`       | JSON-encoded array of preserved on-demand skill names (defaults to `'[]'`) |
-| `created_at`    | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                             |
+| Column                | Type         | Description                                                                        |
+| --------------------- | ------------ | ---------------------------------------------------------------------------------- |
+| `id`                  | `INTEGER PK` | Auto-incrementing row identifier                                                   |
+| `session_id`          | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)                       |
+| `up_to_seq`           | `INTEGER`    | Inclusive sequence number of the last compacted message                            |
+| `summary`             | `TEXT`       | Plain Markdown compaction summary body                                             |
+| `trigger`             | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                                        |
+| `active_skills`       | `TEXT`       | JSON-encoded array of preserved on-demand skill names (defaults to `'[]'`)         |
+| `archived_start_seq`  | `INTEGER`    | First inclusive sequence number covered by the archived transcript (`NULL` unset)  |
+| `archived_end_seq`    | `INTEGER`    | Last inclusive sequence number covered by the archived transcript (`NULL` unset)   |
+| `active_skills_block` | `TEXT`       | Pre-formatted `<active-skills>` XML block carried across compaction (`NULL` unset) |
+| `subagent_outputs`    | `TEXT`       | JSON-encoded array of preserved subagent output objects (defaults to `'[]'`)       |
+| `modified_files`      | `TEXT`       | JSON-encoded array of modified file paths (defaults to `'[]'`)                     |
+| `read_files`          | `TEXT`       | JSON-encoded array of read-only file paths (defaults to `'[]'`)                    |
+| `created_at`          | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                     |
 
 An index on `compactions` backs loading the latest compaction record and listing session epochs in sequence order.
 

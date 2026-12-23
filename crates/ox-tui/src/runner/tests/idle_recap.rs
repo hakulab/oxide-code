@@ -215,7 +215,7 @@ fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
     app.handle_key(key(KeyCode::Enter));
 
     handle_background_event(
-        BackgroundEvent::Compact(CompactOutcome {
+        BackgroundEvent::Compact(Box::new(CompactOutcome {
             generation,
             manual: false,
             result: Ok(CompactPrepared::Mock {
@@ -223,7 +223,7 @@ fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
                 next_messages: vec![Message::user("summary")],
                 outcome: mock_compaction_outcome(),
             }),
-        }),
+        })),
         &mut app,
         &mut state,
         &mut host,

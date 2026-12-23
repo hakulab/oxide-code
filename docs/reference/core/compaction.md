@@ -32,9 +32,9 @@ flowchart TD
 1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
-4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`), and unwrap any prior `<compaction-summary>` envelope into plain `previous_summary` prose.
-5. Dispatch `compaction/compact` to the active compaction plugin to summarize the older turns.
-6. Wrap the returned plain summary prose together with `<active-skills>`, `<subagent-outputs>`, and any `<archived-transcript>` pointer into a single `<compaction-summary>` envelope, persist the new `compactions` epoch, and refresh the system prompt (re-applying pinned skills and `SessionStart` context).
+4. Rebuild active on-demand skills (`<active-skills>`) and collect recent subagent outputs from structured prior metadata and compacted turns, while reading plain `previous_summary`, `previous_modified_files`, and `previous_read_files` from host-tracked compaction metadata.
+5. Dispatch `compaction/compact` to the active compaction plugin to summarize the older turns and extract structured file lists.
+6. Persist the plain Markdown summary and structured metadata in `compactions`, render the `<compaction-summary>` XML envelope one-way from structured metadata (including `<modified-files>`, `<read-files>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>`), and refresh the system prompt (re-applying pinned skills and `SessionStart` context).
 
 ## Triggers
 
@@ -93,24 +93,24 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
   After compaction, matcher deduplication is rebuilt from `always` skills, pinned skills, and host-tracked skills recorded on kept post-compaction turns (skipping the leading `<compaction-summary>`). Compacted-away `on-files` and `on-tools` skills re-fire when matching activity recurs, while skills recorded on kept recent turns stay deduplicated.
 
-- **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
+- **Recent subagent outputs (`<subagent-outputs>`)**: Collected structurally by the host and rendered one-way inside `<compaction-summary>`:
 
-  1. Collects prior `<subagent ...>` entries from any earlier summary together with successful, non-empty `invoke_subagent` tool results in the compacted prefix.
+  1. Merges structured prior subagent output records with successful, non-empty `invoke_subagent` tool results in the compacted prefix.
   2. Retains the most recent outputs up to the preserved-subagent count and character limits using fair water-filling allocation, truncating oversized outputs with `\n[truncated]`.
-  3. Formats each entry as `<subagent [profile="..."] task="...">...</subagent>` with XML-escaped attributes.
+  3. Formats each entry as `<subagent [profile="..."] task="...">...</subagent>` with XML-escaped attributes when rendering the prompt message.
 
-- **Archived transcript pointer (`<archived-transcript>`)**: Appended inside `<compaction-summary>` when persisting to SQLite so sessions retain a reference to the compacted message range.
+- **Archived transcript pointer (`<archived-transcript>`)**: Rendered one-way inside `<compaction-summary>` from the persisted `session_id` and `(archived_start_seq, archived_end_seq)` columns so sessions and forks always point at their own transcript range.
 
 ## Plugin Dispatch and Customization
 
 `ox` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding:
 
-- The compacted message prefix (omitting any leading prior `<compaction-summary>` envelope) and the unwrapped prior summary prose in `previous_summary`.
+- The compacted message prefix (omitting any leading prior compaction summary message) together with plain prior summary prose in `previous_summary` and structured `previous_modified_files` and `previous_read_files` arrays.
 - The workspace `cwd` and trust status (`trusted`).
 - Configured prompt overrides (see [Configuration]).
 - Optional user focus and `PreCompact` hook guidance.
 
-Compaction plugins return plain summary prose in `summary`, and the host wraps and unwraps the `<compaction-summary>` envelope around it before persisting or feeding `previous_summary` into subsequent compactions.
+Compaction plugins return plain summary prose in `summary` along with structured `modified_files` and `read_files` arrays, and the host persists those structured fields and renders the `<compaction-summary>` XML envelope one-way when constructing the LLM message.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 

@@ -286,6 +286,8 @@ pub struct CompactionRecord {
     pub archived_start_seq: Option<i64>,
     /// Last inclusive `messages.seq` covered by the archived transcript, if recorded.
     pub archived_end_seq: Option<i64>,
+    /// Pre-formatted `<active-skills>` XML block carried across compaction, if recorded.
+    pub active_skills_block: Option<String>,
     /// Preserved non-error subagent outputs carried across compaction.
     pub subagent_outputs: Vec<CompactedSubagentOutput>,
     /// Sorted file paths modified during compacted turns.
@@ -305,6 +307,7 @@ impl CompactionRecord {
             summary: self.summary.clone(),
             archived_session_id: archived_seq_range.map(|_| self.session_id.clone()),
             archived_seq_range,
+            active_skills_block: self.active_skills_block.clone(),
             subagent_outputs: self.subagent_outputs.clone(),
             modified_files: self.modified_files.clone(),
             read_files: self.read_files.clone(),
@@ -316,7 +319,7 @@ impl CompactionRecord {
     #[must_use]
     pub fn to_summary_message(&self) -> Message {
         let metadata = self.metadata();
-        let rendered = render_compaction_summary(&metadata, None);
+        let rendered = render_compaction_summary(&metadata);
         Message::user(rendered)
             .with_loaded_skills(self.active_skills.clone())
             .with_compaction(metadata)

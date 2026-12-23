@@ -1,4 +1,4 @@
-//! Transcript formatting, fair tool-payload budgeting, file tracking, and summary formatting.
+//! Transcript formatting, fair tool-payload budgeting, file tracking, and summary sanitization.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;

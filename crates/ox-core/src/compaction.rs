@@ -125,6 +125,8 @@ pub struct CompactionMetadata {
     pub archived_session_id: Option<String>,
     /// Inclusive `(start_seq, end_seq)` range covered by the archived transcript, when persisted.
     pub archived_seq_range: Option<(i64, i64)>,
+    /// Pre-formatted `<active-skills>` XML block carried across compaction, when present.
+    pub active_skills_block: Option<String>,
     /// Preserved non-error subagent outputs carried across compaction.
     pub subagent_outputs: Vec<CompactedSubagentOutput>,
     /// Sorted file paths modified during compacted turns.
@@ -615,12 +617,10 @@ pub(crate) struct CompactRequest<'a> {
     pub(crate) hook_guidance: Option<&'a str>,
 }
 
-/// Output of [`compact_messages`], carrying the replacement history, outcome metadata, and
-/// pre-rendered `<active-skills>` block for re-rendering after persistence attaches archive info.
+/// Output of [`compact_messages`], carrying the replacement history and outcome metadata.
 pub(crate) struct CompactOutput {
     pub(crate) next_messages: Vec<Message>,
     pub(crate) outcome: CompactionOutcome,
-    pub(crate) active_skills_block: Option<String>,
 }
 
 /// Runs compaction on `messages`, returning the replacement message vector and outcome metadata.
@@ -692,11 +692,12 @@ pub(crate) async fn compact_messages(
         summary: trimmed.to_owned(),
         archived_session_id: None,
         archived_seq_range: None,
+        active_skills_block,
         subagent_outputs,
         modified_files: result.modified_files,
         read_files: result.read_files,
     };
-    let rendered = render_compaction_summary(&metadata, active_skills_block.as_deref());
+    let rendered = render_compaction_summary(&metadata);
 
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
     next_messages.push(
@@ -719,17 +720,12 @@ pub(crate) async fn compact_messages(
     Ok(CompactOutput {
         next_messages,
         outcome,
-        active_skills_block,
     })
 }
 
-/// Renders a `<compaction-summary>` XML envelope one-way from structured [`CompactionMetadata`]
-/// and an optional pre-formatted `<active-skills>` block.
+/// Renders a `<compaction-summary>` XML envelope one-way from structured [`CompactionMetadata`].
 #[must_use]
-pub fn render_compaction_summary(
-    metadata: &CompactionMetadata,
-    active_skills_block: Option<&str>,
-) -> String {
+pub fn render_compaction_summary(metadata: &CompactionMetadata) -> String {
     let mut sections = Vec::new();
 
     let body = metadata.summary.trim();
@@ -750,7 +746,9 @@ pub fn render_compaction_summary(
     ) {
         sections.push(read);
     }
-    if let Some(skills) = active_skills_block
+    if let Some(skills) = metadata
+        .active_skills_block
+        .as_deref()
         .map(str::trim)
         .filter(|skills| !skills.is_empty())
     {
