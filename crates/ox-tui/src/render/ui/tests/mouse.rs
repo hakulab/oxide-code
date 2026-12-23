@@ -2652,14 +2652,23 @@ fn task_preview_resets_on_plugin_task_in_place_replacement() {
 #[test]
 fn stale_transcript_toggle_clicks_ignore_out_of_range_indices_on_all_surfaces() {
     let mut app = test_app();
-    push_completed_tool_turn(&mut app, "turn 1", "only_tool", "only_output");
+    push_completed_tool_turn(&mut app, "turn 1", "hidden_tool", "hidden_output");
+    push_completed_tool_turn(&mut app, "turn 2", "only_tool", "only_output");
+    let hidden_tool_idx = tool_entry_idx(app.entries(), "hidden_tool");
+    app.clear_screen(Some(1));
+    assert!(app.visible_entries().len() < app.entries().len());
     let out_of_bounds = app.entries().len();
 
-    app.hit_map().borrow_mut().push(
-        Rect::new(0, 0, 10, 1),
-        HitTarget::TranscriptToggleEntry(out_of_bounds),
-    );
-    assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    for stale_idx in [hidden_tool_idx, out_of_bounds] {
+        let mut hits = app.hit_map().borrow_mut();
+        hits.clear();
+        hits.push(
+            Rect::new(0, 0, 10, 1),
+            HitTarget::TranscriptToggleEntry(stale_idx),
+        );
+        drop(hits);
+        assert_eq!(app.handle_mouse(left_click(2, 0)), None);
+    }
     assert!(app.expand_overrides().is_empty());
 
     app.open_side_chat(None, "Side".into(), Vec::new(), 0);

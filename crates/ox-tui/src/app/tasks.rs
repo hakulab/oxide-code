@@ -807,11 +807,7 @@ impl App {
             }
             return;
         }
-        if let Some(fallback_idx) = self
-            .tasks
-            .selected_index()
-            .or_else(|| (!self.tasks.records().is_empty()).then_some(0))
-        {
+        if let Some(fallback_idx) = self.tasks.selected_index() {
             self.reset_task_preview_to_index(fallback_idx);
         } else {
             self.close_task_preview();
