@@ -17,7 +17,7 @@ mod transcript;
 
 use std::borrow::Cow;
 
-use ox_protocol::display::skip_ansi_escape;
+use ox_protocol::display::strip_ansi_and_controls_with;
 use unicode_width::UnicodeWidthStr as _;
 
 pub use app::{App, ModePolicySummary};
@@ -66,31 +66,14 @@ pub(crate) fn expand_tabs(line: &str) -> Cow<'_, str> {
 
 /// Strips ANSI escape sequences and C0/C1 control characters (preserving `'\t'`).
 pub(crate) fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
-    strip_ansi_and_controls_where(line, |ch| ch == '\t')
+    strip_ansi_and_controls_with(line, |byte| (byte == b'\t').then_some('\t'))
 }
 
 /// Strips ANSI escapes and C0/C1 controls (preserving `'\n'`, `'\r'`, and `'\t'`).
 pub(crate) fn strip_ansi_and_controls_multiline(text: &str) -> Cow<'_, str> {
-    strip_ansi_and_controls_where(text, |ch| matches!(ch, '\n' | '\r' | '\t'))
-}
-
-fn strip_ansi_and_controls_where(text: &str, keep_control: impl Fn(char) -> bool) -> Cow<'_, str> {
-    if text.chars().all(|c| !c.is_control() || keep_control(c)) {
-        return Cow::Borrowed(text);
-    }
-
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            skip_ansi_escape(&mut chars);
-            continue;
-        }
-        if !ch.is_control() || keep_control(ch) {
-            out.push(ch);
-        }
-    }
-    Cow::Owned(out)
+    strip_ansi_and_controls_with(text, |byte| {
+        matches!(byte, b'\n' | b'\r' | b'\t').then_some(char::from(byte))
+    })
 }
 
 /// Strips ANSI escape sequences and control characters, expanding tabs to four spaces.
@@ -111,17 +94,9 @@ pub(crate) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
 /// escape sequences.
 #[must_use]
 pub(crate) fn has_visible_text(raw: &str) -> bool {
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            skip_ansi_escape(&mut chars);
-            continue;
-        }
-        if !ch.is_whitespace() && !ch.is_control() {
-            return true;
-        }
-    }
-    false
+    strip_ansi_and_controls(raw)
+        .chars()
+        .any(|ch| !ch.is_whitespace() && !ch.is_control())
 }
 
 /// Strips ANSI escape sequences and control characters and collapses runs of whitespace into single
@@ -143,22 +118,17 @@ fn sanitize_single_line_inner(raw: &str, max_width: Option<usize>) -> Option<(St
         return has_visible_text(raw).then(|| (String::new(), true));
     }
 
+    let stripped = strip_ansi_and_controls_multiline(raw);
     let cap = match max_width {
-        Some(w) => raw.len().min(w.saturating_mul(4).saturating_add(16)),
-        None => raw.len(),
+        Some(w) => stripped.len().min(w.saturating_mul(4).saturating_add(16)),
+        None => stripped.len(),
     };
     let mut out = String::with_capacity(cap);
-    let mut chars = raw.chars().peekable();
     let mut pending_space = false;
     let mut width = 0usize;
     let mut ascii_only = true;
 
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            skip_ansi_escape(&mut chars);
-            continue;
-        }
-
+    for ch in stripped.chars() {
         if ch.is_whitespace() {
             pending_space = !out.is_empty();
         } else if !ch.is_control() {

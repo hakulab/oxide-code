@@ -2,7 +2,6 @@
 
 pub mod agent;
 pub mod attachments;
-pub mod budget;
 pub mod catalog;
 pub mod client;
 pub mod commands;
@@ -32,6 +31,8 @@ use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
+
+pub use ox_protocol::budget;
 
 /// Error message emitted when a tool call or turn is cancelled by a user interrupt.
 pub const CANCELLED_BY_USER_MESSAGE: &str = "Cancelled by user interrupt";

@@ -1434,7 +1434,7 @@ fn render_inline_markdown_sanitizes_html_entity_control_characters() {
     let cases = [
         ("osc52 entity", "&#27;]52;c;ZGF0YQ==&#7;", None),
         ("csi entity", concat!("&#x1b;[31m", "red"), Some("red")),
-        ("c1 csi entity", "&#x9b;31m", Some("31m")),
+        ("c1 csi entity", "&#x9b;31m", None),
         ("numeric newline entity", "a&#10;b", Some("ab")),
         ("named newline entity", "a&NewLine;b", Some("ab")),
         ("numeric tab entity", "a&#9;b", Some("a    b")),

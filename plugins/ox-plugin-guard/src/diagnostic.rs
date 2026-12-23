@@ -3,9 +3,8 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use anstyle_parse::{Parser, Perform, Utf8Parser};
 use anyhow::{Error, anyhow};
-use ox_protocol::display::sanitize_single_line_checked;
+use ox_protocol::display::{sanitize_single_line_checked, strip_ansi_and_controls_with};
 use regex::Regex;
 
 const REDACT_PREFIX_BYTES: usize = 4_096;
@@ -110,14 +109,12 @@ fn format_diagnostic_meta(char_count: usize, stop_reason: Option<&str>) -> Strin
 }
 
 fn sanitize_stop_reason(stop_reason: Option<&str>) -> Option<String> {
-    let raw = stop_reason?;
-    let stripped = strip_ansi_escapes(raw);
-    sanitize_single_line_checked(&stripped, STOP_REASON_MAX_CHARS).0
+    sanitize_single_line_checked(stop_reason?, STOP_REASON_MAX_CHARS).0
 }
 
 fn redact_diagnostic_preview(input: &str) -> Option<String> {
     let end = input.floor_char_boundary(REDACT_PREFIX_BYTES);
-    let mut text = strip_ansi_escapes(&input[..end]);
+    let mut text = strip_ansi_escapes(&input[..end]).into_owned();
     for &(regex, replacement) in REDACTION_RULES {
         if let Cow::Owned(replaced) = regex.replace_all(&text, replacement) {
             text = replaced;
@@ -126,44 +123,10 @@ fn redact_diagnostic_preview(input: &str) -> Option<String> {
     sanitize_single_line_checked(&text, DIAGNOSTIC_PREVIEW_CHARS).0
 }
 
-fn strip_ansi_escapes(input: &str) -> String {
-    let mut parser = Parser::<Utf8Parser>::new();
-    let mut collector = PlainTextCollector {
-        out: String::with_capacity(input.len()),
-    };
-    let mut utf8 = [0u8; 4];
-
-    for ch in input.chars() {
-        // Translate 8-bit C1 controls (`U+0080..=U+009F`) to their 7-bit ECMA-48 `ESC`
-        // equivalents so `anstyle_parse`'s UTF-8 parser strips C1 control sequences.
-        // Without translation, it prints them as two-byte UTF-8 characters.
-        if let Ok(byte @ 0x80..=0x9f) = u8::try_from(ch) {
-            parser.advance(&mut collector, b'\x1b');
-            parser.advance(&mut collector, byte - 0x40);
-        } else {
-            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
-                parser.advance(&mut collector, byte);
-            }
-        }
-    }
-
-    collector.out
-}
-
-struct PlainTextCollector {
-    out: String,
-}
-
-impl Perform for PlainTextCollector {
-    fn print(&mut self, c: char) {
-        self.out.push(c);
-    }
-
-    fn execute(&mut self, byte: u8) {
-        if matches!(byte, b'\n' | b'\r' | b'\t') {
-            self.out.push(char::from(byte));
-        }
-    }
+fn strip_ansi_escapes(input: &str) -> Cow<'_, str> {
+    strip_ansi_and_controls_with(input, |byte| {
+        matches!(byte, b'\n' | b'\r' | b'\t').then_some(char::from(byte))
+    })
 }
 
 #[cfg(test)]

@@ -1,18 +1,15 @@
 //! Deterministic path-based permission evaluation for `[file_edits]` (`edit` / `write`).
 
-use std::collections::VecDeque;
-use std::ffi::OsString;
-use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use globset::GlobBuilder;
 use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult, SessionMode};
+use ox_sys::fs::{canonicalize_best_effort, expand_tilde};
 use serde_json::Value;
 
 use crate::config::FileEditsConfig;
 
 const FILE_EDIT_TOOLS: &[&str] = &["edit", "write"];
-const MAX_SYMLINK_DEPTH: usize = 40;
 
 /// Deterministic decision returned by [`CompiledFileEdits::evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,91 +206,6 @@ impl CompiledFileEdits {
     }
 }
 
-/// Resolves symlinks (including broken symlinks) and normalizes `.` / `..` components even when
-/// trailing path segments do not yet exist on disk.
-///
-/// Returns `None` if symlink depth exceeds [`MAX_SYMLINK_DEPTH`] or reading a link fails.
-pub(crate) fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
-    let mut pending: VecDeque<OwnedComponent> = VecDeque::new();
-    push_components_back(&mut pending, path);
-
-    let mut resolved = PathBuf::new();
-    let mut symlink_hops = 0usize;
-
-    while let Some(comp) = pending.pop_front() {
-        match comp {
-            OwnedComponent::Prefix(prefix) => resolved.push(prefix),
-            OwnedComponent::RootDir => resolved.push(Component::RootDir.as_os_str()),
-            OwnedComponent::CurDir => {}
-            OwnedComponent::ParentDir => {
-                resolved.pop();
-            }
-            OwnedComponent::Normal(seg) => {
-                resolved.push(&seg);
-                if let Ok(meta) = fs::symlink_metadata(&resolved)
-                    && meta.file_type().is_symlink()
-                {
-                    symlink_hops += 1;
-                    if symlink_hops > MAX_SYMLINK_DEPTH {
-                        return None;
-                    }
-                    let link_target = fs::read_link(&resolved).ok()?;
-                    resolved.pop();
-                    if link_target.is_absolute() {
-                        resolved.clear();
-                    }
-                    push_components_front(&mut pending, &link_target);
-                }
-            }
-        }
-    }
-
-    Some(resolved)
-}
-
-enum OwnedComponent {
-    Prefix(OsString),
-    RootDir,
-    CurDir,
-    ParentDir,
-    Normal(OsString),
-}
-
-impl From<Component<'_>> for OwnedComponent {
-    fn from(comp: Component<'_>) -> Self {
-        match comp {
-            Component::Prefix(p) => Self::Prefix(p.as_os_str().to_owned()),
-            Component::RootDir => Self::RootDir,
-            Component::CurDir => Self::CurDir,
-            Component::ParentDir => Self::ParentDir,
-            Component::Normal(seg) => Self::Normal(seg.to_owned()),
-        }
-    }
-}
-
-fn push_components_back(queue: &mut VecDeque<OwnedComponent>, path: &Path) {
-    for comp in path.components() {
-        queue.push_back(OwnedComponent::from(comp));
-    }
-}
-
-fn push_components_front(queue: &mut VecDeque<OwnedComponent>, path: &Path) {
-    let items: Vec<OwnedComponent> = path.components().map(OwnedComponent::from).collect();
-    for comp in items.into_iter().rev() {
-        queue.push_front(comp);
-    }
-}
-
-fn expand_tilde(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
-    if raw == "~" {
-        return home.map(Path::to_path_buf);
-    }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return home.map(|dir| dir.join(rest.trim_start_matches('/')));
-    }
-    Some(PathBuf::from(raw))
-}
-
 fn pattern_matches(
     pattern: &str,
     canonical_target: &Path,
@@ -394,7 +306,7 @@ fn resolve_pattern_root(
     } else if let Some(rest) = raw.strip_prefix("$WORKSPACE/") {
         canonical_cwd.join(rest.trim_start_matches('/'))
     } else {
-        expand_tilde(raw, canonical_home)?
+        expand_tilde(Path::new(raw), canonical_home)?
     };
     let joined = if expanded.is_absolute() {
         expanded

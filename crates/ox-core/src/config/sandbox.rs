@@ -2,10 +2,11 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use ox_protocol::sandbox::SandboxSpec;
+use ox_sys::fs::{canonicalize_best_effort, expand_tilde};
 use serde::{Deserialize, Serialize};
 
 const BUILTIN_SANDBOX_TOML: &str = include_str!("../../config/sandbox.toml");
@@ -204,59 +205,7 @@ fn default_deny_read_paths() -> Vec<PathBuf> {
 }
 
 fn best_effort_canonicalize(path: &Path) -> PathBuf {
-    if let Ok(canonical) = fs::canonicalize(path) {
-        return canonical;
-    }
-
-    let anchored = if path.is_relative() {
-        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
-    } else {
-        path.to_path_buf()
-    };
-
-    let normalized = normalize_lexical(&anchored);
-    let mut existing = normalized.as_path();
-    let mut suffix = Vec::new();
-
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            break;
-        };
-        suffix.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            break;
-        };
-        if parent == existing {
-            break;
-        }
-        existing = parent;
-    }
-
-    let mut base = fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
-    for part in suffix.into_iter().rev() {
-        base.push(part);
-    }
-    base
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
-                    _ = out.pop();
-                } else if !out.has_root() {
-                    out.push(component.as_os_str());
-                }
-            }
-            Component::RootDir | Component::Normal(_) | Component::Prefix(_) => {
-                out.push(component.as_os_str());
-            }
-        }
-    }
-    out
+    canonicalize_best_effort(path).unwrap_or_else(|| path.to_path_buf())
 }
 
 fn env_var_path(env_lookup: &impl Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
@@ -337,17 +286,6 @@ fn resolve_config_path(raw: &Path, workdir: &Path, home: Option<&Path>) -> Optio
     Some(best_effort_canonicalize(&joined))
 }
 
-fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let raw_str = path.to_str();
-    if raw_str == Some("~") {
-        return home.map(Path::to_path_buf);
-    }
-    if let Some(rest) = raw_str.and_then(|s| s.strip_prefix("~/")) {
-        return home.map(|h| h.join(rest));
-    }
-    Some(path.to_path_buf())
-}
-
 fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
     let dot_git = workdir.join(".git");
     if !dot_git.is_file() {
@@ -404,7 +342,7 @@ mod tests {
     use indoc::indoc;
     use tempfile::TempDir;
 
-    use super::{BUILTIN_SANDBOX_TOML, SandboxConfig, normalize_lexical};
+    use super::{BUILTIN_SANDBOX_TOML, SandboxConfig};
     use crate::config::{Config, ConfigError};
 
     #[test]
@@ -665,13 +603,6 @@ mod tests {
             spec.read_only_subpaths
                 .contains(&canonical_common.join("config"))
         );
-    }
-
-    #[test]
-    fn normalize_lexical_clamps_parent_dir_at_filesystem_root() {
-        assert_eq!(normalize_lexical(Path::new("/../foo")), Path::new("/foo"));
-        assert_eq!(normalize_lexical(Path::new("/a/../../b")), Path::new("/b"));
-        assert_eq!(normalize_lexical(Path::new("a/../../b")), Path::new("../b"));
     }
 
     #[test]

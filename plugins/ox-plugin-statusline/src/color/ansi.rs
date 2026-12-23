@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use anstyle::{Ansi256Color, AnsiColor, Color, Effects, Reset, RgbColor};
 use anstyle_parse::{Params, Parser, Perform, Utf8Parser};
+use ox_protocol::display::strip_ansi_and_controls_with;
 
 use super::{Style, StyledSpan};
 
@@ -65,33 +66,7 @@ impl Perform for SpanCollector {
 
 /// Strips ANSI escape sequences and control characters from plain text, replacing tabs with spaces.
 pub fn sanitize_plain_text(input: &str) -> Cow<'_, str> {
-    if !input.chars().any(char::is_control) {
-        return Cow::Borrowed(input);
-    }
-
-    let mut sanitizer = PlainTextSanitizer {
-        out: String::with_capacity(input.len()),
-    };
-    advance_ansi(&mut sanitizer, input);
-    Cow::Owned(sanitizer.out)
-}
-
-struct PlainTextSanitizer {
-    out: String,
-}
-
-impl Perform for PlainTextSanitizer {
-    fn print(&mut self, c: char) {
-        if !c.is_control() {
-            self.out.push(c);
-        }
-    }
-
-    fn execute(&mut self, byte: u8) {
-        if byte == b'\t' {
-            self.out.push(' ');
-        }
-    }
+    strip_ansi_and_controls_with(input, |byte| (byte == b'\t').then_some(' '))
 }
 
 /// Encodes `spans` into a single ANSI SGR-styled string terminated by `\x1b[0m` when styled.
