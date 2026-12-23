@@ -650,7 +650,7 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     app.handle_paste(long_paste);
     assert_eq!(app.input(), "[◫ File #1: pasted-1.txt]");
     app.set_input(String::new());
-    assert_eq!(app.expanded_input(), "");
+    assert_eq!(app.input(), "");
 }
 
 #[test]
@@ -1725,7 +1725,7 @@ fn editor_round_trip_keeps_moved_attachments_prunes_removed_and_expands_pastes()
     type_text(&mut app, " ");
     app.handle_paste(long_paste.clone());
 
-    let exported = app.expanded_input();
+    let exported = app.input().to_owned();
     assert_eq!(
         exported,
         "before [◫ Image #1: keep.png] [◫ Image #2: drop.png] [◫ File #3: pasted-1.txt]"
@@ -1968,10 +1968,59 @@ fn shell_mode_pastes_large_text_inline_instead_of_attachment() {
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::RunShell {
-            command: long_script,
+            command: long_script.clone(),
             inject: true,
         })
     );
+
+    // Pasting a `!` or `/` prefixed multiline snippet into an empty composer also stays inline.
+    let prefixed_shell = format!("!{long_script}");
+    app.handle_paste(prefixed_shell.clone());
+    assert_eq!(app.input(), prefixed_shell);
+    app.set_input(String::new());
+
+    let prefixed_cmd = format!("/compact {long_script}");
+    app.handle_paste(prefixed_cmd.clone());
+    assert_eq!(app.input(), prefixed_cmd);
+    app.set_input(String::new());
+
+    // Pasting into an active `/` command buffer also stays inline.
+    type_text(&mut app, "/compact ");
+    app.handle_paste(long_script.clone());
+    assert_eq!(app.input(), format!("/compact {long_script}"));
+}
+
+#[test]
+fn oversized_multiline_paste_reports_error_and_leaves_composer_unchanged() {
+    let mut app = test_app().with_attachment_max_bytes(16);
+    type_text(&mut app, "keep ");
+    let oversized = (1..=10)
+        .map(|i| format!("line-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    app.handle_paste(oversized);
+
+    assert_eq!(app.input(), "keep ");
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::System(msg) if msg.contains("failed to attach pasted text")
+    )));
+}
+
+#[test]
+fn leading_attachment_followed_by_space_is_not_dropped_by_ignore_space() {
+    let mut app = test_app();
+    let long_paste = (1..=10)
+        .map(|i| format!("row {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    app.handle_paste(long_paste);
+    type_text(&mut app, " explain this");
+    let action = app.handle_key(key(KeyCode::Enter));
+    assert!(matches!(action, Some(AppAction::Submit { .. })));
+    assert_eq!(app.history(), &["explain this"]);
 }
 
 #[test]
@@ -2077,6 +2126,33 @@ fn reverse_search_flattens_multiline_previews_restores_raw_and_toggles_scope_wit
     app.handle_key(key(KeyCode::Enter));
     assert!(app.overlay().is_none());
     assert_eq!(app.input(), "line one\nline two");
+
+    // Filter and select a non-zero item in all-projects mode.
+    app.handle_key(ctrl('r'));
+    app.handle_key(key(KeyCode::Tab));
+    type_text(&mut app, "project b");
+    assert_eq!(
+        app.overlay().map(Overlay::filtered_items),
+        Some(vec!["from project b"])
+    );
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "from project b");
+
+    // Empty-history project falls back to all-projects reverse search on Ctrl+R.
+    let proj_c = dir.path().join("proj-c");
+    std::fs::create_dir_all(&proj_c).expect("create proj-c");
+    let mut app_c = test_app()
+        .with_cwd(proj_c.display().to_string())
+        .with_history_store(crate::HistoryStore::open(&history_path));
+    app_c.handle_key(ctrl('r'));
+    match app_c.overlay() {
+        Some(Overlay::Select { title, list, .. }) => {
+            assert_eq!(title, "Reverse search (all projects)");
+            assert_eq!(list.items, vec!["line one ↵ line two", "from project b"]);
+        }
+        other => panic!("expected all-projects fallback Select overlay, got {other:?}"),
+    }
 }
 
 #[test]

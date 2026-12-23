@@ -142,17 +142,19 @@ impl App {
             }
         }
         let normalized = normalize_pasted_text(text);
-        let in_shell_mode = self
-            .composer
-            .input
-            .as_str()
-            .trim_start()
-            .starts_with(self.tui_config.input.triggers.shell);
+        let triggers = self.tui_config.input.triggers;
+        let trimmed_input = self.composer.input.as_str().trim_start();
+        let trimmed_paste = normalized.trim_start();
+        let inline_prefix_mode = trimmed_input.starts_with(triggers.shell)
+            || trimmed_input.starts_with(triggers.command)
+            || (trimmed_input.is_empty()
+                && (trimmed_paste.starts_with(triggers.shell)
+                    || trimmed_paste.starts_with(triggers.command)));
         let max_lines = self.tui_config.input.paste.fold_lines;
         let max_chars = self.tui_config.input.paste.fold_chars;
         let line_count = normalized.lines().count();
         let char_count = normalized.chars().count();
-        if in_shell_mode || (line_count <= max_lines && char_count <= max_chars) {
+        if inline_prefix_mode || (line_count <= max_lines && char_count <= max_chars) {
             self.composer.input.insert_str(&normalized);
             if !normalized.is_empty() {
                 self.activity.record_typing(now);
@@ -1077,7 +1079,7 @@ impl App {
         }
         self.activity.clear_typing();
         let text = self.composer.take_input();
-        self.record_prompt_history(&text);
+        self.record_prompt_history(&text, text.starts_with(' '));
         let trimmed_expanded = text.trim_start();
         let command = trimmed_expanded
             .strip_prefix(shell_prefix)
@@ -1093,7 +1095,7 @@ impl App {
         let text = self.composer.take_input();
         let effect = self.dispatch_command(&text, command_prefix);
         if !matches!(effect, Some(CommandEffect::History(_))) {
-            self.record_prompt_history(&text);
+            self.record_prompt_history(&text, text.starts_with(' '));
         }
         effect.and_then(|effect| self.apply_command_effect(effect))
     }
@@ -1118,7 +1120,7 @@ impl App {
     fn take_composer_submission(&mut self) -> (Vec<ContentBlock>, Vec<String>) {
         self.activity.clear_typing();
         let mut resolved = self.composer.take_submission();
-        self.record_prompt_history(&resolved.history_text);
+        self.record_prompt_history(&resolved.history_text, resolved.has_leading_space);
         let loaded_skills = match self.session.skills.as_deref() {
             Some(skills) => {
                 let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
@@ -1129,15 +1131,15 @@ impl App {
         (resolved.content, loaded_skills)
     }
 
-    fn record_prompt_history(&mut self, raw_text: &str) {
+    fn record_prompt_history(&mut self, text: &str, has_leading_space: bool) {
         let cfg = self.tui_config.input.history;
         if !cfg.enabled || cfg.max_entries == 0 {
             return;
         }
-        if cfg.ignore_space && raw_text.starts_with(' ') {
+        if cfg.ignore_space && has_leading_space {
             return;
         }
-        let trimmed = raw_text.trim();
+        let trimmed = text.trim();
         if trimmed.is_empty() || trimmed.len() > cfg.max_entry_bytes {
             return;
         }
@@ -1219,44 +1221,28 @@ impl App {
 
     fn open_reverse_search(&mut self) {
         self.reload_prompt_history();
-        let project_entries: Vec<String> = self
-            .composer
-            .history
-            .entries()
-            .iter()
-            .rev()
-            .cloned()
-            .collect();
+        let project_entries = self.project_history_newest_first();
         if !project_entries.is_empty() {
-            let items = project_entries
-                .iter()
-                .map(|entry| format_history_preview(entry))
-                .collect();
-            self.open_overlay_with_kind(
-                Overlay::select("Reverse search", items),
-                OverlayKind::ReverseSearch {
-                    raw_entries: project_entries,
-                    all_projects: false,
-                },
-            );
+            self.open_reverse_search_overlay(project_entries, false);
             return;
         }
 
         if let Some(all_entries) = self.load_all_projects_history_newest_first()
             && !all_entries.is_empty()
         {
-            let items = all_entries
-                .iter()
-                .map(|entry| format_history_preview(entry))
-                .collect();
-            self.open_overlay_with_kind(
-                Overlay::select("Reverse search (all projects)", items),
-                OverlayKind::ReverseSearch {
-                    raw_entries: all_entries,
-                    all_projects: true,
-                },
-            );
+            self.open_reverse_search_overlay(all_entries, true);
         }
+    }
+
+    fn open_reverse_search_overlay(&mut self, raw_entries: Vec<String>, all_projects: bool) {
+        let items = history_previews(&raw_entries);
+        self.open_overlay_with_kind(
+            Overlay::select(reverse_search_title(all_projects), items),
+            OverlayKind::ReverseSearch {
+                raw_entries,
+                all_projects,
+            },
+        );
     }
 
     fn toggle_reverse_search_scope(&mut self) -> bool {
@@ -1270,34 +1256,13 @@ impl App {
         let next_all = !current_all;
         let next_raw = if next_all {
             self.load_all_projects_history_newest_first()
-                .unwrap_or_else(|| {
-                    self.composer
-                        .history
-                        .entries()
-                        .iter()
-                        .rev()
-                        .cloned()
-                        .collect()
-                })
+                .unwrap_or_else(|| self.project_history_newest_first())
         } else {
             self.reload_prompt_history();
-            self.composer
-                .history
-                .entries()
-                .iter()
-                .rev()
-                .cloned()
-                .collect()
+            self.project_history_newest_first()
         };
-        let next_items: Vec<String> = next_raw
-            .iter()
-            .map(|entry| format_history_preview(entry))
-            .collect();
-        let next_title = if next_all {
-            "Reverse search (all projects)"
-        } else {
-            "Reverse search"
-        };
+        let next_items = history_previews(&next_raw);
+        let next_title = reverse_search_title(next_all);
 
         if let Some(active) = self.overlay.as_mut() {
             if let Overlay::Select { title, list, .. } = &mut active.overlay {
@@ -1315,6 +1280,16 @@ impl App {
             }
         }
         true
+    }
+
+    fn project_history_newest_first(&self) -> Vec<String> {
+        self.composer
+            .history
+            .entries()
+            .iter()
+            .rev()
+            .cloned()
+            .collect()
     }
 
     fn load_all_projects_history_newest_first(&self) -> Option<Vec<String>> {
@@ -1373,29 +1348,22 @@ impl App {
                 Some(AppAction::ClearScreen)
             }
 
-            CommandEffect::OpenPalette => self.apply_unit_effect(Self::open_palette),
-            CommandEffect::History(cmd) => {
-                self.apply_history_command(cmd);
+            CommandEffect::OpenPalette
+            | CommandEffect::History(_)
+            | CommandEffect::OpenRewind { .. }
+            | CommandEffect::SystemMessage(_)
+            | CommandEffect::MarkdownMessage(_)
+            | CommandEffect::OpenOverlay(_)
+            | CommandEffect::OpenContext
+            | CommandEffect::OpenModePicker
+            | CommandEffect::OpenCodeBlockPicker(_) => {
+                self.apply_local_command_effect(effect);
                 None
             }
+
             CommandEffect::ListPeers => Some(AppAction::ListPeers),
+
             CommandEffect::OpenResume(session_id) => self.apply_resume_command(session_id),
-            CommandEffect::OpenRewind { prefill } => {
-                self.open_rewind_picker(prefill);
-                None
-            }
-            CommandEffect::SystemMessage(msg) => {
-                self.push_system_message(msg);
-                None
-            }
-            CommandEffect::MarkdownMessage(md) => {
-                self.push_markdown_message(md);
-                None
-            }
-            CommandEffect::OpenOverlay(overlay) => {
-                self.open_overlay(overlay);
-                None
-            }
 
             CommandEffect::SubmitPrompt {
                 text,
@@ -1432,11 +1400,6 @@ impl App {
 
             CommandEffect::Recap => self.apply_recap_command(),
 
-            CommandEffect::OpenContext => {
-                self.open_context_overlay();
-                None
-            }
-
             CommandEffect::Model(target) => self.apply_model_command(target),
 
             CommandEffect::Theme(target) => self.apply_theme_command(target),
@@ -1445,17 +1408,7 @@ impl App {
 
             CommandEffect::SetSessionMode(mode) => self.request_session_mode(mode),
 
-            CommandEffect::OpenModePicker => {
-                self.open_mode_picker();
-                None
-            }
-
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
-
-            CommandEffect::OpenCodeBlockPicker(blocks) => {
-                self.open_code_block_picker(blocks);
-                None
-            }
 
             CommandEffect::WriteFile { path, content } => {
                 Some(AppAction::WriteFile { path, content })
@@ -1473,9 +1426,19 @@ impl App {
         }
     }
 
-    fn apply_unit_effect(&mut self, f: impl FnOnce(&mut Self)) -> Option<AppAction> {
-        f(self);
-        None
+    fn apply_local_command_effect(&mut self, effect: CommandEffect) {
+        match effect {
+            CommandEffect::OpenPalette => self.open_palette(),
+            CommandEffect::History(cmd) => self.apply_history_command(cmd),
+            CommandEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
+            CommandEffect::SystemMessage(msg) => self.push_system_message(msg),
+            CommandEffect::MarkdownMessage(md) => self.push_markdown_message(md),
+            CommandEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
+            CommandEffect::OpenContext => self.open_context_overlay(),
+            CommandEffect::OpenModePicker => self.open_mode_picker(),
+            CommandEffect::OpenCodeBlockPicker(blocks) => self.open_code_block_picker(blocks),
+            _ => {}
+        }
     }
 
     fn apply_history_command(&mut self, cmd: HistoryCmd) {
@@ -1940,6 +1903,21 @@ fn format_code_block_picker_item(
     let line_count = block.code.lines().count();
     let line_word = crate::pluralize(line_count, "line", "lines");
     format!("#{one_based}: [{lang}] {preview} ({line_count} {line_word})")
+}
+
+fn reverse_search_title(all_projects: bool) -> &'static str {
+    if all_projects {
+        "Reverse search (all projects)"
+    } else {
+        "Reverse search"
+    }
+}
+
+fn history_previews(entries: &[String]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| format_history_preview(entry))
+        .collect()
 }
 
 fn truncate_preview(text: &str, max_width: usize, ascii: bool) -> String {

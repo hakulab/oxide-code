@@ -1099,11 +1099,6 @@ impl App {
         self.composer.history.replace_entries(loaded);
     }
 
-    #[must_use]
-    pub fn expanded_input(&self) -> String {
-        self.composer.input.as_str().to_owned()
-    }
-
     /// Replaces the input buffer, moves the cursor to the end, clears history browsing and
     /// active triggers, and prunes unreferenced inline token entries.
     pub fn set_input(&mut self, text: String) {

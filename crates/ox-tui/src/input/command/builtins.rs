@@ -265,16 +265,6 @@ fn register_spec<F>(
     );
 }
 
-fn handle_history_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
-    let tokens: Vec<&str> = args.split_whitespace().collect();
-    match tokens.as_slice() {
-        [] => CommandEffect::History(HistoryCmd::Search),
-        ["clear"] => CommandEffect::History(HistoryCmd::ClearProject),
-        ["clear", "--all"] => CommandEffect::History(HistoryCmd::ClearAll),
-        _ => CommandEffect::SystemMessage("Usage: /history [clear [--all]]".to_owned()),
-    }
-}
-
 fn handle_btw_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     if args.is_empty() {
         CommandEffect::SystemMessage("usage: /btw <question>".into())
@@ -405,6 +395,16 @@ fn handle_fork_command(args: &str) -> CommandEffect {
         CommandEffect::Fork(Some(turn))
     } else {
         CommandEffect::SystemMessage(format!("invalid turn index for /fork: {args}"))
+    }
+}
+
+fn handle_history_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    match tokens.as_slice() {
+        [] => CommandEffect::History(HistoryCmd::Search),
+        ["clear"] => CommandEffect::History(HistoryCmd::ClearProject),
+        ["clear", "--all"] => CommandEffect::History(HistoryCmd::ClearAll),
+        _ => CommandEffect::SystemMessage("usage: /history [clear [--all]]".to_owned()),
     }
 }
 

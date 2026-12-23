@@ -3,7 +3,7 @@
 use ox_core::attachments::{AttachmentLoadError, attachment_from_bytes};
 use ox_core::message::ContentBlock;
 
-use crate::style::config::TuiGlyphsConfig;
+use crate::style::config::{AttachmentKind, TuiGlyphsConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InlineTokenSpan {
@@ -39,7 +39,7 @@ impl AttachmentStore {
                 ..
             } => (
                 glyphs.attachment_icon(media_type),
-                attachment_kind_label(media_type),
+                AttachmentKind::from_media_type(media_type).label(),
                 filename
                     .as_deref()
                     .and_then(crate::sanitize_single_line_text),
@@ -102,6 +102,7 @@ impl AttachmentStore {
 pub(crate) struct ResolvedSubmission {
     pub(crate) content: Vec<ContentBlock>,
     pub(crate) history_text: String,
+    pub(crate) has_leading_space: bool,
 }
 
 /// Returns non-overlapping inline attachment token spans ordered by byte offset.
@@ -195,21 +196,7 @@ pub(crate) fn resolve_composer_blocks(
     ResolvedSubmission {
         content,
         history_text,
-    }
-}
-
-fn attachment_kind_label(media_type: &str) -> &'static str {
-    let lower = media_type.trim().to_ascii_lowercase();
-    if lower.starts_with("image/") {
-        "Image"
-    } else if lower == "application/pdf" {
-        "PDF"
-    } else if lower.starts_with("audio/") {
-        "Audio"
-    } else if lower.starts_with("video/") {
-        "Video"
-    } else {
-        "File"
+        has_leading_space: raw.starts_with(' '),
     }
 }
 
@@ -533,6 +520,7 @@ mod tests {
                     },
                 ],
                 history_text: "Compare    !".to_owned(),
+                has_leading_space: false,
             }
         );
     }

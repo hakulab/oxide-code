@@ -173,10 +173,7 @@ where
 }
 
 fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
-    match ctx
-        .host
-        .open_editor(ctx.terminal, &ctx.app.expanded_input())?
-    {
+    match ctx.host.open_editor(ctx.terminal, ctx.app.input())? {
         EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
         EditorOutcome::Failed(err) => {
             ctx.app.push_system_message(format!("editor failed: {err}"));

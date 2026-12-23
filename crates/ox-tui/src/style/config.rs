@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use ox_core::attachments::media_type_matches;
 use ox_core::config::deep_merge_table;
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
@@ -404,6 +405,49 @@ impl Default for TuiChromeConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachmentKind {
+    Image,
+    Text,
+    Pdf,
+    Audio,
+    Video,
+    Other,
+}
+
+impl AttachmentKind {
+    #[must_use]
+    pub(crate) fn from_media_type(media_type: &str) -> Self {
+        if media_type_matches("image/*", media_type) {
+            Self::Image
+        } else if media_type_matches("text/*", media_type)
+            || media_type_matches("application/json", media_type)
+            || media_type_matches("application/xml", media_type)
+        {
+            Self::Text
+        } else if media_type_matches("application/pdf", media_type) {
+            Self::Pdf
+        } else if media_type_matches("audio/*", media_type) {
+            Self::Audio
+        } else if media_type_matches("video/*", media_type) {
+            Self::Video
+        } else {
+            Self::Other
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::Pdf => "PDF",
+            Self::Audio => "Audio",
+            Self::Video => "Video",
+            Self::Text | Self::Other => "File",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsConfig {
@@ -495,26 +539,17 @@ impl TuiGlyphsConfig {
             || pred(tip)
     }
 
-    /// Resolves the inline attachment chip icon for `media_type`, falling back to [`Self::attachment`]
-    /// when a media-specific icon is unset or empty.
+    /// Resolves the inline attachment chip icon for `media_type`, falling back to
+    /// [`Self::attachment`] when a media-specific icon is unset or empty.
     #[must_use]
     pub fn attachment_icon(&self, media_type: &str) -> &str {
-        let lower = media_type.trim().to_ascii_lowercase();
-        let specific = if lower.starts_with("image/") {
-            self.attachment_image.as_deref()
-        } else if lower.starts_with("text/")
-            || lower == "application/json"
-            || lower == "application/xml"
-        {
-            self.attachment_text.as_deref()
-        } else if lower == "application/pdf" {
-            self.attachment_pdf.as_deref()
-        } else if lower.starts_with("audio/") {
-            self.attachment_audio.as_deref()
-        } else if lower.starts_with("video/") {
-            self.attachment_video.as_deref()
-        } else {
-            None
+        let specific = match AttachmentKind::from_media_type(media_type) {
+            AttachmentKind::Image => self.attachment_image.as_deref(),
+            AttachmentKind::Text => self.attachment_text.as_deref(),
+            AttachmentKind::Pdf => self.attachment_pdf.as_deref(),
+            AttachmentKind::Audio => self.attachment_audio.as_deref(),
+            AttachmentKind::Video => self.attachment_video.as_deref(),
+            AttachmentKind::Other => None,
         };
         specific
             .map(str::trim)

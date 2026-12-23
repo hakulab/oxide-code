@@ -182,6 +182,7 @@ impl HistoryStore {
         if !config.enabled
             || config.max_entries == 0
             || text.is_empty()
+            || (config.ignore_space && text.starts_with(' '))
             || text.len() > config.max_entry_bytes
         {
             return;
@@ -263,29 +264,22 @@ pub(crate) fn format_history_preview(entry: &str) -> String {
     if !entry.contains(['\n', '\r']) {
         return entry.to_owned();
     }
-    let normalized = if entry.contains('\r') {
-        entry.replace("\r\n", "\n").replace('\r', "\n")
+    if entry.contains('\r') {
+        entry
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\n', " ↵ ")
     } else {
-        entry.to_owned()
-    };
-    normalized.split('\n').collect::<Vec<_>>().join(" ↵ ")
-}
-
-const fn global_history_cap(max_entries: usize) -> usize {
-    let scaled = max_entries.saturating_mul(5);
-    if scaled > MIN_GLOBAL_CAP {
-        scaled
-    } else {
-        MIN_GLOBAL_CAP
+        entry.replace('\n', " ↵ ")
     }
 }
 
 fn needs_compaction(records: &[HistoryRecord], cwd: &str, max_entries: usize) -> bool {
-    if records.len() > global_history_cap(max_entries) {
+    if records.len() > global_history_cap(max_entries).saturating_mul(2) {
         return true;
     }
     let project_count = records.iter().filter(|record| record.cwd == cwd).count();
-    project_count > max_entries
+    project_count > max_entries.saturating_mul(2)
 }
 
 fn compact_records(records: Vec<HistoryRecord>, max_entries: usize) -> Vec<HistoryRecord> {
@@ -313,6 +307,15 @@ fn compact_records(records: Vec<HistoryRecord>, max_entries: usize) -> Vec<Histo
     kept
 }
 
+const fn global_history_cap(max_entries: usize) -> usize {
+    let scaled = max_entries.saturating_mul(5);
+    if scaled > MIN_GLOBAL_CAP {
+        scaled
+    } else {
+        MIN_GLOBAL_CAP
+    }
+}
+
 fn dedup_move_to_recent<'a>(
     items: impl DoubleEndedIterator<Item = &'a str>,
     max_entries: usize,
@@ -329,10 +332,6 @@ fn dedup_move_to_recent<'a>(
     }
     newest_first.reverse();
     newest_first
-}
-
-fn lock_path_for(path: &Path) -> PathBuf {
-    path.with_file_name(HISTORY_LOCK_FILENAME)
 }
 
 fn with_exclusive_lock(path: &Path, op: impl FnOnce() -> io::Result<()>) {
@@ -357,6 +356,10 @@ fn with_exclusive_lock(path: &Path, op: impl FnOnce() -> io::Result<()>) {
     }
     _ = lock.unlock();
     drop(lock);
+}
+
+fn lock_path_for(path: &Path) -> PathBuf {
+    path.with_file_name(HISTORY_LOCK_FILENAME)
 }
 
 fn read_records_from_path(path: &Path) -> io::Result<Vec<HistoryRecord>> {
@@ -424,7 +427,9 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{HistoryStore, PromptHistory, format_history_preview};
+    use super::{
+        HistoryRecord, HistoryStore, PromptHistory, compact_records, format_history_preview,
+    };
     use crate::style::config::TuiHistoryConfig;
 
     fn test_config(max_entries: usize) -> TuiHistoryConfig {
@@ -450,6 +455,15 @@ mod tests {
         assert_eq!(history.next(), Some("first".into()));
         assert_eq!(history.next(), Some("draft text".into()));
         assert_eq!(history.next(), None);
+
+        // Overflow trims oldest entries; max_entries == 0 is a no-op.
+        let mut bounded = PromptHistory::default();
+        bounded.push("ignored".into(), 0);
+        assert_eq!(bounded.entries(), [] as [&str; 0]);
+        for item in ["one", "two", "three", "four"] {
+            bounded.push(item.into(), 2);
+        }
+        assert_eq!(bounded.entries(), &["three", "four"]);
     }
 
     #[test]
@@ -485,14 +499,14 @@ mod tests {
         let cfg = test_config(3);
 
         let mut store = HistoryStore::open(&path);
-        for i in 1..=5 {
+        for i in 1..=7 {
             store.append("/work/a", &format!("cmd-{i}"), &cfg);
         }
         store.append("/work/b", "other-1", &cfg);
 
         assert_eq!(
             store.load_project("/work/a", 10),
-            vec!["cmd-3", "cmd-4", "cmd-5"]
+            vec!["cmd-5", "cmd-6", "cmd-7"]
         );
         assert_eq!(store.load_project("/work/b", 10), vec!["other-1"]);
 
@@ -504,6 +518,43 @@ mod tests {
         assert_eq!(store.load_all(10), Vec::<String>::new());
         let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn compact_records_deduplicates_before_counting_per_project_cap() {
+        let records = ["a", "b", "c", "a"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| HistoryRecord {
+                cwd: "/work/a".into(),
+                text: text.into(),
+                ts: i64::try_from(i).expect("index fits in i64"),
+            })
+            .collect();
+        let compacted = compact_records(records, 3);
+        let texts: Vec<&str> = compacted.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn in_memory_store_enforces_ignore_space_caps_and_clears() {
+        let cfg = test_config(2);
+        let mut store = HistoryStore::in_memory();
+        store.append("/work/a", " secret", &cfg);
+        for item in ["a1", "a2", "a3", "a4", "a5"] {
+            store.append("/work/a", item, &cfg);
+        }
+        store.append("/work/b", "b1", &cfg);
+
+        assert_eq!(store.load_project("/work/a", 10), vec!["a4", "a5"]);
+        assert_eq!(store.load_all(10), vec!["a4", "a5", "b1"]);
+
+        store.clear_project("/work/a");
+        assert_eq!(store.load_project("/work/a", 10), Vec::<String>::new());
+        assert_eq!(store.load_project("/work/b", 10), vec!["b1"]);
+
+        store.clear_all();
+        assert_eq!(store.load_all(10), Vec::<String>::new());
     }
 
     #[test]
