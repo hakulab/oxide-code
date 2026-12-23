@@ -439,7 +439,8 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
 
         AgentEvent::Compacted { messages, .. } => {
             active_turn.compacted = true;
-            if !messages.is_empty() {
+            if !messages.is_empty() && (app.session_store().is_none() || app.session_id().is_some())
+            {
                 turn_persistence.reset(messages.len());
             }
         }
@@ -472,17 +473,21 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
     }
     if let Some(compacted) = done_compacted {
         let persist_compacted = turn_persistence.unsaved_compacted().unwrap_or(false) || compacted;
-        match host.persist_turn_messages(
-            app.messages(),
-            turn_persistence.prefix_len(),
-            persist_compacted,
-        ) {
-            Ok(()) => {
-                turn_persistence.reset(app.messages().len());
-            }
-            Err(err) => {
-                turn_persistence.mark_unsaved(compacted);
-                app.push_system_message(format!("failed to persist session: {err}"));
+        if app.session_store().is_some() && app.session_id().is_none() {
+            turn_persistence.mark_unsaved(persist_compacted);
+        } else {
+            match host.persist_turn_messages(
+                app.messages(),
+                turn_persistence.prefix_len(),
+                persist_compacted,
+            ) {
+                Ok(()) => {
+                    turn_persistence.reset(app.messages().len());
+                }
+                Err(err) => {
+                    turn_persistence.mark_unsaved(compacted);
+                    app.push_system_message(format!("failed to persist session: {err}"));
+                }
             }
         }
     }

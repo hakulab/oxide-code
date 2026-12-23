@@ -32,16 +32,16 @@ use self::plugins::{
     handle_invoke_plugin_action, handle_reload_plugin, handle_reload_plugins,
     handle_restart_plugin_service,
 };
+pub(super) use self::session::{ensure_agent_session, rewind_agent_session, switch_agent_session};
 #[cfg(test)]
 pub(super) use self::session::{
-    format_file_restore_summary, handle_fork_session, handle_switch_session, switch_agent_session,
+    format_file_restore_summary, handle_fork_session, handle_switch_session,
 };
 use self::session::{
     handle_archive_session_action, handle_clear_action, handle_execute_rewind_action,
     handle_fork_action, handle_fork_session_action, handle_rewind_action,
     handle_switch_session_action,
 };
-pub(super) use self::session::{rewind_agent_session, switch_agent_session_with_store};
 #[cfg(test)]
 pub(super) use self::shell_clipboard::{
     MAX_SHELL_OUTPUT_BYTES, copy_and_report_to, format_shell_output, run_local_shell_command,

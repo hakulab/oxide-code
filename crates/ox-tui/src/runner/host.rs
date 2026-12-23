@@ -21,7 +21,7 @@ use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 use ox_core::prompt::PromptSection;
-use ox_core::session::{ForkPoint, SessionError, SessionStore, generate_session_id};
+use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
     SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec,
@@ -31,13 +31,13 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 
 use super::actions::{
-    persist_agent_turn_messages, rewind_agent_session, set_agent_reasoning_effort,
-    switch_agent_model, switch_agent_session_with_store,
+    ensure_agent_session, persist_agent_turn_messages, rewind_agent_session,
+    set_agent_reasoning_effort, switch_agent_model, switch_agent_session,
 };
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
 };
-use crate::app::{App, with_session_store};
+use crate::app::App;
 use crate::doctor::DoctorRunner;
 
 /// Opaque payload handed from [`PluginReloader::prepare`] to [`PluginReloader::apply`].
@@ -438,16 +438,13 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         model: &str,
         working_dir: &str,
     ) -> std::result::Result<Option<String>, String> {
-        if let Some((_, id)) = self.agent.session() {
-            return Ok(Some(id.to_owned()));
-        }
-        let Some(store) = &self.session_store else {
-            return Ok(None);
-        };
-        let id = generate_session_id();
-        with_session_store(store, |s| s.create_session(&id, title, model, working_dir))?;
-        self.agent.set_session(Arc::clone(store), id.clone());
-        Ok(Some(id))
+        ensure_agent_session(
+            &mut self.agent,
+            self.session_store.as_ref(),
+            title,
+            model,
+            working_dir,
+        )
     }
 
     fn detach_session(&mut self) {
@@ -472,20 +469,14 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             return Ok(None);
         }
         let Some(source_id) = source_id.or_else(|| self.agent.session().map(|(_, id)| id)) else {
-            return Err(anyhow!("nothing to fork yet; send a message first"));
+            return Err(anyhow!("nothing to fork yet, send a message first"));
         };
         let forked = self.spawner().fork_session(source_id, at, title)?;
         Ok(Some(forked))
     }
 
     fn switch_session(&mut self, session_id: &str) -> Result<(Vec<Message>, bool)> {
-        let Some(store) = self.session_store.as_ref() else {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            }
-            .into());
-        };
-        switch_agent_session_with_store(&mut self.agent, store, session_id)
+        switch_agent_session(&mut self.agent, self.session_store.as_ref(), session_id)
     }
 
     fn idle_compaction_config(&self) -> Option<(Duration, u64)> {

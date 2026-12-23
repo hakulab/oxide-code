@@ -145,7 +145,9 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                     apply_compact_result(app, committed, host.compaction_keep_recent_tokens());
                     let pending = app.finish_manual_compaction();
                     if compacted {
-                        turn_persistence.reset(app.messages().len());
+                        if app.session_store().is_none() || app.session_id().is_some() {
+                            turn_persistence.reset(app.messages().len());
+                        }
                         host.sync_context_metadata(app);
                     }
                     pending
@@ -189,7 +191,9 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                         Ok((messages, compaction)),
                         host.compaction_keep_recent_tokens(),
                     );
-                    turn_persistence.reset(app.messages().len());
+                    if app.session_store().is_none() || app.session_id().is_some() {
+                        turn_persistence.reset(app.messages().len());
+                    }
                     host.sync_context_metadata(app);
                 }
                 Err(err) => {

@@ -27,11 +27,10 @@ use self::actions::spawn_idle_compact;
 use self::actions::{
     MAX_SHELL_OUTPUT_BYTES, apply_clipboard_paste_outcome, apply_compact_result,
     apply_plugin_command_outcome, apply_plugin_reload_outcome, copy_and_report_to,
-    format_shell_output, handle_app_action, handle_fork_session, handle_switch_session,
-    persist_agent_turn_messages, rewind_agent_session, run_local_shell_command,
-    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
-    start_mailbox_turn, switch_agent_session, switch_agent_session_with_store,
-    write_file_and_report,
+    ensure_agent_session, format_shell_output, handle_app_action, handle_fork_session,
+    handle_switch_session, persist_agent_turn_messages, rewind_agent_session,
+    run_local_shell_command, run_local_shell_command_with_cancel, spawn_clipboard_paste_with,
+    spawn_plugin_command, start_mailbox_turn, switch_agent_session, write_file_and_report,
 };
 #[cfg(test)]
 use self::events::{FRAME_INTERVAL, handle_agent_event};

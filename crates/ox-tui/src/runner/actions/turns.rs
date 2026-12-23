@@ -75,11 +75,11 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
         match host.ensure_session("Untitled", app.model(), app.cwd().unwrap_or(".")) {
             Ok(Some(new_id)) => {
                 app.set_session_id(new_id.clone());
-                sync_peer_session_metadata(app, &new_id, None);
+                sync_peer_session_metadata(app, &new_id, Some("Untitled".to_owned()));
             }
             Ok(None) => {}
             Err(err) => {
-                app.push_system_message(format!("Failed to create session: {err}"));
+                app.push_system_message(format!("failed to create session: {err}"));
             }
         }
     }

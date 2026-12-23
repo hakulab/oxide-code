@@ -295,7 +295,7 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
         ctx.host.detach_session();
         ctx.app.clear_permission_cache();
         ctx.app.clear_session_id();
-        sync_peer_session_metadata(ctx.app, &generate_session_id(), None);
+        update_peer_session_handle(ctx.app, &generate_session_id(), None);
         let prefix = ctx.app.command_prefix();
         ctx.app.push_notice(
             SESSION_CLEAR_NOTICE_KEY,
@@ -373,7 +373,7 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
     ctx.app.clear_session_id();
     ctx.app.replace_transcript_from_messages(Vec::new());
     ctx.state.turn_persistence.reset(0);
-    sync_peer_session_metadata(ctx.app, &generate_session_id(), None);
+    update_peer_session_handle(ctx.app, &generate_session_id(), None);
     ctx.app.push_notice(
         SESSION_ARCHIVE_NOTICE_KEY,
         NoticeSeverity::Info,
@@ -469,26 +469,36 @@ where
     }
 }
 
-#[cfg(test)]
+pub(in crate::runner) fn ensure_agent_session(
+    agent: &mut Agent,
+    store: Option<&Arc<Mutex<SessionStore>>>,
+    title: &str,
+    model: &str,
+    working_dir: &str,
+) -> std::result::Result<Option<String>, String> {
+    if let Some((_, id)) = agent.session() {
+        return Ok(Some(id.to_owned()));
+    }
+    let Some(store) = store else {
+        return Ok(None);
+    };
+    let id = generate_session_id();
+    with_session_store(store, |s| s.create_session(&id, title, model, working_dir))?;
+    agent.set_session(Arc::clone(store), id.clone());
+    Ok(Some(id))
+}
+
 pub(in crate::runner) fn switch_agent_session(
     agent: &mut Agent,
+    store: Option<&Arc<Mutex<SessionStore>>>,
     session_id: &str,
 ) -> Result<(Vec<Message>, bool)> {
-    let Some((store, _)) = agent.session() else {
+    let Some(store) = store else {
         return Err(SessionError::NotFound {
             id: session_id.to_owned(),
         }
         .into());
     };
-    let store = Arc::clone(store);
-    switch_agent_session_with_store(agent, &store, session_id)
-}
-
-pub(in crate::runner) fn switch_agent_session_with_store(
-    agent: &mut Agent,
-    store: &Arc<Mutex<SessionStore>>,
-    session_id: &str,
-) -> Result<(Vec<Message>, bool)> {
     let history = {
         let guard = lock_unpoisoned(store);
         if guard.get_session(session_id)?.is_none() {
@@ -612,8 +622,12 @@ pub(super) fn sync_peer_session_metadata(app: &mut App, session_id: &str, title:
             .map(|record| record.title)
             .filter(|title| !title.trim().is_empty())
     });
+    update_peer_session_handle(app, session_id, resolved_title);
+}
+
+fn update_peer_session_handle(app: &mut App, session_id: &str, title: Option<String>) {
     if let Some(handle) = app.peer_handle_mut()
-        && let Err(err) = handle.update_session(session_id, resolved_title)
+        && let Err(err) = handle.update_session(session_id, title)
     {
         tracing::warn!(
             session_id = %session_id,
@@ -667,6 +681,26 @@ fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
     };
     if ctx.app.messages().len() <= ctx.state.turn_persistence.prefix_len() {
         return true;
+    }
+    if ctx.app.session_id().is_none() && ctx.app.session_store().is_some() {
+        match ctx
+            .host
+            .ensure_session("Untitled", ctx.app.model(), ctx.app.cwd().unwrap_or("."))
+        {
+            Ok(Some(new_id)) => {
+                ctx.app.set_session_id(new_id.clone());
+                sync_peer_session_metadata(ctx.app, &new_id, Some("Untitled".to_owned()));
+            }
+            Ok(None) => return true,
+            Err(err) => {
+                ctx.app.push_notice(
+                    notice_key,
+                    NoticeSeverity::Error,
+                    format!("Failed to persist session before {action_gerund}: {err}"),
+                );
+                return false;
+            }
+        }
     }
     match ctx.host.persist_turn_messages(
         ctx.app.messages(),
