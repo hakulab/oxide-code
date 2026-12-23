@@ -71,6 +71,5 @@ Include unmapped OpenCode / OMO features with their tracking issues on `hakulab/
 
 - Bun / Effect-TS plugins and compatibility bridges (`#1461`)
 - `models.dev` catalog sync (`#1478`)
-- Remote MCP OAuth 2.1 (`#1494`)
 - Web search / fetch plugins (`#309`)
 - Web / desktop GUI frontend (`#1174`)

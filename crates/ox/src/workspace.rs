@@ -29,15 +29,16 @@ use tokio::sync::mpsc;
 
 use self::callback::ReloadedRuntimeUpdate;
 pub(crate) use self::callback::{SessionContextUpdate, WorkspaceHostCallback};
+pub(crate) use self::plugins::{
+    PluginDiscoveryContext, SubagentWiring, build_attachment_resolver, build_tool_registry,
+    collect_plugin_prompt_sections, collect_plugin_prompt_sections_by_plugin,
+    flatten_plugin_prompt_sections, fold_configured_plugins, inject_tools_sandbox_config,
+    merge_inline_plugin_tables, resolve_effective_plugins, resolve_effective_plugins_with_ctx,
+    resolve_official_plugin_binary, shutdown_plugins,
+};
 use self::plugins::{
     PluginSpawnInputs, attach_optional_plugins, find_plugin_config, spawn_plugins_and_hooks,
     spawn_plugins_best_effort, spawn_single_plugin,
-};
-pub(crate) use self::plugins::{
-    SubagentWiring, build_attachment_resolver, build_tool_registry, collect_plugin_prompt_sections,
-    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
-    fold_configured_plugins, inject_tools_sandbox_config, merge_inline_plugin_tables,
-    resolve_effective_plugins, resolve_official_plugin_binary, shutdown_plugins,
 };
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
@@ -966,6 +967,7 @@ mod tests {
                 deferred: false,
                 read_only: true,
                 backgroundable: false,
+                subagent_only: false,
                 display_arg: None,
             }],
             prompt_sections: vec![PromptSection::new("dyn", "stale manifest fallback")],

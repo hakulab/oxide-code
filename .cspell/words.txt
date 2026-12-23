@@ -11,6 +11,7 @@ CLOEXEC
 cmark
 condvar
 Consolas
+CSPRNG
 cwebp
 Deque
 devkit
@@ -70,6 +71,7 @@ osascript
 oxalica
 parameterizes
 pgid
+PKCE
 pkexec
 pkgs
 pname

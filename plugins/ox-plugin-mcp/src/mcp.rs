@@ -20,7 +20,9 @@ use rmcp::model::{
     ResourceContents,
 };
 use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClientTransportConfig, StreamableHttpError,
+};
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{ClientHandler, ServiceExt as _};
 use serde_json::{Map, Value};
@@ -35,6 +37,9 @@ pub(crate) use self::reconnect::is_transient_mcp_error;
 use self::reconnect::{
     ReconnectPolicy, RetryFailure, classify_mcp_error, http_diagnostic_hint, retry_with_backoff,
 };
+use crate::auth::oauth::OAuthTokenProvider;
+use crate::auth::token_store::TokenStore;
+use crate::auth::{AuthCommandCache, AuthenticatingHttpClient, BearerAuthProvider};
 use crate::config::{HttpServerConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, PluginCommand, PluginCommandArg,
@@ -106,6 +111,14 @@ pub(crate) enum McpError {
         /// Failure detail (never includes command stdout or stderr).
         reason: String,
     },
+    /// Upstream MCP server requires interactive user authentication before it can connect.
+    #[error("{message}")]
+    AuthRequired {
+        /// Server identifier.
+        server: String,
+        /// Actionable message instructing the user how to authenticate.
+        message: String,
+    },
     /// MCP session initialization failed.
     #[error(
         "MCP initialize failed: {source}{}{}",
@@ -176,6 +189,11 @@ pub(crate) enum McpError {
     Cancelled,
 }
 
+/// Returns the standard actionable message shown when an OAuth MCP server requires login.
+pub(crate) fn auth_required_message(server: &str) -> String {
+    format!("Authentication required. Run /mcp auth {server} (or ox mcp auth {server}).")
+}
+
 struct OxMcpClientHandler;
 
 impl ClientHandler for OxMcpClientHandler {
@@ -215,10 +233,22 @@ pub(crate) struct McpClient {
 
 impl McpClient {
     /// Connects to an MCP server, runs the `initialize` handshake, and returns the live client.
+    #[cfg(test)]
     pub(crate) async fn connect(
         server_name: &str,
         config: &McpServerConfig,
         startup_timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, McpError> {
+        Self::connect_with_token_store(server_name, config, startup_timeout, None, cancel).await
+    }
+
+    /// Connects to an MCP server using an optional explicit [`TokenStore`] override.
+    pub(crate) async fn connect_with_token_store(
+        server_name: &str,
+        config: &McpServerConfig,
+        startup_timeout: Option<Duration>,
+        token_store: Option<TokenStore>,
         cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         match config {
@@ -226,7 +256,15 @@ impl McpClient {
                 Self::connect_stdio(server_name, stdio, startup_timeout, cancel).await
             }
             McpServerConfig::Http(http) => {
-                Self::connect_http(server_name, http, startup_timeout, cancel).await
+                Self::connect_http_with_policy(
+                    server_name,
+                    http,
+                    startup_timeout,
+                    ReconnectPolicy::default(),
+                    token_store,
+                    cancel,
+                )
+                .await
             }
         }
     }
@@ -326,27 +364,12 @@ impl McpClient {
         })
     }
 
-    async fn connect_http(
-        server_name: &str,
-        config: &HttpServerConfig,
-        startup_timeout: Option<Duration>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, McpError> {
-        Self::connect_http_with_policy(
-            server_name,
-            config,
-            startup_timeout,
-            ReconnectPolicy::default(),
-            cancel,
-        )
-        .await
-    }
-
     async fn connect_http_with_policy(
         server_name: &str,
         config: &HttpServerConfig,
         startup_timeout: Option<Duration>,
         policy: ReconnectPolicy,
+        token_store: Option<TokenStore>,
         cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         if cancel.is_cancelled() {
@@ -355,9 +378,26 @@ impl McpClient {
 
         let startup_timeout = startup_timeout.unwrap_or_else(|| config.startup_timeout());
         let deadline = Instant::now() + startup_timeout;
-        let auth_timeout = deadline.saturating_duration_since(Instant::now());
-        let custom_headers = resolve_http_headers(config, auth_timeout, cancel).await?;
+        let custom_headers = resolve_http_headers(config).await?;
         let http_client = build_http_client(config).await?;
+        let auth_timeout = deadline.saturating_duration_since(Instant::now());
+        let auth_provider = build_http_auth_provider(
+            server_name,
+            config,
+            &custom_headers,
+            &http_client,
+            auth_timeout,
+            token_store,
+            cancel,
+        )
+        .await?;
+        let is_oauth = matches!(auth_provider, Some(BearerAuthProvider::OAuth(_)));
+        let auth_client = AuthenticatingHttpClient::new(
+            http_client,
+            auth_provider,
+            cancel.clone(),
+            server_name.to_owned(),
+        );
         let has_extra_ca_certs = !config.extra_ca_certs.is_empty();
         let sse_retry_policy = policy.sse_retry_policy();
 
@@ -368,7 +408,7 @@ impl McpClient {
             |_attempt| {
                 let url = config.url.clone();
                 let headers = custom_headers.clone();
-                let client = http_client.clone();
+                let client = auth_client.clone();
                 let retry_policy = Arc::clone(&sse_retry_policy);
                 async move {
                     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -388,10 +428,19 @@ impl McpClient {
 
                     with_timeout(remaining, "initialize", OxMcpClientHandler.serve(transport))
                         .await?
-                        .map_err(|err| McpError::Initialize {
-                            source: Box::new(err),
-                            stderr_tail: None,
-                            hint: None,
+                        .map_err(|err| {
+                            if is_oauth && is_initialize_auth_required(&err) {
+                                McpError::AuthRequired {
+                                    server: server_name.to_owned(),
+                                    message: auth_required_message(server_name),
+                                }
+                            } else {
+                                McpError::Initialize {
+                                    source: Box::new(err),
+                                    stderr_tail: None,
+                                    hint: None,
+                                }
+                            }
                         })
                 }
             },
@@ -444,6 +493,7 @@ impl McpClient {
     pub(crate) async fn list_tools(
         &self,
         deferred: bool,
+        subagent_only: bool,
         timeout: Option<Duration>,
     ) -> Result<Vec<ToolDefinition>, McpError> {
         let tools = self
@@ -466,6 +516,7 @@ impl McpClient {
                     .and_then(|annotations| annotations.read_only_hint)
                     .unwrap_or(false),
                 backgroundable: false,
+                subagent_only,
                 display_arg: None,
             })
             .collect())
@@ -678,13 +729,11 @@ fn build_stdio_command(
 
 async fn resolve_http_headers(
     config: &HttpServerConfig,
-    auth_timeout: Duration,
-    cancel: &CancellationToken,
 ) -> Result<HashMap<HeaderName, HeaderValue>, McpError> {
     let mut custom_headers = HashMap::with_capacity(
         config.headers.len()
             + config.header_files.len()
-            + usize::from(config.bearer_token_file.is_some() || config.auth_command.is_some()),
+            + usize::from(config.bearer_token_file.is_some()),
     );
 
     for (name, value) in &config.headers {
@@ -703,24 +752,77 @@ async fn resolve_http_headers(
         custom_headers.insert(header_name, header_value);
     }
 
-    if let Entry::Vacant(entry) = custom_headers.entry(AUTHORIZATION) {
-        if let Some(path) = &config.bearer_token_file {
-            let token = read_secret_file("bearer_token_file", path).await?;
-            let header_value =
-                parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
-            entry.insert(header_value);
-        } else if let Some(cmd) = &config.auth_command {
-            let token = run_auth_command(cmd, auth_timeout, cancel).await?;
-            let header_value =
-                parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
-            entry.insert(header_value);
-        }
+    if let Entry::Vacant(entry) = custom_headers.entry(AUTHORIZATION)
+        && let Some(path) = &config.bearer_token_file
+    {
+        let token = read_secret_file("bearer_token_file", path).await?;
+        let header_value =
+            parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
+        entry.insert(header_value);
     }
 
     Ok(custom_headers)
 }
 
-async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client, McpError> {
+async fn build_http_auth_provider(
+    server_name: &str,
+    config: &HttpServerConfig,
+    custom_headers: &HashMap<HeaderName, HeaderValue>,
+    http_client: &reqwest::Client,
+    auth_timeout: Duration,
+    token_store: Option<TokenStore>,
+    cancel: &CancellationToken,
+) -> Result<Option<BearerAuthProvider>, McpError> {
+    if custom_headers.contains_key(&AUTHORIZATION) {
+        return Ok(None);
+    }
+    if let Some(cmd) = &config.auth_command {
+        let cache = Arc::new(AuthCommandCache::new(
+            cmd.clone(),
+            config.auth_command_ttl_secs.map(Duration::from_secs),
+            config.timeout(),
+        ));
+        _ = with_timeout(auth_timeout, "auth_command", cache.get_token(cancel)).await??;
+        return Ok(Some(BearerAuthProvider::AuthCommand(cache)));
+    }
+    if let Some(oauth) = &config.oauth {
+        let store = match token_store {
+            Some(store) => store,
+            None => TokenStore::default_store().map_err(|err| McpError::AuthCommand {
+                reason: err.to_string(),
+            })?,
+        };
+        let provider = Arc::new(OAuthTokenProvider::new(
+            server_name,
+            &config.url,
+            oauth.clone(),
+            http_client.clone(),
+            store,
+        ));
+        provider
+            .ensure_authenticated_non_interactive(cancel)
+            .await?;
+        return Ok(Some(BearerAuthProvider::OAuth(provider)));
+    }
+    Ok(None)
+}
+
+fn is_initialize_auth_required(err: &ClientInitializeError) -> bool {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(node) = current {
+        if let Some(StreamableHttpError::AuthRequired(_)) =
+            node.downcast_ref::<StreamableHttpError<reqwest::Error>>()
+        {
+            return true;
+        }
+        current = node.source();
+    }
+    false
+}
+
+pub(crate) async fn build_http_client(
+    config: &HttpServerConfig,
+) -> Result<reqwest::Client, McpError> {
     // Only set connect_timeout so long-lived Streamable HTTP SSE streams are not aborted.
     let mut builder = reqwest::Client::builder()
         .connect_timeout(config.startup_timeout())
@@ -776,7 +878,7 @@ fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
+pub(crate) async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
     let raw = tokio::fs::read_to_string(path)
         .await
         .map_err(|err| McpError::SecretFile {
@@ -795,7 +897,7 @@ async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
     Ok(trimmed.to_owned())
 }
 
-async fn run_auth_command(
+pub(crate) async fn run_auth_command(
     command: &[String],
     timeout: Duration,
     cancel: &CancellationToken,

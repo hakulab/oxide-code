@@ -287,6 +287,7 @@ impl Tool for InvokeSubagentTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: Some("prompt".to_owned()),
         }
     }

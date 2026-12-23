@@ -78,6 +78,7 @@ pub(crate) fn spec() -> ToolDefinition {
         deferred: false,
         read_only: false,
         backgroundable: false,
+        subagent_only: false,
         display_arg: Some("path".to_owned()),
     }
 }

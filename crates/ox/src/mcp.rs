@@ -2,18 +2,214 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use ox_core::plugin::PluginConfig;
+use ox_core::trust::TrustDecision;
 use ox_jsonrpc::{Request, send_request};
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::xdg;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
+use tokio::process::Command;
+
+use crate::runtime::{resolve_config_source, resolve_default_config_path, resolve_workdir};
+use crate::workspace::{
+    PluginDiscoveryContext, merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
+    resolve_official_plugin_binary, resolve_workspace_trust,
+};
 
 /// Resolves the MCP Unix socket path from `--socket` or `OX_MCP_SOCK`.
 pub(crate) fn resolve_socket_path(socket: Option<PathBuf>) -> Result<PathBuf> {
     socket.ok_or_else(|| {
         anyhow!("MCP socket path is required. Pass --socket <path> or set OX_MCP_SOCK")
     })
+}
+
+/// Authenticates with an OAuth-enabled remote MCP server via a live Unix socket or standalone
+/// `ox-plugin-mcp auth <server>` invocation.
+pub(crate) async fn run_mcp_auth(
+    socket: Option<&Path>,
+    server: &str,
+    cwd: Option<PathBuf>,
+    config_path: Option<PathBuf>,
+    mut stdout: impl Write,
+) -> Result<()> {
+    if let Some(socket_path) = socket {
+        let result = call_mcp(
+            socket_path,
+            "command/invoke",
+            json!({
+                "name": "mcp",
+                "args": format!("auth {server}"),
+            }),
+        )
+        .await?;
+        let content = result
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !content.is_empty() {
+            stdout.write_all(content.as_bytes())?;
+            if !content.ends_with('\n') {
+                stdout.write_all(b"\n")?;
+            }
+            stdout.flush()?;
+        }
+        return Ok(());
+    }
+
+    let workdir = resolve_workdir(cwd)?;
+    let trust = resolve_workspace_trust(&workdir, false, false);
+    run_mcp_auth_standalone(server, &workdir, trust, config_path, stdout).await
+}
+
+async fn run_mcp_auth_standalone(
+    server: &str,
+    workdir: &Path,
+    trust: TrustDecision,
+    config_path: Option<PathBuf>,
+    stdout: impl Write,
+) -> Result<()> {
+    let invocation = resolve_standalone_mcp_auth_invocation(workdir, trust, config_path)?;
+    execute_standalone_mcp_auth(&invocation, server, stdout).await
+}
+
+async fn execute_standalone_mcp_auth(
+    invocation: &StandaloneMcpAuthInvocation,
+    server: &str,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let payload = match &invocation.inline_config {
+        Some(inline_config) => Some(
+            serde_json::to_vec(inline_config)
+                .context("failed to serialize inline MCP configuration")?,
+        ),
+        None => None,
+    };
+
+    let mut cmd = Command::new(&invocation.binary);
+    cmd.args(&invocation.config_args);
+    if payload.is_some() {
+        cmd.arg("--config-stdin").stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.arg("auth")
+        .arg(server)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+
+    let mut child = ProcessGroupChild::spawn(&mut cmd)
+        .with_context(|| format!("failed to spawn `{}`", invocation.binary.display()))?;
+
+    let output = match child
+        .wait_with_output(payload.as_deref(), None, None)
+        .await
+        .context("failed to wait for `ox-plugin-mcp auth`")?
+    {
+        ProcessOutput::Completed(output) => output,
+        ProcessOutput::TimedOut => bail!("`ox-plugin-mcp auth {server}` timed out"),
+        ProcessOutput::Cancelled => bail!("`ox-plugin-mcp auth {server}` cancelled"),
+    };
+
+    if !output.stdout.is_empty() {
+        stdout.write_all(&output.stdout)?;
+        stdout.flush()?;
+    }
+
+    if !output.status.success() {
+        bail!(
+            "`ox-plugin-mcp auth {server}` exited with {}",
+            output.status
+        );
+    }
+
+    Ok(())
+}
+
+struct StandaloneMcpAuthInvocation {
+    binary: PathBuf,
+    config_args: Vec<String>,
+    inline_config: Option<Value>,
+}
+
+fn resolve_standalone_mcp_auth_invocation(
+    workdir: &Path,
+    trust: TrustDecision,
+    config_path: Option<PathBuf>,
+) -> Result<StandaloneMcpAuthInvocation> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let path_env = std::env::var_os("PATH");
+    let xdg_config_home = xdg::config_home();
+    let ctx = PluginDiscoveryContext {
+        workdir,
+        trust,
+        exe_dir: exe_dir.as_deref(),
+        path_env: path_env.as_deref(),
+        xdg_config_home: xdg_config_home.as_deref(),
+    };
+    let default_config_path = resolve_default_config_path();
+    resolve_standalone_mcp_auth_invocation_with_ctx(&ctx, config_path, default_config_path)
+}
+
+fn resolve_standalone_mcp_auth_invocation_with_ctx(
+    ctx: &PluginDiscoveryContext<'_>,
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+) -> Result<StandaloneMcpAuthInvocation> {
+    let mut configured_plugins: Vec<PluginConfig> = Vec::new();
+
+    if let Some(source) = resolve_config_source(config_path, default_config_path) {
+        let loaded = source.load().with_context(|| {
+            format!(
+                "failed to load configuration from {}",
+                source.path().display()
+            )
+        })?;
+        configured_plugins.extend(merge_inline_plugin_tables(
+            &loaded.config.plugins,
+            &loaded.config.mcp,
+            &loaded.config.guard,
+        )?);
+    }
+
+    let effective = resolve_effective_plugins_with_ctx(&configured_plugins, ctx);
+    if let Some(mcp_plugin) = effective.into_iter().find(|entry| entry.name == "mcp") {
+        let mut iter = mcp_plugin.command.into_iter();
+        let binary = iter
+            .next()
+            .map(PathBuf::from)
+            .or_else(|| resolve_official_plugin_binary("mcp"))
+            .ok_or_else(|| anyhow!("official plugin binary `ox-plugin-mcp` not found"))?;
+        let config_args: Vec<String> = iter.collect();
+        let inline_config = (!mcp_plugin.config.is_null()).then_some(mcp_plugin.config);
+        return Ok(StandaloneMcpAuthInvocation {
+            binary,
+            config_args,
+            inline_config,
+        });
+    }
+
+    if ctx.trust != TrustDecision::Allowed && has_project_mcp_config(ctx.workdir) {
+        bail!(
+            "project-local MCP configuration in `{}` is ignored because the workspace is not trusted; trust the workspace or configure the server in your user config",
+            ctx.workdir.join(".ox").display()
+        );
+    }
+
+    bail!(
+        "no MCP configuration found; configure an MCP server in mcp.toml, mcp.json, or config.toml"
+    )
+}
+
+fn has_project_mcp_config(workdir: &Path) -> bool {
+    let dot_ox = workdir.join(".ox");
+    dot_ox.join("mcp.toml").is_file() || dot_ox.join("mcp.json").is_file()
 }
 
 /// Lists available MCP tools over the given Unix socket.
@@ -149,14 +345,230 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
 
     use indoc::indoc;
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixListener;
 
-    use super::{parse_tool_arguments, run_mcp_call, run_mcp_list, send_rpc_request};
+    use super::{
+        StandaloneMcpAuthInvocation, execute_standalone_mcp_auth, parse_tool_arguments,
+        resolve_socket_path, resolve_standalone_mcp_auth_invocation_with_ctx, run_mcp_auth,
+        run_mcp_call, run_mcp_list, send_rpc_request,
+    };
+    use crate::test_support::write_executable;
+    use crate::workspace::PluginDiscoveryContext;
+
+    #[tokio::test]
+    async fn run_mcp_auth_sends_command_invoke_over_unix_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("auth.sock");
+        let server_task = spawn_mock_mcp_server(&sock, 1);
+
+        let mut out = Vec::new();
+        run_mcp_auth(Some(&sock), "github", None, None, &mut out)
+            .await
+            .expect("socket auth");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "invoked mcp: auth github\n"
+        );
+        server_task.await.expect("server");
+    }
+
+    #[test]
+    fn standalone_mcp_auth_gates_untrusted_project_and_resolves_trusted_and_inline_configs() {
+        let workdir = tempfile::tempdir().expect("workdir");
+        let xdg_dir = tempfile::tempdir().expect("xdg");
+        let exe_dir = tempfile::tempdir().expect("exe");
+        let mcp_bin = write_executable(exe_dir.path(), "ox-plugin-mcp");
+
+        let dot_ox = workdir.path().join(".ox");
+        std::fs::create_dir_all(&dot_ox).expect("create .ox");
+        let project_mcp = dot_ox.join("mcp.toml");
+        std::fs::write(
+            &project_mcp,
+            indoc! {r#"
+                [servers.project_srv]
+                url = "https://project.example.com/mcp"
+            "#},
+        )
+        .expect("write project mcp.toml");
+
+        let untrusted_ctx = PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: ox_core::trust::TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: Some(xdg_dir.path()),
+        };
+        let err = resolve_standalone_mcp_auth_invocation_with_ctx(&untrusted_ctx, None, None)
+            .err()
+            .expect("untrusted project mcp.toml must be rejected");
+        assert!(
+            err.to_string().contains("not trusted"),
+            "expected untrusted workspace message, got: {err:#}"
+        );
+
+        let trusted_ctx = PluginDiscoveryContext {
+            trust: ox_core::trust::TrustDecision::Allowed,
+            ..untrusted_ctx
+        };
+        let trusted = resolve_standalone_mcp_auth_invocation_with_ctx(&trusted_ctx, None, None)
+            .expect("trusted project mcp.toml resolves");
+        assert_eq!(trusted.binary, mcp_bin);
+        assert_eq!(
+            trusted.config_args,
+            vec![
+                "--config".to_owned(),
+                project_mcp.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(trusted.inline_config, None);
+
+        let user_cfg = xdg_dir.path().join("config.toml");
+        std::fs::write(
+            &user_cfg,
+            indoc! {r#"
+                [mcp.servers.inline_srv]
+                url = "https://inline.example.com/mcp"
+                [mcp.servers.inline_srv.oauth]
+                client_id = "cid"
+                client_secret = "super-secret-never-in-argv"
+            "#},
+        )
+        .expect("write user config");
+        let inline =
+            resolve_standalone_mcp_auth_invocation_with_ctx(&untrusted_ctx, Some(user_cfg), None)
+                .expect("inline [mcp] config resolves");
+        assert_eq!(inline.binary, mcp_bin);
+        assert!(
+            inline
+                .config_args
+                .iter()
+                .all(|arg| !arg.contains("super-secret-never-in-argv")),
+            "secrets must never appear in argv"
+        );
+        let inline_json = inline
+            .inline_config
+            .expect("inline config passed via stdin");
+        assert_eq!(
+            inline_json["servers"]["inline_srv"]["url"],
+            "https://inline.example.com/mcp"
+        );
+
+        let empty_workdir = tempfile::tempdir().expect("empty workdir");
+        let empty_ctx = PluginDiscoveryContext {
+            workdir: empty_workdir.path(),
+            trust: ox_core::trust::TrustDecision::Allowed,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: Some(xdg_dir.path()),
+        };
+        let err = resolve_standalone_mcp_auth_invocation_with_ctx(&empty_ctx, None, None)
+            .err()
+            .expect("missing mcp config must fail");
+        assert!(err.to_string().contains("no MCP configuration found"));
+
+        let bad_cfg = xdg_dir.path().join("broken.toml");
+        std::fs::write(&bad_cfg, "[mcp\nbroken =").expect("write broken toml");
+        let err = resolve_standalone_mcp_auth_invocation_with_ctx(&empty_ctx, Some(bad_cfg), None)
+            .err()
+            .expect("invalid config must fail");
+        assert!(err.to_string().contains("failed to load configuration"));
+
+        assert!(resolve_socket_path(None).is_err());
+        assert_eq!(
+            resolve_socket_path(Some(PathBuf::from("/tmp/mcp.sock"))).expect("sock"),
+            PathBuf::from("/tmp/mcp.sock")
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_standalone_mcp_auth_pipes_inline_config_forwards_stdout_and_reports_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("fake-mcp-plugin.sh");
+        std::fs::write(
+            &script,
+            indoc! {r#"
+                #!/bin/sh
+                if [ "$1" = "--fail" ]; then
+                  exit 2
+                fi
+                printf 'args:%s\n' "$*"
+                if [ "$1" = "--config-stdin" ]; then
+                  printf 'stdin:'
+                  cat
+                  printf '\n'
+                fi
+            "#},
+        )
+        .expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+
+        let mut out = Vec::new();
+        execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: script.clone(),
+                config_args: Vec::new(),
+                inline_config: Some(json!({"servers": {"s": {"url": "https://s.example/mcp"}}})),
+            },
+            "s",
+            &mut out,
+        )
+        .await
+        .expect("inline config invocation succeeds");
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.contains("args:--config-stdin auth s"));
+        assert!(text.contains(r#"stdin:{"servers":{"s":{"url":"https://s.example/mcp"}}}"#));
+
+        let mut plain_out = Vec::new();
+        execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: script.clone(),
+                config_args: vec!["--config".to_owned(), "/tmp/mcp.toml".to_owned()],
+                inline_config: None,
+            },
+            "s",
+            &mut plain_out,
+        )
+        .await
+        .expect("file config invocation succeeds");
+        assert!(
+            String::from_utf8(plain_out)
+                .expect("utf8")
+                .contains("args:--config /tmp/mcp.toml auth s")
+        );
+
+        let err = execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: script,
+                config_args: vec!["--fail".to_owned()],
+                inline_config: None,
+            },
+            "s",
+            Vec::new(),
+        )
+        .await
+        .expect_err("non-zero exit must fail");
+        assert!(err.to_string().contains("exited with"));
+
+        let missing_err = execute_standalone_mcp_auth(
+            &StandaloneMcpAuthInvocation {
+                binary: dir.path().join("does-not-exist"),
+                config_args: Vec::new(),
+                inline_config: None,
+            },
+            "s",
+            Vec::new(),
+        )
+        .await
+        .expect_err("missing binary must fail");
+        assert!(missing_err.to_string().contains("failed to spawn"));
+    }
 
     #[tokio::test]
     async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
@@ -352,6 +764,11 @@ mod tests {
                     "tool/call" if params["name"] == "demo__echo" => json!({
                         "content": params["arguments"]["text"].as_str().unwrap_or(""),
                         "is_error": false
+                    }),
+
+                    "command/invoke" => json!({
+                        "content": format!("invoked {}: {}", params["name"].as_str().unwrap_or(""), params["args"].as_str().unwrap_or("")),
+                        "mode": "markdown"
                     }),
 
                     _ => json!({

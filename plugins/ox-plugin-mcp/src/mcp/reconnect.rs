@@ -190,6 +190,7 @@ pub(super) fn classify_mcp_error(err: &McpError) -> RetryDecision {
         | McpError::CaCert { .. }
         | McpError::SecretFile { .. }
         | McpError::AuthCommand { .. }
+        | McpError::AuthRequired { .. }
         | McpError::InvalidToolArguments
         | McpError::PaginationLimitExceeded { .. }
         | McpError::PaginationCycle { .. }
@@ -221,9 +222,9 @@ pub(super) fn http_diagnostic_hint(
 
     match facts.http_status {
         Some(401 | 403) => {
-            return Some(
-                "Authentication failed. Check `headers`, `header_files`, `bearer_token_file`, or `auth_command` for this server.".to_owned(),
-            );
+            return Some(format!(
+                "Authentication failed. Check `headers`, `header_files`, `bearer_token_file`, `auth_command`, or run `/mcp auth {server_name}`."
+            ));
         }
         Some(400 | 404) => {
             return Some(

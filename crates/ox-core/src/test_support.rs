@@ -827,6 +827,7 @@ pub struct StubTool {
     output: String,
     deferred: bool,
     read_only: bool,
+    subagent_only: bool,
     calls: AtomicUsize,
 }
 
@@ -839,6 +840,7 @@ impl StubTool {
             output: "ok".to_owned(),
             deferred: false,
             read_only: false,
+            subagent_only: false,
             calls: AtomicUsize::new(0),
         }
     }
@@ -871,6 +873,13 @@ impl StubTool {
         self
     }
 
+    /// Marks the stub tool as subagent-only so it is hidden from the root agent.
+    #[must_use]
+    pub fn subagent_only(mut self) -> Self {
+        self.subagent_only = true;
+        self
+    }
+
     /// Returns the number of times [`Tool::execute`] has been called on this stub.
     pub fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -887,6 +896,7 @@ impl Tool for StubTool {
             deferred: self.deferred,
             read_only: self.read_only,
             backgroundable: false,
+            subagent_only: self.subagent_only,
             display_arg: None,
         }
     }

@@ -25,7 +25,7 @@ use ox_core::trust::TrustDecision;
 use crate::doctor::{DoctorArgs, run_doctor};
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
-use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
+use crate::mcp::{resolve_socket_path, run_mcp_auth, run_mcp_call, run_mcp_list};
 use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
@@ -333,6 +333,17 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum McpCommand {
+    /// Authenticate with an OAuth-enabled remote MCP server.
+    Auth {
+        /// Configured MCP server name.
+        server: String,
+        /// Working directory used to discover trusted project-local MCP configuration.
+        #[arg(short = 'C', long)]
+        cwd: Option<PathBuf>,
+        /// Path to an `ox` TOML configuration file.
+        #[arg(long, env = "OX_CONFIG")]
+        config: Option<PathBuf>,
+    },
     /// List available MCP tools.
     List {
         /// Emit raw JSON.
@@ -492,11 +503,20 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
 }
 
 async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<()> {
-    let socket_path = resolve_socket_path(socket)?;
     match action {
-        McpCommand::List { json } => run_mcp_list(&socket_path, json, std::io::stdout()).await,
+        McpCommand::Auth {
+            server,
+            cwd,
+            config,
+        } => run_mcp_auth(socket.as_deref(), &server, cwd, config, std::io::stdout()).await,
+
+        McpCommand::List { json } => {
+            let socket_path = resolve_socket_path(socket)?;
+            run_mcp_list(&socket_path, json, std::io::stdout()).await
+        }
 
         McpCommand::Call { tool, arguments } => {
+            let socket_path = resolve_socket_path(socket)?;
             run_mcp_call(
                 &socket_path,
                 &tool,
@@ -588,6 +608,27 @@ mod tests {
                 action: McpCommand::Call { ref tool, arguments: Some(ref args) },
                 socket: Some(ref path),
             }) if tool == "demo__echo" && args == "{}" && path == &PathBuf::from("/tmp/mcp.sock")
+        ));
+
+        let auth_standalone =
+            Cli::try_parse_from(["ox", "mcp", "auth", "github"]).expect("parse ox mcp auth github");
+        assert!(matches!(
+            auth_standalone.command,
+            Some(Command::Mcp {
+                action: McpCommand::Auth { ref server, cwd: None, config: None },
+                socket: None,
+            }) if server == "github"
+        ));
+
+        let auth_socket =
+            Cli::try_parse_from(["ox", "mcp", "--socket", "/tmp/mcp.sock", "auth", "github"])
+                .expect("parse ox mcp --socket auth github");
+        assert!(matches!(
+            auth_socket.command,
+            Some(Command::Mcp {
+                action: McpCommand::Auth { ref server, .. },
+                socket: Some(ref path),
+            }) if server == "github" && path == &PathBuf::from("/tmp/mcp.sock")
         ));
     }
 

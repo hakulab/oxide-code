@@ -103,6 +103,7 @@ pub(crate) fn spec() -> ToolDefinition {
         deferred: false,
         read_only: true,
         backgroundable: false,
+        subagent_only: false,
         display_arg: Some("pattern".to_owned()),
     }
 }

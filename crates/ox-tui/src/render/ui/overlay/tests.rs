@@ -449,6 +449,7 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }],
         Vec::new(),

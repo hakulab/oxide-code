@@ -1255,6 +1255,7 @@ mod tests {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         });
         let client = ScriptedPlugin::new(blank_desc).connect().await.unwrap();
@@ -1270,6 +1271,7 @@ mod tests {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         });
         let client = ScriptedPlugin::new(bad_schema).connect().await.unwrap();
@@ -1285,6 +1287,7 @@ mod tests {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         });
 
@@ -1505,6 +1508,7 @@ mod tests {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         });
         let client = ScriptedPlugin::new(with_tool)

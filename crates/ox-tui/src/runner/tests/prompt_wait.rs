@@ -46,6 +46,7 @@ impl Tool for EchoTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }

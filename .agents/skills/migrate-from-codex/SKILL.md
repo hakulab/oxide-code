@@ -67,4 +67,3 @@ Include unmapped Codex features with their tracking issues on `hakulab/oxide-cod
 - OS-level Seatbelt / Landlock sandboxing (`#133`)
 - Pre-edit file snapshots (`#292`)
 - Config migrator and compatibility plugins (`#1461`)
-- Remote MCP OAuth 2.1 (`#1494`)

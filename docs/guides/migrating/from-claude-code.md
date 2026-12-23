@@ -52,9 +52,8 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 `ox-plugin-mcp` defers tool schemas (`defer_tools = true`), [`ox acp`][ACP] speaks ACP natively, and `[[hooks]]` enforce `timeout_ms`, defaulting to fail-open (`on_error = "allow"`) unless `on_error = "block"` is configured on blocking-capable events.
 
-- Remote Streamable HTTP MCP servers configure `url` alongside corporate TLS and bearer-token settings (see [`ox-plugin-mcp`][MCP Plugin]), avoiding the proxy and CA failures seen when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
+- Remote Streamable HTTP MCP servers configure `url` alongside corporate TLS, bearer-token, and OAuth 2.1 + PKCE settings (see [`ox-plugin-mcp`][MCP Plugin]), avoiding the proxy and CA failures seen when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
 - OS-level sandboxing (`[sandbox]` in [Configuration], [Permissions]) isolates `bash` subprocesses and built-in file tools on macOS (Seatbelt) and Linux (`bwrap` + Landlock + seccomp).
-- Planned: remote MCP OAuth 2.1[^mcp-oauth].
 
 ## File and Concept Mapping
 
@@ -92,8 +91,6 @@ In `ox`, third-party extensions run as standalone executables over the [plugin p
 - **Declarative distribution**: Bundle plugins, skills, profiles, hooks, and `AGENTS.md` into a directory and include it in `package_roots` without a centralized marketplace manifest (see [Configuration]). An official Claude Code compatibility bridge plugin[^claude-bridge] is also planned for teams migrating existing hooks and plugins incrementally.
 
 [^claude-bridge]: Planned official Claude Code compatibility bridge plugin for hooks and plugins, tracked in [#1459][Issue 1459].
-
-[^mcp-oauth]: Planned remote MCP OAuth 2.1 in `ox-plugin-mcp`, tracked in [#1494][Issue 1494].
 
 [^web-tools]: Planned web search and web fetch external plugins, tracked in [#309][Issue 309].
 
@@ -144,7 +141,6 @@ In `ox`, third-party extensions run as standalone executables over the [plugin p
 [hn-47584540]: https://news.ycombinator.com/item?id=47584540
 [Issue 309]: https://github.com/hakulab/oxide-code/issues/309
 [Issue 1459]: https://github.com/hakulab/oxide-code/issues/1459
-[Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Memory Plugin]: https://github.com/hakulab/agent-memory
 [migrate-skill]: index.md#migrate-with-an-agent-skill

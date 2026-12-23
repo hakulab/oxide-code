@@ -79,4 +79,3 @@ Include unmapped Claude Code features with their tracking issues on `hakulab/oxi
 - OS-level sandboxing (`#133`)
 - Pre-edit file snapshots (`#292`)
 - Web search / fetch plugins (`#309`)
-- Remote MCP OAuth 2.1 (`#1494`)

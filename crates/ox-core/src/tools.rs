@@ -238,6 +238,7 @@ pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
     read_only_only: bool,
     read_only_exempt: BTreeSet<String>,
+    include_subagent_only: bool,
 }
 
 impl ToolRegistry {
@@ -254,7 +255,20 @@ impl ToolRegistry {
             tools: BTreeMap::new(),
             read_only_only: true,
             read_only_exempt: BTreeSet::new(),
+            include_subagent_only: false,
         }
+    }
+
+    /// Controls whether tools marked [`ToolSpec::subagent_only`] are visible in this registry.
+    #[must_use]
+    pub const fn with_subagent_only(mut self, include: bool) -> Self {
+        self.include_subagent_only = include;
+        self
+    }
+
+    /// Updates whether tools marked [`ToolSpec::subagent_only`] are visible in this registry.
+    pub const fn set_include_subagent_only(&mut self, include: bool) {
+        self.include_subagent_only = include;
     }
 
     /// Registers a tool under its [`ToolSpec::name`], replacing any prior entry with the same name.
@@ -373,12 +387,30 @@ impl ToolRegistry {
         tool.execute(ctx, args).await
     }
 
+    /// Iterates all available tools eligible for subagent inheritance, bypassing the
+    /// `include_subagent_only` gate while still enforcing `read_only_only`.
+    pub(crate) fn iter_available_for_subagent(
+        &self,
+    ) -> impl Iterator<Item = (Arc<dyn Tool>, ToolSpec)> + '_ {
+        self.tools.values().filter_map(|tool| {
+            if !tool.is_available() {
+                return None;
+            }
+            let spec = tool.spec();
+            let allowed = !self.read_only_only
+                || spec.read_only
+                || self.read_only_exempt.contains(&spec.name);
+            allowed.then(|| (Arc::clone(tool), spec))
+        })
+    }
+
     fn is_visible(&self, tool: &dyn Tool) -> bool {
         tool.is_available() && self.allows_in_mode(&tool.spec(), false)
     }
 
     fn allows_in_mode(&self, spec: &ToolSpec, read_only: bool) -> bool {
-        (!read_only || spec.read_only)
+        (!spec.subagent_only || self.include_subagent_only)
+            && (!read_only || spec.read_only)
             && (!self.read_only_only
                 || spec.read_only
                 || self.read_only_exempt.contains(&spec.name))
@@ -404,6 +436,7 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
         deferred: false,
         read_only: true,
         backgroundable: false,
+        subagent_only: false,
         display_arg: Some("names".to_owned()),
     }
 }
@@ -430,6 +463,7 @@ pub fn exit_plan_mode_spec() -> ToolSpec {
         deferred: false,
         read_only: true,
         backgroundable: false,
+        subagent_only: false,
         display_arg: Some("summary".to_owned()),
     }
 }
@@ -652,6 +686,68 @@ mod tests {
             .map(|s| s.name)
             .collect();
         assert_eq!(active_some, vec!["eager", "mcp__alpha"]);
+    }
+
+    #[test]
+    fn registry_hides_subagent_only_tools_until_enabled_and_exposes_them_for_subagents() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool::new("shared").read_only()));
+        registry.register(Arc::new(
+            StubTool::new("mcp__private_read")
+                .read_only()
+                .subagent_only(),
+        ));
+        registry.register(Arc::new(
+            StubTool::new("mcp__private_write")
+                .deferred()
+                .subagent_only(),
+        ));
+
+        let root_specs: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(root_specs, vec!["shared"]);
+        assert!(registry.get("mcp__private_read").is_none());
+        assert!(registry.get("mcp__private_write").is_none());
+        assert!(!registry.has_deferred_for_mode(false));
+
+        let (out, activated) = execute_load_tool_schemas_filtered(
+            &json!({ "names": ["mcp__private_write"] }),
+            &registry,
+            false,
+        );
+        assert!(out.is_error);
+        assert_eq!(activated, Vec::<String>::new());
+
+        let subagent_visible = crate::subagent::filter_tool_registry(&registry, None, false);
+        let subagent_names: Vec<String> = subagent_visible
+            .specs()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(
+            subagent_names,
+            vec!["mcp__private_read", "mcp__private_write", "shared"]
+        );
+        assert!(subagent_visible.get("mcp__private_write").is_some());
+        assert!(subagent_visible.has_deferred_for_mode(false));
+
+        let subagent_ro = crate::subagent::filter_tool_registry(&registry, None, true);
+        let subagent_ro_names: Vec<String> =
+            subagent_ro.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(subagent_ro_names, vec!["mcp__private_read", "shared"]);
+
+        let subagent_allow = crate::subagent::filter_tool_registry(
+            &registry,
+            Some(&["mcp__private_write".to_owned()]),
+            false,
+        );
+        let subagent_allow_names: Vec<String> =
+            subagent_allow.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(subagent_allow_names, vec!["mcp__private_write"]);
+
+        registry.set_include_subagent_only(true);
+        assert_eq!(registry.specs().len(), 3);
+        registry.set_include_subagent_only(false);
+        assert_eq!(registry.specs().len(), 1);
     }
 
     #[test]

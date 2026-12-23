@@ -92,6 +92,7 @@ Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspa
 The root agent starts at depth `0`. An agent at `max_depth` (default `3`) can run but cannot spawn another child. `ox` checks the caller's depth before resolving the child's model or connecting to a provider.
 
 - **Inherited tools**: The top-level `--profile` limits the tools available to the session. The child's `tools` and the call's `allowed_tools` can each restrict this set further. If both lists are set, only tools on both lists are inherited.
+- **Subagent-only tools**: Tools declaring `subagent_only: true` (such as MCP servers configured with `subagent_only = true`) are hidden from the root agent and its `mcp_tools` prompt section, while remaining available to spawned subagents subject to `read_only` and `allowed_tools` filtering.
 - **Read-only filtering**: A `read_only` profile restricts inherited tools to those that explicitly declare `read_only: true`. For MCP tools, [`ox-plugin-mcp`][MCP Plugin] uses `annotations.readOnlyHint`.
 - **One-shot messaging**: Foreground subagents cannot use `send_message`. One-shot background agents get their own `send_message` even if the parent lacks it, subject to the child's allowlists and read-only restrictions.
 - **Mailbox exception**: Persistent teammates retain `send_message` and `list_peers` even when either allowlist omits them. The mutating `send_message` tool remains available even in read-only profiles.

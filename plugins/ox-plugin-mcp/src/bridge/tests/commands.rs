@@ -24,6 +24,7 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
     let config = McpConfig {

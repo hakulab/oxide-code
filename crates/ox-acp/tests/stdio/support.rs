@@ -138,6 +138,7 @@ impl ox_core::tools::Tool for StubBashTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: Some("command".into()),
         }
     }
@@ -170,6 +171,7 @@ impl ox_core::tools::Tool for StubDiffTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: Some("path".into()),
         }
     }
@@ -509,6 +511,7 @@ impl ox_core::tools::Tool for GatedTool {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -919,6 +922,7 @@ impl ox_core::tools::Tool for StubWriteTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -948,6 +952,7 @@ impl ox_core::tools::Tool for StubReadTool {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: Some("path".into()),
         }
     }
@@ -1044,6 +1049,7 @@ impl ox_core::tools::Tool for BlockingTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }

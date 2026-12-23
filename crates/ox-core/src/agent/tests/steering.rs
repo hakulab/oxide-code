@@ -1401,6 +1401,7 @@ impl crate::tools::Tool for BlockingTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1431,6 +1432,7 @@ impl crate::tools::Tool for GatedTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }

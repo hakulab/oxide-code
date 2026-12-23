@@ -479,7 +479,7 @@ Response:
   "result": {
     "service": {
       "name": "github",
-      "state": "ready", // "ready", "degraded", or "failed"
+      "state": "ready", // "ready", "auth_required", "degraded", or "failed"
       "summary": "4 tools"
     },
     // Optional refreshed manifest when restarting the service changes

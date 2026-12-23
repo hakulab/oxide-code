@@ -11,7 +11,7 @@ nix build '.#ox-plugin-mcp'
 
 ## Tool and Command Namespacing
 
-The plugin exposes MCP tools as `<server>__<tool>` and prompts as slash commands named `<server>:<prompt>`, alongside the built-in `/mcp reconnect [server]` management command. To prevent collisions, server names must be non-empty and must not end with `_` or contain `__` or `:`.
+The plugin exposes MCP tools as `<server>__<tool>` and prompts as slash commands named `<server>:<prompt>`, alongside the built-in `/mcp reconnect [server]` and `/mcp auth <server>` management commands. To prevent collisions, server names must be non-empty and must not end with `_` or contain `__` or `:`.
 
 ## Deferred Tool Discovery
 
@@ -139,52 +139,73 @@ headers = { Authorization = "Bearer token" }
 | `startup_timeout_ms` | `integer`              | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`) |
 | `max_list_pages`     | `integer`              | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                  |
 | `defer_tools`        | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
+| `subagent_only`      | `boolean`              | `false`   | Exclude tools from the root agent and its `mcp_tools` prompt section, exposing them only to spawned subagents                                         |
 
 ### Streamable HTTP Server Fields
 
-| Field                | Type                  | Default   | Description                                                                                                                                           |
-| -------------------- | --------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                | `string`              | Required  | Endpoint URL for JSON-RPC `POST` requests (must start with `http://` or `https://`)                                                                   |
-| `headers`            | `map<string, string>` | `{}`      | Optional HTTP headers attached to every request (overrides `header_files` case-insensitively)                                                         |
-| `header_files`       | `map<string, string>` | `{}`      | Map of HTTP header names to files whose trimmed UTF-8 contents provide header values                                                                  |
-| `bearer_token_file`  | `string`              | Unset     | Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>` (ignored if already set)                                       |
-| `auth_command`       | `string[]`            | Unset     | Command whose trimmed UTF-8 stdout sets `Authorization: Bearer <token>` (ignored if `Authorization` or `bearer_token_file` is set)                    |
-| `extra_ca_certs`     | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                                     |
-| `no_proxy`           | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                                           |
-| `timeout_ms`         | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                           |
-| `startup_timeout_ms` | `integer`             | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`) |
-| `max_list_pages`     | `integer`             | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                  |
-| `defer_tools`        | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                                                                                              |
+| Field                   | Type                  | Default   | Description                                                                                                                                                                                         |
+| ----------------------- | --------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                   | `string`              | Required  | Endpoint URL for JSON-RPC `POST` requests (must start with `http://` or `https://`)                                                                                                                 |
+| `headers`               | `map<string, string>` | `{}`      | Optional HTTP headers attached to every request (overrides `header_files` case-insensitively)                                                                                                       |
+| `header_files`          | `map<string, string>` | `{}`      | Map of HTTP header names to files whose trimmed UTF-8 contents provide header values                                                                                                                |
+| `bearer_token_file`     | `string`              | Unset     | Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>` (ignored if already set)                                                                                     |
+| `auth_command`          | `string[]`            | Unset     | Command printing a plain-text bearer token or JSON object (`token` / `access_token` plus optional `expires_at` / `expires_in`) to stdout (ignored if `Authorization` or `bearer_token_file` is set) |
+| `auth_command_ttl_secs` | `integer`             | Unset     | Fallback cache TTL in seconds (`≥ 1`) for `auth_command` tokens when stdout does not include an explicit expiry                                                                                     |
+| `oauth`                 | `table`               | Unset     | [OAuth 2.1 + PKCE] authentication configuration for this server                                                                                                                                     |
+| `extra_ca_certs`        | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                                                                                   |
+| `no_proxy`              | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                                                                                         |
+| `timeout_ms`            | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                                                                         |
+| `startup_timeout_ms`    | `integer`             | Inherited | Per-server startup timeout in milliseconds (defaults to top-level `startup_timeout_ms`, then per-server or top-level `timeout_ms`, otherwise `30000`)                                               |
+| `max_list_pages`        | `integer`             | Inherited | Maximum number of pages fetched for paginated list requests (defaults to top-level `max_list_pages`, otherwise `64`)                                                                                |
+| `defer_tools`           | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                                                                                                                                            |
+| `subagent_only`         | `boolean`             | `false`   | Exclude tools from the root agent and its `mcp_tools` prompt section, exposing them only to spawned subagents                                                                                       |
 
 Credential and environment precedence (highest to lowest):
 
-- **HTTP headers & auth**: `headers` > `header_files` > `bearer_token_file` > `auth_command`
+- **HTTP headers & auth**: `headers` > `header_files` > `bearer_token_file` > `auth_command` > `oauth`
 - **Stdio environment**: `env` > `env_files` > inherited environment (after `clear_proxy` strips proxy variables)
 
-Secret files and `auth_command` are resolved when connecting to the server, and inline secrets are redacted in debug output.
+Secret files and `auth_command` are resolved when connecting to the server, and inline secrets are redacted in debug output. `auth_command` caches tokens in memory, refreshes proactively within `min(60s, ttl / 2)` before expiry, and performs a single-flight refresh on HTTP `401` (at most one retry per request) without logging command output.
+
+### OAuth 2.1 + PKCE (`[servers.<name>.oauth]`)
+
+| Field                  | Type       | Default | Description                                                                                                       |
+| ---------------------- | ---------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `client_id`            | `string`   | Unset   | Pre-registered OAuth client identifier (attempts Dynamic Client Registration under RFC 7591 when omitted)         |
+| `client_secret`        | `string`   | Unset   | Optional inline OAuth client secret (redacted in debug output)                                                    |
+| `client_secret_file`   | `string`   | Unset   | Optional path to a secret file whose trimmed UTF-8 contents provide the OAuth client secret                       |
+| `scopes`               | `string[]` | `[]`    | Optional OAuth scopes requested during authorization                                                              |
+| `authorization_server` | `string`   | Unset   | Optional authorization server issuer URL override (skips RFC 9728 Protected Resource Metadata discovery when set) |
+
+OAuth-enabled HTTP servers never block startup or launch a browser during `initialize`. When no valid or silently refreshable token exists in `$XDG_STATE_HOME/ox/mcp-tokens.json` (`0600` file inside a `0700` directory, synchronized across processes via a sibling `.lock` file), the server immediately reports `auth_required` with instructions to run `/mcp auth <server>` or `ox mcp auth <server>`.
+
+Interactive login discovers Protected Resource Metadata (RFC 9728) and Authorization Server Metadata (RFC 8414 / OIDC), performs Dynamic Client Registration (RFC 7591) when `client_id` is omitted, binds a loopback `127.0.0.1:0` callback server with PKCE `S256` and constant-time `state` validation, exchanges the code for tokens, and reconnects the server. All OAuth endpoints require `https://` except loopback hosts (`localhost`, `127.0.0.1`, `[::1]`). Silent token refresh runs under the cross-process file lock and purges stale tokens on `invalid_grant`.
 
 ## CLI Flags
 
 | Flag              | Value          | Description                                                                                       |
 | ----------------- | -------------- | ------------------------------------------------------------------------------------------------- |
 | `-c`, `--config`  | `PATH`         | Load servers from a TOML or JSON config file                                                      |
+| `--config-stdin`  | None           | Read JSON MCP configuration overlay from stdin (used by `ox mcp auth` to avoid secrets in argv)   |
 | `--http`          | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                     |
 | `--listen`        | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`][CLI Reference] |
 | `--stdio`         | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                               |
 | `-V`, `--version` | None           | Print the plugin name and version, then exit                                                      |
 
+Subcommand: `ox-plugin-mcp auth <server>` runs the interactive OAuth 2.1 + PKCE flow for `<server>` and saves the token to `$XDG_STATE_HOME/ox/mcp-tokens.json`.
+
 ## Protocol Behavior
 
-| Method            | Behavior                                                                                                                                                                                        |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest  |
-| `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                                |
-| `tool/call`       | Forwards `tools/call` to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)        |
-| `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                           |
-| `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns `/mcp` plus discovered prompt slash commands                                                                        |
-| `command/invoke`  | Handles `/mcp reconnect [server]` or splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks |
-| `service/restart` | Validates and reconnects the named server (or completes initial startup) and returns the updated service status and refreshed plugin manifest                                                   |
-| `shutdown`        | Closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                              |
+| Method            | Behavior                                                                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`      | Connects to servers in parallel (`startup_timeout_ms`), discovers tools / prompts[^mcp-optional], marks deferred tools (`deferred: true`), builds `mcp_tools`, and returns the plugin manifest                            |
+| `tools/list`      | Returns all discovered MCP tools (initializing lazily if needed)                                                                                                                                                          |
+| `tool/call`       | Forwards `tools/call` to the named server, maps `isError` to `is_error`, and returns flattened `content` (falling back to `structuredContent` as JSON text when `content` has no blocks)                                  |
+| `prompt/sections` | Returns the `mcp_tools` prompt section (or an empty list when no deferred tools exist), initializing lazily if needed                                                                                                     |
+| `command/list`    | Refreshes prompts from all connected servers via `prompts/list` and returns `/mcp` plus discovered prompt slash commands                                                                                                  |
+| `command/invoke`  | Handles `/mcp reconnect [server]` and `/mcp auth <server>`, or splits `<server>:<prompt>`, validates required arguments (returning `-32602` on missing ones), forwards `prompts/get`, and flattens message content blocks |
+| `service/restart` | Validates and reconnects the named server (or completes initial startup) and returns the updated service status and refreshed plugin manifest                                                                             |
+| `shutdown`        | Closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                                                        |
 
 - **Error isolation**: Only invalid configuration fails `initialize`. Per-server connection, discovery, or timeout failures log a warning and mark only that server `failed` in `services`.
 - **Pagination guards**: `tools/list` and `prompts/list` follow `nextCursor` up to `max_list_pages` (default `64`) and fail immediately if a server returns a repeated cursor.
@@ -195,5 +216,6 @@ Secret files and `auth_command` are resolved when connecting to the server, and 
 [^mcp-optional]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, or omit `capabilities.prompts`, are treated as having no tools or prompts respectively.
 
 [CLI Reference]: ../../docs/reference/core/cli.md#ox-mcp
+[OAuth 2.1 + PKCE]: #oauth-21--pkce-serversnameoauth
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/plugins/protocol.md

@@ -15,6 +15,7 @@ fn stdio_argv_flattens_command_and_args() {
         startup_timeout_ms: None,
         max_list_pages: None,
         defer_tools: None,
+        subagent_only: false,
     };
     assert_eq!(single.argv(), vec!["npx", "-y", "mcp-server"]);
     assert_eq!(single.timeout(), Duration::from_millis(DEFAULT_TIMEOUT_MS));
@@ -34,6 +35,7 @@ fn stdio_argv_flattens_command_and_args() {
         startup_timeout_ms: None,
         max_list_pages: None,
         defer_tools: None,
+        subagent_only: false,
     };
     assert_eq!(list.argv(), vec!["python3", "-m", "server"]);
     assert_eq!(list.timeout(), Duration::from_millis(5_000));
@@ -323,6 +325,7 @@ fn validate_rejects_invalid_stdio_configs() {
         startup_timeout_ms: None,
         max_list_pages: None,
         defer_tools: None,
+        subagent_only: false,
     };
 
     assert_invalid_servers(&[
@@ -425,12 +428,15 @@ fn validate_rejects_invalid_http_configs() {
         header_files: BTreeMap::new(),
         bearer_token_file: None,
         auth_command: None,
+        auth_command_ttl_secs: None,
+        oauth: None,
         extra_ca_certs: Vec::new(),
         no_proxy: false,
         timeout_ms: None,
         startup_timeout_ms: None,
         max_list_pages: None,
         defer_tools: None,
+        subagent_only: false,
     };
 
     assert_invalid_servers(&[
@@ -522,6 +528,7 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
         startup_timeout_ms: None,
         max_list_pages: None,
         defer_tools: None,
+        subagent_only: false,
     };
     let stdio_rendered = format!("{stdio:?}");
     assert!(!stdio_rendered.contains("super-secret-env"));
@@ -546,16 +553,27 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
             "--secret-arg".to_owned(),
             "super-secret-arg".to_owned(),
         ]),
+        auth_command_ttl_secs: None,
+        oauth: Some(OAuthConfig {
+            client_id: Some("cid-visible".to_owned()),
+            client_secret: Some("super-secret-oauth-client".to_owned()),
+            client_secret_file: None,
+            scopes: vec!["read".to_owned()],
+            authorization_server: None,
+        }),
         extra_ca_certs: vec![PathBuf::from("/etc/ssl/corp.pem")],
         no_proxy: true,
         timeout_ms: None,
         startup_timeout_ms: None,
         max_list_pages: None,
         defer_tools: None,
+        subagent_only: false,
     };
     let http_rendered = format!("{http:?}");
     assert!(!http_rendered.contains("super-secret-header"));
     assert!(!http_rendered.contains("super-secret-arg"));
+    assert!(!http_rendered.contains("super-secret-oauth-client"));
+    assert!(http_rendered.contains("cid-visible"));
     assert!(http_rendered.contains("Authorization"));
     assert!(http_rendered.contains("my-auth-helper"));
     assert!(http_rendered.contains("[REDACTED]"));
@@ -567,6 +585,7 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
     let prog_only_http = HttpServerConfig {
         headers: BTreeMap::new(),
         auth_command: Some(vec!["auth-helper".to_owned()]),
+        oauth: None,
         ..http
     };
     let prog_only_rendered = format!("{prog_only_http:?}");
@@ -673,6 +692,120 @@ fn split_cli_spec_rejects_empty_name_or_value() {
             "unexpected error for `{spec}`: {err:?}"
         );
     }
+}
+
+#[test]
+fn parses_and_validates_oauth_auth_command_ttl_and_subagent_only() {
+    let valid_toml = NamedTempFile::with_suffix(".toml").expect("temp toml");
+    std::fs::write(
+        valid_toml.path(),
+        indoc! {r#"
+            [servers.remote]
+            url = "https://mcp.example.com/rpc"
+            auth_command = ["my-token-helper"]
+            auth_command_ttl_secs = 300
+            subagent_only = true
+
+            [servers.remote.oauth]
+            client_id = "ox-client"
+            scopes = ["mcp:read", "mcp:write"]
+            authorization_server = "https://auth.example.com"
+
+            [servers.local]
+            command = ["mock-mcp"]
+            subagent_only = true
+        "#},
+    )
+    .expect("write valid toml");
+
+    let cfg =
+        McpConfig::from_file(valid_toml.path()).expect("valid OAuth and subagent_only config");
+    assert!(cfg.servers["remote"].subagent_only());
+    assert!(cfg.servers["local"].subagent_only());
+    match &cfg.servers["remote"] {
+        McpServerConfig::Http(http) => {
+            assert_eq!(http.auth_command_ttl_secs, Some(300));
+            let oauth = http.oauth.as_ref().expect("oauth parsed");
+            assert_eq!(oauth.client_id.as_deref(), Some("ox-client"));
+            assert_eq!(oauth.scopes, vec!["mcp:read", "mcp:write"]);
+            assert_eq!(
+                oauth.authorization_server.as_deref(),
+                Some("https://auth.example.com")
+            );
+        }
+        McpServerConfig::Stdio(_) => panic!("expected http"),
+    }
+
+    for (label, body, expected) in [
+        (
+            "zero auth_command_ttl_secs",
+            indoc! {r#"
+                [servers.bad]
+                url = "https://mcp.example.com/rpc"
+                auth_command = ["tok"]
+                auth_command_ttl_secs = 0
+            "#},
+            "auth_command_ttl_secs must be >= 1",
+        ),
+        (
+            "blank oauth client_id",
+            indoc! {r#"
+                [servers.bad]
+                url = "https://mcp.example.com/rpc"
+                [servers.bad.oauth]
+                client_id = "  "
+            "#},
+            "oauth.client_id must be non-empty",
+        ),
+        (
+            "bad oauth issuer scheme",
+            indoc! {r#"
+                [servers.bad]
+                url = "https://mcp.example.com/rpc"
+                [servers.bad.oauth]
+                authorization_server = "ftp://auth.example.com"
+            "#},
+            "oauth.authorization_server must start with http:// or https://",
+        ),
+    ] {
+        let f = NamedTempFile::with_suffix(".toml").expect("temp invalid");
+        std::fs::write(f.path(), body).expect("write invalid");
+        let err = McpConfig::from_file(f.path()).expect_err(label);
+        assert!(
+            err.to_string().contains(expected),
+            "{label}: expected `{expected}`, got `{err}`"
+        );
+    }
+}
+
+#[test]
+fn merge_json_overlay_preserves_defer_tools_when_omitted_and_redacts_errors() {
+    let mut cfg = McpConfig {
+        defer_tools: false,
+        timeout_ms: Some(10_000),
+        ..McpConfig::default()
+    };
+    cfg.merge_json_overlay(r#"{"servers":{"remote":{"url":"https://mcp.example.com/rpc"}}}"#)
+        .expect("merge overlay without defer_tools");
+    assert!(
+        !cfg.defer_tools,
+        "omitted defer_tools in JSON overlay must not overwrite existing false"
+    );
+    assert_eq!(cfg.timeout_ms, Some(10_000));
+    assert!(cfg.servers.contains_key("remote"));
+
+    cfg.merge_json_overlay(r#"{"defer_tools":true,"timeout_ms":20000}"#)
+        .expect("merge overlay overriding defer_tools");
+    assert!(cfg.defer_tools);
+    assert_eq!(cfg.timeout_ms, Some(20_000));
+
+    let err = cfg
+        .merge_json_overlay(r#"{"timeout_ms":"super-secret-token"}"#)
+        .expect_err("invalid type must fail");
+    assert!(
+        !err.to_string().contains("super-secret-token"),
+        "JSON overlay error must redact string literals: {err}"
+    );
 }
 
 fn assert_invalid_servers(cases: &[(&str, McpServerConfig)]) {

@@ -39,7 +39,7 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 - **Bounded delegation**: Cap subagents with `read_only`, `tools` allowlists, `max_turns`, and `max_depth`.
 - **OS-level sandboxing**: Isolates `bash` subprocesses and built-in file tools under `[sandbox]` in [Configuration] and [Permissions].
 
-Model catalog sync[^model-catalog] and remote MCP OAuth 2.1[^mcp-oauth] are planned per [Architectural Principles].
+Model catalog sync[^model-catalog] is planned per [Architectural Principles].
 
 ## File and Concept Mapping
 
@@ -78,8 +78,6 @@ In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugi
 
 - **Uniform host enforcement**: Plugin tools and hooks run under host-side `timeout_ms`, cancellation (`$/cancelRequest`), and permission gates.
 
-[^mcp-oauth]: Planned remote MCP OAuth 2.1 in `ox-plugin-mcp`, tracked in [#1494][Issue 1494].
-
 [^model-catalog]: Planned official model catalog and pricing sync plugin backed by `models.dev` and `/v1/models`, tracked in [#1478][Issue 1478].
 
 [Architectural Principles]: ../../architecture/principles.md
@@ -89,7 +87,6 @@ In `ox`, plugins are standalone executables speaking the [plugin protocol][Plugi
 [Configuration]: ../../reference/core/configuration.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
-[Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md

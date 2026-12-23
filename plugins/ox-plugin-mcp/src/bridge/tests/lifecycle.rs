@@ -3,11 +3,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use wiremock::MockServer;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::super::{authenticate_server_cli, authenticate_server_cli_impl};
 use super::{TestBridge, http_server_config, mock_mcp_command};
-use crate::config::{CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, StdioServerConfig};
-use crate::protocol::{PluginManifest, PluginServiceState, RpcRequest};
+use crate::auth::token_store::TokenStore;
+use crate::config::{
+    CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, OAuthConfig, StdioServerConfig,
+};
+use crate::protocol::{PluginCommandOutput, PluginManifest, PluginServiceState, RpcRequest};
 use crate::test_support::MockMcpServerBuilder;
 
 #[tokio::test]
@@ -31,12 +36,15 @@ async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers(
             header_files: BTreeMap::new(),
             bearer_token_file: None,
             auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools,
+            subagent_only: false,
         })
     };
 
@@ -96,12 +104,15 @@ async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
             header_files: BTreeMap::new(),
             bearer_token_file: None,
             auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -153,12 +164,15 @@ async fn initialize_merges_inline_params_config_servers() {
             header_files: BTreeMap::new(),
             bearer_token_file: None,
             auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -374,6 +388,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
     servers.insert(
@@ -388,6 +403,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -471,6 +487,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
                 startup_timeout_ms: Some(250),
                 max_list_pages: None,
                 defer_tools: None,
+                subagent_only: false,
             }),
         );
     }
@@ -486,6 +503,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
             startup_timeout_ms: None,
             max_list_pages: None,
             defer_tools: None,
+            subagent_only: false,
         }),
     );
 
@@ -667,12 +685,15 @@ async fn shutdown_closes_unresponsive_servers_concurrently_within_bounded_timeou
                 header_files: BTreeMap::new(),
                 bearer_token_file: None,
                 auth_command: None,
+                auth_command_ttl_secs: None,
+                oauth: None,
                 extra_ca_certs: Vec::new(),
                 no_proxy: false,
                 timeout_ms: Some(400),
                 startup_timeout_ms: Some(2_000),
                 max_list_pages: None,
                 defer_tools: None,
+                subagent_only: false,
             }),
         );
     }
@@ -763,4 +784,369 @@ async fn handle_request_covers_notifications_invalid_params_and_unknown_command_
             err.message
         );
     }
+}
+
+#[tokio::test]
+async fn initialize_reports_auth_required_without_blocking_and_scopes_subagent_only_tools() {
+    let healthy_http = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/mcp")
+        .tool("scoped_ping", "Scoped ping tool")
+        .mount(&healthy_http)
+        .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "oauth_srv".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: "https://unauthenticated.example.invalid/mcp".to_owned(),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: Some(crate::config::OAuthConfig {
+                client_id: Some("missing-token-client".to_owned()),
+                ..crate::config::OAuthConfig::default()
+            }),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(5_000),
+            max_list_pages: None,
+            defer_tools: None,
+            subagent_only: false,
+        }),
+    );
+    servers.insert(
+        "subagent_srv".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: format!("{}/mcp", healthy_http.uri()),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            auth_command_ttl_secs: None,
+            oauth: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: Some(5_000),
+            max_list_pages: None,
+            defer_tools: Some(true),
+            subagent_only: true,
+        }),
+    );
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = crate::auth::token_store::TokenStore::new(dir.path().join("tokens.json"));
+    let bridge = TestBridge::with_token_store(
+        McpConfig {
+            defer_tools: true,
+            servers,
+            ..McpConfig::default()
+        },
+        store,
+    );
+    let started = Instant::now();
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "unauthenticated OAuth server must fail fast without blocking"
+    );
+
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+
+    let oauth_status = manifest
+        .services
+        .iter()
+        .find(|s| s.name == "oauth_srv")
+        .expect("oauth_srv status");
+    assert_eq!(oauth_status.state, PluginServiceState::AuthRequired);
+    assert_eq!(
+        oauth_status.error.as_deref(),
+        Some("Authentication required. Run /mcp auth oauth_srv (or ox mcp auth oauth_srv).")
+    );
+
+    let subagent_status = manifest
+        .services
+        .iter()
+        .find(|s| s.name == "subagent_srv")
+        .expect("subagent_srv status");
+    assert_eq!(subagent_status.state, PluginServiceState::Ready);
+
+    assert_eq!(manifest.tools.len(), 1);
+    assert_eq!(manifest.tools[0].name, "subagent_srv__scoped_ping");
+    assert!(manifest.tools[0].subagent_only);
+    assert!(
+        manifest.prompt_sections.is_empty(),
+        "subagent_only tools must be excluded from the root mcp_tools prompt section"
+    );
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_auth_command_rejects_unknown_non_oauth_and_stdio_servers() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "plain_http".to_owned(),
+        http_server_config("https://plain.example.invalid/mcp".to_owned()),
+    );
+    servers.insert(
+        "local_stdio".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::Single("true".to_owned()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+            subagent_only: false,
+        }),
+    );
+
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    for (req_id, args, expected) in [
+        (1, "auth missing", "unknown MCP server `missing`"),
+        (2, "auth plain_http", "does not have `[oauth]` configured"),
+        (3, "auth local_stdio", "stdio server"),
+    ] {
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new(
+                req_id,
+                "command/invoke",
+                json!({ "name": "mcp", "args": args }),
+            ))
+            .await;
+        let err = resp.expect("response").error.expect("error");
+        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
+        assert!(
+            err.message.contains(expected),
+            "expected `{expected}` in `{}`",
+            err.message
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_auth_command_authenticates_reconnects_and_updates_manifest() {
+    let (server, oauth_config) = mount_oauth_mcp_mock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let mut servers = BTreeMap::new();
+    servers.insert("oauth_srv".to_owned(), oauth_config);
+
+    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+    let url_tx = Arc::new(std::sync::Mutex::new(Some(url_tx)));
+    let hook = Arc::new(move |url: &str| {
+        if let Some(tx) = url_tx.lock().expect("lock").take() {
+            _ = tx.send(url.to_owned());
+        }
+    });
+
+    let bridge = TestBridge::with_oauth_harness(
+        McpConfig {
+            servers,
+            ..McpConfig::default()
+        },
+        store,
+        hook,
+    );
+    _ = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+
+    // Reconnecting while unauthenticated formats AuthRequired summaries cleanly.
+    let (reconnect_single, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect oauth_srv" }),
+        ))
+        .await;
+    let single_out: PluginCommandOutput =
+        serde_json::from_value(reconnect_single.expect("resp").result.expect("res")).expect("out");
+    assert!(single_out.content.contains("requires authentication"));
+
+    let (reconnect_all, _) = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "reconnect" }),
+        ))
+        .await;
+    let all_out: PluginCommandOutput =
+        serde_json::from_value(reconnect_all.expect("resp").result.expect("res")).expect("out");
+    assert!(all_out.content.contains("auth required"));
+
+    // Drive loopback callback when `/mcp auth oauth_srv` emits the authorization URL.
+    let driver = tokio::spawn(drive_oauth_callback(url_rx));
+    let (auth_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            4,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "auth oauth_srv" }),
+        ))
+        .await;
+    driver.await.expect("callback driver");
+
+    let auth_out: PluginCommandOutput =
+        serde_json::from_value(auth_resp.expect("resp").result.expect("res")).expect("out");
+    assert!(
+        auth_out
+            .content
+            .contains("Authenticated and connected MCP server `oauth_srv`: ready (1 tool)."),
+        "unexpected content: {}",
+        auth_out.content
+    );
+    let manifest = auth_out.manifest.expect("updated manifest");
+    assert!(
+        manifest
+            .tools
+            .iter()
+            .any(|t| t.name == "oauth_srv__authed_ping")
+    );
+    assert!(
+        manifest
+            .services
+            .iter()
+            .any(|s| s.name == "oauth_srv" && s.state == PluginServiceState::Ready)
+    );
+
+    // Reject `/mcp auth` once bridge is shutting down.
+    bridge.shutdown().await;
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            5,
+            "command/invoke",
+            json!({ "name": "mcp", "args": "auth oauth_srv" }),
+        ))
+        .await;
+    let err = resp.expect("resp").error.expect("shutdown error");
+    assert_eq!(err.code, ox_jsonrpc::INVALID_REQUEST);
+    drop(server);
+}
+
+#[tokio::test]
+async fn authenticate_server_cli_validates_and_authenticates_hermetically() {
+    let empty_err = authenticate_server_cli(&McpConfig::default(), "missing")
+        .await
+        .expect_err("empty config must fail");
+    assert!(
+        empty_err
+            .to_string()
+            .contains("no MCP servers are configured")
+    );
+
+    let (server, oauth_config) = mount_oauth_mcp_mock().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = TokenStore::new(dir.path().join("cli-tokens.json"));
+    let mut servers = BTreeMap::new();
+    servers.insert("oauth_srv".to_owned(), oauth_config);
+    let config = McpConfig {
+        servers,
+        ..McpConfig::default()
+    };
+
+    let (url_tx, url_rx) = tokio::sync::oneshot::channel::<String>();
+    let url_tx = Arc::new(std::sync::Mutex::new(Some(url_tx)));
+    let hook = Arc::new(move |url: &str| {
+        if let Some(tx) = url_tx.lock().expect("lock").take() {
+            _ = tx.send(url.to_owned());
+        }
+    });
+
+    let driver = tokio::spawn(drive_oauth_callback(url_rx));
+    let msg = authenticate_server_cli_impl(&config, "oauth_srv", Some(store), Some(hook))
+        .await
+        .expect("standalone cli auth");
+    driver.await.expect("callback driver");
+    assert_eq!(msg, "Authenticated MCP server `oauth_srv`.");
+    drop(server);
+}
+
+async fn mount_oauth_mcp_mock() -> (MockServer, McpServerConfig) {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "issuer": uri,
+            "authorization_endpoint": format!("{uri}/authorize"),
+            "token_endpoint": format!("{uri}/token"),
+            "code_challenge_methods_supported": ["S256"],
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "oauth-access-1",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        })))
+        .mount(&server)
+        .await;
+    MockMcpServerBuilder::new()
+        .path("/mcp")
+        .require_header("authorization", "Bearer oauth-access-1")
+        .tool("authed_ping", "Authenticated tool")
+        .mount(&server)
+        .await;
+
+    let cfg = McpServerConfig::Http(HttpServerConfig {
+        url: format!("{uri}/mcp"),
+        headers: BTreeMap::new(),
+        header_files: BTreeMap::new(),
+        bearer_token_file: None,
+        auth_command: None,
+        auth_command_ttl_secs: None,
+        oauth: Some(OAuthConfig {
+            client_id: Some("test-cli".to_owned()),
+            client_secret: None,
+            client_secret_file: None,
+            scopes: vec!["mcp:tools".to_owned()],
+            authorization_server: Some(uri),
+        }),
+        extra_ca_certs: Vec::new(),
+        no_proxy: false,
+        timeout_ms: Some(5_000),
+        startup_timeout_ms: Some(2_000),
+        max_list_pages: None,
+        defer_tools: Some(false),
+        subagent_only: false,
+    });
+    (server, cfg)
+}
+
+async fn drive_oauth_callback(url_rx: tokio::sync::oneshot::Receiver<String>) {
+    let auth_url = url_rx.await.expect("auth url");
+    let parsed = reqwest::Url::parse(&auth_url).expect("parse auth url");
+    let redirect_uri = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "redirect_uri")
+        .map(|(_, v)| v.into_owned())
+        .expect("redirect_uri");
+    let state = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .map(|(_, v)| v.into_owned())
+        .expect("state");
+    let resp = reqwest::Client::new()
+        .get(format!("{redirect_uri}?code=test-code&state={state}"))
+        .send()
+        .await
+        .expect("send callback");
+    assert_eq!(resp.status(), 200);
 }

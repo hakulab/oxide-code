@@ -1012,6 +1012,7 @@ impl Tool for StubTool {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1044,6 +1045,7 @@ impl Tool for CountingTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1066,6 +1068,7 @@ impl Tool for MutatingEchoTool {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }
@@ -1128,6 +1131,7 @@ impl Tool for ConfigurableStubTool {
             deferred: false,
             read_only: self.read_only,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }

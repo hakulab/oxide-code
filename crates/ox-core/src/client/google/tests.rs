@@ -55,6 +55,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
             deferred: false,
             read_only: false,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }],
         max_output_tokens: Some(256),

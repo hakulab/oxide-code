@@ -2914,6 +2914,7 @@ async fn setup_plugin_agent(
         deferred: false,
         read_only: false,
         backgroundable: false,
+        subagent_only: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -3182,6 +3183,7 @@ impl Tool for DelayedTool {
             deferred: false,
             read_only: true,
             backgroundable: false,
+            subagent_only: false,
             display_arg: None,
         }
     }

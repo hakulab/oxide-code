@@ -89,7 +89,10 @@ async fn pagination_collects_multiple_pages_of_tools_and_prompts() {
         .await
         .expect("connect paged server");
 
-    let tools = client.list_tools(false, None).await.expect("list tools");
+    let tools = client
+        .list_tools(false, false, None)
+        .await
+        .expect("list tools");
     let tool_names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tool_names, vec!["paged__t1", "paged__t2", "paged__t3"]);
 
@@ -137,7 +140,7 @@ async fn pagination_enforces_page_cap() {
         .await
         .expect("connect cap server");
     let cap_err = cap_client
-        .list_tools(false, None)
+        .list_tools(false, false, None)
         .await
         .expect_err("exceeding max_list_pages must fail");
     assert!(matches!(
@@ -182,7 +185,7 @@ async fn pagination_rejects_self_and_two_step_cursor_cycles() {
         .await
         .expect("connect self_loop");
     let self_err = self_client
-        .list_tools(false, None)
+        .list_tools(false, false, None)
         .await
         .expect_err("self-loop cursor must fail");
     assert!(matches!(
@@ -232,7 +235,7 @@ async fn pagination_rejects_self_and_two_step_cursor_cycles() {
         .await
         .expect("connect two_step");
     let two_err = two_client
-        .list_tools(false, None)
+        .list_tools(false, false, None)
         .await
         .expect_err("2-step cursor cycle must fail");
     assert!(matches!(

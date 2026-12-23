@@ -150,6 +150,8 @@ impl PluginCapabilities {
 pub enum PluginServiceState {
     /// Service initialized and is serving requests normally.
     Ready,
+    /// Service requires interactive user authentication before it can connect.
+    AuthRequired,
     /// Service is partially available or operating with warnings.
     Degraded,
     /// Service failed to initialize or is unavailable.
