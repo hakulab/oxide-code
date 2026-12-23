@@ -12,7 +12,7 @@ use ox_core::client::{ClientError, StopReason};
 use ox_core::compaction::{CompactionOutcome, CompactionTrigger};
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::Message;
-use ox_core::session::{ForkPoint, SessionArchiveFilter, SessionStore};
+use ox_core::session::{ForkPoint, SessionArchiveFilter, SessionStore, generate_session_id};
 use ox_core::subagent::AgentSpawner;
 use ox_core::test_support::{AgentTestBuilder, SessionSeed, error_turn, text_turn, tool_call_turn};
 use ratatui::Terminal;
@@ -21,6 +21,7 @@ use ratatui::backend::TestBackend;
 use super::super::{
     ActiveTurn, CompactPrepared, EditorOutcome, TurnPersistence, handle_agent_event,
     persist_agent_turn_messages, rewind_agent_session, run_loop, switch_agent_session,
+    switch_agent_session_with_store,
 };
 use super::{
     TestHost, fork_from_store, run_loop_with_noop_handlers, run_test_loop, test_forked_session,
@@ -859,6 +860,7 @@ async fn run_loop_persists_consecutive_turns_and_starts_a_fresh_session_after_cl
     let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
     let mut signals = stream::pending();
     let mut next_lines = [&["second"][..], &["/clear", "new prompt"], &["/quit"]].into_iter();
+    let store_for_ensure = Arc::clone(&store);
     let host = TestHost::<TestBackend> {
         start_turn: Box::new(|messages, steering, cancel| {
             agent.borrow().run(
@@ -868,7 +870,27 @@ async fn run_loop_persists_consecutive_turns_and_starts_a_fresh_session_after_cl
                     .with_cancel(cancel),
             )
         }),
-        switch_session: Box::new(|id| switch_agent_session(&mut agent.borrow_mut(), id)),
+        ensure_session: Box::new(|title, model, working_dir| {
+            if let Some((_, id)) = agent.borrow().session() {
+                return Ok(Some(id.to_owned()));
+            }
+            let id = generate_session_id();
+            store_for_ensure
+                .lock()
+                .expect("lock store")
+                .create_session(&id, title, model, working_dir)
+                .map_err(|err| err.to_string())?;
+            agent
+                .borrow_mut()
+                .set_session(Arc::clone(&store_for_ensure), id.clone());
+            Ok(Some(id))
+        }),
+        detach_session: Box::new(|| {
+            agent.borrow_mut().clear_session();
+        }),
+        switch_session: Box::new(|id| {
+            switch_agent_session_with_store(&mut agent.borrow_mut(), &store, id)
+        }),
         persist_turn_messages: Box::new(|messages, prefix_len, compacted| {
             persist_agent_turn_messages(&agent.borrow(), messages, prefix_len, compacted)
                 .expect("persist turn");
@@ -915,37 +937,63 @@ async fn run_loop_persists_consecutive_turns_and_starts_a_fresh_session_after_cl
 
 #[tokio::test]
 async fn failed_clear_preserves_session_and_transcript() {
-    let messages = vec![Message::user("first"), Message::assistant("reply")];
-    let (app, store) =
-        test_app_with_sessions([SessionSeed::new("original").messages(messages.clone())]);
-    let mut app = app
-        .with_session_id("original")
-        .with_messages(messages.clone());
-    let entries = app.entries().to_vec();
+    let (dir, _db_path, store) = open_test_session_store("original", "Original", &[]);
+    let agent = RefCell::new(
+        AgentTestBuilder::new(dir.path())
+            .turns([text_turn("reply")])
+            .build()
+            .with_session(Arc::clone(&store), "original"),
+    );
+    let mut app = test_app()
+        .with_session_store(Arc::clone(&store))
+        .with_session_id("original");
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
-    app.set_input("/clear".into());
-    let mut events = stream::iter([Ok(Event::Key(key(KeyCode::Enter)))]);
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<io::Result<Event>>();
+    send_input_line(&tx, "first");
+    let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let mut signals = stream::pending();
+    let mut attempts = 0usize;
     let host = TestHost::<TestBackend> {
-        switch_session: Box::new(|_| bail!("sqlite locked")),
+        start_turn: Box::new(|messages, steering, cancel| {
+            agent.borrow().run(
+                messages,
+                RunOptions::default()
+                    .with_steering(steering)
+                    .with_cancel(cancel),
+            )
+        }),
+        persist_turn_messages: Box::new(|_, _, _| {
+            attempts += 1;
+            if attempts == 1 {
+                send_input_line(&tx, "/clear");
+            } else {
+                send_input_line(&tx, "/quit");
+            }
+            Err("sqlite locked".into())
+        }),
         ..TestHost::default()
     };
 
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        &mut stream::pending(),
-        host,
+    tokio::time::timeout(
+        super::RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
     )
     .await
+    .expect("run_loop should complete before timeout")
     .expect("run_loop should handle failed clear");
 
     assert_eq!(app.session_id(), Some("original"));
-    assert_eq!(app.messages(), messages);
-    assert_eq!(app.entries(), entries);
+    assert_eq!(
+        app.messages(),
+        [Message::user("first"), Message::assistant("reply")]
+    );
     let notice = app.notices().primary().expect("clear error");
     assert_eq!(notice.severity, NoticeSeverity::Error);
-    assert_eq!(notice.message, "Failed to clear session: sqlite locked");
+    assert_eq!(
+        notice.message,
+        "Failed to persist session before clearing: sqlite locked"
+    );
     let remaining: Vec<String> = store
         .lock()
         .expect("lock store")
@@ -957,7 +1005,112 @@ async fn failed_clear_preserves_session_and_transcript() {
     assert_eq!(
         remaining,
         vec!["original"],
-        "failed switch_session during /clear should delete the unused new session"
+        "failed /clear must not create an extra session row"
+    );
+}
+
+#[tokio::test]
+async fn startup_resume_from_unpersisted_draft_creates_no_empty_session() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let saved = vec![Message::user("earlier"), Message::assistant("saved reply")];
+    let (mut app, store) =
+        test_app_with_sessions([SessionSeed::new("existing-1").messages(saved.clone())]);
+    let agent = RefCell::new(AgentTestBuilder::new(dir.path()).build());
+    assert_eq!(app.session_id(), None);
+    assert!(agent.borrow().session().is_none());
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<io::Result<Event>>();
+    send_input_line(&tx, "/resume existing-1");
+    send_input_line(&tx, "/quit");
+    let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let mut signals = stream::pending();
+    let store_for_switch = Arc::clone(&store);
+    let host = TestHost::<TestBackend> {
+        switch_session: Box::new(|id| {
+            switch_agent_session_with_store(&mut agent.borrow_mut(), &store_for_switch, id)
+        }),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        super::RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should resume existing session");
+
+    assert_eq!(app.session_id(), Some("existing-1"));
+    assert_eq!(
+        agent.borrow().session().map(|(_, id)| id.to_owned()),
+        Some("existing-1".to_owned())
+    );
+    assert_eq!(app.messages(), saved.as_slice());
+    let ids: Vec<String> = store
+        .lock()
+        .expect("lock store")
+        .list_sessions(SessionArchiveFilter::All)
+        .expect("list sessions")
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["existing-1"],
+        "resuming from a fresh startup session must not leave an empty session row"
+    );
+}
+
+#[tokio::test]
+async fn clear_then_quit_without_submitting_creates_no_new_session_row() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let saved = vec![Message::user("first"), Message::assistant("reply")];
+    let (app, store) =
+        test_app_with_sessions([SessionSeed::new("original").messages(saved.clone())]);
+    let mut app = app.with_session_id("original").with_messages(saved);
+    let agent = RefCell::new(
+        AgentTestBuilder::new(dir.path())
+            .build()
+            .with_session(Arc::clone(&store), "original"),
+    );
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<io::Result<Event>>();
+    send_input_line(&tx, "/clear");
+    send_input_line(&tx, "/quit");
+    let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let mut signals = stream::pending();
+    let host = TestHost::<TestBackend> {
+        detach_session: Box::new(|| {
+            agent.borrow_mut().clear_session();
+        }),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        super::RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should exit cleanly after /clear");
+
+    assert_eq!(app.session_id(), None);
+    assert!(agent.borrow().session().is_none());
+    assert_eq!(app.messages(), []);
+    let ids: Vec<String> = store
+        .lock()
+        .expect("lock store")
+        .list_sessions(SessionArchiveFilter::All)
+        .expect("list sessions")
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["original"],
+        "/clear followed by /quit without submitting must not create an empty session row"
     );
 }
 
@@ -1335,7 +1488,9 @@ async fn assert_next_turn_persists_after_transition(
     send_input_line(&tx, "after prompt");
 
     let store_for_compact = Arc::clone(&store);
+    let store_for_ensure = Arc::clone(&store);
     let store_for_fork = Arc::clone(&store);
+    let store_for_switch = Arc::clone(&store);
     let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
     let mut signals = stream::pending();
     let host = TestHost::<TestBackend> {
@@ -1347,6 +1502,24 @@ async fn assert_next_turn_persists_after_transition(
                     .with_cancel(cancel),
             )
         }),
+        ensure_session: Box::new(|title, model, working_dir| {
+            if let Some((_, id)) = agent.borrow().session() {
+                return Ok(Some(id.to_owned()));
+            }
+            let id = generate_session_id();
+            store_for_ensure
+                .lock()
+                .expect("lock store")
+                .create_session(&id, title, model, working_dir)
+                .map_err(|err| err.to_string())?;
+            agent
+                .borrow_mut()
+                .set_session(Arc::clone(&store_for_ensure), id.clone());
+            Ok(Some(id))
+        }),
+        detach_session: Box::new(|| {
+            agent.borrow_mut().clear_session();
+        }),
         persist_turn_messages: Box::new(|messages, prefix_len, compacted| {
             persist_agent_turn_messages(&agent.borrow(), messages, prefix_len, compacted)?;
             send_input_line(&tx, "/quit");
@@ -1356,7 +1529,9 @@ async fn assert_next_turn_persists_after_transition(
         fork_session: Box::new(move |source_id, at, title| {
             fork_from_store(&store_for_fork, source_id.unwrap_or("s-main"), at, title)
         }),
-        switch_session: Box::new(|id| switch_agent_session(&mut agent.borrow_mut(), id)),
+        switch_session: Box::new(|id| {
+            switch_agent_session_with_store(&mut agent.borrow_mut(), &store_for_switch, id)
+        }),
         start_compact: Box::new(move |messages, trigger, _, _| {
             matches!(transition, SessionTransitionCase::Compact).then(|| {
                 let prepared = compact_main_session_for_test(&store_for_compact, messages, trigger);

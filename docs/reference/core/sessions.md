@@ -86,6 +86,7 @@ Mutating `edit` and `write` calls record pre-edit bytes (up to 10 MiB) into `blo
 
 ## Sequence Ordering Invariants
 
+- New interactive sessions opened at startup, via `/clear`, or via `/archive` defer creating a `sessions` row until the first turn is submitted, so exiting or switching via `/resume` before submitting leaves no empty session row behind.
 - Every appended message runs in a single atomic SQLite transaction that updates `sessions.updated_at`, clears `sessions.archived_at` if the session was archived, assigns the next sequential `seq` starting from `0`, and inserts the row.
 - Appending a turn's messages verifies the expected active prefix inside an immediate SQLite transaction and returns a conflict error if another process concurrently modified the session.
 - Loading messages returns rows ordered by `seq ASC`.

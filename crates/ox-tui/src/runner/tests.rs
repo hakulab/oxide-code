@@ -116,6 +116,9 @@ type BoxedPersistSide<'a> =
     Box<dyn FnMut(Option<&str>, &[Message], usize, bool) -> Result<(), String> + 'a>;
 type BoxedRewind<'a> = Box<dyn FnMut(usize) -> Result<(), String> + 'a>;
 type BoxedResetContextFill<'a> = Box<dyn FnMut() + 'a>;
+type BoxedEnsureSession<'a> =
+    Box<dyn FnMut(&str, &str, &str) -> Result<Option<String>, String> + 'a>;
+type BoxedDetachSession<'a> = Box<dyn FnMut() + 'a>;
 type BoxedEditor<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome> + 'a>;
 type BoxedFork<'a> = Box<
@@ -152,6 +155,8 @@ struct TestHost<'a, B: Backend> {
     persist_side_messages: BoxedPersistSide<'a>,
     on_rewind: BoxedRewind<'a>,
     on_reset_context_fill: BoxedResetContextFill<'a>,
+    ensure_session: BoxedEnsureSession<'a>,
+    detach_session: BoxedDetachSession<'a>,
     open_editor: BoxedEditor<'a, B>,
     fork_session: BoxedFork<'a>,
     switch_session: BoxedSwitch<'a>,
@@ -186,6 +191,8 @@ impl<B: Backend> Default for TestHost<'_, B> {
             persist_side_messages: Box::new(|_, _, _, _| Ok(())),
             on_rewind: Box::new(|_| Ok(())),
             on_reset_context_fill: Box::new(|| {}),
+            ensure_session: Box::new(|_, _, _| Ok(None)),
+            detach_session: Box::new(|| {}),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
             fork_session: Box::new(|_, _, _| Ok(None)),
             switch_session: Box::new(|_| bail!("no session store configured")),
@@ -260,6 +267,19 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn reset_context_fill(&mut self) {
         (self.on_reset_context_fill)();
+    }
+
+    fn ensure_session(
+        &mut self,
+        title: &str,
+        model: &str,
+        working_dir: &str,
+    ) -> Result<Option<String>, String> {
+        (self.ensure_session)(title, model, working_dir)
+    }
+
+    fn detach_session(&mut self) {
+        (self.detach_session)();
     }
 
     fn open_editor(

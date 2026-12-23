@@ -30,7 +30,8 @@ use self::actions::{
     format_shell_output, handle_app_action, handle_fork_session, handle_switch_session,
     persist_agent_turn_messages, rewind_agent_session, run_local_shell_command,
     run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
-    start_mailbox_turn, switch_agent_session, write_file_and_report,
+    start_mailbox_turn, switch_agent_session, switch_agent_session_with_store,
+    write_file_and_report,
 };
 #[cfg(test)]
 use self::events::{FRAME_INTERVAL, handle_agent_event};
@@ -106,8 +107,12 @@ where
 }
 
 pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
+    let session_store = app
+        .session_store()
+        .cloned()
+        .or_else(|| agent.session().map(|(store, _)| Arc::clone(store)));
     if app.session_store().is_none()
-        && let Some((store, _)) = agent.session()
+        && let Some(store) = &session_store
     {
         app.set_session_store(Arc::clone(store));
     }
@@ -121,6 +126,7 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let doctor_runner = app.take_doctor_runner();
     let host = AgentHost {
         agent,
+        session_store,
         model_resolver,
         plugin_reloader,
         doctor_runner,

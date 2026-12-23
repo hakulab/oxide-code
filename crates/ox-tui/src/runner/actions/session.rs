@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use ox_core::agent::Agent;
@@ -285,26 +286,16 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
     if !retry_unsaved_turn_before_transition(ctx, SESSION_CLEAR_NOTICE_KEY, "clearing") {
         return;
     }
-    let new_id = match start_fresh_session(ctx) {
-        Ok(id) => id,
-        Err(err) => {
-            ctx.app.push_notice(
-                SESSION_CLEAR_NOTICE_KEY,
-                NoticeSeverity::Error,
-                format!("Failed to clear session: {err}"),
-            );
-            return;
-        }
-    };
     ctx.host.reset_context_fill();
     ctx.state.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     ctx.state.turn_persistence.reset(0);
     ctx.app.clear_transcript();
-    if let Some(new_id) = new_id {
+    if ctx.app.session_store().is_some() {
+        ctx.host.detach_session();
         ctx.app.clear_permission_cache();
-        sync_peer_session_metadata(ctx.app, &new_id, None);
-        ctx.app.set_session_id(new_id);
+        ctx.app.clear_session_id();
+        sync_peer_session_metadata(ctx.app, &generate_session_id(), None);
         let prefix = ctx.app.command_prefix();
         ctx.app.push_notice(
             SESSION_CLEAR_NOTICE_KEY,
@@ -312,25 +303,6 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
             format!("Started a new session. Use {prefix}resume to reopen the previous session."),
         );
     }
-}
-
-fn start_fresh_session<B: Backend, H: RunnerHost<B>>(
-    ctx: &mut LoopContext<'_, B, H>,
-) -> std::result::Result<Option<String>, String> {
-    let Some(store) = ctx.app.session_store().cloned() else {
-        return Ok(None);
-    };
-    let new_id = generate_session_id();
-    let model = ctx.app.model().to_owned();
-    let working_dir = ctx.app.cwd().unwrap_or(".").to_owned();
-    with_session_store(&store, |s| {
-        s.create_session(&new_id, "Untitled", &model, &working_dir)
-    })?;
-    if let Err(err) = ctx.host.switch_session(&new_id) {
-        _ = with_session_store(&store, |s| s.delete_session(&new_id));
-        return Err(err.to_string());
-    }
-    Ok(Some(new_id))
 }
 
 pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
@@ -394,26 +366,14 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
         return;
     }
 
-    let new_id = match start_fresh_session(ctx) {
-        Ok(Some(new_id)) => new_id,
-        Ok(None) => return,
-        Err(err) => {
-            ctx.app.push_notice(
-                SESSION_ARCHIVE_NOTICE_KEY,
-                NoticeSeverity::Error,
-                format!("Archived session, but failed to start a new session: {err}"),
-            );
-            return;
-        }
-    };
-
+    ctx.host.detach_session();
     ctx.app.clear_pending_compact();
     ctx.app.clear_permission_cache();
     ctx.app.reset_usage_context();
-    ctx.app.set_session_id(new_id.clone());
+    ctx.app.clear_session_id();
     ctx.app.replace_transcript_from_messages(Vec::new());
     ctx.state.turn_persistence.reset(0);
-    sync_peer_session_metadata(ctx.app, &new_id, None);
+    sync_peer_session_metadata(ctx.app, &generate_session_id(), None);
     ctx.app.push_notice(
         SESSION_ARCHIVE_NOTICE_KEY,
         NoticeSeverity::Info,
@@ -509,6 +469,7 @@ where
     }
 }
 
+#[cfg(test)]
 pub(in crate::runner) fn switch_agent_session(
     agent: &mut Agent,
     session_id: &str,
@@ -519,6 +480,15 @@ pub(in crate::runner) fn switch_agent_session(
         }
         .into());
     };
+    let store = Arc::clone(store);
+    switch_agent_session_with_store(agent, &store, session_id)
+}
+
+pub(in crate::runner) fn switch_agent_session_with_store(
+    agent: &mut Agent,
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: &str,
+) -> Result<(Vec<Message>, bool)> {
     let history = {
         let guard = lock_unpoisoned(store);
         if guard.get_session(session_id)?.is_none() {
@@ -529,7 +499,7 @@ pub(in crate::runner) fn switch_agent_session(
         }
         guard.load_hydrated_active_history(session_id)?
     };
-    agent.set_session_id(session_id);
+    agent.set_session(Arc::clone(store), session_id);
     Ok(history)
 }
 
@@ -631,7 +601,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<String>) {
+pub(super) fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<String>) {
     let resolved_title = title.or_else(|| {
         let store = app.session_store()?;
         let guard = lock_unpoisoned(store);

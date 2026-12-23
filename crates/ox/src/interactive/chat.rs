@@ -365,6 +365,10 @@ pub(super) fn attach_chat_session(
     let (Some(store), Some(session_mode)) = (session_store, session_mode) else {
         return Ok((app, agent, None));
     };
+    if matches!(session_mode, SessionMode::New) {
+        app = app.with_session_store(store);
+        return Ok((app, agent, None));
+    }
     let session_ctx = SessionContext {
         model: wire_model,
         workdir,

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::anyhow;
@@ -1642,15 +1643,11 @@ async fn archive_command_archives_session_and_starts_fresh_session() {
         .with_session_store(Arc::clone(&store));
     app.replace_transcript_from_messages(vec![Message::user("hello")]);
 
-    let switched = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let switched_cb = Arc::clone(&switched);
+    let detached = Arc::new(AtomicUsize::new(0));
+    let detached_cb = Arc::clone(&detached);
     let host = TestHost::<TestBackend> {
-        switch_session: Box::new(move |id| {
-            switched_cb
-                .lock()
-                .expect("lock switched")
-                .push(id.to_owned());
-            Ok((Vec::new(), false))
+        detach_session: Box::new(move || {
+            detached_cb.fetch_add(1, Ordering::Relaxed);
         }),
         ..TestHost::default()
     };
@@ -1664,12 +1661,8 @@ async fn archive_command_archives_session_and_starts_fresh_session() {
         .await
         .expect("run_loop /archive should succeed");
 
-    let new_id = app.session_id().expect("new active session id").to_owned();
-    assert_ne!(new_id, "session-initial");
-    assert_eq!(
-        switched.lock().expect("lock switched").as_slice(),
-        std::slice::from_ref(&new_id)
-    );
+    assert_eq!(app.session_id(), None);
+    assert_eq!(detached.load(Ordering::Relaxed), 1);
     assert_eq!(app.messages(), []);
     let archive_notice = app
         .notices()
@@ -1690,12 +1683,17 @@ async fn archive_command_archives_session_and_starts_fresh_session() {
             .archived_at
             .is_some()
     );
-    let fresh = guard
-        .get_session(&new_id)
-        .expect("get fresh")
-        .expect("fresh exists");
-    assert!(fresh.archived_at.is_none());
-    assert_eq!(fresh.model, TEST_MODEL);
+    let all_ids: Vec<String> = guard
+        .list_sessions(SessionArchiveFilter::All)
+        .expect("list sessions")
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    assert_eq!(
+        all_ids,
+        vec!["session-initial"],
+        "/archive must defer creating the replacement session row until the first turn"
+    );
 }
 
 #[tokio::test]
@@ -1825,8 +1823,7 @@ fn unarchive_command_handles_busy_ephemeral_and_missing_session() {
 }
 
 #[tokio::test]
-async fn archive_command_handles_missing_session_and_rolls_back_failed_switch() {
-    // 1. Archiving a session_id absent from the store reports an error and preserves transcript.
+async fn archive_command_handles_missing_session() {
     let store = Arc::new(std::sync::Mutex::new(
         SessionStore::open_in_memory().expect("open in-memory store"),
     ));
@@ -1865,64 +1862,6 @@ async fn archive_command_handles_missing_session_and_rolls_back_failed_switch() 
     );
     assert_eq!(missing_app.session_id(), Some("session-missing"));
     assert_eq!(missing_app.messages(), &[Message::user("keep me")]);
-
-    // 2. Failing switch_session deletes the newly created orphan session while keeping the
-    // original session archived.
-    store
-        .lock()
-        .expect("lock store")
-        .create_session("session-initial", "Initial work", TEST_MODEL, "/work")
-        .expect("create initial session");
-    let mut app = App::new(TEST_MODEL)
-        .with_cwd("/work")
-        .with_session_id("session-initial")
-        .with_session_store(Arc::clone(&store));
-
-    let failing_host = TestHost::<TestBackend> {
-        switch_session: Box::new(|_| Err(anyhow!("simulated switch failure"))),
-        ..TestHost::default()
-    };
-    let mut events_vec = Vec::new();
-    push_command_events(&mut events_vec, &["/archive", "/quit"]);
-    let mut events = futures_util::stream::iter(events_vec);
-    let mut signals = futures_util::stream::pending();
-    super::super::run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        &mut signals,
-        failing_host,
-    )
-    .await
-    .expect("run_loop /archive switch failure should exit cleanly");
-
-    let switch_notice = app
-        .notices()
-        .get(SESSION_ARCHIVE_NOTICE_KEY)
-        .expect("switch failure archive notice");
-    assert_eq!(switch_notice.severity, NoticeSeverity::Error);
-    assert_eq!(
-        switch_notice.message,
-        "Archived session, but failed to start a new session: simulated switch failure"
-    );
-
-    let guard = store.lock().expect("lock store");
-    assert!(
-        guard
-            .get_session("session-initial")
-            .expect("get initial")
-            .expect("initial exists")
-            .archived_at
-            .is_some(),
-        "original session should remain archived"
-    );
-    assert!(
-        guard
-            .list_sessions(SessionArchiveFilter::Active)
-            .expect("list active sessions")
-            .is_empty(),
-        "failed switch_session must delete the newly created orphan session"
-    );
 }
 
 async fn mock_command_plugin(
