@@ -357,6 +357,7 @@ impl App {
                 ..
             })
         ) {
+            self.cancel_mouse_gesture();
             self.overlay = None;
         }
     }

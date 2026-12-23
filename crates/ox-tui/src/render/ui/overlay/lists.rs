@@ -94,14 +94,15 @@ pub(super) fn render_select_overlay(
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "matches sibling overlay render helpers with explicit cursor and hit map"
-)]
+#[derive(Clone, Copy)]
+pub(super) struct InputOverlayView<'a> {
+    pub(super) title: &'a str,
+    pub(super) value: &'a str,
+    pub(super) cursor: usize,
+}
+
 pub(super) fn render_input_overlay(
-    title: &str,
-    value: &str,
-    cursor: usize,
+    view: InputOverlayView<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
@@ -109,7 +110,7 @@ pub(super) fn render_input_overlay(
     hits: &mut HitMap,
 ) {
     let block_title = format_overlay_title(
-        title,
+        view.title,
         "Enter confirm, Esc cancel",
         usize::from(area.width.saturating_sub(2)),
         ascii,
@@ -118,7 +119,7 @@ pub(super) fn render_input_overlay(
     let inner = block.inner(area);
     hits.push_selectable(inner);
     let max_width = usize::from(inner.width);
-    let (visible, cursor_col) = slice_horizontal_input_window(value, cursor, max_width);
+    let (visible, cursor_col) = slice_horizontal_input_window(view.value, view.cursor, max_width);
     let widget = Paragraph::new(visible).block(block);
     frame.render_widget(widget, area);
 

@@ -17,7 +17,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/clear-screen [N]`                      | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                                           |
 | `/compact [focus]`                       | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                                     |
 | `/context`                               | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio              |
-| `/copy [code [n]]`                       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                                 |
+| `/copy [code [n]]`                       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52 and best-effort local OS write[^osc52]                  |
 | `/diff [close \| refresh]`               | Toggle, refresh, or close the right-hand Git diff sidebar (working tree vs `Branch vs main`, auto-refreshes after `write`, `edit`, and `bash`)    |
 | `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay                                            |
 | `/effort [level]`                        | Select or set the session reasoning effort level (clamped to the active model's supported levels)                                                 |
@@ -108,7 +108,7 @@ When `skill` and `command` share the same prefix, line-start completion merges c
 
 See [Overlays and Completion] for completion popup navigation keys.
 
-[^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app.
+[^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app. Outside SSH sessions, `ox` also performs a best-effort local OS clipboard write (`pbcopy`, `wl-copy`, `xclip`, or `clip.exe`) so local terminals and multiplexers without OSC 52 passthrough still copy cleanly.
 
 [^export]: `/export [path]` writes user messages, assistant replies, collapsible `<details>` tool calls, and local shell commands as GitHub Flavored Markdown, skipping thinking blocks, system notices, and rendered help or stats panels. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
 

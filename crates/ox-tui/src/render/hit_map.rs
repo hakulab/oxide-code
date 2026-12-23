@@ -131,16 +131,6 @@ impl HitMap {
         self.selectable_regions.push(area);
     }
 
-    /// Returns the innermost registered selectable region enclosing `(col, row)`.
-    pub(crate) fn selectable_region_at(&self, col: u16, row: u16) -> Option<Rect> {
-        let pos = Position::new(col, row);
-        self.selectable_regions
-            .iter()
-            .rev()
-            .copied()
-            .find(|area| area.contains(pos))
-    }
-
     /// Records a 1-row region at `(col_offset, row_offset)` relative to and clipped to `area`.
     pub(crate) fn push_row_span(
         &mut self,
@@ -182,6 +172,16 @@ impl HitMap {
 
     pub(crate) fn code_block(&self, idx: usize) -> Option<&CodeBlockHit> {
         self.code_blocks.get(idx)
+    }
+
+    /// Returns the innermost registered selectable region enclosing `(col, row)`.
+    pub(crate) fn selectable_region_at(&self, col: u16, row: u16) -> Option<Rect> {
+        let pos = Position::new(col, row);
+        self.selectable_regions
+            .iter()
+            .rev()
+            .copied()
+            .find(|area| area.contains(pos))
     }
 
     pub(crate) fn hit_test(&self, col: u16, row: u16) -> Option<HitTarget> {

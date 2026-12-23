@@ -13,6 +13,7 @@ use ox_core::subagent::TeamEvent;
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use serde_json::json;
 
 use super::{ctrl, key, render_buffer, rounded_box_bounds, row_text, test_app, type_text};
@@ -2892,7 +2893,11 @@ fn drag_to_select_copies_text_highlights_cells_and_disambiguates_from_click() {
     let mut app = test_app();
     push_completed_tool_turn(&mut app, "inspect output", "read_file", "line 1\nline 2");
     app.apply_agent_event(AgentEvent::TextDelta(
-        "Hello drag copy world\nSecond selectable line".into(),
+        indoc! {"
+            Hello drag copy world
+            Second selectable line"
+        }
+        .into(),
     ));
     let buf = render_buffer(&app, 90, 20);
     let (start_col, start_row) = find_text(&buf, "drag");
@@ -2909,7 +2914,7 @@ fn drag_to_select_copies_text_highlights_cells_and_disambiguates_from_click() {
     assert!(
         highlighted[(start_col, start_row)]
             .modifier
-            .contains(ratatui::style::Modifier::REVERSED),
+            .contains(Modifier::REVERSED),
         "selected start cell must render with REVERSED modifier"
     );
     let copied = app.handle_mouse(left_up(end_col + 5, end_row));
@@ -2932,6 +2937,23 @@ fn drag_to_select_copies_text_highlights_cells_and_disambiguates_from_click() {
         "drag across a toggleable tool call must not toggle it"
     );
 
+    // Releasing on a different cell without an intermediate Drag event does not click the button.
+    assert_eq!(app.handle_mouse(left_down(tool_col, tool_row)), None);
+    assert_eq!(
+        app.handle_mouse(left_up(tool_col + 8, tool_row)),
+        Some(AppAction::CopyToClipboard("read_file".into()))
+    );
+    assert!(
+        app.expand_overrides().is_empty(),
+        "releasing off-anchor without Drag must not toggle the tool call"
+    );
+
+    // Dragging across blank lines must not copy bare newlines.
+    let blank_row = end_row + 1;
+    assert_eq!(app.handle_mouse(left_down(0, blank_row)), None);
+    assert_eq!(app.handle_mouse(left_drag(10, blank_row + 1)), None);
+    assert_eq!(app.handle_mouse(left_up(10, blank_row + 1)), None);
+
     // Plain click (Down + Up at same cell) still toggles expansion.
     assert_eq!(app.click(left_click(tool_col, tool_row)), None);
     assert!(
@@ -2941,7 +2963,45 @@ fn drag_to_select_copies_text_highlights_cells_and_disambiguates_from_click() {
 }
 
 #[test]
-fn drag_to_select_cancels_on_esc_without_dismissing_overlay_and_on_scroll() {
+fn drag_to_select_clamps_to_originating_pane_in_split_layout() {
+    let mut app = test_app();
+    app.apply_agent_event(AgentEvent::TextDelta("left pane alpha".into()));
+    app.open_side_chat(None, "Side".into(), vec![Message::user("side msg")], 1);
+    app.apply_side_chat_event(AgentEvent::TextDelta("right pane omega".into()));
+    let buf = render_buffer(&app, 120, 18);
+    let (left_col, left_row) = find_text(&buf, "left pane alpha");
+    let (right_col, right_row) = find_text(&buf, "right pane omega");
+
+    assert_eq!(app.handle_mouse(left_down(left_col, left_row)), None);
+    assert_eq!(app.handle_mouse(left_drag(right_col + 5, right_row)), None);
+    let highlighted = render_buffer(&app, 120, 18);
+    assert!(
+        highlighted[(left_col, left_row)]
+            .modifier
+            .contains(Modifier::REVERSED),
+        "originating left pane cell must be highlighted"
+    );
+    assert!(
+        !highlighted[(right_col, right_row)]
+            .modifier
+            .contains(Modifier::REVERSED),
+        "neighboring right pane must not highlight when dragging from left pane"
+    );
+
+    let Some(AppAction::CopyToClipboard(copied)) =
+        app.handle_mouse(left_up(right_col + 5, right_row))
+    else {
+        panic!("expected CopyToClipboard action");
+    };
+    assert!(copied.contains("left pane alpha"), "copied={copied:?}");
+    assert!(
+        !copied.contains("omega") && !copied.contains('│'),
+        "selection must exclude pane border and neighboring pane: {copied:?}"
+    );
+}
+
+#[test]
+fn drag_to_select_cancels_on_esc_scroll_right_click_capture_off_shift_and_lifecycle() {
     let mut app = test_app();
     app.open_overlay(Overlay::info("Info", "alpha beta gamma delta", false));
     let buf = render_buffer(&app, 80, 16);
@@ -2987,6 +3047,32 @@ fn drag_to_select_cancels_on_esc_without_dismissing_overlay_and_on_scroll() {
         None
     );
     assert_eq!(app.handle_mouse(left_up(col + 9, row)), None);
+
+    // Lifecycle cancellation (Resize / FocusLost) clears active drag.
+    assert_eq!(app.handle_mouse(left_down(col, row)), None);
+    assert_eq!(app.handle_mouse(left_drag(col + 9, row)), None);
+    app.cancel_mouse_gesture();
+    assert_eq!(app.handle_mouse(left_up(col + 9, row)), None);
+
+    // Disabling mouse capture cancels active drag.
+    assert_eq!(app.handle_mouse(left_down(col, row)), None);
+    assert_eq!(app.handle_mouse(left_drag(col + 9, row)), None);
+    app.set_mouse_capture(false);
+    app.set_mouse_capture(true);
+    assert_eq!(app.handle_mouse(left_up(col + 9, row)), None);
+
+    // Shift-modified drag bypasses mouse capture and cancels any active drag.
+    assert_eq!(app.handle_mouse(left_down(col, row)), None);
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: col + 9,
+            row,
+            modifiers: KeyModifiers::SHIFT,
+        }),
+        None
+    );
+    assert_eq!(app.handle_mouse(left_up(col + 9, row)), None);
 }
 
 #[test]
@@ -3005,9 +3091,14 @@ fn drag_to_select_pauses_transcript_auto_follow_while_streaming() {
     assert_eq!(app.handle_mouse(left_drag(col + 14, row)), None);
 
     // Stream additional lines while drag is active.
-    app.apply_agent_event(AgentEvent::TextDelta(
-        "\nstreamed-line-16\nstreamed-line-17\nstreamed-line-18\nstreamed-line-19".into(),
-    ));
+    let extra = indoc! {"
+
+        streamed-line-16
+        streamed-line-17
+        streamed-line-18
+        streamed-line-19"
+    };
+    app.apply_agent_event(AgentEvent::TextDelta(extra.into()));
     let during = render_buffer(&app, 80, 14);
     assert_eq!(
         find_text(&during, "initial-line-12"),

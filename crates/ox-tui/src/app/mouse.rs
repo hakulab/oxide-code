@@ -74,10 +74,11 @@ impl App {
             }
 
             MouseEventKind::Up(MouseButton::Left) => {
+                let release = Position::new(mouse.column, mouse.row);
                 match mem::replace(&mut self.mouse_gesture, MouseGesture::Idle) {
                     MouseGesture::PendingClick {
                         anchor, modifiers, ..
-                    } => {
+                    } if release == anchor => {
                         self.pending_chord = None;
                         let cleared_pending_quit = self.clear_pending_quit_at(now);
                         let click = MouseEvent {
@@ -89,17 +90,17 @@ impl App {
                         self.dispatch_mouse_event(click, now, cleared_pending_quit)
                     }
 
-                    MouseGesture::Selecting {
-                        anchor,
-                        focus,
-                        region,
-                    } => {
+                    MouseGesture::PendingClick { anchor, region, .. }
+                    | MouseGesture::Selecting { anchor, region, .. } => {
                         self.pending_chord = None;
                         _ = self.clear_pending_quit_at(now);
                         self.last_click = None;
-                        let range = SelectionRange::new(anchor, focus, region)?;
+                        let range =
+                            SelectionRange::new(anchor, clamp_to_rect(release, region), region)?;
                         let text = extract_selected_text(&self.screen_snapshot.borrow(), range);
-                        (!text.is_empty()).then_some(AppAction::CopyToClipboard(text))
+                        text.bytes()
+                            .any(|b| b != b'\n')
+                            .then_some(AppAction::CopyToClipboard(text))
                     }
 
                     MouseGesture::Idle => None,

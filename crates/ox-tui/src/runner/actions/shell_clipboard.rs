@@ -10,9 +10,9 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use crate::app::{App, CodeBlockId};
-#[cfg(test)]
-use crate::clipboard::copy_osc52;
-use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
+use crate::clipboard::{
+    ClipboardContent, copy_to_clipboard, is_ssh_session, read_clipboard, write_local_clipboard,
+};
 use crate::diff::{DiffScope, load_diff_snapshot};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::runner::{
@@ -151,33 +151,20 @@ pub(in crate::runner) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> St
 }
 
 pub(super) fn copy_and_report(app: &mut App, text: &str, copied_block: Option<CodeBlockId>) {
-    copy_and_report_with(
-        app,
-        &mut io::stdout(),
-        text,
-        copied_block,
-        copy_to_clipboard,
-    );
+    copy_and_report_to(app, &mut io::stdout(), text, copied_block);
+    if !is_ssh_session() {
+        let owned = text.to_owned();
+        _ = tokio::task::spawn_blocking(move || write_local_clipboard(&owned));
+    }
 }
 
-#[cfg(test)]
 pub(in crate::runner) fn copy_and_report_to<W: io::Write>(
     app: &mut App,
     writer: &mut W,
     text: &str,
     copied_block: Option<CodeBlockId>,
 ) {
-    copy_and_report_with(app, writer, text, copied_block, copy_osc52);
-}
-
-fn copy_and_report_with<W: io::Write>(
-    app: &mut App,
-    writer: &mut W,
-    text: &str,
-    copied_block: Option<CodeBlockId>,
-    copy_fn: impl FnOnce(&mut W, &str) -> io::Result<crate::clipboard::CopySummary>,
-) {
-    let (severity, msg) = match copy_fn(writer, text) {
+    let (severity, msg) = match copy_to_clipboard(writer, text) {
         Ok(summary) => {
             if let Some(block) = copied_block {
                 app.mark_code_block_copied(block);

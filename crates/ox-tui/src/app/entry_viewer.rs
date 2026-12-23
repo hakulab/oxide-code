@@ -190,6 +190,7 @@ impl App {
             return;
         };
         self.fullscreen_notice = None;
+        self.cancel_mouse_gesture();
         self.last_click = None;
         if let Some(previous) = state.return_to {
             let restored_task_preview = matches!(*previous, FullscreenMode::TaskPreview(_));

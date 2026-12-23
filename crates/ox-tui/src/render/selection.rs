@@ -1,5 +1,7 @@
 //! Screen-buffer text selection normalization, highlight rendering, and extraction.
 
+use std::ops::RangeInclusive;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Modifier;
@@ -41,41 +43,13 @@ pub(crate) fn clamp_to_rect(pos: Position, region: Rect) -> Position {
 }
 
 pub(crate) fn apply_selection_highlight(buf: &mut Buffer, range: SelectionRange) {
-    let bounds = range.region.intersection(buf.area);
-    if bounds.width == 0 || bounds.height == 0 {
+    let Some((bounds, rows)) = clipped_rows(buf, range) else {
         return;
-    }
-    let max_x = bounds.right().saturating_sub(1);
-    let max_y = bounds.bottom().saturating_sub(1);
-    let start_y = range.start.y.max(bounds.y);
-    let end_y = range.end.y.min(max_y);
-    if start_y > end_y {
-        return;
-    }
-
-    for y in start_y..=end_y {
-        let mut x0 = if y == range.start.y {
-            range.start.x
-        } else {
-            bounds.x
-        }
-        .clamp(bounds.x, max_x);
-        let mut x1 = if y == range.end.y { range.end.x } else { max_x }.clamp(bounds.x, max_x);
-        if x0 > x1 {
+    };
+    for y in rows {
+        let Some((x0, x1)) = row_span_in_buffer(buf, bounds, range, y, true) else {
             continue;
-        }
-
-        // Snap leading edge back if it lands on the continuation cell of a wide glyph.
-        if x0 > bounds.x && buf[(x0 - 1, y)].symbol().width() > 1 {
-            x0 -= 1;
-        }
-        // Extend trailing edge across continuation cells of a wide glyph so both halves highlight.
-        let end_w = buf[(x1, y)].symbol().width();
-        if end_w > 1 {
-            let extra = u16::try_from(end_w - 1).unwrap_or(1);
-            x1 = x1.saturating_add(extra).min(max_x);
-        }
-
+        };
         for x in x0..=x1 {
             buf[(x, y)].modifier.insert(Modifier::REVERSED);
         }
@@ -84,37 +58,15 @@ pub(crate) fn apply_selection_highlight(buf: &mut Buffer, range: SelectionRange)
 
 #[must_use]
 pub(crate) fn extract_selected_text(buf: &Buffer, range: SelectionRange) -> String {
-    let bounds = range.region.intersection(buf.area);
-    if bounds.width == 0 || bounds.height == 0 {
+    let Some((bounds, rows)) = clipped_rows(buf, range) else {
         return String::new();
-    }
-    let max_x = bounds.right().saturating_sub(1);
-    let max_y = bounds.bottom().saturating_sub(1);
-    let start_y = range.start.y.max(bounds.y);
-    let end_y = range.end.y.min(max_y);
-    if start_y > end_y {
-        return String::new();
-    }
-
-    let mut rows = Vec::with_capacity(usize::from(end_y - start_y) + 1);
-    for y in start_y..=end_y {
-        let mut x0 = if y == range.start.y {
-            range.start.x
-        } else {
-            bounds.x
-        }
-        .clamp(bounds.x, max_x);
-        let x1 = if y == range.end.y { range.end.x } else { max_x }.clamp(bounds.x, max_x);
-        if x0 > x1 {
-            rows.push(String::new());
+    };
+    let mut lines = Vec::with_capacity(usize::from(rows.end() - rows.start()) + 1);
+    for y in rows {
+        let Some((x0, x1)) = row_span_in_buffer(buf, bounds, range, y, false) else {
+            lines.push(String::new());
             continue;
-        }
-
-        // Snap leading edge back if it lands on the continuation cell of a wide glyph.
-        if x0 > bounds.x && buf[(x0 - 1, y)].symbol().width() > 1 {
-            x0 -= 1;
-        }
-
+        };
         let mut line = String::new();
         let mut x = x0;
         while x <= x1 {
@@ -126,10 +78,52 @@ pub(crate) fn extract_selected_text(buf: &Buffer, range: SelectionRange) -> Stri
                 None => break,
             }
         }
-        rows.push(line.trim_end_matches(' ').to_owned());
+        lines.push(line.trim_end_matches(' ').to_owned());
+    }
+    lines.join("\n")
+}
+
+fn clipped_rows(buf: &Buffer, range: SelectionRange) -> Option<(Rect, RangeInclusive<u16>)> {
+    let bounds = range.region.intersection(buf.area);
+    if bounds.width == 0 || bounds.height == 0 {
+        return None;
+    }
+    let start_y = range.start.y.max(bounds.y);
+    let end_y = range.end.y.min(bounds.bottom().saturating_sub(1));
+    (start_y <= end_y).then_some((bounds, start_y..=end_y))
+}
+
+fn row_span_in_buffer(
+    buf: &Buffer,
+    bounds: Rect,
+    range: SelectionRange,
+    y: u16,
+    extend_trailing_wide: bool,
+) -> Option<(u16, u16)> {
+    let max_x = bounds.right().saturating_sub(1);
+    let mut x0 = if y == range.start.y {
+        range.start.x
+    } else {
+        bounds.x
+    }
+    .clamp(bounds.x, max_x);
+    let mut x1 = if y == range.end.y { range.end.x } else { max_x }.clamp(bounds.x, max_x);
+    if x0 > x1 {
+        return None;
     }
 
-    rows.join("\n")
+    // Snap leading edge back if it lands on the continuation cell of a wide glyph.
+    if x0 > bounds.x && buf[(x0 - 1, y)].symbol().width() > 1 {
+        x0 -= 1;
+    }
+    if extend_trailing_wide {
+        let end_w = buf[(x1, y)].symbol().width();
+        if end_w > 1 {
+            let extra = u16::try_from(end_w - 1).unwrap_or(1);
+            x1 = x1.saturating_add(extra).min(max_x);
+        }
+    }
+    Some((x0, x1))
 }
 
 #[cfg(test)]
@@ -139,16 +133,6 @@ mod tests {
     use ratatui::style::{Modifier, Style};
 
     use super::{SelectionRange, apply_selection_highlight, extract_selected_text};
-
-    fn buffer_from_lines(lines: &[&str], width: u16) -> Buffer {
-        let height = u16::try_from(lines.len()).expect("lines fit in u16");
-        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
-        for (row, line) in lines.iter().enumerate() {
-            let y = u16::try_from(row).expect("row fits in u16");
-            buf.set_string(0, y, line, Style::default());
-        }
-        buf
-    }
 
     #[test]
     fn selection_range_normalizes_reading_order_and_clamps_to_region() {
@@ -211,5 +195,15 @@ mod tests {
             );
         }
         assert!(!buf[(10, 0)].modifier.contains(Modifier::REVERSED));
+    }
+
+    fn buffer_from_lines(lines: &[&str], width: u16) -> Buffer {
+        let height = u16::try_from(lines.len()).expect("lines fit in u16");
+        let mut buf = Buffer::empty(Rect::new(0, 0, width, height));
+        for (row, line) in lines.iter().enumerate() {
+            let y = u16::try_from(row).expect("row fits in u16");
+            buf.set_string(0, y, line, Style::default());
+        }
+        buf
     }
 }
