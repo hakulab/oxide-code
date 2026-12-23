@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
-use ox_protocol::sandbox::SandboxSpec;
+use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ox_sys::sandbox::{
     SANDBOX_EXEC_FLAG, SPEC_FD_FLAG, SandboxBackend, build_sandboxed_command, probe_backend,
@@ -34,6 +34,7 @@ async fn sandbox_allows_workdir_writes_and_blocks_outside_writes() {
         deny_read_paths: Vec::new(),
         allow_network: true,
         enforce_file_tools: true,
+        linux_backend: LinuxSandboxBackend::Auto,
     };
 
     let allowed_file = workdir.join("ok.txt");
@@ -98,6 +99,7 @@ async fn sandbox_blocks_writes_to_read_only_subpaths_and_ancestor_renames() {
         deny_read_paths: Vec::new(),
         allow_network: true,
         enforce_file_tools: true,
+        linux_backend: LinuxSandboxBackend::Auto,
     };
 
     let sibling_file = workdir.join("sibling.txt");
@@ -179,6 +181,7 @@ async fn sandbox_blocks_reads_inside_deny_read_paths() {
         deny_read_paths: vec![secret_dir],
         allow_network: true,
         enforce_file_tools: true,
+        linux_backend: LinuxSandboxBackend::Auto,
     };
 
     let read_ok_cmd = build_sandboxed_command(
@@ -239,6 +242,7 @@ async fn sandbox_blocks_outbound_tcp_when_network_disabled() {
         deny_read_paths: Vec::new(),
         allow_network: true,
         enforce_file_tools: true,
+        linux_backend: LinuxSandboxBackend::Auto,
     };
     let allow_cmd =
         build_sandboxed_command(&allow_spec, ox_bin, "/bin/bash", &["-c", &script], &workdir)
@@ -298,6 +302,7 @@ async fn sandbox_exec_trampoline_reads_spec_redirects_stdin_and_reports_errors()
         deny_read_paths: Vec::new(),
         allow_network: true,
         enforce_file_tools: true,
+        linux_backend: LinuxSandboxBackend::Auto,
     };
     let spec_json = serde_json::to_vec(&spec).expect("serialize spec");
 

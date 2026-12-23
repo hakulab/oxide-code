@@ -58,6 +58,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let args: WriteArgs = parse_args(args)?;
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
+    ctx.check_write(&resolved, &args.path)?;
     let mutation = ctx.file_tracker.lock_mutations().await;
     let existed = match tokio::fs::symlink_metadata(&resolved).await {
         Ok(_) => true,
@@ -68,6 +69,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         let canonical =
             ctx.file_tracker
                 .check_unchanged(ctx.session_id.as_deref(), &resolved, &args.path)?;
+        ctx.check_write(&canonical, &args.path)?;
         let meta = tokio::fs::metadata(&canonical)
             .await
             .map_err(|err| ToolError::path_io(&args.path, err))?;

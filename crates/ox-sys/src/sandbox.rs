@@ -15,7 +15,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use ox_protocol::sandbox::SandboxSpec;
+use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use tokio::process::Command;
 
 /// CLI flag that enters the synchronous sandbox exec trampoline before Tokio startup.
@@ -52,18 +52,26 @@ pub struct SandboxProbe {
     pub details: Vec<String>,
 }
 
-/// Probes the current host OS for available sandbox enforcement backends.
+/// Probes the current host OS for available sandbox enforcement backends using default Linux
+/// backend selection ([`LinuxSandboxBackend::Auto`]).
 pub fn probe_backend() -> SandboxProbe {
+    probe_backend_for(LinuxSandboxBackend::Auto)
+}
+
+/// Probes the current host OS for available sandbox enforcement backends honoring `linux_backend`
+/// on Linux hosts.
+pub fn probe_backend_for(linux_backend: LinuxSandboxBackend) -> SandboxProbe {
     #[cfg(target_os = "macos")]
     {
-        macos::probe_backend()
+        macos::probe_backend_for(linux_backend)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::probe_backend()
+        linux::probe_backend_for(linux_backend)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
+        _ = linux_backend;
         SandboxProbe {
             backend: SandboxBackend::Unavailable {
                 reason: format!("unsupported operating system: {}", std::env::consts::OS),
@@ -212,9 +220,11 @@ mod tests {
     use std::io::Cursor;
     use std::path::PathBuf;
 
-    use ox_protocol::sandbox::SandboxSpec;
+    use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 
-    use super::{MAX_SPEC_BYTES, exec_from_spec_fd, read_spec_from_reader};
+    use super::{
+        MAX_SPEC_BYTES, exec_from_spec_fd, probe_backend, probe_backend_for, read_spec_from_reader,
+    };
 
     #[test]
     fn exec_from_spec_fd_rejects_non_zero_fd() {
@@ -231,6 +241,7 @@ mod tests {
             deny_read_paths: vec![PathBuf::from("/home/user/.ssh")],
             allow_network: false,
             enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
         };
         let encoded = serde_json::to_vec(&spec).expect("serialize spec");
         let decoded = read_spec_from_reader(Cursor::new(encoded)).expect("parse spec");
@@ -245,5 +256,13 @@ mod tests {
 
         let err = read_spec_from_reader(Cursor::new(b"{not-json}")).expect_err("invalid json");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn probe_backend_matches_auto_mode() {
+        assert_eq!(
+            probe_backend(),
+            probe_backend_for(LinuxSandboxBackend::Auto)
+        );
     }
 }

@@ -25,7 +25,7 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Predictable TUI, Permissions & Instructions
 
-`ox` keeps terminal input, approvals (with an opt-in `[auto_classifier]` preset in [`ox-plugin-guard`][Guard Plugin]), compaction, and layered `AGENTS.md` loading explicit and bounded (OS sandboxing planned[^sandbox]). This avoids:
+`ox` keeps terminal input, approvals (with an opt-in `[auto_classifier]` preset in [`ox-plugin-guard`][Guard Plugin]), OS-level sandboxing (`[sandbox]` in [Configuration], [Permissions]), compaction, and layered `AGENTS.md` loading explicit and bounded. This avoids:
 
 - [Single `Ctrl+C` instant kills][codex-14708] and [broken macOS clipboard copy][codex-48122]
 - [Stopped mouse-wheel scrolling][codex-36099] and [approval prompts blocking scroll][codex-47865]
@@ -68,8 +68,6 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 
 [^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].
 
-[^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
-
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [CLI]: ../../reference/core/cli.md
@@ -95,12 +93,12 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [Configuration]: ../../reference/core/configuration.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-50060694]: https://news.ycombinator.com/item?id=50060694
-[Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
 [Performance]: ../../reference/core/performance.md
+[Permissions]: ../../reference/core/permissions.md
 [Plugin Protocol]: ../../reference/plugins/protocol.md
 [Plugin UI]: ../../reference/plugins/ui.md
 [Project Trust]: ../../reference/core/trust.md

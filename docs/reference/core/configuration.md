@@ -118,7 +118,7 @@ Package roots follow these rules:
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across bundled packages, explicit `package_roots`, and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
-- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
+- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, `sandbox`, or `package_roots` (setting any of these returns a configuration error).
 
 ## Example
 
@@ -308,6 +308,21 @@ Optional conversation compaction settings controlling automatic context window c
 | `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                                                                 |
 | `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template                                                          |
 | `compact_prompt_append` | `string`  | None     | Optional instructions appended after the resolved compaction prompt (supports `{{default}}`, `{{cwd}}`, `{{model}}`)                                             |
+
+### `[sandbox]`
+
+Optional OS-level sandbox policy enforced for `bash` subprocesses (macOS Seatbelt, Linux `bwrap` + Landlock + seccomp) and built-in file tools in `ox-plugin-tools`. Package roots cannot override `[sandbox]`. Run `ox doctor` to inspect the active host backend and effective policy.
+
+| Field                | Type      | Default                                                                   | Description                                                                                                                                                                     |
+| -------------------- | --------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`            | `boolean` | `true`                                                                    | Enable OS-level sandboxing for `bash` subprocesses and pass the resolved policy to `ox-plugin-tools`                                                                            |
+| `allow_network`      | `boolean` | `true`                                                                    | Permit outbound network access inside sandboxed subprocesses (`false` blocks non-Unix sockets via Seatbelt on macOS and `bwrap` + seccomp on Linux)                             |
+| `allow_tool_caches`  | `boolean` | `true`                                                                    | Add existing developer cache subdirectories (`XDG_CACHE_HOME`, Cargo registry / git, Go module cache, npm cache, macOS `Library/Caches`) to writable roots                      |
+| `enforce_file_tools` | `boolean` | `true`                                                                    | Enforce `writable_roots`, `read_only_subpaths`, and `deny_read_paths` in built-in `read`, `write`, `edit`, `glob`, and `grep` tools                                             |
+| `linux_backend`      | `string`  | `"auto"`                                                                  | Linux backend selection: `"auto"` (prefer `bwrap` + Landlock, fall back to Landlock-only), `"landlock"` (disable `bwrap`), or `"bwrap"` (fail closed if `bwrap` is unavailable) |
+| `writable_paths`     | `path[]`  | `[]`                                                                      | Extra writable paths (absolute, `~/`-prefixed, or relative to `workdir`), appended alongside `workdir`, `/tmp`, `TMPDIR`, and verified Git worktree metadata dirs               |
+| `protected_subpaths` | `path[]`  | `[".git/hooks", ".git/config", ".ox"]`                                    | Subpaths kept read-only even when nested inside a writable root (linked Git worktrees also protect `.git`, `gitdir/{hooks,config}`, and `commondir/{hooks,config}`)             |
+| `deny_read_paths`    | `path[]`  | `["~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/.netrc", "~/.kube"]` | Sensitive paths blocked from both reads and writes                                                                                                                              |
 
 ## Extensions
 

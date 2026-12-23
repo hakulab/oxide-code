@@ -63,8 +63,13 @@ pub enum PermissionDecisionScope {
 pub enum PermissionRuleKey {
     /// Matches a non-`bash` tool by name.
     Tool(String),
-    /// Matches a `bash` command segment by its leading token prefix.
-    BashPrefix(Vec<String>),
+    /// Matches a `bash` command segment by its leading token prefix and sandbox posture.
+    BashPrefix {
+        /// Normalized leading command tokens.
+        tokens: Vec<String>,
+        /// Whether the command executes inside the OS sandbox (`true` when omitted or `true`).
+        sandbox: bool,
+    },
 }
 
 impl PermissionRuleKey {
@@ -73,9 +78,13 @@ impl PermissionRuleKey {
     pub fn display_label(&self) -> String {
         match self {
             Self::Tool(name) => name.clone(),
-            Self::BashPrefix(tokens) => {
+            Self::BashPrefix { tokens, sandbox } => {
                 let joined = tokens.join(" ");
-                format!("bash: {joined}")
+                if *sandbox {
+                    format!("bash: {joined}")
+                } else {
+                    format!("bash (unsandboxed): {joined}")
+                }
             }
         }
     }
@@ -128,8 +137,13 @@ pub fn classify_permission_target(request: &PermissionRequest<'_>) -> Permission
     let Some(command) = request.arguments.get("command").and_then(Value::as_str) else {
         return PermissionCacheTarget::Uncacheable;
     };
+    let sandbox = match request.arguments.get("sandbox") {
+        None => true,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return PermissionCacheTarget::Uncacheable,
+    };
 
-    match extract_bash_rule_keys(command) {
+    match extract_bash_rule_keys(command, sandbox) {
         Some(keys) if !keys.is_empty() => PermissionCacheTarget::Rules(keys),
         _ => PermissionCacheTarget::Uncacheable,
     }
@@ -237,7 +251,7 @@ impl SessionPermissionCache {
     }
 }
 
-fn extract_bash_rule_keys(cmd: &str) -> Option<Vec<PermissionRuleKey>> {
+fn extract_bash_rule_keys(cmd: &str, sandbox: bool) -> Option<Vec<PermissionRuleKey>> {
     let segments = split_plain_bash_segments(cmd)?;
     if segments.is_empty() {
         return None;
@@ -245,7 +259,7 @@ fn extract_bash_rule_keys(cmd: &str) -> Option<Vec<PermissionRuleKey>> {
 
     let mut keys = Vec::with_capacity(segments.len());
     for argv in segments {
-        let key = classify_bash_segment(&argv)?;
+        let key = classify_bash_segment(&argv, sandbox)?;
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -388,7 +402,7 @@ fn finish_segment(
     Some(())
 }
 
-fn classify_bash_segment(argv: &[String]) -> Option<PermissionRuleKey> {
+fn classify_bash_segment(argv: &[String], sandbox: bool) -> Option<PermissionRuleKey> {
     let first = argv.first()?;
     if first.is_empty() || first.contains('=') || RESERVED_WORDS.contains(&first.as_str()) {
         return None;
@@ -407,12 +421,15 @@ fn classify_bash_segment(argv: &[String]) -> Option<PermissionRuleKey> {
         if second.is_empty() || second.starts_with('-') {
             return None;
         }
-        Some(PermissionRuleKey::BashPrefix(vec![
-            first.clone(),
-            second.clone(),
-        ]))
+        Some(PermissionRuleKey::BashPrefix {
+            tokens: vec![first.clone(), second.clone()],
+            sandbox,
+        })
     } else {
-        Some(PermissionRuleKey::BashPrefix(vec![first.clone()]))
+        Some(PermissionRuleKey::BashPrefix {
+            tokens: vec![first.clone()],
+            sandbox,
+        })
     }
 }
 
@@ -485,10 +502,9 @@ mod tests {
             let expected = PermissionCacheTarget::Rules(
                 expected_prefixes
                     .iter()
-                    .map(|tokens| {
-                        PermissionRuleKey::BashPrefix(
-                            tokens.iter().map(|t| (*t).to_owned()).collect(),
-                        )
+                    .map(|tokens| PermissionRuleKey::BashPrefix {
+                        tokens: tokens.iter().map(|t| (*t).to_owned()).collect(),
+                        sandbox: true,
                     })
                     .collect(),
             );
@@ -633,6 +649,56 @@ mod tests {
         cache.clear();
         assert!(cache.is_empty());
         assert_eq!(cache.lookup(&cargo_test_req), None);
+    }
+
+    #[test]
+    fn bash_sandbox_flag_partitions_cache_keys_and_rejects_non_bool() {
+        let cache = SessionPermissionCache::new();
+        let default_args = json!({ "command": "cargo test" });
+        let sandboxed_args = json!({ "command": "cargo test", "sandbox": true });
+        let unsandboxed_args = json!({
+            "command": "cargo test",
+            "sandbox": false,
+            "reason": "needs host docker socket",
+        });
+        let invalid_sandbox_args = json!({ "command": "cargo test", "sandbox": "false" });
+
+        let default_req = PermissionRequest::new("bash", &default_args);
+        let sandboxed_req = PermissionRequest::new("bash", &sandboxed_args);
+        let unsandboxed_req = PermissionRequest::new("bash", &unsandboxed_args);
+        let invalid_req = PermissionRequest::new("bash", &invalid_sandbox_args);
+
+        assert_eq!(
+            classify_permission_target(&default_req),
+            classify_permission_target(&sandboxed_req)
+        );
+        assert_eq!(
+            classify_permission_target(&unsandboxed_req)
+                .display_summary()
+                .as_deref(),
+            Some("bash (unsandboxed): cargo test")
+        );
+        assert_eq!(
+            classify_permission_target(&invalid_req),
+            PermissionCacheTarget::Uncacheable
+        );
+
+        assert!(cache.record(&default_req, PermissionDecision::Allow));
+        assert_eq!(
+            cache.lookup(&sandboxed_req),
+            Some(PermissionDecision::Allow)
+        );
+        assert_eq!(cache.lookup(&unsandboxed_req), None);
+
+        assert!(cache.record(&unsandboxed_req, PermissionDecision::Deny));
+        assert_eq!(
+            cache.lookup(&unsandboxed_req),
+            Some(PermissionDecision::Deny)
+        );
+        assert_eq!(
+            cache.lookup(&sandboxed_req),
+            Some(PermissionDecision::Allow)
+        );
     }
 
     fn bash_target(command: &str) -> PermissionCacheTarget {

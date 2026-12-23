@@ -72,6 +72,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     if args.limit == Some(0) {
         return Err(ToolError::InvalidArgs("limit must be >= 1".into()));
     }
+    ctx.check_read(&resolved, &args.path)?;
 
     // Open non-blocking and capture the metadata stamp before reading the body so concurrent
     // writes trigger drift, but only populate FileTracker once reading succeeds.
@@ -95,6 +96,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             "'{display_path}' is not a regular file"
         )));
     };
+    ctx.check_read(&canonical, &args.path)?;
 
     let mut file = tokio::fs::File::from_std(std_file);
     let prefix = sniff_binary_prefix(&mut file, &args.path).await?;

@@ -90,6 +90,7 @@ async fn spawn_with_cancelled_request_starts_no_process() {
             timeout_secs: None,
             session_id: None,
             agent_id: None,
+            sandbox: None,
             notifications: None,
             cancel,
         })
@@ -112,6 +113,7 @@ async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
             timeout_secs: None,
             session_id: None,
             agent_id: None,
+            sandbox: None,
             notifications: None,
             cancel: CancellationToken::new(),
         })

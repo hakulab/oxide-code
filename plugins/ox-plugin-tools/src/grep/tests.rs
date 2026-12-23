@@ -496,6 +496,7 @@ fn grep_run_search_missing_single_file_returns_path_io_preserving_base_prefix() 
             limit: DEFAULT_LIMIT,
             files_only: false,
             include_hidden: true,
+            sandbox: None,
             cancel: CancellationToken::new(),
         };
 

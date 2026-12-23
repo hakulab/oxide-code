@@ -4048,6 +4048,28 @@
     "type": "object"
   },
   "SandboxSpec": {
+    "$defs": {
+      "LinuxSandboxBackend": {
+        "description": "Linux OS sandbox backend selection mode.",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Prefer `bwrap` + Landlock when available, falling back to Landlock-only.",
+            "type": "string"
+          },
+          {
+            "const": "landlock",
+            "description": "Use Landlock and seccomp without `bwrap` mount namespace isolation.",
+            "type": "string"
+          },
+          {
+            "const": "bwrap",
+            "description": "Require `bwrap` + Landlock and fail closed when `bwrap` is unavailable.",
+            "type": "string"
+          }
+        ]
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Resolved OS-level sandbox policy passed from the host to sandbox executors and plugins.",
     "properties": {
@@ -4065,6 +4087,11 @@
       "enforce_file_tools": {
         "description": "Whether built-in file tools also enforce the sandbox path boundaries.",
         "type": "boolean"
+      },
+      "linux_backend": {
+        "$ref": "#/$defs/LinuxSandboxBackend",
+        "default": "auto",
+        "description": "Linux backend selection mode (ignored on non-Linux hosts)."
       },
       "read_only_subpaths": {
         "description": "Subpaths inside writable roots that remain read-only (such as `.git/hooks`).",

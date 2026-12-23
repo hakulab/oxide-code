@@ -23,7 +23,7 @@ sidebar:
 - **Native binary with predictable resources**: Compiles to a stripped Rust binary with low idle memory and no background updater daemon (see [Performance]).
 - **Read-only, symlink-safe configuration**: Reads layered TOML from `$XDG_CONFIG_HOME/ox/` and `package_roots`, keeps workspace trust in `$XDG_STATE_HOME/ox/trusted.toml`, never writes plaintext shell approvals into project config, supports corporate TLS (`extra_ca_certs`, `no_proxy`), and works cleanly with Nix and Git dotfiles (see [Configuration], [Project Trust], [Nix]).
 - **Deterministic prompts, skills, and MCP context**: Assembles `AGENTS.md` and `.ox/prompts/*.md` into named system prompt sections, loads `SKILL.md` via explicit matchers or `load_skill`, and defers MCP tool schemas by default (see [Skills], [MCP Plugin]).
-- **Transactional SQLite session workflows**: Persists transcripts and pre-edit file snapshots in SQLite with `/fork`, `/side`, and non-destructive `/compact` epochs that refresh instructions from disk, while `/btw` runs ephemeral side questions without modifying persisted history. In `/rewind`, pressing `Enter` rewinds the selected turn and later rows (optionally restoring workspace files), while pressing `f` in the picker forks a new branch preserving the original session history. OS-level tool sandboxing[^sandbox] and an ACP-backed desktop GUI[^desktop-gui] are planned (see [Commands], [Sessions]).
+- **Transactional SQLite session workflows**: Persists transcripts and pre-edit file snapshots in SQLite with `/fork`, `/side`, and non-destructive `/compact` epochs that refresh instructions from disk, while `/btw` runs ephemeral side questions without modifying persisted history. In `/rewind`, pressing `Enter` rewinds the selected turn and later rows (optionally restoring workspace files), while pressing `f` in the picker forks a new branch preserving the original session history. OS-level tool sandboxing (`[sandbox]` in [Configuration], [Permissions]) enforces boundaries for `bash` and built-in file tools, and an ACP-backed desktop GUI[^desktop-gui] is planned (see [Commands], [Sessions]).
 
 ## Plugin and Extension Author Perspective
 
@@ -56,8 +56,6 @@ Each skill scans local configs and session stores, presents a concise migration 
 
 [^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing the `ox` core, tracked in [#1174][Issue 1174].
 
-[^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
-
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [Claude Code]: https://github.com/anthropics/claude-code
@@ -66,7 +64,6 @@ Each skill scans local configs and session stores, presents a concise migration 
 [Configuration]: ../../reference/core/configuration.md
 [DSH]: https://github.com/deepseek-ai/deepseek-harness
 [Getting Started]: ../getting-started.md
-[Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Migrating from Claude Code]: from-claude-code.md
@@ -80,6 +77,7 @@ Each skill scans local configs and session stores, presents a concise migration 
 [OMP]: https://github.com/can1357/oh-my-pi
 [OpenCode]: https://github.com/anomalyco/opencode
 [Performance]: ../../reference/core/performance.md
+[Permissions]: ../../reference/core/permissions.md
 [Pi]: https://github.com/earendil-works/pi
 [Plugin Protocol]: ../../reference/plugins/protocol.md
 [Plugin UI]: ../../reference/plugins/ui.md

@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub use ox_protocol::sandbox::LinuxSandboxBackend;
 use ox_protocol::sandbox::SandboxSpec;
 use ox_sys::fs::{canonicalize_best_effort, expand_tilde};
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,7 @@ struct BuiltinSandboxDefaults {
     allow_network: bool,
     allow_tool_caches: bool,
     enforce_file_tools: bool,
+    linux_backend: LinuxSandboxBackend,
     writable_paths: Vec<PathBuf>,
     protected_subpaths: Vec<PathBuf>,
     deny_read_paths: Vec<PathBuf>,
@@ -42,6 +44,7 @@ impl From<BuiltinSandboxDefaults> for SandboxConfig {
             allow_network: defaults.allow_network,
             allow_tool_caches: defaults.allow_tool_caches,
             enforce_file_tools: defaults.enforce_file_tools,
+            linux_backend: defaults.linux_backend,
             writable_paths: defaults.writable_paths,
             protected_subpaths: defaults.protected_subpaths,
             deny_read_paths: defaults.deny_read_paths,
@@ -69,6 +72,9 @@ pub struct SandboxConfig {
     /// Whether built-in file tools also enforce the sandbox path boundaries.
     #[serde(default = "default_enforce_file_tools")]
     pub enforce_file_tools: bool,
+    /// Linux sandbox backend selection mode (see [`LinuxSandboxBackend`]).
+    #[serde(default = "default_linux_backend")]
+    pub linux_backend: LinuxSandboxBackend,
     /// Additional writable paths (absolute, `~/`-prefixed, or relative to `workdir`).
     #[serde(default = "default_writable_paths")]
     pub writable_paths: Vec<PathBuf>,
@@ -150,8 +156,13 @@ impl SandboxConfig {
             home.as_deref(),
         );
         let mut seen_ro: BTreeSet<PathBuf> = read_only_subpaths.iter().cloned().collect();
-        for worktree_path in collect_git_worktree_protected_paths(&canonical_workdir) {
-            push_unique_path(&mut read_only_subpaths, &mut seen_ro, worktree_path);
+        if let Some(worktree) = resolve_git_worktree_dirs(&canonical_workdir) {
+            for path in worktree.writable {
+                push_unique_path(&mut writable_roots, &mut seen_writable, path);
+            }
+            for path in worktree.read_only {
+                push_unique_path(&mut read_only_subpaths, &mut seen_ro, path);
+            }
         }
 
         let deny_read_paths =
@@ -164,6 +175,7 @@ impl SandboxConfig {
             deny_read_paths,
             allow_network: self.allow_network,
             enforce_file_tools: self.enforce_file_tools,
+            linux_backend: self.linux_backend,
         }
     }
 }
@@ -190,6 +202,10 @@ fn default_allow_tool_caches() -> bool {
 
 fn default_enforce_file_tools() -> bool {
     builtin_sandbox_defaults().enforce_file_tools
+}
+
+fn default_linux_backend() -> LinuxSandboxBackend {
+    builtin_sandbox_defaults().linux_backend
 }
 
 fn default_writable_paths() -> Vec<PathBuf> {
@@ -286,15 +302,24 @@ fn resolve_config_path(raw: &Path, workdir: &Path, home: Option<&Path>) -> Optio
     Some(best_effort_canonicalize(&joined))
 }
 
-fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
+struct GitWorktreePaths {
+    writable: Vec<PathBuf>,
+    read_only: Vec<PathBuf>,
+}
+
+fn resolve_git_worktree_dirs(workdir: &Path) -> Option<GitWorktreePaths> {
     let dot_git = workdir.join(".git");
     if !dot_git.is_file() {
-        return Vec::new();
+        return None;
     }
 
-    let mut protected = vec![dot_git.clone()];
+    let mut writable = Vec::new();
+    let mut read_only = vec![dot_git.clone()];
     let Ok(content) = fs::read_to_string(&dot_git) else {
-        return protected;
+        return Some(GitWorktreePaths {
+            writable,
+            read_only,
+        });
     };
 
     let Some(raw_gitdir) = content
@@ -303,7 +328,10 @@ fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return protected;
+        return Some(GitWorktreePaths {
+            writable,
+            read_only,
+        });
     };
 
     let gitdir_path = Path::new(raw_gitdir);
@@ -312,8 +340,13 @@ fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
     } else {
         workdir.join(gitdir_path)
     });
-    protected.push(gitdir.join("hooks"));
-    protected.push(gitdir.join("config"));
+    let canonical_dot_git = best_effort_canonicalize(&dot_git);
+    let gitdir_valid = is_valid_worktree_gitdir(&gitdir, &canonical_dot_git);
+    if gitdir_valid {
+        writable.push(gitdir.clone());
+    }
+    read_only.push(gitdir.join("hooks"));
+    read_only.push(gitdir.join("config"));
 
     let commondir_file = gitdir.join("commondir");
     if let Ok(raw_commondir) = fs::read_to_string(&commondir_file) {
@@ -325,12 +358,50 @@ fn collect_git_worktree_protected_paths(workdir: &Path) -> Vec<PathBuf> {
             } else {
                 gitdir.join(common_path)
             });
-            protected.push(commondir.join("hooks"));
-            protected.push(commondir.join("config"));
+            if gitdir_valid
+                && commondir != gitdir
+                && is_valid_worktree_commondir(&commondir, &gitdir, workdir)
+            {
+                writable.push(commondir.clone());
+            }
+            read_only.push(commondir.join("hooks"));
+            read_only.push(commondir.join("config"));
         }
     }
 
-    protected
+    Some(GitWorktreePaths {
+        writable,
+        read_only,
+    })
+}
+
+fn is_valid_worktree_gitdir(gitdir: &Path, canonical_dot_git: &Path) -> bool {
+    if !gitdir.is_dir() || !gitdir.join("HEAD").is_file() {
+        return false;
+    }
+    let Ok(raw_backpointer) = fs::read_to_string(gitdir.join("gitdir")) else {
+        return false;
+    };
+    let trimmed = raw_backpointer.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let back_path = Path::new(trimmed);
+    let resolved_back = best_effort_canonicalize(&if back_path.is_absolute() {
+        back_path.to_path_buf()
+    } else {
+        gitdir.join(back_path)
+    });
+    resolved_back == canonical_dot_git
+}
+
+fn is_valid_worktree_commondir(commondir: &Path, gitdir: &Path, workdir: &Path) -> bool {
+    commondir.is_dir()
+        && commondir != Path::new("/")
+        && !workdir.starts_with(commondir)
+        && commondir.join("HEAD").is_file()
+        && commondir.join("objects").is_dir()
+        && gitdir.starts_with(commondir.join("worktrees"))
 }
 
 #[cfg(test)]
@@ -343,7 +414,7 @@ mod tests {
     use indoc::indoc;
     use tempfile::TempDir;
 
-    use super::{BUILTIN_SANDBOX_TOML, SandboxConfig};
+    use super::{BUILTIN_SANDBOX_TOML, LinuxSandboxBackend, SandboxConfig};
     use crate::config::{Config, ConfigError};
 
     #[test]
@@ -357,6 +428,7 @@ mod tests {
         assert!(cfg.allow_network);
         assert!(cfg.allow_tool_caches);
         assert!(cfg.enforce_file_tools);
+        assert_eq!(cfg.linux_backend, LinuxSandboxBackend::Auto);
         assert_eq!(cfg.writable_paths, Vec::<PathBuf>::new());
         assert_eq!(
             cfg.protected_subpaths,
@@ -414,6 +486,7 @@ mod tests {
             allow_network = false
             allow_tool_caches = false
             enforce_file_tools = false
+            linux_backend = "bwrap"
             writable_paths = ["/var/tmp/custom", "~/scratch"]
             protected_subpaths = [".git/hooks"]
             deny_read_paths = ["~/.ssh"]
@@ -424,6 +497,7 @@ mod tests {
         assert!(!cfg.sandbox.allow_network);
         assert!(!cfg.sandbox.allow_tool_caches);
         assert!(!cfg.sandbox.enforce_file_tools);
+        assert_eq!(cfg.sandbox.linux_backend, LinuxSandboxBackend::Bwrap);
         assert_eq!(
             cfg.sandbox.writable_paths,
             vec![PathBuf::from("/var/tmp/custom"), PathBuf::from("~/scratch")]
@@ -439,6 +513,12 @@ mod tests {
             unknown_key = true
         "};
         assert!(Config::from_toml(invalid).is_err());
+
+        let invalid_backend = indoc! {r#"
+            [sandbox]
+            linux_backend = "seatbelt"
+        "#};
+        assert!(Config::from_toml(invalid_backend).is_err());
     }
 
     #[test]
@@ -571,7 +651,16 @@ mod tests {
         let worktree_gitdir = common_git.join("worktrees/wt-1");
         let workdir = dir.path().join("wt-1");
         fs::create_dir_all(&worktree_gitdir).expect("create worktree gitdir");
+        fs::create_dir_all(common_git.join("objects")).expect("create common objects");
         fs::create_dir_all(&workdir).expect("create workdir");
+        fs::write(common_git.join("HEAD"), "ref: refs/heads/main\n").expect("write common HEAD");
+        fs::write(worktree_gitdir.join("HEAD"), "ref: refs/heads/wt-1\n")
+            .expect("write worktree HEAD");
+        fs::write(
+            worktree_gitdir.join("gitdir"),
+            format!("{}\n", workdir.join(".git").display()),
+        )
+        .expect("write gitdir back-pointer");
         fs::write(worktree_gitdir.join("commondir"), "../..\n").expect("write commondir");
         fs::write(
             workdir.join(".git"),
@@ -584,6 +673,8 @@ mod tests {
         let canonical_gitdir = fs::canonicalize(&worktree_gitdir).expect("canonical gitdir");
         let canonical_common = fs::canonicalize(&common_git).expect("canonical common");
 
+        assert!(spec.writable_roots.contains(&canonical_gitdir));
+        assert!(spec.writable_roots.contains(&canonical_common));
         assert!(
             spec.read_only_subpaths
                 .contains(&canonical_workdir.join(".git"))
@@ -603,6 +694,100 @@ mod tests {
         assert!(
             spec.read_only_subpaths
                 .contains(&canonical_common.join("config"))
+        );
+        assert_eq!(spec.linux_backend, LinuxSandboxBackend::Auto);
+
+        let landlock_cfg = SandboxConfig {
+            linux_backend: LinuxSandboxBackend::Landlock,
+            ..SandboxConfig::default()
+        };
+        let landlock_spec = landlock_cfg.resolve_with_env(&workdir, |_| None);
+        assert_eq!(landlock_spec.linux_backend, LinuxSandboxBackend::Landlock);
+    }
+
+    #[test]
+    fn resolve_with_env_rejects_forged_git_worktree_writable_expansion() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("untrusted");
+        let external = dir.path().join("external");
+        fs::create_dir_all(&workdir).expect("create workdir");
+        fs::create_dir_all(&external).expect("create external");
+
+        // Forged .git pointing at `/` must not add `/` to writable_roots.
+        fs::write(workdir.join(".git"), "gitdir: /\n").expect("write forged root .git");
+        let root_spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
+        let canonical_workdir = fs::canonicalize(&workdir).expect("canonical workdir");
+        assert!(!root_spec.writable_roots.contains(&PathBuf::from("/")));
+        assert!(
+            root_spec
+                .read_only_subpaths
+                .contains(&canonical_workdir.join(".git"))
+        );
+
+        // Forged .git pointing at an external dir without a matching back-pointer must not
+        // expand writable_roots, while still protecting hooks and config.
+        fs::write(external.join("HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        fs::write(
+            workdir.join(".git"),
+            format!("gitdir: {}\n", external.display()),
+        )
+        .expect("write forged external .git");
+        let ext_spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
+        let canonical_external = fs::canonicalize(&external).expect("canonical external");
+        assert!(!ext_spec.writable_roots.contains(&canonical_external));
+        assert!(
+            ext_spec
+                .read_only_subpaths
+                .contains(&canonical_external.join("hooks"))
+        );
+        assert!(
+            ext_spec
+                .read_only_subpaths
+                .contains(&canonical_external.join("config"))
+        );
+
+        // Local fake_gitdir with valid HEAD + back-pointer pointing commondir at an external repo
+        // must not add that external repo to writable_roots because gitdir is not under
+        // <commondir>/worktrees/.
+        let victim_repo_git = dir.path().join("victim/.git");
+        let fake_gitdir = workdir.join("fake_gitdir");
+        fs::create_dir_all(victim_repo_git.join("objects")).expect("create victim objects");
+        fs::write(victim_repo_git.join("HEAD"), "ref: refs/heads/main\n")
+            .expect("write victim HEAD");
+        fs::create_dir_all(&fake_gitdir).expect("create fake_gitdir");
+        fs::write(fake_gitdir.join("HEAD"), "ref: refs/heads/main\n").expect("write fake HEAD");
+        fs::write(
+            fake_gitdir.join("gitdir"),
+            format!("{}\n", workdir.join(".git").display()),
+        )
+        .expect("write fake back-pointer");
+        fs::write(
+            fake_gitdir.join("commondir"),
+            format!("{}\n", victim_repo_git.display()),
+        )
+        .expect("write forged commondir");
+        fs::write(
+            workdir.join(".git"),
+            format!("gitdir: {}\n", fake_gitdir.display()),
+        )
+        .expect("write .git pointing to fake_gitdir");
+
+        let forged_common_spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
+        let canonical_victim = fs::canonicalize(&victim_repo_git).expect("canonical victim");
+        assert!(
+            !forged_common_spec
+                .writable_roots
+                .contains(&canonical_victim)
+        );
+        assert!(
+            forged_common_spec
+                .read_only_subpaths
+                .contains(&canonical_victim.join("hooks"))
+        );
+        assert!(
+            forged_common_spec
+                .read_only_subpaths
+                .contains(&canonical_victim.join("config"))
         );
     }
 

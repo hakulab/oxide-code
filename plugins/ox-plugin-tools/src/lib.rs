@@ -10,6 +10,7 @@ mod file_tracker;
 mod glob;
 mod grep;
 mod read;
+mod sandbox;
 mod server;
 mod tasks;
 #[cfg(test)]
@@ -41,6 +42,7 @@ pub(crate) use self::display::{
     sanitize_single_line, truncate_display_text,
 };
 pub(crate) use self::file_tracker::{FileStamp, FileTracker};
+pub(crate) use self::sandbox::SandboxRuntime;
 pub(crate) use self::tasks::BackgroundTaskStore;
 
 /// Maximum tool output size in bytes before truncation.
@@ -173,6 +175,8 @@ pub(crate) struct ToolContext {
     pub(crate) file_tracker: Arc<FileTracker>,
     /// Shared store managing background bash tasks.
     pub(crate) tasks: Arc<BackgroundTaskStore>,
+    /// Optional active OS sandbox runtime configured on `initialize`.
+    pub(crate) sandbox: Option<Arc<SandboxRuntime>>,
     /// Optional out-of-band JSON-RPC notification sender for `task/*` events.
     pub(crate) notifications: Option<NotificationSender>,
     /// Cancellation token observed by long-running tools such as `bash`.
@@ -190,6 +194,7 @@ impl ToolContext {
             agent_id: None,
             file_tracker: Arc::new(FileTracker::new()),
             tasks: Arc::new(BackgroundTaskStore::new()),
+            sandbox: None,
             notifications: None,
             cancel: CancellationToken::new(),
             detach: CancellationToken::new(),
@@ -220,6 +225,22 @@ impl ToolContext {
     /// Resolves `path` against `self.cwd` when relative, or returns it as-is when absolute.
     pub(crate) fn resolve_path(&self, path: &str) -> PathBuf {
         self.cwd.join(path)
+    }
+
+    /// Checks whether reading `path` is allowed under the active sandbox policy.
+    pub(crate) fn check_read(&self, path: &Path, display_path: &str) -> Result<(), ToolError> {
+        match &self.sandbox {
+            Some(sandbox) => sandbox.check_read(path, display_path),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks whether writing `path` is allowed under the active sandbox policy.
+    pub(crate) fn check_write(&self, path: &Path, display_path: &str) -> Result<(), ToolError> {
+        match &self.sandbox {
+            Some(sandbox) => sandbox.check_write(path, display_path),
+            None => Ok(()),
+        }
     }
 }
 
@@ -305,8 +326,12 @@ pub(crate) fn compile_glob_pattern(
 }
 
 /// Builds a deterministic `.gitignore` / `.ignore`-aware directory walker that stays on a single
-/// filesystem, bounds traversal depth, and skips VCS metadata directories.
-pub(crate) fn build_file_walker(root: &Path, include_hidden: bool) -> ignore::WalkBuilder {
+/// filesystem, bounds depth, skips VCS directories, and prunes sandbox-denied entries.
+pub(crate) fn build_file_walker(
+    root: &Path,
+    include_hidden: bool,
+    sandbox: Option<Arc<SandboxRuntime>>,
+) -> ignore::WalkBuilder {
     let mut builder = ignore::WalkBuilder::new(root);
     builder
         .hidden(!include_hidden)
@@ -314,12 +339,18 @@ pub(crate) fn build_file_walker(root: &Path, include_hidden: bool) -> ignore::Wa
         .same_file_system(true)
         .max_depth(Some(MAX_WALK_DEPTH))
         .sort_by_file_path(Ord::cmp)
-        .filter_entry(|entry| {
-            entry.depth() == 0
+        .filter_entry(move |entry| {
+            let vcs_ok = entry.depth() == 0
                 || !entry
                     .file_name()
                     .to_str()
-                    .is_some_and(|name| VCS_DIRS.contains(&name))
+                    .is_some_and(|name| VCS_DIRS.contains(&name));
+            if !vcs_ok {
+                return false;
+            }
+            sandbox
+                .as_ref()
+                .is_none_or(|rt| !rt.is_read_denied(entry.path()))
         });
     builder
 }

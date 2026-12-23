@@ -11,7 +11,7 @@ use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
-use ox_core::config::{AgentProfile, AttachmentsConfig};
+use ox_core::config::{AgentProfile, AttachmentsConfig, SandboxConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageTool};
 use ox_core::permissions::SessionMode;
@@ -284,6 +284,38 @@ fn apply_official_timeout_defaults(entry: &mut PluginConfig, spec: &OfficialPlug
     if entry.timeout_ms.is_none() {
         entry.timeout_ms = spec.default_timeout_ms;
     }
+}
+
+pub(crate) fn inject_tools_sandbox_config(
+    plugins: &mut [PluginConfig],
+    sandbox: &SandboxConfig,
+    workdir: &Path,
+    ox_bin: Option<&Path>,
+) -> Result<()> {
+    if !sandbox.enabled {
+        return Ok(());
+    }
+    let spec = sandbox.resolve(workdir);
+    let spec_value =
+        serde_json::to_value(&spec).context("failed to serialize resolved sandbox policy")?;
+    let bin_value = ox_bin
+        .map(|bin| serde_json::to_value(bin).context("failed to serialize ox binary path"))
+        .transpose()?;
+    for plugin in plugins.iter_mut() {
+        if plugin.name != "tools" {
+            continue;
+        }
+        if !plugin.config.is_object() {
+            plugin.config = Value::Object(serde_json::Map::new());
+        }
+        if let Some(obj) = plugin.config.as_object_mut() {
+            obj.insert("sandbox".to_owned(), spec_value.clone());
+            if let Some(bin_val) = &bin_value {
+                obj.insert("ox_bin".to_owned(), bin_val.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
@@ -1724,6 +1756,55 @@ mod tests {
         assert!(trusted_prompt.contains("Workspace override"));
         assert!(!trusted_prompt.contains("Dynamic plugin section"));
         assert!(trusted_prompt.contains("Manifest fallback section"));
+    }
+
+    #[test]
+    fn inject_tools_sandbox_config_populates_tools_plugin_and_preserves_existing_keys() {
+        let dir = TempDir::new().expect("tempdir");
+        let ox_bin = Path::new("/usr/local/bin/ox");
+        let enabled_cfg = super::SandboxConfig::default();
+        let expected_spec =
+            serde_json::to_value(enabled_cfg.resolve(dir.path())).expect("serialize expected spec");
+
+        let mut plugins = vec![
+            PluginConfig {
+                config: json!({ "existing_key": "keep" }),
+                ..plugin_entry("tools")
+            },
+            plugin_entry("memory"),
+        ];
+        super::inject_tools_sandbox_config(&mut plugins, &enabled_cfg, dir.path(), Some(ox_bin))
+            .expect("inject with existing config");
+
+        let tools_cfg = plugins[0].config.as_object().expect("tools config object");
+        assert_eq!(tools_cfg.get("existing_key"), Some(&json!("keep")));
+        assert_eq!(tools_cfg.get("ox_bin"), Some(&json!("/usr/local/bin/ox")));
+        assert_eq!(tools_cfg.get("sandbox"), Some(&expected_spec));
+        assert_eq!(plugins[1].config, Value::Null);
+
+        let mut null_plugins = vec![plugin_entry("tools")];
+        super::inject_tools_sandbox_config(&mut null_plugins, &enabled_cfg, dir.path(), None)
+            .expect("inject into null config");
+        let promoted_cfg = null_plugins[0]
+            .config
+            .as_object()
+            .expect("promoted tools config object");
+        assert_eq!(promoted_cfg.get("sandbox"), Some(&expected_spec));
+        assert!(!promoted_cfg.contains_key("ox_bin"));
+
+        let mut disabled_plugins = vec![plugin_entry("tools")];
+        let disabled_cfg = super::SandboxConfig {
+            enabled: false,
+            ..super::SandboxConfig::default()
+        };
+        super::inject_tools_sandbox_config(
+            &mut disabled_plugins,
+            &disabled_cfg,
+            dir.path(),
+            Some(ox_bin),
+        )
+        .expect("skip when disabled");
+        assert_eq!(disabled_plugins[0].config, Value::Null);
     }
 
     fn test_callback(workdir: &Path) -> Arc<WorkspaceHostCallback> {

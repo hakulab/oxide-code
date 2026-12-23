@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use indoc::{indoc, writedoc};
-use ox_protocol::sandbox::SandboxSpec;
+use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use tokio::process::Command;
 
 use super::{
@@ -54,7 +54,11 @@ const LOCAL_UNIX_NETWORK_RULES: &str = indoc! {"
 "};
 
 /// Probes whether `/usr/bin/sandbox-exec` exists and can execute a minimal SBPL profile.
-pub(super) fn probe_backend() -> SandboxProbe {
+pub(super) fn probe_backend_for(_: LinuxSandboxBackend) -> SandboxProbe {
+    probe_backend()
+}
+
+fn probe_backend() -> SandboxProbe {
     if !Path::new(SANDBOX_EXEC_PATH).is_file() {
         return SandboxProbe {
             backend: SandboxBackend::Unavailable {
@@ -227,7 +231,7 @@ mod tests {
     use std::path::PathBuf;
 
     use indoc::indoc;
-    use ox_protocol::sandbox::SandboxSpec;
+    use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 
     use super::{build_seatbelt_argv, build_seatbelt_profile};
 
@@ -244,6 +248,7 @@ mod tests {
             deny_read_paths: vec![PathBuf::from("/Users/test/.ssh")],
             allow_network: false,
             enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
         };
 
         let (profile, params) = build_seatbelt_profile(&spec);
@@ -307,6 +312,7 @@ mod tests {
             deny_read_paths: Vec::new(),
             allow_network: true,
             enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
         };
 
         let (profile, _) = build_seatbelt_profile(&spec);

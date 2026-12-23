@@ -19,14 +19,22 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    BackgroundTaskStore, FileTracker, ToolContext, ToolDisplay, ToolError, ToolOutput, bash, edit,
-    format_search_summary, glob, grep, read, tasks, write,
+    BackgroundTaskStore, FileTracker, SandboxRuntime, ToolContext, ToolDisplay, ToolError,
+    ToolOutput, bash, edit, format_search_summary, glob, grep, read, tasks, write,
 };
 
 const PLUGIN_NAME: &str = "ox-plugin-tools";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 type DetachMap = Arc<StdMutex<HashMap<String, CancellationToken>>>;
+type SandboxSlot = Arc<StdMutex<Option<Arc<SandboxRuntime>>>>;
+
+struct ServerState {
+    file_tracker: Arc<FileTracker>,
+    task_store: Arc<BackgroundTaskStore>,
+    detach_tokens: DetachMap,
+    sandbox: SandboxSlot,
+}
 
 struct DetachEntryGuard {
     key: String,
@@ -45,25 +53,19 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let file_tracker = Arc::new(FileTracker::new());
     let task_store = Arc::new(BackgroundTaskStore::new());
-    let detach_tokens: DetachMap = Arc::new(StdMutex::new(HashMap::new()));
-    let dispatch_tasks = Arc::clone(&task_store);
+    let state = ServerState {
+        file_tracker: Arc::new(FileTracker::new()),
+        task_store: Arc::clone(&task_store),
+        detach_tokens: Arc::new(StdMutex::new(HashMap::new())),
+        sandbox: Arc::new(StdMutex::new(None)),
+    };
 
     let result = serve_ndjson_concurrent(
         reader,
         writer,
         SHUTDOWN_DRAIN_TIMEOUT,
-        move |req, cancel, notifications| {
-            dispatch_request(
-                req,
-                cancel,
-                notifications,
-                &file_tracker,
-                &dispatch_tasks,
-                &detach_tokens,
-            )
-        },
+        move |req, cancel, notifications| dispatch_request(req, cancel, notifications, &state),
     )
     .await;
 
@@ -75,9 +77,7 @@ fn dispatch_request(
     req: Request,
     cancel: CancellationToken,
     notifications: &NotificationSender,
-    file_tracker: &Arc<FileTracker>,
-    task_store: &Arc<BackgroundTaskStore>,
-    detach_tokens: &DetachMap,
+    state: &ServerState,
 ) -> ConcurrentAction {
     let id = req
         .id
@@ -86,27 +86,27 @@ fn dispatch_request(
 
     match req.method.as_str() {
         "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
-            Ok(_) => ConcurrentAction::Reply(Response::ok_serialize(id, &plugin_manifest())),
+            Ok(init) => match SandboxRuntime::from_config_value(init.config) {
+                Ok(parsed_sandbox) => {
+                    *lock_unpoisoned(&state.sandbox) = parsed_sandbox;
+                    ConcurrentAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
+                }
+                Err(msg) => {
+                    ConcurrentAction::Reply(Response::err(id, RpcError::invalid_params(msg)))
+                }
+            },
             Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
         },
 
-        "tool/call" => dispatch_tool_call(
-            id,
-            params,
-            file_tracker,
-            task_store,
-            detach_tokens,
-            notifications,
-            cancel,
-        ),
+        "tool/call" => dispatch_tool_call(id, params, state, notifications, cancel),
 
-        METHOD_TASK_CANCEL => dispatch_task_cancel(id, params, task_store),
+        METHOD_TASK_CANCEL => dispatch_task_cancel(id, params, &state.task_store),
 
-        METHOD_TASK_DETACH => dispatch_task_detach(id, params, detach_tokens),
+        METHOD_TASK_DETACH => dispatch_task_detach(id, params, &state.detach_tokens),
 
         "shutdown" => {
-            task_store.cancel_all();
-            let shutdown_tasks = Arc::clone(task_store);
+            state.task_store.cancel_all();
+            let shutdown_tasks = Arc::clone(&state.task_store);
             ConcurrentAction::ShutdownAsync(Box::pin(async move {
                 shutdown_tasks.shutdown_all().await;
                 Response::ok(id, json!({}))
@@ -142,9 +142,7 @@ fn plugin_manifest() -> PluginManifest {
 fn dispatch_tool_call(
     id: Value,
     params: Value,
-    file_tracker: &Arc<FileTracker>,
-    task_store: &Arc<BackgroundTaskStore>,
-    detach_tokens: &DetachMap,
+    state: &ServerState,
     notifications: &NotificationSender,
     cancel: CancellationToken,
 ) -> ConcurrentAction {
@@ -173,8 +171,9 @@ fn dispatch_tool_call(
         },
     };
 
-    let task_tracker = Arc::clone(file_tracker);
-    let task_store = Arc::clone(task_store);
+    let task_tracker = Arc::clone(&state.file_tracker);
+    let task_store = Arc::clone(&state.task_store);
+    let task_sandbox = lock_unpoisoned(&state.sandbox).clone();
     let notifications = notifications.clone();
     let tool_name = parsed.name;
     let tool_args = parsed.arguments;
@@ -184,10 +183,10 @@ fn dispatch_tool_call(
     let detach = CancellationToken::new();
     let detach_guard = if tool_name == "bash" {
         let key = id.to_string();
-        lock_unpoisoned(detach_tokens).insert(key.clone(), detach.clone());
+        lock_unpoisoned(&state.detach_tokens).insert(key.clone(), detach.clone());
         Some(DetachEntryGuard {
             key,
-            map: Arc::clone(detach_tokens),
+            map: Arc::clone(&state.detach_tokens),
         })
     } else {
         None
@@ -201,6 +200,7 @@ fn dispatch_tool_call(
             agent_id,
             file_tracker: task_tracker,
             tasks: task_store,
+            sandbox: task_sandbox,
             notifications: Some(notifications),
             cancel: cancel.clone(),
             detach,

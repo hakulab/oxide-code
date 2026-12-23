@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use globset::GlobMatcher;
 use ox_protocol::plugin::ToolDefinition;
@@ -13,9 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::display::clamped_text_block;
 use crate::{
-    MAX_OUTPUT_BYTES, TRUNCATION_FOOTER_RESERVE, ToolContext, ToolDisplay, ToolError, ToolOutput,
-    build_file_walker, compile_glob_pattern, format_relative_display_path, format_search_summary,
-    parse_args, resolve_optional_path,
+    MAX_OUTPUT_BYTES, SandboxRuntime, TRUNCATION_FOOTER_RESERVE, ToolContext, ToolDisplay,
+    ToolError, ToolOutput, build_file_walker, compile_glob_pattern, format_relative_display_path,
+    format_search_summary, parse_args, resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 200;
@@ -78,6 +79,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let matcher = compile_glob_pattern(&args.pattern, "pattern")?;
 
     let display_root = base_prefix.as_deref().unwrap_or(".");
+    ctx.check_read(&search_root, display_root)?;
     let meta = tokio::fs::metadata(&search_root)
         .await
         .map_err(|err| ToolError::path_io(display_root, err))?;
@@ -86,22 +88,28 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             "path is not a directory: {display_root}"
         )));
     }
-    _ = tokio::fs::read_dir(&search_root)
+    let canonical_root = tokio::fs::canonicalize(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
+    ctx.check_read(&canonical_root, display_root)?;
+    _ = tokio::fs::read_dir(&canonical_root)
         .await
         .map_err(|err| ToolError::path_io(display_root, err))?;
 
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
     let include_hidden = args.include_hidden.unwrap_or(true);
     let cancel = ctx.cancel.clone();
+    let sandbox = ctx.sandbox.clone();
     let walk_prefix = base_prefix.clone();
 
     let result = tokio::task::spawn_blocking(move || {
         walk_glob(
-            &search_root,
+            &canonical_root,
             walk_prefix.as_deref(),
             &matcher,
             limit,
             include_hidden,
+            sandbox,
             &cancel,
         )
     })
@@ -127,6 +135,7 @@ fn walk_glob(
     matcher: &GlobMatcher,
     limit: usize,
     include_hidden: bool,
+    sandbox: Option<Arc<SandboxRuntime>>,
     cancel: &CancellationToken,
 ) -> GlobResult {
     let body_budget = MAX_OUTPUT_BYTES.saturating_sub(TRUNCATION_FOOTER_RESERVE);
@@ -134,7 +143,7 @@ fn walk_glob(
     let mut count = 0usize;
     let mut truncated = false;
 
-    let walker = build_file_walker(root, include_hidden).build();
+    let walker = build_file_walker(root, include_hidden, sandbox).build();
     for entry in walker {
         if cancel.is_cancelled() {
             break;

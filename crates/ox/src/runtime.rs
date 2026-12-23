@@ -10,7 +10,7 @@ use ox_core::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
     AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
-    ModelConfig, ProviderConfig, ProviderWire, default_bundled_package_dirs,
+    ModelConfig, ProviderConfig, ProviderWire, SandboxConfig, default_bundled_package_dirs,
     discover_profiles_in_dir,
 };
 use ox_core::hooks::HookConfig;
@@ -42,6 +42,7 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) plugins: Vec<PluginConfig>,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
+    pub(crate) sandbox: SandboxConfig,
     pub(crate) user_skills_dir: Option<PathBuf>,
     pub(crate) package_skill_dirs: Vec<PathBuf>,
     pub(crate) prompt_dirs: Vec<PathBuf>,
@@ -340,6 +341,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             plugins,
             attachments: cfg.attachments,
             compaction: cfg.compaction,
+            sandbox: cfg.sandbox,
             user_skills_dir,
             package_skill_dirs,
             prompt_dirs,
@@ -440,6 +442,7 @@ fn resolve_runtime_from_config(
             plugins,
             attachments: cfg.attachments,
             compaction: cfg.compaction,
+            sandbox: cfg.sandbox,
             user_skills_dir,
             package_skill_dirs,
             prompt_dirs,

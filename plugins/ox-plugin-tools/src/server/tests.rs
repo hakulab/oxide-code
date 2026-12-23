@@ -29,6 +29,12 @@ use super::serve;
 use crate::test_support::bash_fixture_dir;
 
 async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    connect_client_with_config(json!({})).await
+}
+
+async fn connect_client_with_config(
+    config: Value,
+) -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let (client_read, client_write) = tokio::io::split(client_io);
     let (server_read, server_write) = tokio::io::split(server_io);
@@ -37,7 +43,7 @@ async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Resu
     let client = PluginClient::from_io(
         client_read,
         client_write,
-        json!({}),
+        config,
         None,
         Arc::new(NoopHostCallback),
     )
@@ -1080,4 +1086,361 @@ async fn task_detach_returns_false_for_completed_or_unknown_request_id() {
         .await
         .expect("join raw server")
         .expect("server ok");
+}
+
+struct SandboxFixture {
+    _dir: tempfile::TempDir,
+    workdir: std::path::PathBuf,
+    secrets: std::path::PathBuf,
+    outside: std::path::PathBuf,
+    spec: ox_protocol::sandbox::SandboxSpec,
+}
+
+fn create_sandbox_fixture() -> SandboxFixture {
+    let dir = tempdir().expect("tempdir");
+    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+    let workdir = canonical_root.join("work");
+    let hooks = workdir.join(".git/hooks");
+    let private_dir = workdir.join("private");
+    let secrets = canonical_root.join("secrets");
+    let outside = canonical_root.join("outside");
+    fs::create_dir_all(&hooks).expect("create hooks");
+    fs::create_dir_all(&private_dir).expect("create private");
+    fs::create_dir_all(&secrets).expect("create secrets");
+    fs::create_dir_all(&outside).expect("create outside");
+
+    fs::write(workdir.join("hello.txt"), "needle in workdir\n").expect("write hello");
+    fs::write(private_dir.join("token.txt"), "needle in private\n").expect("write private token");
+    fs::write(hooks.join("pre-commit"), "echo hook\n").expect("write hook");
+    fs::write(secrets.join("id_ed25519"), "SECRET-KEY\n").expect("write secret");
+
+    let spec = ox_protocol::sandbox::SandboxSpec {
+        workdir: workdir.clone(),
+        writable_roots: vec![workdir.clone()],
+        read_only_subpaths: vec![hooks],
+        deny_read_paths: vec![secrets.clone(), private_dir],
+        allow_network: true,
+        enforce_file_tools: true,
+        linux_backend: ox_protocol::sandbox::LinuxSandboxBackend::Auto,
+    };
+    SandboxFixture {
+        _dir: dir,
+        workdir,
+        secrets,
+        outside,
+        spec,
+    }
+}
+
+#[tokio::test]
+async fn initialize_with_sandbox_enforces_file_tool_boundaries() {
+    let fx = create_sandbox_fixture();
+    let (client, server_task) = connect_client_with_config(json!({ "sandbox": fx.spec })).await;
+    let opts = ToolCallOptions::default().with_cwd(&fx.workdir);
+
+    let read_ok = client
+        .call_tool("read", json!({ "path": "hello.txt" }), opts)
+        .await
+        .expect("read ok");
+    assert!(!read_ok.is_error);
+    let read_denied = client
+        .call_tool(
+            "read",
+            json!({ "path": fx.secrets.join("id_ed25519").display().to_string() }),
+            opts,
+        )
+        .await
+        .expect("read denied");
+    assert!(read_denied.is_error);
+    assert!(read_denied.content.contains("deny_read_paths"));
+
+    let write_ok = client
+        .call_tool(
+            "write",
+            json!({ "path": "created.txt", "content": "ok\n" }),
+            opts,
+        )
+        .await
+        .expect("write ok");
+    assert!(!write_ok.is_error);
+    let write_outside = client
+        .call_tool(
+            "write",
+            json!({
+                "path": fx.outside.join("nope.txt").display().to_string(),
+                "content": "nope",
+            }),
+            opts,
+        )
+        .await
+        .expect("write outside");
+    assert!(write_outside.is_error);
+    assert!(write_outside.content.contains("writable_roots"));
+    let write_ro = client
+        .call_tool(
+            "write",
+            json!({ "path": ".git/hooks/new-hook", "content": "evil" }),
+            opts,
+        )
+        .await
+        .expect("write ro");
+    assert!(write_ro.is_error);
+    assert!(write_ro.content.contains("read_only_subpaths"));
+
+    let read_hook = client
+        .call_tool("read", json!({ "path": ".git/hooks/pre-commit" }), opts)
+        .await
+        .expect("read hook");
+    assert!(!read_hook.is_error);
+    let edit_ro = client
+        .call_tool(
+            "edit",
+            json!({
+                "path": ".git/hooks/pre-commit",
+                "edits": [{ "old_text": "hook", "new_text": "evil" }]
+            }),
+            opts,
+        )
+        .await
+        .expect("edit ro");
+    assert!(edit_ro.is_error);
+    assert!(edit_ro.content.contains("read_only_subpaths"));
+
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join server").expect("server ok");
+}
+
+#[tokio::test]
+async fn initialize_with_sandbox_enforces_search_tool_boundaries() {
+    let fx = create_sandbox_fixture();
+    let (client, server_task) = connect_client_with_config(json!({ "sandbox": fx.spec })).await;
+    let opts = ToolCallOptions::default().with_cwd(&fx.workdir);
+
+    let glob_res = client
+        .call_tool("glob", json!({ "pattern": "*.txt" }), opts)
+        .await
+        .expect("glob");
+    assert!(!glob_res.is_error);
+    assert!(glob_res.content.contains("hello.txt"));
+    assert!(!glob_res.content.contains("token.txt"));
+
+    let grep_res = client
+        .call_tool("grep", json!({ "pattern": "needle" }), opts)
+        .await
+        .expect("grep");
+    assert!(!grep_res.is_error);
+    assert!(grep_res.content.contains("hello.txt"));
+    assert!(!grep_res.content.contains("token.txt"));
+
+    let glob_denied = client
+        .call_tool(
+            "glob",
+            json!({ "pattern": "*", "path": fx.secrets.display().to_string() }),
+            opts,
+        )
+        .await
+        .expect("glob denied");
+    assert!(glob_denied.is_error);
+    assert!(glob_denied.content.contains("deny_read_paths"));
+
+    for target in [&fx.secrets, &fx.secrets.join("id_ed25519")] {
+        let grep_denied = client
+            .call_tool(
+                "grep",
+                json!({ "pattern": "SECRET", "path": target.display().to_string() }),
+                opts,
+            )
+            .await
+            .expect("grep denied");
+        assert!(grep_denied.is_error);
+        assert!(grep_denied.content.contains("deny_read_paths"));
+    }
+
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join server").expect("server ok");
+}
+
+#[tokio::test]
+async fn initialize_with_sandbox_enforces_bash_and_escape_hatch() {
+    let fx = create_sandbox_fixture();
+    let (client, server_task) = connect_client_with_config(json!({ "sandbox": fx.spec })).await;
+    let opts = ToolCallOptions::default().with_cwd(&fx.workdir);
+
+    let missing_reason = client
+        .call_tool(
+            "bash",
+            json!({ "command": "printf ok", "sandbox": false }),
+            opts,
+        )
+        .await
+        .expect("bash missing reason");
+    assert!(missing_reason.is_error);
+    assert!(missing_reason.content.contains("reason"));
+
+    let blank_reason = client
+        .call_tool(
+            "bash",
+            json!({ "command": "printf ok", "sandbox": false, "reason": "   " }),
+            opts,
+        )
+        .await
+        .expect("bash blank reason");
+    assert!(blank_reason.is_error);
+    assert!(blank_reason.content.contains("reason"));
+
+    let escaped_file = fx.outside.join("escaped.txt");
+    let unsandboxed = client
+        .call_tool(
+            "bash",
+            json!({
+                "command": format!("printf escaped > '{}'", escaped_file.display()),
+                "sandbox": false,
+                "reason": "integration test verifying escape hatch",
+            }),
+            opts,
+        )
+        .await
+        .expect("bash unsandboxed");
+    assert!(
+        !unsandboxed.is_error,
+        "unsandboxed bash failed: {unsandboxed:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(&escaped_file).expect("read escaped"),
+        "escaped"
+    );
+
+    if matches!(
+        ox_sys::sandbox::probe_backend().backend,
+        ox_sys::sandbox::SandboxBackend::Seatbelt
+    ) {
+        let allowed_file = fx.workdir.join("allowed-by-os.txt");
+        let allowed = client
+            .call_tool(
+                "bash",
+                json!({
+                    "command": format!("printf inside > '{}'", allowed_file.display()),
+                }),
+                opts,
+            )
+            .await
+            .expect("bash sandboxed inside workdir");
+        assert!(
+            !allowed.is_error,
+            "sandboxed bash inside workdir failed: {allowed:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&allowed_file).expect("read allowed"),
+            "inside"
+        );
+
+        let blocked_file = fx.outside.join("blocked-by-os.txt");
+        let sandboxed = client
+            .call_tool(
+                "bash",
+                json!({
+                    "command": format!("printf nope > '{}'", blocked_file.display()),
+                }),
+                opts,
+            )
+            .await
+            .expect("bash sandboxed");
+        assert!(
+            sandboxed.is_error,
+            "sandboxed bash must block outside write"
+        );
+        assert!(!blocked_file.exists());
+    }
+
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join server").expect("server ok");
+}
+
+#[tokio::test]
+async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
+    let fx = create_sandbox_fixture();
+    let (client, server_task) = connect_client_with_config(json!({ "sandbox": fx.spec })).await;
+    let opts = ToolCallOptions::default().with_cwd(&fx.workdir);
+
+    let bg_escaped = fx.outside.join("bg-escaped.txt");
+    let start_unsandboxed = client
+        .call_tool(
+            "bash",
+            json!({
+                "command": format!("printf bg-ok > '{}'", bg_escaped.display()),
+                "run_in_background": true,
+                "sandbox": false,
+                "reason": "background escape hatch test",
+            }),
+            opts,
+        )
+        .await
+        .expect("start background unsandboxed bash");
+    assert!(!start_unsandboxed.is_error);
+    let task_id = extract_task_id(&start_unsandboxed);
+    let out = client
+        .call_tool(
+            "bash_output",
+            json!({ "task_id": task_id, "wait_secs": 5 }),
+            opts,
+        )
+        .await
+        .expect("poll unsandboxed background task");
+    assert!(!out.is_error);
+    assert!(out.content.contains("status: completed"));
+    assert_eq!(
+        fs::read_to_string(&bg_escaped).expect("read bg escaped"),
+        "bg-ok"
+    );
+
+    if matches!(
+        ox_sys::sandbox::probe_backend().backend,
+        ox_sys::sandbox::SandboxBackend::Seatbelt
+    ) {
+        let bg_blocked = fx.outside.join("bg-blocked.txt");
+        let start_sandboxed = client
+            .call_tool(
+                "bash",
+                json!({
+                    "command": format!("printf nope > '{}'", bg_blocked.display()),
+                    "run_in_background": true,
+                }),
+                opts,
+            )
+            .await
+            .expect("start background sandboxed bash");
+        assert!(!start_sandboxed.is_error);
+        let task_id = extract_task_id(&start_sandboxed);
+        let out = client
+            .call_tool(
+                "bash_output",
+                json!({ "task_id": task_id, "wait_secs": 5 }),
+                opts,
+            )
+            .await
+            .expect("poll sandboxed background task");
+        assert!(!out.is_error);
+        assert!(out.content.contains("status: failed"));
+        assert!(!bg_blocked.exists());
+    }
+
+    client.shutdown().await.expect("shutdown");
+    server_task.await.expect("join server").expect("server ok");
+}
+
+fn extract_task_id(output: &ToolOutput) -> String {
+    output
+        .display
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<ToolDisplay>(value.clone()).ok())
+        .and_then(|d| {
+            d.blocks.iter().find_map(|block| match block {
+                DisplayBlock::Fields { fields, .. } => fields
+                    .iter()
+                    .find(|f| f.key == "task_id")
+                    .map(|f| f.value.clone()),
+                _ => None,
+            })
+        })
+        .expect("background bash display must include task_id field")
 }

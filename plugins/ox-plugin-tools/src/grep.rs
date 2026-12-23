@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read as _};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use globset::GlobMatcher;
 use ox_protocol::plugin::ToolDefinition;
@@ -18,9 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::display::clamped_text_block;
 use crate::{
-    BINARY_SNIFF_BYTES, MAX_OUTPUT_BYTES, TRUNCATION_FOOTER_RESERVE, ToolContext, ToolDisplay,
-    ToolError, ToolOutput, build_file_walker, compile_glob_pattern, format_relative_display_path,
-    format_search_summary, parse_args, resolve_optional_path,
+    BINARY_SNIFF_BYTES, MAX_OUTPUT_BYTES, SandboxRuntime, TRUNCATION_FOOTER_RESERVE, ToolContext,
+    ToolDisplay, ToolError, ToolOutput, build_file_walker, compile_glob_pattern,
+    format_relative_display_path, format_search_summary, parse_args, resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 100;
@@ -139,6 +140,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     };
 
     let display_root = base_prefix.as_deref().unwrap_or(".");
+    ctx.check_read(&search_root, display_root)?;
     let meta = tokio::fs::metadata(&search_root)
         .await
         .map_err(|err| ToolError::path_io(display_root, err))?;
@@ -148,14 +150,18 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
             "path is not a regular file or directory: {display_root}"
         )));
     }
+    let canonical_root = tokio::fs::canonicalize(&search_root)
+        .await
+        .map_err(|err| ToolError::path_io(display_root, err))?;
+    ctx.check_read(&canonical_root, display_root)?;
     if is_dir {
-        _ = tokio::fs::read_dir(&search_root)
+        _ = tokio::fs::read_dir(&canonical_root)
             .await
             .map_err(|err| ToolError::path_io(display_root, err))?;
     }
 
     let params = SearchParams {
-        root: search_root,
+        root: canonical_root,
         base_prefix: base_prefix.clone(),
         is_dir,
         regex,
@@ -164,6 +170,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         limit: args.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
         files_only: args.files_only,
         include_hidden: args.include_hidden.unwrap_or(true),
+        sandbox: ctx.sandbox.clone(),
         cancel: ctx.cancel.clone(),
     };
 
@@ -189,6 +196,7 @@ struct SearchParams {
     limit: usize,
     files_only: bool,
     include_hidden: bool,
+    sandbox: Option<Arc<SandboxRuntime>>,
     cancel: CancellationToken,
 }
 
@@ -254,7 +262,8 @@ fn run_search(params: &SearchParams) -> Result<SearchState, ToolError> {
         return Ok(state);
     }
 
-    let walker = build_file_walker(&params.root, params.include_hidden).build();
+    let walker =
+        build_file_walker(&params.root, params.include_hidden, params.sandbox.clone()).build();
     for entry in walker {
         if params.cancel.is_cancelled() {
             break;
