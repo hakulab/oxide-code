@@ -1,11 +1,36 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
 
 use tempfile::{TempDir, tempdir};
 
 use crate::{DisplayBlock, ToolDisplay, ToolError, ToolOutput};
+
+/// Creates a `0o000` directory and restores `0o755` on drop so panics never leak unreadable
+/// directories. Returns `None` when the current process can still read it (for example, as root).
+pub(crate) struct UnreadableDirGuard {
+    path: PathBuf,
+}
+
+impl UnreadableDirGuard {
+    pub(crate) fn create(path: PathBuf) -> Option<Self> {
+        fs::create_dir(&path).expect("create locked dir");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod 0000");
+        let guard = Self { path };
+        if fs::read_dir(&guard.path).is_ok() {
+            return None;
+        }
+        Some(guard)
+    }
+}
+
+impl Drop for UnreadableDirGuard {
+    fn drop(&mut self) {
+        _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o755));
+    }
+}
 
 /// Removes any staged pre-edit snapshot temporary files attached to `output`.
 pub(crate) fn cleanup_staged_snapshots(output: &ToolOutput) {

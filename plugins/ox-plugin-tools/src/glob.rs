@@ -216,7 +216,6 @@ fn build_glob_output(pattern: &str, path: Option<&str>, result: &GlobResult) -> 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
 
     use indoc::indoc;
     use serde_json::json;
@@ -224,7 +223,8 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        assert_path_io_error, assert_path_io_error_case, format_snapshot_matrix, format_tool_output,
+        UnreadableDirGuard, assert_path_io_error, assert_path_io_error_case,
+        format_snapshot_matrix, format_tool_output,
     };
 
     #[tokio::test]
@@ -381,17 +381,15 @@ mod tests {
     #[tokio::test]
     async fn glob_unreadable_directory_returns_path_io_error() {
         let dir = tempdir().expect("tempdir");
-        let locked = dir.path().join("locked");
-        fs::create_dir(&locked).expect("create locked dir");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("chmod 0000");
+        let Some(_locked) = UnreadableDirGuard::create(dir.path().join("locked")) else {
+            return;
+        };
         let ctx = ToolContext::new(dir.path());
 
-        let result = execute(&ctx, json!({ "pattern": "*.rs", "path": "locked" })).await;
-        // Restore permissions before tempdir cleanup.
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))
-            .expect("restore permissions");
+        let err = execute(&ctx, json!({ "pattern": "*.rs", "path": "locked" }))
+            .await
+            .expect_err("unreadable directory must fail");
 
-        let err = result.expect_err("unreadable directory must fail");
         assert_path_io_error(&err, "locked", io::ErrorKind::PermissionDenied);
     }
 

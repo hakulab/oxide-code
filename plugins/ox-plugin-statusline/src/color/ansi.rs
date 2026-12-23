@@ -46,7 +46,9 @@ impl SpanCollector {
 
 impl Perform for SpanCollector {
     fn print(&mut self, c: char) {
-        self.buf.push(c);
+        if !c.is_control() {
+            self.buf.push(c);
+        }
     }
 
     fn execute(&mut self, byte: u8) {
@@ -322,6 +324,12 @@ mod tests {
             ("non-sgr ESC", "a\x1bMb", "ab"),
             ("SOS string", concat!("a\x1bX", "ignored", "\x1b\\b"), "ab"),
             ("tab becomes space", "a\tb", "a b"),
+            ("C1 controls dropped", "a\u{0085}b\u{009b}c", "abc"),
+            (
+                "styled C1 controls dropped",
+                "\x1b[31ma\u{0085}b\u{009b}c\x1b[0m",
+                "abc",
+            ),
         ];
 
         for (label, input, expected) in cases {

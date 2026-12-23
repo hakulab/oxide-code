@@ -487,6 +487,15 @@ fn assert_context_region(
     assert_eq!(region.height, 1, "{label}");
     assert_eq!(region.action, expected_action, "{label}");
     assert_eq!(
+        usize::from(region.width),
+        expected_slice.width(),
+        "{label}: plain={plain:?} region={region:?}"
+    );
+    assert!(
+        usize::from(region.col) + usize::from(region.width) <= plain.width(),
+        "{label}: plain={plain:?} region={region:?}"
+    );
+    assert_eq!(
         slice_display_cols(&plain, region.col, region.width),
         expected_slice,
         "{label}: plain={plain:?} region={region:?}"

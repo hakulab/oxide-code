@@ -70,23 +70,22 @@ fn build_powerline_side(
         .unwrap_or(theme.status_bar);
         let cap = StyledSpan::styled(chevron, chevron_style(pill, neighbor));
         let content_spans = build_powerline_content(slot, pill, theme);
+        let push_segment = |bar: &mut RenderedBar| {
+            bar.push_region(slot.action.as_ref(), |bar| {
+                bar.push_span(StyledSpan::styled(" ", pill));
+                bar.extend_spans(content_spans);
+                bar.push_span(StyledSpan::styled(" ", pill));
+            });
+        };
 
         match side {
             Side::Left => {
-                bar.push_region(slot.action.as_ref(), |bar| {
-                    bar.push_span(StyledSpan::styled(" ", pill));
-                    bar.extend_spans(content_spans);
-                    bar.push_span(StyledSpan::styled(" ", pill));
-                });
+                push_segment(&mut bar);
                 bar.push_span(cap);
             }
             Side::Right => {
                 bar.push_span(cap);
-                bar.push_region(slot.action.as_ref(), |bar| {
-                    bar.push_span(StyledSpan::styled(" ", pill));
-                    bar.extend_spans(content_spans);
-                    bar.push_span(StyledSpan::styled(" ", pill));
-                });
+                push_segment(&mut bar);
             }
         }
     }

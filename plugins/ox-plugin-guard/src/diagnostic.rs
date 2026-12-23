@@ -12,6 +12,11 @@ const REDACT_PREFIX_BYTES: usize = 4_096;
 const DIAGNOSTIC_PREVIEW_CHARS: usize = 160;
 const STOP_REASON_MAX_CHARS: usize = 64;
 
+// Matches double-quoted, single-quoted, and JSON-escaped secret values, including values truncated
+// before their closing quote or on an unpaired trailing backslash.
+const QUOTED_SECRET_VALUE: &str =
+    r#"\\"(?:[^"\\]|\\[^"])*(?:\\"|"|\\?$)|"(?:\\.|[^"\\])*(?:"|\\?$)|'(?:\\.|[^'\\])*(?:'|\\?$)"#;
+
 // Matches PEM private key blocks, including truncated blocks extending to end of input.
 static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -22,9 +27,9 @@ static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 // Matches Authorization headers (quoted, unquoted, or JSON-escaped) and Bearer / Basic credentials.
 static AUTH_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(\bauthorization\\?["']?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\r\n}\]]+)|(?i)(\bbearer\s+)[^\s"'\\,;}\]]+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{12,}"#,
-    )
+    Regex::new(&format!(
+        r#"(?i)(\bauthorization\\?["']?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|[^\r\n}}\]]+)|(?i)(\bbearer\s+)[^\s"'\\,;}}\]]+|(?i)(\bbasic\s+)[A-Za-z0-9+/=_-]{{12,}}"#,
+    ))
     .expect("valid auth credential regex")
 });
 
@@ -45,9 +50,9 @@ static KNOWN_SECRET_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 // Matches key-value secret assignments, including JSON-escaped and truncated quoted values.
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b(?:\\?["'])?\s*[:=]\s*)(?:\\"(?:[^"\\]|\\[^"])*(?:\\"|"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}\]]+)"#,
-    )
+    Regex::new(&format!(
+        r#"(?i)((?:\\?["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|secret[_-]?key|private[_-]?key|password|passwd|pwd|secret|credential|x-api-key|(?:[A-Za-z0-9_-]*[_-])?token)\b(?:\\?["'])?\s*[:=]\s*)(?:{QUOTED_SECRET_VALUE}|(?-i:\[REDACTED\])|[^\s,;}}\]]+)"#,
+    ))
     .expect("valid key-value secret regex")
 });
 
@@ -232,6 +237,11 @@ mod tests {
                 r#"{\"Authorization\": [REDACTED], \"ok\": true}"#,
             ),
             (
+                "truncated Authorization ending with trailing backslash",
+                r#"{"Authorization": "Bearer secret}tail\"#,
+                r#"{"Authorization": [REDACTED]"#,
+            ),
+            (
                 "standalone Bearer",
                 "prefix Bearer bearer_secret_xyz987 suffix",
                 "prefix Bearer [REDACTED] suffix",
@@ -309,6 +319,26 @@ mod tests {
                 "truncated JSON-escaped api_key",
                 r#"{\"api_key\": \"secret"#,
                 r#"{\"api_key\": [REDACTED]"#,
+            ),
+            (
+                "truncated double-quoted api_key ending with trailing backslash",
+                r#"{"api_key": "secret word\"#,
+                r#"{"api_key": [REDACTED]"#,
+            ),
+            (
+                "truncated single-quoted api_key ending with trailing backslash",
+                r"api_key='secret word\",
+                "api_key=[REDACTED]",
+            ),
+            (
+                "truncated JSON-escaped api_key ending with trailing backslash",
+                r#"{\"api_key\": \"secret word\"#,
+                r#"{\"api_key\": [REDACTED]"#,
+            ),
+            (
+                "kv assignment with known prefix avoids double redaction",
+                "api_key=sk-liveFAKEKEY1234567890 other=1",
+                "api_key=[REDACTED] other=1",
             ),
             (
                 "AWS_SECRET_ACCESS_KEY",

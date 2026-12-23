@@ -189,6 +189,22 @@ impl RenderedBar {
         }
     }
 
+    fn append(&mut self, other: Self) {
+        let col_offset = self.width;
+        self.spans.extend(other.spans);
+        self.width += other.width;
+        for mut region in other.regions {
+            let Some(shifted) = usize::from(region.col)
+                .checked_add(col_offset)
+                .and_then(|c| u16::try_from(c).ok())
+            else {
+                continue;
+            };
+            region.col = shifted;
+            self.regions.push(region);
+        }
+    }
+
     fn push_region(&mut self, action: Option<&HitRegionAction>, build: impl FnOnce(&mut Self)) {
         let start = self.width;
         build(self);
@@ -284,9 +300,7 @@ fn render_bar<T>(
     if layout.leading_pad {
         bar.push_span(StyledSpan::styled(" ", layout.gap_style));
     }
-    let left_offset = bar.width;
-    bar.extend_spans(left.spans);
-    push_shifted_regions(&mut bar.regions, left.regions, left_offset);
+    bar.append(left);
 
     append_right_aligned(
         &mut bar,
@@ -434,26 +448,7 @@ fn append_right_aligned(bar: &mut RenderedBar, right: RenderedBar, opts: RightAl
     if gap_len > 0 {
         bar.push_span(StyledSpan::styled(" ".repeat(gap_len), opts.gap_style));
     }
-    let right_offset = bar.width;
-    bar.extend_spans(right.spans);
-    push_shifted_regions(&mut bar.regions, right.regions, right_offset);
-}
-
-fn push_shifted_regions(
-    out: &mut Vec<SurfaceHitRegion>,
-    regions: Vec<SurfaceHitRegion>,
-    col_offset: usize,
-) {
-    for mut region in regions {
-        let Some(shifted) = usize::from(region.col)
-            .checked_add(col_offset)
-            .and_then(|c| u16::try_from(c).ok())
-        else {
-            continue;
-        };
-        region.col = shifted;
-        out.push(region);
-    }
+    bar.append(right);
 }
 
 fn pad_to_width(bar: &mut RenderedBar, width: u16, fill_style: Style) {
