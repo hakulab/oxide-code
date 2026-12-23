@@ -124,7 +124,7 @@ ox complete -p "Explain Rust lifetimes in three sentences"
 
 When you open an untrusted workspace interactively, `ox` asks whether to load project-local resources. It saves approvals in `$XDG_STATE_HOME/ox/trusted.toml` and asks again on the next interactive launch if you decline (see [Project Trust]).
 
-Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `--profile` to select a discovered [profile][Subagents] that specifies a [model][Models].
+Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `--profile` to select a discovered [profile][Profiles] that specifies a [model][Models].
 
 ## Next Steps
 
@@ -135,8 +135,8 @@ Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `
 - [TUI] and [Themes]: layout presets, statusline styles, and color palettes
 - [Official Plugins]: enabling MCP servers, `/stats`, guard hooks, or custom compaction
 
-[cli-doctor]: ../reference/core/cli.md#ox-doctor
 [CLI Reference]: ../reference/core/cli.md
+[cli-doctor]: ../reference/core/cli.md#ox-doctor
 [Commands]: ../reference/tui/commands.md
 [Comparison & Migration]: migrating/index.md
 [Configuration Reference]: ../reference/core/configuration.md
@@ -146,7 +146,7 @@ Without configuration, `ox` uses the `google` wire. Pass `--model <id>` or use `
 [Models]: ../reference/core/models.md
 [Nix]: nix.md
 [Official Plugins]: ../reference/plugins/index.md
+[Profiles]: ../reference/extensions/subagents.md#profile-discovery-and-trust-gating
 [Project Trust]: ../reference/core/trust.md
-[Subagents]: ../reference/extensions/subagents.md
 [Themes]: ../reference/tui/themes.md
 [TUI]: ../reference/tui/tui.md

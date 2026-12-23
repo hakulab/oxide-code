@@ -511,8 +511,8 @@ Response:
 [hook-invoke]: #hookinvoke
 [Hooks]: ../extensions/hooks.md#stdin-payload
 [Plugin Callbacks]: callbacks.md
-[plugin-manifest]: protocol.md#initialize
 [Plugin Protocol]: protocol.md
+[plugin-manifest]: protocol.md#initialize
 [plugin-ui-render-context]: ui.md#shared-render-context
 [plugin-ui-tooldisplay]: ui.md#semantic-tool-display-blocks
 [plugin-ui-views]: ui.md#fullscreen-plugin-view-shell

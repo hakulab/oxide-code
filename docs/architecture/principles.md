@@ -47,24 +47,23 @@ If the first or second answer is yes, keep it outside `ox-core`.
 
 ### Shipped Convergences
 
-Three concrete designs in the current codebase illustrate how overlapping features collapse onto shared primitives:
+Concrete designs in the current codebase illustrate how overlapping features collapse onto shared primitives:
 
 - **Unified attachments (`ContentBlock::Attachment`)**: File attachments, clipboard images, and large bracketed text pastes (`text/plain` via [`insert_pasted_text`][tokens-rs]) all flow through [`ContentBlock::Attachment`][message-rs] and the content-addressed `blobs` table. Large pastes require no separate paste store, custom replay path, or special token accounting (see [TUI][tui-attachments] and [Sessions]).
 - **Cooperative background promotion (`DetachHandle` + `BackgroundTaskStore`)**: Foreground and background execution share one task model. Arming a [`DetachHandle`][agent-rs] lets an interactive frontend signal `task/detach` (`Ctrl+B Ctrl+B`) to promote a running `bash` command into [`BackgroundTaskStore`][tools-tasks] or promote a foreground `invoke_subagent` call into a background subagent while keeping live output intact (see [Subagents] and [Plugin Methods]).
 - **Opaque UI pass-through (`ox-protocol`)**: Tool `display` payloads (`ToolDisplay`) and fullscreen plugin `view` payloads (`PluginViewPayload`) are defined in [`ox-protocol`][ox-protocol] and pass through `ox-core` as opaque JSON. `ox-core` stays frontend-agnostic while `ox-tui` decodes, sanitizes, and clamps UI payloads to terminal bounds (see [Plugin UI]).
 
-> [!NOTE]
-> An open RFC in [#1846][issue-1846] (Unified Session Host Daemon) explores extending this orthogonal-primitives decomposition to session hosting (`Session`, `Daemon`, and `Client`) so TUI, CLI, and ACP clients can share one daemon-managed session lifecycle. That proposal is under design and is not shipped.
+An open RFC in [#1846][issue-1846] (Unified Session Host Daemon) explores extending this orthogonal-primitives decomposition to session hosting (`Session`, `Daemon`, and `Client`) so TUI, CLI, and ACP clients can share one daemon-managed session lifecycle. That proposal is an open design direction and is not shipped.
 
 ## Single Source of Truth and One-Way Projections
 
 Derived views, prompt blocks, and wire schemas are projected one-way from a single canonical source so consumers never drift or parse formatted prose back into structured state:
 
-| Canonical Source                                                       | One-Way Projection                                                                                      | Invariant Protected                                                                                          |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| [`SessionContextSnapshot`][protocol-commands] raw token counters       | `SessionContextSnapshot::reconcile()` returning `ReconciledSessionContext`                              | TUI `/context`, ACP `usage_update`, and plugins share one calculation for totals, provider delta, and window |
-| SQLite `messages.loaded_skills` and `compactions` (`CompactionInsert`) | `<compaction-summary>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` prompt XML | Compaction and replay reconstruct XML deterministically without parsing prompt prose (see [Compaction])      |
-| Rust `JsonSchema` wire types in [`ox-protocol`][ox-protocol]           | Committed [`wire-schema.json`][wire-schema] verified by [`wire_schema_matches_golden`][schema-tests]    | Breaking protocol v1 wire changes fail CI automatically (see [Testing] and [Plugin Protocol])                |
+| Canonical Source                                                       | One-Way Projection                                                                                      | Invariant Protected                                                                                     |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [`SessionContextSnapshot`][protocol-commands] raw token counters       | `SessionContextSnapshot::reconcile()` returning `ReconciledSessionContext`                              | TUI and ACP `/context`, and plugins share one calculation for totals, provider delta, and window        |
+| SQLite `messages.loaded_skills` and `compactions` (`CompactionInsert`) | `<compaction-summary>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` prompt XML | Compaction and replay reconstruct XML deterministically without parsing prompt prose (see [Compaction]) |
+| Rust `JsonSchema` wire types in [`ox-protocol`][ox-protocol]           | Committed [`wire-schema.json`][wire-schema] verified by [`wire_schema_matches_golden`][schema-tests]    | Breaking protocol v1 wire changes fail CI automatically (see [Testing] and [Plugin Protocol])           |
 
 ## Mapping Familiar Concepts
 

@@ -13,15 +13,15 @@ This page documents the shipped `ox` subcommands, flags, and session storage.
 
 Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 
-| Flag                       | Description                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------- |
-| `--api-key <key>`          | Override the API key when no credential is set in config                        |
-| `--base-url <url>`         | Override the provider base URL                                                  |
-| `--config <path>`          | Path to a [TOML configuration][Configuration] file (also read from `OX_CONFIG`) |
-| `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration               |
-| `--profile <name>`         | Named [agent profile][Profiles] from config or `profiles/` (fails fast missing) |
-| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                                    |
-| `-s`, `--system <text>`    | Optional system instruction                                                     |
+| Flag                       | Description                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `--api-key <key>`          | Override the API key when no credential is set in config                             |
+| `--base-url <url>`         | Override the provider base URL                                                       |
+| `--config <path>`          | Path to a [TOML configuration][Configuration] file (also read from `OX_CONFIG`)      |
+| `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration                    |
+| `--profile <name>`         | Named [agent profile][Profiles] from config or `profiles/` (fails fast when missing) |
+| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                                         |
+| `-s`, `--system <text>`    | Optional system instruction                                                          |
 
 When `--config` and `OX_CONFIG` are unset, `ox` looks for `$XDG_CONFIG_HOME/ox/config.toml`. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
 
