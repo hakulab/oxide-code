@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 
 use indoc::indoc;
 use serde_json::json;
@@ -465,16 +464,8 @@ async fn http_client_refreshes_auth_command_once_on_401_and_does_not_loop() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().expect("tempdir");
     let counter_path = dir.path().join("calls.txt");
-    let script_path = dir.path().join("token.sh");
-    std::fs::write(
-        &script_path,
-        format!(
-            "#!/bin/sh\nc=0\nif [ -f '{0}' ]; then c=$(cat '{0}'); fi\nc=$((c + 1))\necho \"$c\" > '{0}'\necho \"tok-$c\"\n",
-            counter_path.display()
-        ),
-    )
-    .expect("write auth script");
-    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let script_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auth_counter.sh");
 
     Mock::given(method("POST"))
         .and(path("/mcp"))
@@ -492,12 +483,12 @@ async fn http_client_refreshes_auth_command_once_on_401_and_does_not_loop() {
 
             if method_name == "tools/list" && auth == "Bearer tok-1" {
                 return ResponseTemplate::new(401)
-                    .insert_header("www-authenticate", "Bearer error=\"invalid_token\"");
+                    .insert_header("www-authenticate", r#"Bearer error="invalid_token""#);
             }
             if method_name == "tools/call" {
                 // Always return 401 to verify we retry at most once and never loop.
                 return ResponseTemplate::new(401)
-                    .insert_header("www-authenticate", "Bearer error=\"invalid_token\"");
+                    .insert_header("www-authenticate", r#"Bearer error="invalid_token""#);
             }
 
             let id = body.get("id").cloned().unwrap_or(Value::Null);
@@ -526,7 +517,10 @@ async fn http_client_refreshes_auth_command_once_on_401_and_does_not_loop() {
         .await;
 
     let cfg = McpServerConfig::Http(HttpServerConfig {
-        auth_command: Some(vec![script_path.to_string_lossy().into_owned()]),
+        auth_command: Some(vec![
+            script_path.to_string_lossy().into_owned(),
+            counter_path.to_string_lossy().into_owned(),
+        ]),
         auth_command_ttl_secs: Some(300),
         ..test_http_config(format!("{}/mcp", server.uri()))
     });

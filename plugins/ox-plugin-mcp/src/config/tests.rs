@@ -554,7 +554,7 @@ fn debug_redacts_inline_secrets_and_auth_command_args() {
             "super-secret-arg".to_owned(),
         ]),
         auth_command_ttl_secs: None,
-        oauth: Some(crate::config::OAuthConfig {
+        oauth: Some(OAuthConfig {
             client_id: Some("cid-visible".to_owned()),
             client_secret: Some("super-secret-oauth-client".to_owned()),
             client_secret_file: None,
@@ -694,22 +694,6 @@ fn split_cli_spec_rejects_empty_name_or_value() {
     }
 }
 
-fn assert_invalid_servers(cases: &[(&str, McpServerConfig)]) {
-    for (name, server) in cases {
-        let mut servers = BTreeMap::new();
-        servers.insert((*name).to_owned(), server.clone());
-        let config = McpConfig {
-            servers,
-            ..McpConfig::default()
-        };
-        let err = config.validate().expect_err("invalid config should fail");
-        assert!(
-            matches!(err, ConfigError::InvalidServer { name: ref n, .. } if n == name),
-            "unexpected error for `{name}`: {err:?}"
-        );
-    }
-}
-
 #[test]
 fn parses_and_validates_oauth_auth_command_ttl_and_subagent_only() {
     let valid_toml = NamedTempFile::with_suffix(".toml").expect("temp toml");
@@ -734,7 +718,8 @@ fn parses_and_validates_oauth_auth_command_ttl_and_subagent_only() {
     )
     .expect("write valid toml");
 
-    let cfg = McpConfig::from_file(valid_toml.path()).expect("valid phase 2 config");
+    let cfg =
+        McpConfig::from_file(valid_toml.path()).expect("valid OAuth and subagent_only config");
     assert!(cfg.servers["remote"].subagent_only());
     assert!(cfg.servers["local"].subagent_only());
     match &cfg.servers["remote"] {
@@ -789,6 +774,52 @@ fn parses_and_validates_oauth_auth_command_ttl_and_subagent_only() {
         assert!(
             err.to_string().contains(expected),
             "{label}: expected `{expected}`, got `{err}`"
+        );
+    }
+}
+
+#[test]
+fn merge_json_overlay_preserves_defer_tools_when_omitted_and_redacts_errors() {
+    let mut cfg = McpConfig {
+        defer_tools: false,
+        timeout_ms: Some(10_000),
+        ..McpConfig::default()
+    };
+    cfg.merge_json_overlay(r#"{"servers":{"remote":{"url":"https://mcp.example.com/rpc"}}}"#)
+        .expect("merge overlay without defer_tools");
+    assert!(
+        !cfg.defer_tools,
+        "omitted defer_tools in JSON overlay must not overwrite existing false"
+    );
+    assert_eq!(cfg.timeout_ms, Some(10_000));
+    assert!(cfg.servers.contains_key("remote"));
+
+    cfg.merge_json_overlay(r#"{"defer_tools":true,"timeout_ms":20000}"#)
+        .expect("merge overlay overriding defer_tools");
+    assert!(cfg.defer_tools);
+    assert_eq!(cfg.timeout_ms, Some(20_000));
+
+    let err = cfg
+        .merge_json_overlay(r#"{"timeout_ms":"super-secret-token"}"#)
+        .expect_err("invalid type must fail");
+    assert!(
+        !err.to_string().contains("super-secret-token"),
+        "JSON overlay error must redact string literals: {err}"
+    );
+}
+
+fn assert_invalid_servers(cases: &[(&str, McpServerConfig)]) {
+    for (name, server) in cases {
+        let mut servers = BTreeMap::new();
+        servers.insert((*name).to_owned(), server.clone());
+        let config = McpConfig {
+            servers,
+            ..McpConfig::default()
+        };
+        let err = config.validate().expect_err("invalid config should fail");
+        assert!(
+            matches!(err, ConfigError::InvalidServer { name: ref n, .. } if n == name),
+            "unexpected error for `{name}`: {err:?}"
         );
     }
 }

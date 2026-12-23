@@ -220,13 +220,13 @@ fn parse_json_expiry(
 
 fn parse_expires_at_value(val: &Value) -> Result<SystemTime, McpError> {
     if let Some(secs) = val.as_u64() {
-        return Ok(UNIX_EPOCH + Duration::from_secs(secs));
+        return checked_unix_timestamp(secs);
     }
     if let Some(secs) = val.as_i64() {
         if secs < 0 {
             return Ok(UNIX_EPOCH);
         }
-        return Ok(UNIX_EPOCH + Duration::from_secs(secs.cast_unsigned()));
+        return checked_unix_timestamp(secs.cast_unsigned());
     }
     if let Some(text) = val.as_str() {
         let ts: Timestamp = text.trim().parse().map_err(|_| McpError::AuthCommand {
@@ -237,12 +237,20 @@ fn parse_expires_at_value(val: &Value) -> Result<SystemTime, McpError> {
         if secs < 0 {
             return Ok(UNIX_EPOCH);
         }
-        return Ok(UNIX_EPOCH + Duration::from_secs(secs.cast_unsigned()));
+        return checked_unix_timestamp(secs.cast_unsigned());
     }
     Err(McpError::AuthCommand {
         reason: "auth_command JSON `expires_at` must be a Unix timestamp or RFC 3339 string"
             .to_owned(),
     })
+}
+
+fn checked_unix_timestamp(secs: u64) -> Result<SystemTime, McpError> {
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(secs))
+        .ok_or_else(|| McpError::AuthCommand {
+            reason: "auth_command JSON `expires_at` timestamp out of range".to_owned(),
+        })
 }
 
 /// Dynamic bearer authentication provider attached to [`AuthenticatingHttpClient`].
@@ -337,6 +345,42 @@ impl AuthenticatingHttpClient {
             err
         }
     }
+
+    async fn execute_with_auth<T, F, Fut>(
+        &self,
+        auth_header: Option<String>,
+        custom_headers: &HashMap<HeaderName, HeaderValue>,
+        mut call: F,
+    ) -> Result<T, StreamableHttpError<reqwest::Error>>
+    where
+        F: FnMut(Option<String>) -> Fut,
+        Fut: std::future::Future<Output = Result<T, StreamableHttpError<reqwest::Error>>>,
+    {
+        let Some(provider) =
+            self.should_attach_dynamic_auth(auth_header.as_deref(), custom_headers)
+        else {
+            return call(auth_header).await;
+        };
+
+        let (token, generation) = provider
+            .get_token(&self.cancel)
+            .await
+            .map_err(Self::map_provider_error)?;
+
+        match call(Some(token)).await {
+            Ok(resp) => Ok(resp),
+            Err(err) if is_http_401(&err) => {
+                let refreshed = provider
+                    .refresh_after_401(generation, &self.cancel)
+                    .await
+                    .map_err(Self::map_provider_error)?;
+                call(Some(refreshed))
+                    .await
+                    .map_err(|retry_err| self.map_post_retry_error(provider, retry_err))
+            }
+            Err(err) => Err(err),
+        }
+    }
 }
 
 fn is_http_401(err: &StreamableHttpError<reqwest::Error>) -> bool {
@@ -404,60 +448,17 @@ impl StreamableHttpClient for AuthenticatingHttpClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
         limits: StreamableHttpResponseLimits,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
-        let Some(provider) =
-            self.should_attach_dynamic_auth(auth_header.as_deref(), &custom_headers)
-        else {
-            return self
-                .inner
-                .post_message_with_response_limits(
-                    uri,
-                    message,
-                    session_id,
-                    auth_header,
-                    custom_headers,
-                    limits,
-                )
-                .await;
-        };
-
-        let (token, generation) = provider
-            .get_token(&self.cancel)
-            .await
-            .map_err(Self::map_provider_error)?;
-
-        let first = self
-            .inner
-            .post_message_with_response_limits(
+        self.execute_with_auth(auth_header, &custom_headers, |token| {
+            self.inner.post_message_with_response_limits(
                 Arc::clone(&uri),
                 message.clone(),
                 session_id.clone(),
-                Some(token),
+                token,
                 custom_headers.clone(),
                 limits,
             )
-            .await;
-
-        match first {
-            Ok(resp) => Ok(resp),
-            Err(err) if is_http_401(&err) => {
-                let refreshed = provider
-                    .refresh_after_401(generation, &self.cancel)
-                    .await
-                    .map_err(Self::map_provider_error)?;
-                self.inner
-                    .post_message_with_response_limits(
-                        uri,
-                        message,
-                        session_id,
-                        Some(refreshed),
-                        custom_headers,
-                        limits,
-                    )
-                    .await
-                    .map_err(|retry_err| self.map_post_retry_error(provider, retry_err))
-            }
-            Err(err) => Err(err),
-        }
+        })
+        .await
     }
 
     async fn delete_session(
@@ -467,44 +468,15 @@ impl StreamableHttpClient for AuthenticatingHttpClient {
         auth_header: Option<String>,
         custom_headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<(), StreamableHttpError<Self::Error>> {
-        let Some(provider) =
-            self.should_attach_dynamic_auth(auth_header.as_deref(), &custom_headers)
-        else {
-            return self
-                .inner
-                .delete_session(uri, session_id, auth_header, custom_headers)
-                .await;
-        };
-
-        let (token, generation) = provider
-            .get_token(&self.cancel)
-            .await
-            .map_err(Self::map_provider_error)?;
-
-        let first = self
-            .inner
-            .delete_session(
+        self.execute_with_auth(auth_header, &custom_headers, |token| {
+            self.inner.delete_session(
                 Arc::clone(&uri),
                 Arc::clone(&session_id),
-                Some(token),
+                token,
                 custom_headers.clone(),
             )
-            .await;
-
-        match first {
-            Ok(()) => Ok(()),
-            Err(err) if is_http_401(&err) => {
-                let refreshed = provider
-                    .refresh_after_401(generation, &self.cancel)
-                    .await
-                    .map_err(Self::map_provider_error)?;
-                self.inner
-                    .delete_session(uri, session_id, Some(refreshed), custom_headers)
-                    .await
-                    .map_err(|retry_err| self.map_post_retry_error(provider, retry_err))
-            }
-            Err(err) => Err(err),
-        }
+        })
+        .await
     }
 
     async fn get_stream(
@@ -536,67 +508,24 @@ impl StreamableHttpClient for AuthenticatingHttpClient {
         custom_headers: HashMap<HeaderName, HeaderValue>,
         max_sse_event_size: usize,
     ) -> Result<BoxStream<'static, Result<Sse, SseError>>, StreamableHttpError<Self::Error>> {
-        let Some(provider) =
-            self.should_attach_dynamic_auth(auth_header.as_deref(), &custom_headers)
-        else {
-            return self
-                .inner
-                .get_stream_with_max_sse_event_size(
-                    uri,
-                    session_id,
-                    last_event_id,
-                    auth_header,
-                    custom_headers,
-                    max_sse_event_size,
-                )
-                .await;
-        };
-
-        let (token, generation) = provider
-            .get_token(&self.cancel)
-            .await
-            .map_err(Self::map_provider_error)?;
-
-        let first = self
-            .inner
-            .get_stream_with_max_sse_event_size(
+        self.execute_with_auth(auth_header, &custom_headers, |token| {
+            self.inner.get_stream_with_max_sse_event_size(
                 Arc::clone(&uri),
                 session_id.clone(),
                 last_event_id.clone(),
-                Some(token),
+                token,
                 custom_headers.clone(),
                 max_sse_event_size,
             )
-            .await;
-
-        match first {
-            Ok(stream) => Ok(stream),
-            Err(err) if is_http_401(&err) => {
-                let refreshed = provider
-                    .refresh_after_401(generation, &self.cancel)
-                    .await
-                    .map_err(Self::map_provider_error)?;
-                self.inner
-                    .get_stream_with_max_sse_event_size(
-                        uri,
-                        session_id,
-                        last_event_id,
-                        Some(refreshed),
-                        custom_headers,
-                        max_sse_event_size,
-                    )
-                    .await
-                    .map_err(|retry_err| self.map_post_retry_error(provider, retry_err))
-            }
-            Err(err) => Err(err),
-        }
+        })
+        .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -662,25 +591,28 @@ mod tests {
             !err.to_string().contains("should-not-leak"),
             "error message must never leak command stdout: {err}"
         );
+
+        let overflow = parse_auth_command_output(
+            r#"{"token":"tok","expires_at":18446744073709551615}"#,
+            None,
+            now,
+        )
+        .expect_err("overflowing expires_at must return error instead of panicking");
+        assert!(overflow.to_string().contains("out of range"));
     }
 
     #[tokio::test]
     async fn auth_command_cache_caches_tokens_and_single_flights_401_refresh() {
         let dir = TempDir::new().expect("tempdir");
         let counter_path = dir.path().join("count.txt");
-        let script_path = dir.path().join("auth.sh");
-        fs::write(
-            &script_path,
-            format!(
-                "#!/bin/sh\nc=0\nif [ -f '{0}' ]; then c=$(cat '{0}'); fi\nc=$((c + 1))\necho \"$c\" > '{0}'\necho \"tok-$c\"\n",
-                counter_path.display()
-            ),
-        )
-        .expect("write script");
-        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let script_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/auth_counter.sh");
 
         let cache = Arc::new(AuthCommandCache::new(
-            vec![script_path.to_string_lossy().into_owned()],
+            vec![
+                script_path.to_string_lossy().into_owned(),
+                counter_path.to_string_lossy().into_owned(),
+            ],
             Some(Duration::from_secs(300)),
             Duration::from_secs(5),
         ));

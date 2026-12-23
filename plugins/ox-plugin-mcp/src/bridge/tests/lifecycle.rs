@@ -833,11 +833,16 @@ async fn initialize_reports_auth_required_without_blocking_and_scopes_subagent_o
         }),
     );
 
-    let bridge = TestBridge::new(McpConfig {
-        defer_tools: true,
-        servers,
-        ..McpConfig::default()
-    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = crate::auth::token_store::TokenStore::new(dir.path().join("tokens.json"));
+    let bridge = TestBridge::with_token_store(
+        McpConfig {
+            defer_tools: true,
+            servers,
+            ..McpConfig::default()
+        },
+        store,
+    );
     let started = Instant::now();
     let (resp, _) = bridge
         .handle_request(RpcRequest::new(1, "initialize", json!({})))
@@ -878,4 +883,53 @@ async fn initialize_reports_auth_required_without_blocking_and_scopes_subagent_o
     );
 
     bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_auth_command_rejects_unknown_non_oauth_and_stdio_servers() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "plain_http".to_owned(),
+        http_server_config("https://plain.example.invalid/mcp".to_owned()),
+    );
+    servers.insert(
+        "local_stdio".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::Single("true".to_owned()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            max_list_pages: None,
+            defer_tools: None,
+            subagent_only: false,
+        }),
+    );
+
+    let bridge = TestBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    for (req_id, args, expected) in [
+        (1, "auth missing", "unknown MCP server `missing`"),
+        (2, "auth plain_http", "does not have `[oauth]` configured"),
+        (3, "auth local_stdio", "stdio server"),
+    ] {
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new(
+                req_id,
+                "command/invoke",
+                json!({ "name": "mcp", "args": args }),
+            ))
+            .await;
+        let err = resp.expect("response").error.expect("error");
+        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
+        assert!(
+            err.message.contains(expected),
+            "expected `{expected}` in `{}`",
+            err.message
+        );
+    }
 }

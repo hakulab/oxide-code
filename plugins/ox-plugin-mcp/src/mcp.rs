@@ -20,7 +20,9 @@ use rmcp::model::{
     ResourceContents,
 };
 use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClientTransportConfig, StreamableHttpError,
+};
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
 use rmcp::{ClientHandler, ServiceExt as _};
 use serde_json::{Map, Value};
@@ -231,10 +233,22 @@ pub(crate) struct McpClient {
 
 impl McpClient {
     /// Connects to an MCP server, runs the `initialize` handshake, and returns the live client.
+    #[cfg(test)]
     pub(crate) async fn connect(
         server_name: &str,
         config: &McpServerConfig,
         startup_timeout: Option<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, McpError> {
+        Self::connect_with_token_store(server_name, config, startup_timeout, None, cancel).await
+    }
+
+    /// Connects to an MCP server using an optional explicit [`TokenStore`] override.
+    pub(crate) async fn connect_with_token_store(
+        server_name: &str,
+        config: &McpServerConfig,
+        startup_timeout: Option<Duration>,
+        token_store: Option<TokenStore>,
         cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         match config {
@@ -242,7 +256,15 @@ impl McpClient {
                 Self::connect_stdio(server_name, stdio, startup_timeout, cancel).await
             }
             McpServerConfig::Http(http) => {
-                Self::connect_http(server_name, http, startup_timeout, cancel).await
+                Self::connect_http_with_policy(
+                    server_name,
+                    http,
+                    startup_timeout,
+                    ReconnectPolicy::default(),
+                    token_store,
+                    cancel,
+                )
+                .await
             }
         }
     }
@@ -342,27 +364,12 @@ impl McpClient {
         })
     }
 
-    async fn connect_http(
-        server_name: &str,
-        config: &HttpServerConfig,
-        startup_timeout: Option<Duration>,
-        cancel: &CancellationToken,
-    ) -> Result<Self, McpError> {
-        Self::connect_http_with_policy(
-            server_name,
-            config,
-            startup_timeout,
-            ReconnectPolicy::default(),
-            cancel,
-        )
-        .await
-    }
-
     async fn connect_http_with_policy(
         server_name: &str,
         config: &HttpServerConfig,
         startup_timeout: Option<Duration>,
         policy: ReconnectPolicy,
+        token_store: Option<TokenStore>,
         cancel: &CancellationToken,
     ) -> Result<Self, McpError> {
         if cancel.is_cancelled() {
@@ -380,6 +387,7 @@ impl McpClient {
             &custom_headers,
             &http_client,
             auth_timeout,
+            token_store,
             cancel,
         )
         .await?;
@@ -762,6 +770,7 @@ async fn build_http_auth_provider(
     custom_headers: &HashMap<HeaderName, HeaderValue>,
     http_client: &reqwest::Client,
     auth_timeout: Duration,
+    token_store: Option<TokenStore>,
     cancel: &CancellationToken,
 ) -> Result<Option<BearerAuthProvider>, McpError> {
     if custom_headers.contains_key(&AUTHORIZATION) {
@@ -771,15 +780,18 @@ async fn build_http_auth_provider(
         let cache = Arc::new(AuthCommandCache::new(
             cmd.clone(),
             config.auth_command_ttl_secs.map(Duration::from_secs),
-            auth_timeout.min(config.timeout()),
+            config.timeout(),
         ));
-        _ = cache.get_token(cancel).await?;
+        _ = with_timeout(auth_timeout, "auth_command", cache.get_token(cancel)).await??;
         return Ok(Some(BearerAuthProvider::AuthCommand(cache)));
     }
     if let Some(oauth) = &config.oauth {
-        let store = TokenStore::default_store().map_err(|err| McpError::AuthCommand {
-            reason: err.to_string(),
-        })?;
+        let store = match token_store {
+            Some(store) => store,
+            None => TokenStore::default_store().map_err(|err| McpError::AuthCommand {
+                reason: err.to_string(),
+            })?,
+        };
         let provider = Arc::new(OAuthTokenProvider::new(
             server_name,
             &config.url,
@@ -798,8 +810,8 @@ async fn build_http_auth_provider(
 fn is_initialize_auth_required(err: &ClientInitializeError) -> bool {
     let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(node) = current {
-        if let Some(rmcp::transport::streamable_http_client::StreamableHttpError::AuthRequired(_)) =
-            node.downcast_ref::<rmcp::transport::streamable_http_client::StreamableHttpError<reqwest::Error>>()
+        if let Some(StreamableHttpError::AuthRequired(_)) =
+            node.downcast_ref::<StreamableHttpError<reqwest::Error>>()
         {
             return true;
         }

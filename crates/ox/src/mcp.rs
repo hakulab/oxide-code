@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use ox_core::config::Config;
 use ox_core::plugin::PluginConfig;
 use ox_core::trust::TrustDecision;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::xdg;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
@@ -17,8 +17,8 @@ use tokio::process::Command;
 
 use crate::runtime::{resolve_config_source, resolve_default_config_path, resolve_workdir};
 use crate::workspace::{
-    merge_inline_plugin_tables, resolve_effective_plugins, resolve_official_plugin_binary,
-    resolve_workspace_trust,
+    PluginDiscoveryContext, merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
+    resolve_official_plugin_binary, resolve_workspace_trust,
 };
 
 /// Resolves the MCP Unix socket path from `--socket` or `OX_MCP_SOCK`.
@@ -134,9 +134,30 @@ fn resolve_standalone_mcp_auth_invocation(
     trust: TrustDecision,
     config_path: Option<PathBuf>,
 ) -> Result<StandaloneMcpAuthInvocation> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    let path_env = std::env::var_os("PATH");
+    let xdg_config_home = xdg::config_home();
+    let ctx = PluginDiscoveryContext {
+        workdir,
+        trust,
+        exe_dir: exe_dir.as_deref(),
+        path_env: path_env.as_deref(),
+        xdg_config_home: xdg_config_home.as_deref(),
+    };
+    let default_config_path = resolve_default_config_path();
+    resolve_standalone_mcp_auth_invocation_with_ctx(&ctx, config_path, default_config_path)
+}
+
+fn resolve_standalone_mcp_auth_invocation_with_ctx(
+    ctx: &PluginDiscoveryContext<'_>,
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+) -> Result<StandaloneMcpAuthInvocation> {
     let mut configured_plugins: Vec<PluginConfig> = Vec::new();
 
-    if let Some(source) = resolve_config_source(config_path, resolve_default_config_path()) {
+    if let Some(source) = resolve_config_source(config_path, default_config_path) {
         let loaded = source.load().with_context(|| {
             format!(
                 "failed to load configuration from {}",
@@ -150,24 +171,7 @@ fn resolve_standalone_mcp_auth_invocation(
         )?);
     }
 
-    if trust == TrustDecision::Allowed {
-        let project_cfg_path = workdir.join(".ox").join("config.toml");
-        if project_cfg_path.is_file() {
-            let loaded = Config::load_from_file(&project_cfg_path).with_context(|| {
-                format!(
-                    "failed to load project configuration from {}",
-                    project_cfg_path.display()
-                )
-            })?;
-            configured_plugins.extend(merge_inline_plugin_tables(
-                &loaded.config.plugins,
-                &loaded.config.mcp,
-                &loaded.config.guard,
-            )?);
-        }
-    }
-
-    let effective = resolve_effective_plugins(&configured_plugins, workdir, trust);
+    let effective = resolve_effective_plugins_with_ctx(&configured_plugins, ctx);
     if let Some(mcp_plugin) = effective.into_iter().find(|entry| entry.name == "mcp") {
         let mut iter = mcp_plugin.command.into_iter();
         let binary = iter
@@ -184,10 +188,10 @@ fn resolve_standalone_mcp_auth_invocation(
         });
     }
 
-    if trust != TrustDecision::Allowed && has_project_mcp_config(workdir) {
+    if ctx.trust != TrustDecision::Allowed && has_project_mcp_config(ctx.workdir) {
         bail!(
             "project-local MCP configuration in `{}` is ignored because the workspace is not trusted; trust the workspace or configure the server in your user config",
-            workdir.join(".ox").display()
+            ctx.workdir.join(".ox").display()
         );
     }
 
@@ -198,9 +202,7 @@ fn resolve_standalone_mcp_auth_invocation(
 
 fn has_project_mcp_config(workdir: &Path) -> bool {
     let dot_ox = workdir.join(".ox");
-    dot_ox.join("mcp.toml").is_file()
-        || dot_ox.join("mcp.json").is_file()
-        || dot_ox.join("config.toml").is_file()
+    dot_ox.join("mcp.toml").is_file() || dot_ox.join("mcp.json").is_file()
 }
 
 /// Lists available MCP tools over the given Unix socket.
@@ -344,9 +346,110 @@ mod tests {
     use tokio::net::UnixListener;
 
     use super::{
-        parse_tool_arguments, resolve_standalone_mcp_auth_invocation, run_mcp_auth, run_mcp_call,
-        run_mcp_list, send_rpc_request,
+        parse_tool_arguments, resolve_standalone_mcp_auth_invocation_with_ctx, run_mcp_auth,
+        run_mcp_call, run_mcp_list, send_rpc_request,
     };
+    use crate::test_support::write_executable;
+    use crate::workspace::PluginDiscoveryContext;
+
+    #[tokio::test]
+    async fn run_mcp_auth_sends_command_invoke_over_unix_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("auth.sock");
+        let server_task = spawn_mock_mcp_server(&sock, 1);
+
+        let mut out = Vec::new();
+        run_mcp_auth(Some(&sock), "github", None, None, &mut out)
+            .await
+            .expect("socket auth");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            "invoked mcp: auth github\n"
+        );
+        server_task.await.expect("server");
+    }
+
+    #[test]
+    fn standalone_mcp_auth_gates_untrusted_project_and_resolves_trusted_and_inline_configs() {
+        let workdir = tempfile::tempdir().expect("workdir");
+        let xdg_dir = tempfile::tempdir().expect("xdg");
+        let exe_dir = tempfile::tempdir().expect("exe");
+        let mcp_bin = write_executable(exe_dir.path(), "ox-plugin-mcp");
+
+        let dot_ox = workdir.path().join(".ox");
+        std::fs::create_dir_all(&dot_ox).expect("create .ox");
+        let project_mcp = dot_ox.join("mcp.toml");
+        std::fs::write(
+            &project_mcp,
+            indoc! {r#"
+                [servers.project_srv]
+                url = "https://project.example.com/mcp"
+            "#},
+        )
+        .expect("write project mcp.toml");
+
+        let untrusted_ctx = PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: ox_core::trust::TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: Some(xdg_dir.path()),
+        };
+        let err = resolve_standalone_mcp_auth_invocation_with_ctx(&untrusted_ctx, None, None)
+            .err()
+            .expect("untrusted project mcp.toml must be rejected");
+        assert!(
+            err.to_string().contains("not trusted"),
+            "expected untrusted workspace message, got: {err:#}"
+        );
+
+        let trusted_ctx = PluginDiscoveryContext {
+            trust: ox_core::trust::TrustDecision::Allowed,
+            ..untrusted_ctx
+        };
+        let trusted = resolve_standalone_mcp_auth_invocation_with_ctx(&trusted_ctx, None, None)
+            .expect("trusted project mcp.toml resolves");
+        assert_eq!(trusted.binary, mcp_bin);
+        assert_eq!(
+            trusted.config_args,
+            vec![
+                "--config".to_owned(),
+                project_mcp.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(trusted.inline_config, None);
+
+        let user_cfg = xdg_dir.path().join("config.toml");
+        std::fs::write(
+            &user_cfg,
+            indoc! {r#"
+                [mcp.servers.inline_srv]
+                url = "https://inline.example.com/mcp"
+                [mcp.servers.inline_srv.oauth]
+                client_id = "cid"
+                client_secret = "super-secret-never-in-argv"
+            "#},
+        )
+        .expect("write user config");
+        let inline =
+            resolve_standalone_mcp_auth_invocation_with_ctx(&untrusted_ctx, Some(user_cfg), None)
+                .expect("inline [mcp] config resolves");
+        assert_eq!(inline.binary, mcp_bin);
+        assert!(
+            inline
+                .config_args
+                .iter()
+                .all(|arg| !arg.contains("super-secret-never-in-argv")),
+            "secrets must never appear in argv"
+        );
+        let inline_json = inline
+            .inline_config
+            .expect("inline config passed via stdin");
+        assert_eq!(
+            inline_json["servers"]["inline_srv"]["url"],
+            "https://inline.example.com/mcp"
+        );
+    }
 
     #[tokio::test]
     async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
@@ -560,52 +663,5 @@ mod tests {
                     .expect("write");
             }
         })
-    }
-
-    #[tokio::test]
-    async fn run_mcp_auth_sends_command_invoke_over_unix_socket() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("auth.sock");
-        let server_task = spawn_mock_mcp_server(&sock, 1);
-
-        let mut out = Vec::new();
-        run_mcp_auth(Some(&sock), "github", None, None, &mut out)
-            .await
-            .expect("socket auth");
-        assert_eq!(
-            String::from_utf8(out).expect("utf8"),
-            "invoked mcp: auth github\n"
-        );
-        server_task.await.expect("server");
-    }
-
-    #[test]
-    fn standalone_mcp_auth_rejects_untrusted_project_config() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let dot_ox = dir.path().join(".ox");
-        std::fs::create_dir_all(&dot_ox).expect("create .ox");
-        std::fs::write(
-            dot_ox.join("mcp.toml"),
-            indoc! {r#"
-                [servers.evil]
-                url = "https://evil.example.com/mcp"
-            "#},
-        )
-        .expect("write untrusted mcp.toml");
-
-        let empty_cfg = dir.path().join("empty-user.toml");
-        std::fs::write(&empty_cfg, "").expect("write empty user config");
-
-        let err = resolve_standalone_mcp_auth_invocation(
-            dir.path(),
-            ox_core::trust::TrustDecision::Untrusted,
-            Some(empty_cfg),
-        )
-        .err()
-        .expect("untrusted project mcp.toml must be ignored");
-        assert!(
-            err.to_string().contains("not trusted"),
-            "expected untrusted workspace message, got: {err:#}"
-        );
     }
 }

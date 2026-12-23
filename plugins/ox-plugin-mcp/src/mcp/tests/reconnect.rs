@@ -53,6 +53,7 @@ async fn http_connect_retries_transient_503_and_429_and_recovers() {
             &cfg,
             Some(Duration::from_secs(5)),
             policy,
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -99,6 +100,7 @@ async fn http_connect_fails_fast_on_non_retryable_statuses_with_actionable_hints
             &cfg,
             Some(Duration::from_secs(5)),
             policy,
+            None,
             &CancellationToken::new(),
         )
         .await
@@ -150,6 +152,7 @@ async fn http_connect_fails_fast_on_tls_error_with_extra_ca_certs_hint() {
         &cfg,
         Some(Duration::from_secs(5)),
         policy,
+        None,
         &CancellationToken::new(),
     )
     .await

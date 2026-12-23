@@ -62,8 +62,7 @@ async fn main() -> Result<()> {
         let mut raw = String::new();
         std::io::stdin().read_to_string(&mut raw)?;
         if !raw.trim().is_empty() {
-            let overlay = McpConfig::from_json_str(&raw)?;
-            config.merge_from(overlay);
+            config.merge_json_overlay(&raw)?;
         }
     }
     for spec in &cli.stdio {

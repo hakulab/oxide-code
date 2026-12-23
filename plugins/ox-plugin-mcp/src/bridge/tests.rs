@@ -9,6 +9,7 @@ use std::path::Path;
 use tokio::sync::Mutex;
 
 use super::McpBridge;
+use crate::auth::token_store::TokenStore;
 use crate::config::{HttpServerConfig, McpConfig, McpServerConfig};
 use crate::protocol::{RpcRequest, RpcResponse};
 
@@ -17,6 +18,10 @@ struct TestBridge(Mutex<McpBridge>);
 impl TestBridge {
     fn new(config: McpConfig) -> Self {
         Self(Mutex::new(McpBridge::new(config)))
+    }
+
+    fn with_token_store(config: McpConfig, store: TokenStore) -> Self {
+        Self(Mutex::new(McpBridge::new(config).with_token_store(store)))
     }
 
     async fn handle_request(&self, req: RpcRequest) -> (Option<RpcResponse>, bool) {

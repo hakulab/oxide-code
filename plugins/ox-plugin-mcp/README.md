@@ -151,7 +151,7 @@ headers = { Authorization = "Bearer token" }
 | `bearer_token_file`     | `string`              | Unset     | Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>` (ignored if already set)                                                                                     |
 | `auth_command`          | `string[]`            | Unset     | Command printing a plain-text bearer token or JSON object (`token` / `access_token` plus optional `expires_at` / `expires_in`) to stdout (ignored if `Authorization` or `bearer_token_file` is set) |
 | `auth_command_ttl_secs` | `integer`             | Unset     | Fallback cache TTL in seconds (`≥ 1`) for `auth_command` tokens when stdout does not include an explicit expiry                                                                                     |
-| `oauth`                 | `table`               | Unset     | OAuth 2.1 + PKCE configuration (`client_id`, `client_secret`, `client_secret_file`, `scopes`, `authorization_server`)                                                                               |
+| `oauth`                 | `table`               | Unset     | [OAuth 2.1 + PKCE](#oauth-21--pkce-serversnameoauth) authentication configuration for this server                                                                                                   |
 | `extra_ca_certs`        | `string[]`            | `[]`      | PEM CA certificate bundle paths (when non-empty, replaces the system trust store for this server)                                                                                                   |
 | `no_proxy`              | `boolean`             | `false`   | Disable system and environment HTTP proxies for this server                                                                                                                                         |
 | `timeout_ms`            | `integer`             | Inherited | Per-request timeout in milliseconds (defaults to top-level `timeout_ms`, otherwise `30000`)                                                                                                         |
@@ -168,6 +168,14 @@ Credential and environment precedence (highest to lowest):
 Secret files and `auth_command` are resolved when connecting to the server, and inline secrets are redacted in debug output. `auth_command` caches tokens in memory, refreshes proactively within `min(60s, ttl / 2)` before expiry, and performs a single-flight refresh on HTTP `401` (at most one retry per request) without logging command output.
 
 ### OAuth 2.1 + PKCE (`[servers.<name>.oauth]`)
+
+| Field                  | Type       | Default | Description                                                                                                       |
+| ---------------------- | ---------- | ------- | ----------------------------------------------------------------------------------------------------------------- |
+| `client_id`            | `string`   | Unset   | Pre-registered OAuth client identifier (attempts Dynamic Client Registration under RFC 7591 when omitted)         |
+| `client_secret`        | `string`   | Unset   | Optional inline OAuth client secret (redacted in debug output)                                                    |
+| `client_secret_file`   | `string`   | Unset   | Optional path to a secret file whose trimmed UTF-8 contents provide the OAuth client secret                       |
+| `scopes`               | `string[]` | `[]`    | Optional OAuth scopes requested during authorization                                                              |
+| `authorization_server` | `string`   | Unset   | Optional authorization server issuer URL override (skips RFC 9728 Protected Resource Metadata discovery when set) |
 
 OAuth-enabled HTTP servers never block startup or launch a browser during `initialize`. When no valid or silently refreshable token exists in `$XDG_STATE_HOME/ox/mcp-tokens.json` (`0600` file inside a `0700` directory, synchronized across processes via a sibling `.lock` file), the server immediately reports `auth_required` with instructions to run `/mcp auth <server>` or `ox mcp auth <server>`.
 

@@ -125,7 +125,7 @@ Manages persisted SQLite conversation sessions (see [Sessions] for schema, [comp
 
 Calls, authenticates, and inspects MCP servers via [`ox-plugin-mcp`][MCP Plugin]. Accepts `--socket <path>` (also read from `OX_MCP_SOCK`) globally.
 
-- `ox mcp auth <server> [-C <path>] [--config <path>]`: Run interactive OAuth 2.1 + PKCE authentication for `<server>`. When `--socket` or `OX_MCP_SOCK` is set, dispatches `/mcp auth <server>` over the running `ox-plugin-mcp` socket. Otherwise, resolves user configuration and (only when the workspace is trusted under [Project Trust]) project-local `.ox/mcp.{toml,json}` or `.ox/config.toml`, then runs `ox-plugin-mcp auth <server>` without passing secrets in command-line arguments.
+- `ox mcp auth <server> [-C <path>] [--config <path>]`: Run interactive OAuth 2.1 + PKCE authentication for `<server>`. When `--socket` or `OX_MCP_SOCK` is set, dispatches `/mcp auth <server>` over the running `ox-plugin-mcp` socket. Otherwise, resolves user configuration and (only when the workspace is trusted under [Project Trust]) project-local `.ox/mcp.{toml,json}`, then runs `ox-plugin-mcp auth <server>` without passing secrets in command-line arguments.
 - `ox mcp list [--json]`: List available MCP tools over the local Unix socket as tab-separated `<name>\t<description>` lines, or as formatted JSON with `--json`.
 - `ox mcp call <tool> [json]`: Call `<server>__<tool>` over the local Unix socket with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
 

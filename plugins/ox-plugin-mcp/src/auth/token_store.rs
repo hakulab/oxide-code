@@ -57,6 +57,10 @@ pub(crate) struct StoredToken {
     /// Unix epoch timestamp in seconds when `access_token` expires.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) expires_at: Option<i64>,
+    /// Observed lifetime in seconds when `access_token` was issued, used to compute the proactive
+    /// refresh window `min(60s, ttl / 2)` consistently across processes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ttl_secs: Option<u64>,
     /// Client identifier used to issue this token (including dynamically registered clients).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) client_id: Option<String>,
@@ -80,6 +84,7 @@ impl fmt::Debug for StoredToken {
                 &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
             )
             .field("expires_at", &self.expires_at)
+            .field("ttl_secs", &self.ttl_secs)
             .field("client_id", &self.client_id)
             .field(
                 "client_secret",
@@ -198,10 +203,11 @@ impl TokenStore {
     ///
     /// Callers must re-read disk state through [`TokenStoreGuard`] after entering `f` so
     /// concurrent `ox` processes observe updates written by a preceding lock holder.
-    pub(crate) async fn with_exclusive_lock<T, Fut, F>(&self, f: F) -> Result<T, TokenStoreError>
+    pub(crate) async fn with_exclusive_lock<T, E, Fut, F>(&self, f: F) -> Result<T, E>
     where
+        E: From<TokenStoreError>,
         F: FnOnce(TokenStoreGuard) -> Fut,
-        Fut: Future<Output = Result<T, TokenStoreError>>,
+        Fut: Future<Output = Result<T, E>>,
     {
         let path = self.path.clone();
         let lock_path = lock_path_for(&self.path);
@@ -215,10 +221,13 @@ impl TokenStore {
             acquire_exclusive_lock(&lock_path, timeout)
         })
         .await
-        .map_err(|err| TokenStoreError::Io {
-            path: self.path.clone(),
-            source: std::io::Error::other(err.to_string()),
-        })??;
+        .map_err(|err| {
+            E::from(TokenStoreError::Io {
+                path: self.path.clone(),
+                source: std::io::Error::other(err.to_string()),
+            })
+        })?
+        .map_err(E::from)?;
 
         let guard = TokenStoreGuard {
             path: self.path.clone(),
@@ -327,18 +336,6 @@ mod tests {
         StoredToken, TokenStore, TokenStoreError, normalize_resource_url, token_store_key,
     };
 
-    fn sample_token(access: &str) -> StoredToken {
-        StoredToken {
-            access_token: access.to_owned(),
-            refresh_token: Some("refresh-secret-value".to_owned()),
-            expires_at: Some(2_000_000_000),
-            client_id: Some("client-1".to_owned()),
-            client_secret: Some("client-secret-value".to_owned()),
-            token_endpoint: Some("https://auth.example.com/token".to_owned()),
-            scopes: Some(vec!["read".to_owned()]),
-        }
-    }
-
     #[test]
     fn stored_token_debug_redacts_secrets() {
         let token = sample_token("access-secret-value");
@@ -425,7 +422,7 @@ mod tests {
                     _ = acquired_tx.send(());
                     _ = release_rx.await;
                     drop(guard);
-                    Ok(())
+                    Ok::<(), TokenStoreError>(())
                 })
                 .await
                 .expect("holder lock");
@@ -440,5 +437,18 @@ mod tests {
 
         _ = release_tx.send(());
         holder.await.expect("holder finished");
+    }
+
+    fn sample_token(access: &str) -> StoredToken {
+        StoredToken {
+            access_token: access.to_owned(),
+            refresh_token: Some("refresh-secret-value".to_owned()),
+            expires_at: Some(2_000_000_000),
+            ttl_secs: Some(3600),
+            client_id: Some("client-1".to_owned()),
+            client_secret: Some("client-secret-value".to_owned()),
+            token_endpoint: Some("https://auth.example.com/token".to_owned()),
+            scopes: Some(vec!["read".to_owned()]),
+        }
     }
 }

@@ -8,7 +8,7 @@ use std::iter::Peekable;
 use std::str::Chars;
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use futures_util::future::join_all;
 use indoc::indoc;
 use ox_jsonrpc::{parse_optional_params, parse_params};
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 pub use self::server::serve;
 use crate::auth::oauth::run_interactive_auth;
 use crate::auth::token_store::TokenStore;
-use crate::config::{McpConfig, McpServerConfig, redact_serde_string_literals};
+use crate::config::{HttpServerConfig, McpConfig, McpServerConfig, redact_serde_string_literals};
 use crate::mcp::{
     McpClient, McpError, build_http_client, format_stderr_suffix, is_transient_mcp_error,
 };
@@ -76,6 +76,64 @@ fn warn_host_log(message: String) -> HostLogParams {
     }
 }
 
+/// Runs standalone interactive OAuth 2.1 authentication for `server` from `config` and persists
+/// the resulting token in the XDG state token store.
+pub async fn authenticate_server_cli(config: &McpConfig, server: &str) -> anyhow::Result<String> {
+    config.validate()?;
+    let http = resolve_oauth_http_server(config, server).map_err(|msg| anyhow!("{msg}"))?;
+    let cancel = CancellationToken::new();
+    run_oauth_for_http_server(&http, None, &cancel)
+        .await
+        .map_err(|msg| anyhow!("{msg}"))?;
+    Ok(format!("Authenticated MCP server `{server}`."))
+}
+
+fn resolve_oauth_http_server(config: &McpConfig, server: &str) -> Result<HttpServerConfig, String> {
+    let Some(raw) = config.servers.get(server) else {
+        let configured: Vec<&str> = config.servers.keys().map(String::as_str).collect();
+        let detail = if configured.is_empty() {
+            "no MCP servers are configured".to_owned()
+        } else {
+            format!("configured servers: {}", configured.join(", "))
+        };
+        return Err(format!("unknown MCP server `{server}` ({detail})"));
+    };
+    let resolved = config.resolve_server(raw);
+    let McpServerConfig::Http(http) = resolved else {
+        return Err(format!(
+            "MCP server `{server}` is a stdio server and does not support OAuth"
+        ));
+    };
+    if http.oauth.is_none() {
+        return Err(format!(
+            "MCP server `{server}` does not have `[oauth]` configured"
+        ));
+    }
+    Ok(http)
+}
+
+async fn run_oauth_for_http_server(
+    http: &HttpServerConfig,
+    token_store: Option<TokenStore>,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let oauth_config = http
+        .oauth
+        .as_ref()
+        .expect("validated oauth config is present");
+    let http_client = build_http_client(http)
+        .await
+        .map_err(|err| err.to_string())?;
+    let store = match token_store {
+        Some(store) => store,
+        None => TokenStore::default_store().map_err(|err| err.to_string())?,
+    };
+    _ = run_interactive_auth(&http.url, oauth_config, &http_client, &store, cancel)
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct InlineMcpConfig {
     defer_tools: Option<bool>,
@@ -96,6 +154,7 @@ struct ServerFailure {
 struct McpBridge {
     lifecycle: Arc<Mutex<()>>,
     config: McpConfig,
+    token_store: Option<TokenStore>,
     clients: BTreeMap<String, Arc<McpClient>>,
     failed_servers: BTreeMap<String, ServerFailure>,
     tools_by_server: BTreeMap<String, Vec<ToolDefinition>>,
@@ -113,6 +172,7 @@ impl McpBridge {
         Self {
             lifecycle: Arc::new(Mutex::new(())),
             config,
+            token_store: None,
             clients: BTreeMap::new(),
             failed_servers: BTreeMap::new(),
             tools_by_server: BTreeMap::new(),
@@ -124,6 +184,12 @@ impl McpBridge {
             initialized: false,
             shutting_down: false,
         }
+    }
+
+    #[cfg(test)]
+    fn with_token_store(mut self, token_store: TokenStore) -> Self {
+        self.token_store = Some(token_store);
+        self
     }
 
     /// Handles a single incoming JSON-RPC request without holding the mutex across upstream MCP I/O.
@@ -587,56 +653,23 @@ impl McpBridge {
         server: &str,
         logs: &mut Vec<HostLogParams>,
     ) -> Result<PluginCommandOutput, RpcError> {
-        let (http_config, shutdown_token) = {
+        let (http_config, token_store, shutdown_token) = {
             let guard = bridge.lock().await;
             if guard.shutting_down {
                 return Err(RpcError::invalid_request("bridge is shutting down"));
             }
-            let Some(raw) = guard.config.servers.get(server) else {
-                let configured: Vec<&str> =
-                    guard.config.servers.keys().map(String::as_str).collect();
-                let detail = if configured.is_empty() {
-                    "no MCP servers are configured".to_owned()
-                } else {
-                    format!("configured servers: {}", configured.join(", "))
-                };
-                return Err(RpcError::invalid_params(format!(
-                    "unknown MCP server `{server}` ({detail})"
-                )));
-            };
-            let resolved = guard.config.resolve_server(raw);
-            let McpServerConfig::Http(http) = resolved else {
-                return Err(RpcError::invalid_params(format!(
-                    "MCP server `{server}` is a stdio server and does not support OAuth"
-                )));
-            };
-            if http.oauth.is_none() {
-                return Err(RpcError::invalid_params(format!(
-                    "MCP server `{server}` does not have `[oauth]` configured"
-                )));
-            }
-            (http, guard.shutdown_token.clone())
+            let http = resolve_oauth_http_server(&guard.config, server)
+                .map_err(RpcError::invalid_params)?;
+            (
+                http,
+                guard.token_store.clone(),
+                guard.shutdown_token.clone(),
+            )
         };
 
-        let oauth_config = http_config
-            .oauth
-            .as_ref()
-            .expect("validated oauth config is present");
-        let http_client = build_http_client(&http_config)
+        run_oauth_for_http_server(&http_config, token_store, &shutdown_token)
             .await
-            .map_err(|err| RpcError::internal_error(err.to_string()))?;
-        let token_store =
-            TokenStore::default_store().map_err(|err| RpcError::internal_error(err.to_string()))?;
-
-        _ = run_interactive_auth(
-            &http_config.url,
-            oauth_config,
-            &http_client,
-            &token_store,
-            &shutdown_token,
-        )
-        .await
-        .map_err(|err| RpcError::internal_error(err.to_string()))?;
+            .map_err(RpcError::internal_error)?;
 
         let (status, manifest) = Self::reconnect_server(bridge, server, None, logs).await?;
         let content = match status.state {
@@ -726,7 +759,7 @@ impl McpBridge {
             return Ok((service, manifest));
         }
 
-        let (server_config, deferred, old_client, shutdown_token) = {
+        let (server_config, deferred, old_client, token_store, shutdown_token) = {
             let mut guard = bridge.lock().await;
             if let Some(expected_client) = expected
                 && guard
@@ -761,8 +794,15 @@ impl McpBridge {
             guard.commands_by_server.remove(name);
             guard.rebuild_tools();
             guard.rebuild_commands();
+            let token_store = guard.token_store.clone();
             let shutdown_token = guard.shutdown_token.clone();
-            (server_config, deferred, old_client, shutdown_token)
+            (
+                server_config,
+                deferred,
+                old_client,
+                token_store,
+                shutdown_token,
+            )
         };
 
         if let Some(old_client) = old_client {
@@ -773,6 +813,7 @@ impl McpBridge {
             name,
             &server_config,
             deferred,
+            token_store,
             &shutdown_token,
         ))
         .await;
@@ -862,7 +903,7 @@ impl McpBridge {
         bridge: &Mutex<Self>,
         logs: &mut Vec<HostLogParams>,
     ) -> PluginManifest {
-        let (old_clients, server_entries, shutdown_token) = {
+        let (old_clients, server_entries, token_store, shutdown_token) = {
             let mut guard = bridge.lock().await;
             let old_clients = guard.drain_for_shutdown();
             let server_entries: Vec<(String, McpServerConfig, bool)> = guard
@@ -875,8 +916,9 @@ impl McpBridge {
                     (name.clone(), resolved, deferred)
                 })
                 .collect();
+            let token_store = guard.token_store.clone();
             let shutdown_token = guard.shutdown_token.clone();
-            (old_clients, server_entries, shutdown_token)
+            (old_clients, server_entries, token_store, shutdown_token)
         };
 
         shutdown_clients(old_clients).await;
@@ -886,9 +928,11 @@ impl McpBridge {
                 .into_iter()
                 .map(|(name, server_config, deferred)| {
                     let cancel = shutdown_token.clone();
+                    let store = token_store.clone();
                     async move {
                         let outcome =
-                            initialize_server(&name, &server_config, deferred, &cancel).await;
+                            initialize_server(&name, &server_config, deferred, store, &cancel)
+                                .await;
                         (name, outcome)
                     }
                 }),
@@ -1261,38 +1305,6 @@ fn format_single_reconnect_summary(status: &PluginServiceStatus) -> String {
     }
 }
 
-/// Runs standalone interactive OAuth 2.1 authentication for `server` from `config` and persists
-/// the resulting token in the XDG state token store.
-pub async fn authenticate_server_cli(config: &McpConfig, server: &str) -> anyhow::Result<String> {
-    config.validate()?;
-    let raw = config.servers.get(server).ok_or_else(|| {
-        let configured: Vec<&str> = config.servers.keys().map(String::as_str).collect();
-        if configured.is_empty() {
-            anyhow!("unknown MCP server `{server}` (no MCP servers are configured)")
-        } else {
-            anyhow!(
-                "unknown MCP server `{server}` (configured servers: {})",
-                configured.join(", ")
-            )
-        }
-    })?;
-    let resolved = config.resolve_server(raw);
-    let McpServerConfig::Http(http) = resolved else {
-        bail!("MCP server `{server}` is a stdio server and does not support OAuth");
-    };
-    let oauth_config = http
-        .oauth
-        .as_ref()
-        .ok_or_else(|| anyhow!("MCP server `{server}` does not have `[oauth]` configured"))?;
-
-    let http_client = build_http_client(&http).await?;
-    let token_store = TokenStore::default_store()?;
-    let cancel = CancellationToken::new();
-
-    _ = run_interactive_auth(&http.url, oauth_config, &http_client, &token_store, &cancel).await?;
-    Ok(format!("Authenticated MCP server `{server}`."))
-}
-
 fn format_tool_count(tool_count: usize) -> String {
     if tool_count == 1 {
         "1 tool".to_owned()
@@ -1311,24 +1323,31 @@ async fn initialize_server(
     name: &str,
     server_config: &McpServerConfig,
     deferred: bool,
+    token_store: Option<TokenStore>,
     cancel: &CancellationToken,
 ) -> Result<ServerInitOutput, ServerFailure> {
     let startup_timeout = server_config.startup_timeout();
     let subagent_only = server_config.subagent_only();
     let deadline = tokio::time::Instant::now() + startup_timeout;
 
-    let client = McpClient::connect(name, server_config, Some(startup_timeout), cancel)
-        .await
-        .map_err(|err| match err {
-            McpError::AuthRequired { message, .. } => ServerFailure {
-                state: PluginServiceState::AuthRequired,
-                message,
-            },
-            other => ServerFailure {
-                state: PluginServiceState::Failed,
-                message: other.to_string(),
-            },
-        })?;
+    let client = McpClient::connect_with_token_store(
+        name,
+        server_config,
+        Some(startup_timeout),
+        token_store,
+        cancel,
+    )
+    .await
+    .map_err(|err| match err {
+        McpError::AuthRequired { message, .. } => ServerFailure {
+            state: PluginServiceState::AuthRequired,
+            message,
+        },
+        other => ServerFailure {
+            state: PluginServiceState::Failed,
+            message: other.to_string(),
+        },
+    })?;
 
     let tools_timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
     let tools = match client

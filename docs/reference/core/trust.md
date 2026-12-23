@@ -18,7 +18,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models]).
 - **Guard rules**: `.ox/guard.toml` discovered for `ox-plugin-guard` auto-enablement (see [Guard Plugin]).
-- **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement, as well as `.ox/config.toml` when running standalone `ox mcp auth` (see [MCP Plugin]).
+- **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin]).
 
 ## Trusting and Revoking a Workspace
 

@@ -15,12 +15,14 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 use super::token_store::{
-    StoredToken, TokenStore, TokenStoreError, normalize_resource_url, token_store_key,
+    StoredToken, TokenStore, TokenStoreError, TokenStoreGuard, normalize_resource_url,
+    token_store_key,
 };
 use crate::config::OAuthConfig;
 use crate::mcp::{McpError, auth_required_message, read_secret_file};
 
 const MAX_CALLBACK_HEADER_BYTES: usize = 8 * 1024;
+const MAX_CALLBACK_CONN_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_PROACTIVE_REFRESH_WINDOW_SECS: i64 = 60;
 const MIN_PROACTIVE_REFRESH_WINDOW_SECS: i64 = 1;
@@ -85,7 +87,6 @@ pub(crate) enum OAuthError {
 struct ProtectedResourceMetadata {
     #[serde(default)]
     authorization_servers: Vec<String>,
-    #[serde(default)]
     scopes_supported: Option<Vec<String>>,
 }
 
@@ -113,18 +114,14 @@ struct DynamicClientRegistrationRequest<'a> {
 #[derive(Deserialize)]
 struct DynamicClientRegistrationResponse {
     client_id: String,
-    #[serde(default)]
     client_secret: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct TokenEndpointResponse {
     access_token: String,
-    #[serde(default)]
     expires_in: Option<u64>,
-    #[serde(default)]
     refresh_token: Option<String>,
-    #[serde(default)]
     scope: Option<String>,
 }
 
@@ -138,6 +135,7 @@ struct ParsedTokenResponse {
     access_token: String,
     refresh_token: Option<String>,
     expires_at: Option<i64>,
+    ttl_secs: Option<u64>,
     scopes: Option<Vec<String>>,
 }
 
@@ -153,9 +151,6 @@ pub(crate) struct PkcePair {
 #[derive(Default)]
 struct OAuthMemoryState {
     token: Option<StoredToken>,
-    /// Lifetime in seconds observed when `token` was acquired, used to compute the proactive
-    /// refresh window `min(60s, ttl/2)`.
-    ttl_secs: Option<i64>,
     generation: u64,
 }
 
@@ -218,7 +213,7 @@ impl OAuthTokenProvider {
         {
             let guard = self.state.lock().await;
             if let Some(token) = &guard.token
-                && !needs_refresh(token, guard.ttl_secs, now)
+                && !needs_refresh(token, now)
             {
                 return Ok((token.access_token.clone(), guard.generation));
             }
@@ -233,7 +228,7 @@ impl OAuthTokenProvider {
         {
             let guard = self.state.lock().await;
             if let Some(token) = &guard.token
-                && !needs_refresh(token, guard.ttl_secs, now)
+                && !needs_refresh(token, now)
             {
                 return Ok((token.access_token.clone(), guard.generation));
             }
@@ -286,7 +281,7 @@ impl OAuthTokenProvider {
         let rejected = rejected_access_token.map(str::to_owned);
         let cancel = cancel.clone();
 
-        let refresh_outcome: Result<(StoredToken, Option<i64>), OAuthRefreshOutcome> = self
+        let refresh_outcome: Result<StoredToken, OAuthRefreshOutcome> = self
             .token_store
             .with_exclusive_lock(move |guard| async move {
                 refresh_under_store_lock(
@@ -300,24 +295,19 @@ impl OAuthTokenProvider {
                 )
                 .await
             })
-            .await
-            .map_err(|err| McpError::AuthCommand {
-                reason: err.to_string(),
-            })?;
+            .await;
 
         match refresh_outcome {
-            Ok((token, ttl_secs)) => {
+            Ok(token) => {
                 let mut state = self.state.lock().await;
                 let access = token.access_token.clone();
                 state.token = Some(token);
-                state.ttl_secs = ttl_secs;
                 state.generation = state.generation.saturating_add(1);
                 Ok((access, state.generation))
             }
             Err(OAuthRefreshOutcome::AuthRequired) => {
                 let mut state = self.state.lock().await;
                 state.token = None;
-                state.ttl_secs = None;
                 Err(McpError::AuthRequired {
                     message: auth_required_message(&server_name),
                     server: server_name,
@@ -332,16 +322,16 @@ impl OAuthTokenProvider {
 }
 
 async fn refresh_under_store_lock(
-    guard: super::token_store::TokenStoreGuard,
+    guard: TokenStoreGuard,
     store_key: String,
     server_url: &str,
     oauth_config: &OAuthConfig,
     http_client: &reqwest::Client,
     rejected: Option<&str>,
     cancel: &CancellationToken,
-) -> Result<Result<(StoredToken, Option<i64>), OAuthRefreshOutcome>, TokenStoreError> {
+) -> Result<StoredToken, OAuthRefreshOutcome> {
     let Some(current) = guard.get(&store_key)? else {
-        return Ok(Err(OAuthRefreshOutcome::AuthRequired));
+        return Err(OAuthRefreshOutcome::AuthRequired);
     };
 
     let now = unix_now_secs();
@@ -349,14 +339,13 @@ async fn refresh_under_store_lock(
 
     // Another `ox` process may have already rotated the token while we waited for the
     // cross-process lock; adopt it without double-spending the refresh token.
-    if !is_rejected && !needs_refresh(&current, None, now) {
-        let ttl = current.expires_at.map(|exp| (exp - now).max(1));
-        return Ok(Ok((current, ttl)));
+    if !is_rejected && !needs_refresh(&current, now) {
+        return Ok(current);
     }
 
     let Some(refresh_token) = current.refresh_token.clone() else {
         _ = guard.remove(&store_key)?;
-        return Ok(Err(OAuthRefreshOutcome::AuthRequired));
+        return Err(OAuthRefreshOutcome::AuthRequired);
     };
 
     let client_id = oauth_config
@@ -365,21 +354,21 @@ async fn refresh_under_store_lock(
         .or_else(|| current.client_id.clone());
     let Some(client_id) = client_id else {
         _ = guard.remove(&store_key)?;
-        return Ok(Err(OAuthRefreshOutcome::AuthRequired));
+        return Err(OAuthRefreshOutcome::AuthRequired);
     };
 
-    let client_secret = match resolve_client_secret(oauth_config, &current).await {
-        Ok(secret) => secret,
-        Err(err) => return Ok(Err(OAuthRefreshOutcome::Other(err))),
-    };
+    let client_secret = resolve_client_secret(oauth_config, &current)
+        .await
+        .map_err(OAuthRefreshOutcome::Other)?;
 
     let token_endpoint = match current.token_endpoint.clone() {
         Some(ep) => ep,
-        None => match discover_endpoints(http_client, server_url, oauth_config, None, cancel).await
-        {
-            Ok(meta) => meta.token_endpoint,
-            Err(err) => return Ok(Err(OAuthRefreshOutcome::Other(err))),
-        },
+        None => {
+            discover_endpoints(http_client, server_url, oauth_config, cancel)
+                .await
+                .map_err(OAuthRefreshOutcome::Other)?
+                .token_endpoint
+        }
     };
 
     match refresh_access_token(
@@ -392,30 +381,37 @@ async fn refresh_under_store_lock(
     )
     .await
     {
-        Ok((new_token, ttl)) => {
+        Ok(new_token) => {
             let merged = StoredToken {
                 access_token: new_token.access_token,
                 refresh_token: new_token.refresh_token.or(Some(refresh_token)),
                 expires_at: new_token.expires_at,
+                ttl_secs: new_token.ttl_secs,
                 client_id: Some(client_id),
                 client_secret: current.client_secret,
                 token_endpoint: Some(token_endpoint),
                 scopes: new_token.scopes.or(current.scopes),
             };
             guard.set(store_key, merged.clone())?;
-            Ok(Ok((merged, ttl)))
+            Ok(merged)
         }
         Err(OAuthError::InvalidGrant) => {
             _ = guard.remove(&store_key)?;
-            Ok(Err(OAuthRefreshOutcome::AuthRequired))
+            Err(OAuthRefreshOutcome::AuthRequired)
         }
-        Err(err) => Ok(Err(OAuthRefreshOutcome::Other(err))),
+        Err(err) => Err(OAuthRefreshOutcome::Other(err)),
     }
 }
 
 enum OAuthRefreshOutcome {
     AuthRequired,
     Other(OAuthError),
+}
+
+impl From<TokenStoreError> for OAuthRefreshOutcome {
+    fn from(err: TokenStoreError) -> Self {
+        Self::Other(OAuthError::TokenStore(err))
+    }
 }
 
 /// Runs the interactive OAuth 2.1 + PKCE authorization code flow and persists the resulting token
@@ -458,7 +454,7 @@ where
     }
 
     let _validated_server = validate_oauth_endpoint_url(server_url, "server")?;
-    let metadata = discover_endpoints(http_client, server_url, oauth_config, None, cancel).await?;
+    let metadata = discover_endpoints(http_client, server_url, oauth_config, cancel).await?;
 
     if let Some(methods) = &metadata.code_challenge_methods_supported
         && !methods.iter().any(|m| m == "S256")
@@ -517,7 +513,7 @@ where
 
     let code = wait_for_callback(listener, &state, callback_timeout, cancel).await?;
 
-    let (token_resp, _ttl) = exchange_authorization_code(
+    let token_resp = exchange_authorization_code(
         http_client,
         &metadata.token_endpoint,
         &code,
@@ -533,6 +529,7 @@ where
         access_token: token_resp.access_token,
         refresh_token: token_resp.refresh_token,
         expires_at: token_resp.expires_at,
+        ttl_secs: token_resp.ttl_secs,
         client_id: Some(client_id),
         client_secret: registered_secret,
         token_endpoint: Some(metadata.token_endpoint),
@@ -621,16 +618,13 @@ async fn discover_endpoints(
     http_client: &reqwest::Client,
     server_url: &str,
     oauth_config: &OAuthConfig,
-    www_authenticate: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<AuthorizationServerMetadata, OAuthError> {
     let mut prm_scopes = None;
     let issuer = if let Some(explicit) = &oauth_config.authorization_server {
         validate_oauth_endpoint_url(explicit, "authorization_server")?;
         explicit.clone()
-    } else if let Some(prm) =
-        discover_protected_resource(http_client, server_url, www_authenticate, cancel).await?
-    {
+    } else if let Some(prm) = discover_protected_resource(http_client, server_url, cancel).await? {
         prm_scopes = prm.scopes_supported;
         if let Some(first_as) = prm.authorization_servers.into_iter().next() {
             validate_oauth_endpoint_url(&first_as, "authorization_server")?;
@@ -652,17 +646,9 @@ async fn discover_endpoints(
 async fn discover_protected_resource(
     http_client: &reqwest::Client,
     server_url: &str,
-    www_authenticate: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<Option<ProtectedResourceMetadata>, OAuthError> {
     let mut candidates = Vec::new();
-    if let Some(header) = www_authenticate
-        && let Some(meta_url) = extract_resource_metadata_url(header)
-    {
-        validate_oauth_endpoint_url(&meta_url, "resource_metadata")?;
-        candidates.push(meta_url);
-    }
-
     let parsed = validate_oauth_endpoint_url(server_url, "server")?;
     let origin = parsed.origin().ascii_serialization();
     let trimmed_path = parsed.path().trim_end_matches('/');
@@ -801,7 +787,7 @@ async fn exchange_authorization_code(
     client_secret: Option<&str>,
     code_verifier: &str,
     cancel: &CancellationToken,
-) -> Result<(ParsedTokenResponse, Option<i64>), OAuthError> {
+) -> Result<ParsedTokenResponse, OAuthError> {
     validate_oauth_endpoint_url(token_endpoint, "token_endpoint")?;
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
@@ -823,7 +809,7 @@ async fn refresh_access_token(
     client_id: &str,
     client_secret: Option<&str>,
     cancel: &CancellationToken,
-) -> Result<(ParsedTokenResponse, Option<i64>), OAuthError> {
+) -> Result<ParsedTokenResponse, OAuthError> {
     validate_oauth_endpoint_url(token_endpoint, "token_endpoint")?;
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "refresh_token"),
@@ -841,7 +827,7 @@ async fn post_token_endpoint(
     token_endpoint: &str,
     form: &[(&str, &str)],
     cancel: &CancellationToken,
-) -> Result<(ParsedTokenResponse, Option<i64>), OAuthError> {
+) -> Result<ParsedTokenResponse, OAuthError> {
     let encoded_body = encode_form_urlencoded(form);
     let response = send_with_cancel(
         http_client
@@ -890,11 +876,8 @@ async fn post_token_endpoint(
     }
 
     let now = unix_now_secs();
-    let ttl_secs = raw
-        .expires_in
-        .and_then(|secs| i64::try_from(secs).ok())
-        .filter(|&secs| secs > 0);
-    let expires_at = ttl_secs.map(|ttl| now.saturating_add(ttl));
+    let ttl_secs = raw.expires_in.filter(|&secs| secs > 0);
+    let expires_at = ttl_secs.map(|ttl| now.saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX)));
     let scopes = raw.scope.map(|s| {
         s.split_whitespace()
             .filter(|part| !part.is_empty())
@@ -902,15 +885,13 @@ async fn post_token_endpoint(
             .collect::<Vec<_>>()
     });
 
-    Ok((
-        ParsedTokenResponse {
-            access_token: raw.access_token,
-            refresh_token: raw.refresh_token.filter(|t| !t.trim().is_empty()),
-            expires_at,
-            scopes,
-        },
+    Ok(ParsedTokenResponse {
+        access_token: raw.access_token,
+        refresh_token: raw.refresh_token.filter(|t| !t.trim().is_empty()),
+        expires_at,
         ttl_secs,
-    ))
+        scopes,
+    })
 }
 
 fn encode_form_urlencoded(pairs: &[(&str, &str)]) -> String {
@@ -985,7 +966,10 @@ async fn wait_for_callback(
         let (mut stream, _) =
             accept_res.map_err(|err| OAuthError::Callback(format!("accept failed: {err}")))?;
 
-        match handle_callback_connection(&mut stream, expected_state).await? {
+        let conn_deadline =
+            deadline.min(tokio::time::Instant::now() + MAX_CALLBACK_CONN_READ_TIMEOUT);
+        match handle_callback_connection(&mut stream, expected_state, conn_deadline, cancel).await?
+        {
             CallbackOutcome::Ignore => {}
             CallbackOutcome::Code(code) => return Ok(code),
         }
@@ -1000,33 +984,12 @@ enum CallbackOutcome {
 async fn handle_callback_connection(
     stream: &mut TcpStream,
     expected_state: &str,
+    conn_deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
 ) -> Result<CallbackOutcome, OAuthError> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
-    loop {
-        let read = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|err| OAuthError::Callback(format!("read failed: {err}")))?;
-        if read == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..read]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-        if buf.len() > MAX_CALLBACK_HEADER_BYTES {
-            write_http_response(
-                stream,
-                "431 Request Header Fields Too Large",
-                "Headers too large.",
-            )
-            .await;
-            return Err(OAuthError::Callback(
-                "callback request headers exceeded 8 KiB limit".to_owned(),
-            ));
-        }
-    }
+    let Some(buf) = read_callback_headers(stream, conn_deadline, cancel).await? else {
+        return Ok(CallbackOutcome::Ignore);
+    };
 
     let request_str = String::from_utf8_lossy(&buf);
     let Some(first_line) = request_str.lines().next() else {
@@ -1065,6 +1028,17 @@ async fn handle_callback_connection(
         }
     }
 
+    let state_valid = state
+        .as_deref()
+        .is_some_and(|received| constant_time_eq(received.as_bytes(), expected_state.as_bytes()));
+    if !state_valid {
+        write_http_response(stream, "400 Bad Request", "Invalid state parameter.").await;
+        if error.is_some() {
+            return Ok(CallbackOutcome::Ignore);
+        }
+        return Err(OAuthError::StateMismatch);
+    }
+
     if let Some(err_code) = error {
         let detail = match error_description {
             Some(desc) if !desc.trim().is_empty() => format!("{err_code}: {desc}"),
@@ -1077,15 +1051,6 @@ async fn handle_callback_connection(
         )
         .await;
         return Err(OAuthError::AuthorizationDenied(detail));
-    }
-
-    let Some(received_state) = state else {
-        write_http_response(stream, "400 Bad Request", "Missing state parameter.").await;
-        return Err(OAuthError::StateMismatch);
-    };
-    if !constant_time_eq(received_state.as_bytes(), expected_state.as_bytes()) {
-        write_http_response(stream, "400 Bad Request", "Invalid state parameter.").await;
-        return Err(OAuthError::StateMismatch);
     }
 
     let Some(auth_code) = code.filter(|c| !c.trim().is_empty()) else {
@@ -1104,9 +1069,52 @@ async fn handle_callback_connection(
     Ok(CallbackOutcome::Code(auth_code))
 }
 
+async fn read_callback_headers(
+    stream: &mut TcpStream,
+    conn_deadline: tokio::time::Instant,
+    cancel: &CancellationToken,
+) -> Result<Option<Vec<u8>>, OAuthError> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let remaining = conn_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+
+        let read = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(OAuthError::Cancelled),
+            res = tokio::time::timeout(remaining, stream.read(&mut chunk)) => match res {
+                Ok(Ok(n)) => n,
+                Ok(Err(_)) | Err(_) => return Ok(None),
+            },
+        };
+        if read == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..read]);
+        if buf.len() > MAX_CALLBACK_HEADER_BYTES {
+            write_http_response(
+                stream,
+                "431 Request Header Fields Too Large",
+                "Headers too large.",
+            )
+            .await;
+            return Err(OAuthError::Callback(
+                "callback request headers exceeded 8 KiB limit".to_owned(),
+            ));
+        }
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    Ok(Some(buf))
+}
+
 async fn write_http_response(stream: &mut TcpStream, status: &str, body_text: &str) {
     let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>oxide-code</title></head><body><p>{body_text}</p></body></html>"
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>oxide-code</title></head><body><p>{body_text}</p></body></html>"#
     );
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
@@ -1163,37 +1171,24 @@ async fn resolve_client_secret(
     Ok(stored.client_secret.clone())
 }
 
-fn extract_resource_metadata_url(www_authenticate: &str) -> Option<String> {
-    let marker = "resource_metadata=";
-    let pos = www_authenticate.find(marker)?;
-    let rest = www_authenticate[pos + marker.len()..].trim_start();
-    if let Some(quoted) = rest.strip_prefix('"') {
-        let end = quoted.find('"')?;
-        Some(quoted[..end].to_owned())
-    } else {
-        let end = rest
-            .find(|c: char| c == ',' || c.is_whitespace())
-            .unwrap_or(rest.len());
-        let value = &rest[..end];
-        (!value.is_empty()).then(|| value.to_owned())
-    }
-}
-
 fn origin_string(raw: &str) -> Result<String, OAuthError> {
     let parsed = validate_oauth_endpoint_url(raw, "server")?;
     Ok(parsed.origin().ascii_serialization())
 }
 
-fn needs_refresh(token: &StoredToken, ttl_secs: Option<i64>, now: i64) -> bool {
+fn needs_refresh(token: &StoredToken, now: i64) -> bool {
     let Some(expires_at) = token.expires_at else {
         return false;
     };
-    let window = proactive_refresh_window_secs(ttl_secs);
+    if token.refresh_token.is_none() {
+        return expires_at <= now;
+    }
+    let window = proactive_refresh_window_secs(token.ttl_secs);
     expires_at <= now.saturating_add(window)
 }
 
-fn proactive_refresh_window_secs(ttl_secs: Option<i64>) -> i64 {
-    match ttl_secs {
+fn proactive_refresh_window_secs(ttl_secs: Option<u64>) -> i64 {
+    match ttl_secs.and_then(|secs| i64::try_from(secs).ok()) {
         Some(ttl) if ttl > 0 => (ttl / 2).clamp(
             MIN_PROACTIVE_REFRESH_WINDOW_SECS,
             MAX_PROACTIVE_REFRESH_WINDOW_SECS,
@@ -1212,18 +1207,22 @@ fn unix_now_secs() -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex as StdMutex};
     use std::time::Duration;
 
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
+    use sha2::{Digest as _, Sha256};
     use tempfile::TempDir;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio_util::sync::CancellationToken;
     use wiremock::matchers::{body_string_contains, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::{
-        OAuthError, OAuthTokenProvider, constant_time_eq, generate_pkce_pair,
+        OAuthError, OAuthTokenProvider, constant_time_eq, generate_pkce_pair, needs_refresh,
         run_interactive_auth_with_options, validate_oauth_endpoint_url,
     };
     use crate::auth::token_store::{StoredToken, TokenStore, token_store_key};
@@ -1251,46 +1250,52 @@ mod tests {
         let pair = generate_pkce_pair().expect("pkce");
         assert_eq!(pair.verifier.len(), 43);
         assert_eq!(pair.challenge.len(), 43);
-        assert_ne!(pair.verifier, pair.challenge);
+        assert_eq!(
+            pair.challenge,
+            URL_SAFE_NO_PAD.encode(Sha256::digest(pair.verifier.as_bytes()))
+        );
 
         assert!(constant_time_eq(b"abc123", b"abc123"));
         assert!(!constant_time_eq(b"abc123", b"abc124"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
     }
 
+    #[test]
+    fn needs_refresh_respects_non_refreshable_and_short_lived_tokens() {
+        let non_refreshable = StoredToken {
+            access_token: "tok".to_owned(),
+            refresh_token: None,
+            expires_at: Some(1_010),
+            ttl_secs: Some(60),
+            client_id: None,
+            client_secret: None,
+            token_endpoint: None,
+            scopes: None,
+        };
+        assert!(
+            !needs_refresh(&non_refreshable, 1_000),
+            "unexpired non-refreshable token must not be proactively purged"
+        );
+        assert!(needs_refresh(&non_refreshable, 1_010));
+
+        let short_refreshable = StoredToken {
+            refresh_token: Some("rt".to_owned()),
+            expires_at: Some(1_020),
+            ttl_secs: Some(20),
+            ..non_refreshable
+        };
+        assert!(!needs_refresh(&short_refreshable, 1_009));
+        assert!(needs_refresh(&short_refreshable, 1_010));
+    }
+
     #[tokio::test]
     async fn interactive_auth_discovers_registers_validates_pkce_and_ignores_favicon() {
         let server = MockServer::start().await;
         let uri = server.uri();
+        mount_discovery_and_dcr_mocks(&server, &uri).await;
 
-        Mock::given(method("GET"))
-            .and(path("/.well-known/oauth-protected-resource/mcp"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "authorization_servers": [uri],
-                "scopes_supported": ["mcp:read"]
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path("/.well-known/oauth-authorization-server"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "issuer": uri,
-                "authorization_endpoint": format!("{uri}/authorize"),
-                "token_endpoint": format!("{uri}/token"),
-                "registration_endpoint": format!("{uri}/register"),
-                "code_challenge_methods_supported": ["S256"]
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("POST"))
-            .and(path("/register"))
-            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-                "client_id": "dcr-client-123"
-            })))
-            .mount(&server)
-            .await;
+        let captured_challenge: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
+        let challenge_check = Arc::clone(&captured_challenge);
 
         Mock::given(method("POST"))
             .and(path("/token"))
@@ -1298,12 +1303,15 @@ mod tests {
             .and(body_string_contains("client_id=dcr-client-123"))
             .and(body_string_contains("code=auth-code-xyz"))
             .and(body_string_contains("code_verifier="))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "fresh-access-token",
-                "refresh_token": "fresh-refresh-token",
-                "expires_in": 3600,
-                "token_type": "Bearer"
-            })))
+            .respond_with(move |req: &wiremock::Request| {
+                assert_pkce_token_request(req, &challenge_check);
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": "fresh-access-token",
+                    "refresh_token": "fresh-refresh-token",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }))
+            })
             .mount(&server)
             .await;
 
@@ -1314,18 +1322,25 @@ mod tests {
 
         let (auth_url_tx, auth_url_rx) = tokio::sync::oneshot::channel::<String>();
         let callback_client = client.clone();
+        let challenge_store = Arc::clone(&captured_challenge);
         let driver = tokio::spawn(async move {
             let auth_url = auth_url_rx.await.expect("receive auth url");
             let parsed = reqwest::Url::parse(&auth_url).expect("parse auth url");
             let mut redirect_uri = None;
             let mut state = None;
+            let mut challenge = None;
+            let mut challenge_method = None;
             for (k, v) in parsed.query_pairs() {
-                if k == "redirect_uri" {
-                    redirect_uri = Some(v.into_owned());
-                } else if k == "state" {
-                    state = Some(v.into_owned());
+                match k.as_ref() {
+                    "redirect_uri" => redirect_uri = Some(v.into_owned()),
+                    "state" => state = Some(v.into_owned()),
+                    "code_challenge" => challenge = Some(v.into_owned()),
+                    "code_challenge_method" => challenge_method = Some(v.into_owned()),
+                    _ => {}
                 }
             }
+            assert_eq!(challenge_method.as_deref(), Some("S256"));
+            *challenge_store.lock().expect("lock challenge") = challenge;
             let redirect_uri = redirect_uri.expect("redirect_uri");
             let state = state.expect("state");
 
@@ -1475,6 +1490,7 @@ mod tests {
                     access_token: "expired-access".to_owned(),
                     refresh_token: Some("initial-refresh".to_owned()),
                     expires_at: Some(1),
+                    ttl_secs: Some(3600),
                     client_id: Some("cid".to_owned()),
                     client_secret: None,
                     token_endpoint: Some(format!("{uri}/token")),
@@ -1528,5 +1544,251 @@ mod tests {
             store.load(&key).await.expect("load").is_none(),
             "stale token must be purged on invalid_grant"
         );
+    }
+
+    #[tokio::test]
+    async fn interactive_auth_rejects_non_s256_metadata() {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-authorization-server"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": uri,
+                "authorization_endpoint": format!("{uri}/authorize"),
+                "token_endpoint": format!("{uri}/token"),
+                "code_challenge_methods_supported": ["plain"]
+            })))
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().expect("tempdir");
+        let store = TokenStore::new(dir.path().join("tokens.json"));
+        let oauth_cfg = OAuthConfig {
+            client_id: Some("cid".to_owned()),
+            authorization_server: Some(uri.clone()),
+            ..OAuthConfig::default()
+        };
+
+        let err = run_interactive_auth_with_options(
+            &format!("{uri}/mcp"),
+            &oauth_cfg,
+            &reqwest::Client::new(),
+            &store,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect_err("non-S256 server must be rejected");
+        assert!(matches!(err, OAuthError::Discovery(_)));
+    }
+
+    #[tokio::test]
+    async fn callback_validates_state_before_error_and_enforces_header_cap() {
+        let (_dir, server, oauth_cfg, store) = setup_static_oauth_mock().await;
+        let uri = server.uri();
+        let client = reqwest::Client::new();
+
+        // Mismatched-state error probe is ignored; matching-state error returns AuthorizationDenied.
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let cb_client = client.clone();
+        let driver = tokio::spawn(async move {
+            let parsed = reqwest::Url::parse(&rx.await.expect("url")).expect("parse");
+            let redirect_uri = query_param(&parsed, "redirect_uri");
+            let state = query_param(&parsed, "state");
+
+            let bogus = cb_client
+                .get(format!("{redirect_uri}?error=access_denied&state=wrong"))
+                .send()
+                .await
+                .expect("bogus error probe");
+            assert_eq!(bogus.status().as_u16(), 400);
+
+            let real = cb_client
+                .get(format!(
+                    "{redirect_uri}?error=access_denied&error_description=denied&state={state}"
+                ))
+                .send()
+                .await
+                .expect("real error callback");
+            assert_eq!(real.status().as_u16(), 400);
+        });
+        let err = run_interactive_auth_with_options(
+            &format!("{uri}/mcp"),
+            &oauth_cfg,
+            &client,
+            &store,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            |u| {
+                _ = tx.send(u.to_owned());
+            },
+        )
+        .await
+        .expect_err("real error must return AuthorizationDenied");
+        driver.await.expect("driver");
+        assert!(
+            matches!(err, OAuthError::AuthorizationDenied(msg) if msg.contains("access_denied"))
+        );
+
+        // Oversized >8 KiB headers return 431 and abort callback.
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let driver = tokio::spawn(async move {
+            let parsed = reqwest::Url::parse(&rx.await.expect("url")).expect("parse");
+            let cb_url = reqwest::Url::parse(&query_param(&parsed, "redirect_uri")).expect("cb");
+            let mut stream =
+                tokio::net::TcpStream::connect(("127.0.0.1", cb_url.port().expect("port")))
+                    .await
+                    .expect("connect");
+            let big = format!(
+                "GET /callback HTTP/1.1\r\nX-Big: {}\r\n\r\n",
+                "a".repeat(9000)
+            );
+            stream.write_all(big.as_bytes()).await.expect("write big");
+            let mut resp = Vec::new();
+            _ = stream.read_to_end(&mut resp).await;
+            assert!(
+                String::from_utf8_lossy(&resp).contains("431"),
+                "expected 431 response"
+            );
+        });
+        let err = run_interactive_auth_with_options(
+            &format!("{uri}/mcp"),
+            &oauth_cfg,
+            &client,
+            &store,
+            Duration::from_secs(5),
+            &CancellationToken::new(),
+            |u| {
+                _ = tx.send(u.to_owned());
+            },
+        )
+        .await
+        .expect_err("oversized headers must fail");
+        driver.await.expect("driver");
+        assert!(matches!(err, OAuthError::Callback(_)));
+    }
+
+    #[tokio::test]
+    async fn callback_handles_timeout_and_cancellation() {
+        let (_dir, server, oauth_cfg, store) = setup_static_oauth_mock().await;
+        let uri = server.uri();
+        let client = reqwest::Client::new();
+
+        let err = run_interactive_auth_with_options(
+            &format!("{uri}/mcp"),
+            &oauth_cfg,
+            &client,
+            &store,
+            Duration::from_millis(50),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect_err("timeout expected");
+        assert!(matches!(err, OAuthError::Timeout { .. }));
+
+        let cancel = CancellationToken::new();
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            trigger.cancel();
+        });
+        let err = run_interactive_auth_with_options(
+            &format!("{uri}/mcp"),
+            &oauth_cfg,
+            &client,
+            &store,
+            Duration::from_secs(5),
+            &cancel,
+            |_| {},
+        )
+        .await
+        .expect_err("cancel expected");
+        assert!(matches!(err, OAuthError::Cancelled));
+    }
+
+    async fn mount_discovery_and_dcr_mocks(server: &MockServer, uri: &str) {
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-protected-resource/mcp"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "authorization_servers": [uri],
+                "scopes_supported": ["mcp:read"]
+            })))
+            .mount(server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-authorization-server"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": uri,
+                "authorization_endpoint": format!("{uri}/authorize"),
+                "token_endpoint": format!("{uri}/token"),
+                "registration_endpoint": format!("{uri}/register"),
+                "code_challenge_methods_supported": ["S256"]
+            })))
+            .mount(server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/register"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "client_id": "dcr-client-123"
+            })))
+            .mount(server)
+            .await;
+    }
+
+    fn assert_pkce_token_request(
+        req: &wiremock::Request,
+        captured_challenge: &StdMutex<Option<String>>,
+    ) {
+        let form = reqwest::Url::parse(&format!(
+            "http://localhost?{}",
+            String::from_utf8_lossy(&req.body)
+        ))
+        .expect("parse form body");
+        let verifier = query_param(&form, "code_verifier");
+        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let expected = captured_challenge
+            .lock()
+            .expect("lock challenge")
+            .clone()
+            .expect("captured challenge");
+        assert_eq!(
+            computed, expected,
+            "PKCE S256 verifier must match challenge"
+        );
+    }
+
+    async fn setup_static_oauth_mock() -> (TempDir, MockServer, OAuthConfig, TokenStore) {
+        let server = MockServer::start().await;
+        let uri = server.uri();
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-authorization-server"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": uri,
+                "authorization_endpoint": format!("{uri}/authorize"),
+                "token_endpoint": format!("{uri}/token")
+            })))
+            .mount(&server)
+            .await;
+
+        let dir = TempDir::new().expect("tempdir");
+        let store = TokenStore::new(dir.path().join("tokens.json"));
+        let oauth_cfg = OAuthConfig {
+            client_id: Some("cid".to_owned()),
+            authorization_server: Some(uri),
+            ..OAuthConfig::default()
+        };
+        (dir, server, oauth_cfg, store)
+    }
+
+    fn query_param(url: &reqwest::Url, key: &str) -> String {
+        url.query_pairs().find(|(k, _)| k == key).map_or_else(
+            || panic!("missing query param `{key}`"),
+            |(_, v)| v.into_owned(),
+        )
     }
 }

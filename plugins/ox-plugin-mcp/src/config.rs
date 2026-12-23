@@ -369,28 +369,36 @@ const fn resolve_max_list_pages(max_list_pages: Option<usize>) -> usize {
 }
 
 impl McpConfig {
-    /// Loads configuration from a JSON string and validates all server entries.
-    pub fn from_json_str(raw: &str) -> Result<Self, ConfigError> {
-        let config: Self = serde_json::from_str(raw).map_err(|err| {
+    /// Parses a JSON overlay and merges any explicitly set fields and server definitions onto
+    /// `self` without overwriting `defer_tools` when omitted from the overlay.
+    pub fn merge_json_overlay(&mut self, raw: &str) -> Result<(), ConfigError> {
+        #[derive(Deserialize)]
+        struct JsonOverlay {
+            defer_tools: Option<bool>,
+            timeout_ms: Option<u64>,
+            startup_timeout_ms: Option<u64>,
+            max_list_pages: Option<usize>,
+            #[serde(default, alias = "mcpServers")]
+            servers: BTreeMap<String, McpServerConfig>,
+        }
+
+        let overlay: JsonOverlay = serde_json::from_str(raw).map_err(|err| {
             ConfigError::ParseJson(redact_serde_string_literals(&err.to_string()))
         })?;
-        config.validate()?;
-        Ok(config)
-    }
-
-    /// Overlays settings and server definitions from `other` onto `self`.
-    pub fn merge_from(&mut self, other: Self) {
-        self.defer_tools = other.defer_tools;
-        if other.timeout_ms.is_some() {
-            self.timeout_ms = other.timeout_ms;
-        }
-        if other.startup_timeout_ms.is_some() {
-            self.startup_timeout_ms = other.startup_timeout_ms;
-        }
-        if other.max_list_pages.is_some() {
-            self.max_list_pages = other.max_list_pages;
-        }
-        self.servers.extend(other.servers);
+        let candidate = Self {
+            defer_tools: overlay.defer_tools.unwrap_or(self.defer_tools),
+            timeout_ms: overlay.timeout_ms.or(self.timeout_ms),
+            startup_timeout_ms: overlay.startup_timeout_ms.or(self.startup_timeout_ms),
+            max_list_pages: overlay.max_list_pages.or(self.max_list_pages),
+            servers: overlay.servers,
+        };
+        candidate.validate()?;
+        self.defer_tools = candidate.defer_tools;
+        self.timeout_ms = candidate.timeout_ms;
+        self.startup_timeout_ms = candidate.startup_timeout_ms;
+        self.max_list_pages = candidate.max_list_pages;
+        self.servers.extend(candidate.servers);
+        Ok(())
     }
 
     /// Loads configuration from a JSON or TOML file based on extension, falling back to content.
