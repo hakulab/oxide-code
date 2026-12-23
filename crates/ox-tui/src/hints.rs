@@ -377,7 +377,7 @@ fn builtin_hints() -> Vec<HintSpec> {
         },
         HintSpec {
             id: "builtin.long_input".to_owned(),
-            text: "Long pastes fold into chips automatically, or press Ctrl+G for $EDITOR"
+            text: "Long pastes fold into inline tokens automatically, or press Ctrl+G for $EDITOR"
                 .to_owned(),
             priority: 20,
             trigger: HintTrigger::OnLongInput,

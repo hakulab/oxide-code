@@ -233,13 +233,7 @@ fn render_side_composer(
         &continuation_pad,
         placeholder,
         &[],
-        PromptInputStyles {
-            prompt: prompt_style,
-            body: ctx.theme.message.user_body,
-            placeholder: ctx.theme.chrome.muted,
-            attachment_token: ctx.theme.message.user_prefix,
-            paste_token: ctx.theme.markdown.inline_code,
-        },
+        PromptInputStyles::from_theme(ctx, prompt_style),
     );
 
     let layout = CursorLayout {

@@ -30,7 +30,7 @@ use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{
     AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode, SessionPermissionCache,
 };
@@ -45,7 +45,6 @@ use tokio::sync::{Notify, mpsc};
 pub use self::diff_pane::DiffPaneState;
 use self::doctor_inspector::DoctorInspectorState;
 pub(crate) use self::events::format_attachment_label;
-use self::events::message_text;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
@@ -1025,6 +1024,10 @@ impl App {
     /// active triggers, and prunes unreferenced inline token entries.
     pub fn set_input(&mut self, text: String) {
         self.composer.set_input(text);
+    }
+
+    pub(crate) fn load_composer_blocks(&mut self, blocks: Vec<ContentBlock>) {
+        self.composer.load_blocks(blocks);
     }
 
     pub(crate) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {

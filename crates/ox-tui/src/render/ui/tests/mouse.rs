@@ -6,7 +6,7 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::compaction::{SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG};
-use ox_core::message::Message;
+use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::{PluginTaskEvent, TaskStartedParams};
 use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::TeamEvent;
@@ -885,7 +885,9 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
         fork_action,
         Some(AppAction::Fork {
             turn_index: Some(0),
-            prefill: Some("user turn 1".into()),
+            prefill: Some(vec![ContentBlock::Text {
+                text: "user turn 1".into(),
+            }]),
         })
     );
 

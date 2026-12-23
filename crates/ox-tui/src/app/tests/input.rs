@@ -1030,7 +1030,7 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
 }
 
 #[test]
-fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
+fn handle_paste_decodes_data_uri_image_into_inline_attachment() {
     let mut app = test_app();
     let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
     let b64 = STANDARD.encode(png_bytes);
@@ -1073,10 +1073,10 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
         ("application/pdf", "[PDF #5: clipboard.bin]"),
     ] {
         default_names.attach_bytes(b"1234", mime, None);
+        let input = default_names.input();
         assert!(
-            default_names.input().ends_with(expected_token),
-            "expected `{expected_token}` in `{}`",
-            default_names.input()
+            input.ends_with(expected_token),
+            "expected `{expected_token}` in `{input}`"
         );
     }
 
@@ -1475,7 +1475,9 @@ fn multi_file_paste_inserts_inline_in_single_undo_step() {
 
     let mut app = test_app().with_attachment_max_bytes(1024);
     type_text(&mut app, "see ");
-    app.handle_paste(format!("{} {}", png.display(), pdf.display()));
+    let png_path = png.display();
+    let pdf_path = pdf.display();
+    app.handle_paste(format!("{png_path} {pdf_path}"));
     assert_eq!(
         app.input(),
         "see [Image #1: first.png] [PDF #2: second.pdf]"
@@ -1719,12 +1721,9 @@ fn editor_round_trip_keeps_moved_attachments_prunes_removed_and_expands_pastes()
 #[test]
 fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment_filenames() {
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let review_dir = temp.path().join("review");
-    let decoy_dir = temp.path().join("decoy");
-    std::fs::create_dir_all(&review_dir).expect("create review dir");
-    std::fs::create_dir_all(&decoy_dir).expect("create decoy dir");
-    std::fs::write(
-        review_dir.join(ox_core::skills::SKILL_FILENAME),
+    crate::test_support::write_test_skill(
+        temp.path(),
+        "review",
         indoc! {"
             ---
             name: review
@@ -1733,10 +1732,10 @@ fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment
 
             Review body.
         "},
-    )
-    .expect("write review skill");
-    std::fs::write(
-        decoy_dir.join(ox_core::skills::SKILL_FILENAME),
+    );
+    crate::test_support::write_test_skill(
+        temp.path(),
+        "decoy",
         indoc! {"
             ---
             name: decoy
@@ -1745,8 +1744,7 @@ fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment
 
             Decoy body.
         "},
-    )
-    .expect("write decoy skill");
+    );
 
     let skills = std::sync::Arc::new(ox_core::skills::SkillRegistry::discover(&[temp
         .path()
@@ -1785,6 +1783,49 @@ fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment
             text: " and $review again".into(),
         }
     );
+
+    app.attach_bytes(b"img", "image/png", Some("first.png".into()));
+    type_text(&mut app, " run $review");
+    let Some(AppAction::Submit {
+        content: att_first,
+        loaded_skills: att_first_skills,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected attachment-first Submit action");
+    };
+    assert_eq!(att_first_skills, vec!["review"]);
+    assert_eq!(att_first.len(), 3);
+    let ContentBlock::Text { text: skill_block } = &att_first[0] else {
+        panic!("expected prepended skill block at index 0");
+    };
+    assert_eq!(skill_block.matches(r#"<skill name="review">"#).count(), 1);
+    assert!(skill_block.contains("Review body."));
+    assert!(matches!(
+        att_first[1],
+        ContentBlock::Attachment {
+            ref filename,
+            ..
+        } if filename.as_deref() == Some("first.png")
+    ));
+    assert_eq!(
+        att_first[2],
+        ContentBlock::Text {
+            text: " run $review".into(),
+        }
+    );
+}
+
+#[test]
+fn refresh_trigger_ignores_trigger_prefix_inside_inline_attachment_token() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+    std::fs::write(temp.path().join("src/[id].tsx"), "export default null;")
+        .expect("write [id].tsx");
+    let mut app = test_app().with_cwd(temp.path().to_string_lossy());
+
+    app.attach_bytes(b"img", "image/png", Some("@id".into()));
+    assert_eq!(app.input(), "[Image #1: @id]");
+    assert_eq!(app.active_trigger(), None);
 }
 
 #[test]

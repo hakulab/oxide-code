@@ -32,6 +32,18 @@ pub(super) struct PromptInputStyles {
     pub(super) paste_token: Style,
 }
 
+impl PromptInputStyles {
+    pub(super) const fn from_theme(ctx: RenderCtx<'_>, prompt: Style) -> Self {
+        Self {
+            prompt,
+            body: ctx.theme.message.user_body,
+            placeholder: ctx.theme.chrome.muted,
+            attachment_token: ctx.theme.message.user_prefix,
+            paste_token: ctx.theme.markdown.inline_code,
+        }
+    }
+}
+
 pub(super) fn count_prompted_visual_lines(
     input: &str,
     prompt: &str,
@@ -252,13 +264,7 @@ fn build_input_lines_and_scroll(
         &continuation_pad,
         placeholder,
         &inline_tokens,
-        PromptInputStyles {
-            prompt: prompt_style,
-            body: ctx.theme.message.user_body,
-            placeholder: ctx.theme.chrome.muted,
-            attachment_token: ctx.theme.message.user_prefix,
-            paste_token: ctx.theme.markdown.inline_code,
-        },
+        PromptInputStyles::from_theme(ctx, prompt_style),
     );
 
     let lines = wrap_lines(&raw_input_lines, content_width);

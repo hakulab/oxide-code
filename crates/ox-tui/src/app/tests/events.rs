@@ -900,6 +900,69 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
 }
 
 #[test]
+fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_tokens() {
+    let img = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("shot.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+    let pdf = ContentBlock::Attachment {
+        media_type: "application/pdf".into(),
+        filename: Some("spec.pdf".into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+
+    let mut text_merge = test_app();
+    text_merge.begin_plugin_load(crate::app::PluginLoadKind::Startup);
+    text_merge.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "first".into(),
+        }],
+        vec!["review".into()],
+    );
+    text_merge.queue_pending_submit(
+        vec![
+            ContentBlock::Text {
+                text: "second".into(),
+            },
+            img.clone(),
+        ],
+        vec!["review".into(), "lint".into()],
+    );
+    let merged = text_merge.finish_plugin_load().expect("merged submit");
+    assert_eq!(
+        merged.content,
+        vec![
+            ContentBlock::Text {
+                text: "first\n\nsecond".into(),
+            },
+            img.clone(),
+        ]
+    );
+    assert_eq!(merged.loaded_skills, vec!["review", "lint"]);
+
+    let mut att_boundary = test_app();
+    att_boundary.begin_plugin_load(crate::app::PluginLoadKind::Startup);
+    att_boundary.queue_pending_submit(vec![img.clone()], Vec::new());
+    att_boundary.queue_pending_submit(vec![pdf.clone()], Vec::new());
+    assert!(att_boundary.cancel_pending_submit());
+    assert_eq!(
+        att_boundary.input(),
+        "[Image #1: shot.png]\n\n[PDF #2: spec.pdf]"
+    );
+
+    let Some(AppAction::Submit { content, .. }) = att_boundary.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected Submit action after cancelling queued attachment submit");
+    };
+    assert_eq!(content, vec![img, pdf]);
+}
+
+#[test]
 fn empty_compacted_history_keeps_the_next_prompt_rewindable() {
     let mut app = test_app();
     app.replace_transcript_from_messages_with_compaction(Vec::new(), true);

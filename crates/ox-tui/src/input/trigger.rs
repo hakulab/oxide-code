@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use ox_core::message::ContentBlock;
 use ox_core::skills::SkillRegistry;
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_width::UnicodeWidthChar as _;
@@ -169,28 +170,40 @@ impl TriggerRouter {
         })
     }
 
-    /// Prepends `<skill>` blocks for unique `user_invocable` `<skill><name>` tokens in order of
-    /// first appearance, returning the expanded prompt alongside the loaded skill names. Leaves
+    /// Prepends `<skill>` blocks for unique `user_invocable` `<skill><name>` tokens across text
+    /// blocks in order of first appearance, returning the loaded skill names. Prepends into
+    /// `content[0]` when it is a text block, otherwise inserts a leading text block. Leaves
     /// unknown tokens and shell-prefixed inputs untouched.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn expand_inline_skills(
+    pub(crate) fn expand_inline_skills_in_blocks(
         &self,
-        text: &str,
+        content: &mut Vec<ContentBlock>,
         skills: &SkillRegistry,
-    ) -> (String, Vec<String>) {
-        if text.trim_start().starts_with(self.config.shell) {
-            return (text.to_owned(), Vec::new());
+    ) -> Vec<String> {
+        if let Some(ContentBlock::Text { text }) = content.first()
+            && text.trim_start().starts_with(self.config.shell)
+        {
+            return Vec::new();
         }
 
-        let (blocks, loaded_skills) =
-            collect_inline_skill_blocks([text], self.config.skill, skills);
+        let (blocks, loaded_skills) = collect_inline_skill_blocks(
+            content.iter().filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                _ => None,
+            }),
+            self.config.skill,
+            skills,
+        );
         if blocks.is_empty() {
-            return (text.to_owned(), Vec::new());
+            return Vec::new();
         }
 
         let joined = blocks.join("\n\n");
-        (format!("{joined}\n\n{text}"), loaded_skills)
+        if let Some(ContentBlock::Text { text }) = content.first_mut() {
+            *text = format!("{joined}\n\n{text}");
+        } else {
+            content.insert(0, ContentBlock::Text { text: joined });
+        }
+        loaded_skills
     }
 
     #[cfg(test)]
@@ -399,19 +412,10 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
     });
 }
 
-fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
-    let prev_ok = text[..idx]
-        .chars()
-        .next_back()
-        .is_none_or(|prev| prev != trigger && is_inline_trigger_leading_boundary(prev));
-    let next_repeats = text[idx + trigger.len_utf8()..].starts_with(trigger);
-    prev_ok && !next_repeats
-}
-
 /// Collects `<skill>` blocks and loaded skill names for unique `user_invocable` `<trigger><name>`
 /// tokens across `texts` in order of first appearance, ignoring unknown tokens.
 #[must_use]
-pub(crate) fn collect_inline_skill_blocks<'a>(
+fn collect_inline_skill_blocks<'a>(
     texts: impl IntoIterator<Item = &'a str>,
     trigger: char,
     skills: &SkillRegistry,
@@ -456,6 +460,15 @@ pub(crate) fn collect_inline_skill_blocks<'a>(
     }
 
     (blocks, loaded_skills)
+}
+
+fn is_inline_trigger_start(text: &str, idx: usize, trigger: char) -> bool {
+    let prev_ok = text[..idx]
+        .chars()
+        .next_back()
+        .is_none_or(|prev| prev != trigger && is_inline_trigger_leading_boundary(prev));
+    let next_repeats = text[idx + trigger.len_utf8()..].starts_with(trigger);
+    prev_ok && !next_repeats
 }
 
 fn is_inline_trigger_leading_boundary(ch: char) -> bool {
@@ -951,12 +964,12 @@ mod tests {
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
 
         let (untouched, untouched_skills) =
-            router.expand_inline_skills("echo $HOME and $PATH", &skills);
+            expand_text_blocks(&router, "echo $HOME and $PATH", &skills);
         assert_eq!(untouched, "echo $HOME and $PATH");
         assert_eq!(untouched_skills, Vec::<String>::new());
 
         let (expanded, loaded_skills) =
-            router.expand_inline_skills("please $review this and $review $HOME", &skills);
+            expand_text_blocks(&router, "please $review this and $review $HOME", &skills);
         assert_eq!(expanded.matches(r#"<skill name="review">"#).count(), 1);
         assert!(expanded.contains("Inspect all modified files carefully."));
         assert!(expanded.ends_with("please $review this and $review $HOME"));
@@ -989,13 +1002,13 @@ mod tests {
         let skills = SkillRegistry::discover(&[temp.path().to_path_buf()]);
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
 
-        let (cjk, cjk_skills) = router.expand_inline_skills("用$review检查一下", &skills);
+        let (cjk, cjk_skills) = expand_text_blocks(&router, "用$review检查一下", &skills);
         assert_eq!(cjk.matches(r#"<skill name="review">"#).count(), 1);
         assert!(cjk.ends_with("用$review检查一下"));
         assert_eq!(cjk_skills, vec!["review"]);
 
         let (multi, multi_skills) =
-            router.expand_inline_skills("用$review，再用$help！再来$review。", &skills);
+            expand_text_blocks(&router, "用$review，再用$help！再来$review。", &skills);
         let review_pos = multi
             .find(r#"<skill name="review">"#)
             .expect("review block");
@@ -1027,7 +1040,7 @@ mod tests {
             ("run $ox.review now", "ox.review"),
             ("run $ox.review.", "ox.review"),
         ] {
-            let (expanded, loaded_skills) = router.expand_inline_skills(input, &skills);
+            let (expanded, loaded_skills) = expand_text_blocks(&router, input, &skills);
             let marker = format!(r#"<skill name="{expected_name}">"#);
             assert_eq!(
                 expanded.matches(&marker).count(),
@@ -1043,7 +1056,7 @@ mod tests {
         };
         let colon_router = TriggerRouter::from_config(&colon_cfg);
         for input in [":review", "用:review"] {
-            let (expanded, loaded_skills) = colon_router.expand_inline_skills(input, &skills);
+            let (expanded, loaded_skills) = expand_text_blocks(&colon_router, input, &skills);
             assert_eq!(
                 expanded.matches(r#"<skill name="review">"#).count(),
                 1,
@@ -1065,7 +1078,7 @@ mod tests {
         let colon_router = TriggerRouter::from_config(&colon_cfg);
 
         assert_eq!(
-            colon_router.expand_inline_skills("::review", &skills),
+            expand_text_blocks(&colon_router, "::review", &skills),
             ("::review".to_owned(), Vec::new())
         );
 
@@ -1094,11 +1107,26 @@ mod tests {
             "$internal-only",
         ] {
             assert_eq!(
-                router.expand_inline_skills(input, &skills),
+                expand_text_blocks(&router, input, &skills),
                 (input.to_owned(), Vec::new()),
                 "`{input}` must stay untouched"
             );
         }
+    }
+
+    fn expand_text_blocks(
+        router: &TriggerRouter,
+        text: &str,
+        skills: &SkillRegistry,
+    ) -> (String, Vec<String>) {
+        let mut content = vec![super::ContentBlock::Text {
+            text: text.to_owned(),
+        }];
+        let loaded = router.expand_inline_skills_in_blocks(&mut content, skills);
+        let [super::ContentBlock::Text { text }] = content.as_slice() else {
+            panic!("expected single text block, got {content:?}");
+        };
+        (text.clone(), loaded)
     }
 
     #[test]

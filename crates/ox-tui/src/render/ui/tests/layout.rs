@@ -2269,7 +2269,8 @@ fn render_composer_styles_inline_attachment_and_paste_tokens_and_aligns_cursor()
     assert_eq!(Some(buf[(paste_col, row_y)].fg), paste_style.fg);
     assert_eq!(buf[(paste_col, row_y)].modifier, paste_style.add_modifier);
 
-    let expected_end_x = u16::try_from(format!("> {}", app.input()).len()).expect("x");
+    let input = app.input();
+    let expected_end_x = u16::try_from(format!("> {input}").len()).expect("x");
     assert_eq!(cursor, Position::new(expected_end_x, row_y));
 
     for _ in 0..4 {

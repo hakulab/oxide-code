@@ -218,8 +218,8 @@ pub enum AppAction {
     Fork {
         /// Optional zero-based user turn index to fork up to, or `None` for the session head.
         turn_index: Option<usize>,
-        /// Optional composer text to prefill after switching to the forked session.
-        prefill: Option<String>,
+        /// Optional composer content blocks to prefill after switching to the forked session.
+        prefill: Option<Vec<ContentBlock>>,
     },
     OpenSideChat {
         topic: Option<String>,

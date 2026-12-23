@@ -29,7 +29,7 @@ use crate::input::paste::{
 };
 use crate::input::plain_char;
 use crate::input::text_input::TextInput;
-use crate::input::trigger::{TriggerContext, TriggerRouter, collect_inline_skill_blocks};
+use crate::input::trigger::{TriggerContext, TriggerRouter};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::wrapping::truncate_to_width;
@@ -167,7 +167,7 @@ impl App {
             self.composer.attachment_max_bytes,
         ) {
             Ok(block) => {
-                _ = self.composer.insert_attachment(block);
+                self.composer.insert_attachments([block]);
                 self.refresh_trigger();
                 self.evaluate_hints();
             }
@@ -186,7 +186,7 @@ impl App {
             }
         }
         if !blocks.is_empty() {
-            _ = self.composer.insert_attachments(blocks);
+            self.composer.insert_attachments(blocks);
             self.refresh_trigger();
             self.evaluate_hints();
         }
@@ -764,12 +764,23 @@ impl App {
             skills: self.session.skills.as_deref(),
             cwd: self.session.cwd.as_deref().map(Path::new),
         };
-        self.composer.active_trigger = router.detect_with_file_cache(
+        let detected = router.detect_with_file_cache(
             self.composer.input.as_str(),
             self.composer.input.cursor(),
             &ctx,
             &mut self.composer.cached_trigger_files,
         );
+        let token_spans = self.composer.inline_token_spans();
+        let inside_token = detected.as_ref().is_some_and(|trigger| {
+            token_spans
+                .iter()
+                .any(|span| span.start <= trigger.start_byte && trigger.start_byte < span.end)
+        });
+        if inside_token {
+            self.composer.clear_trigger();
+        } else {
+            self.composer.active_trigger = detected;
+        }
     }
 
     fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
@@ -1057,29 +1068,13 @@ impl App {
         if !resolved.history_text.trim().is_empty() {
             self.composer.record_history(&resolved.history_text);
         }
-        let mut loaded_skills = Vec::new();
-        if let Some(skills) = self.session.skills.as_deref() {
-            let trigger = self.tui_config.input.triggers.skill;
-            let (skill_blocks, names) = collect_inline_skill_blocks(
-                resolved.content.iter().filter_map(|block| match block {
-                    ContentBlock::Text { text } => Some(text.as_str()),
-                    _ => None,
-                }),
-                trigger,
-                skills,
-            );
-            if !skill_blocks.is_empty() {
-                let joined = skill_blocks.join("\n\n");
-                if let Some(ContentBlock::Text { text }) = resolved.content.first_mut() {
-                    *text = format!("{joined}\n\n{text}");
-                } else {
-                    resolved
-                        .content
-                        .insert(0, ContentBlock::Text { text: joined });
-                }
-                loaded_skills = names;
+        let loaded_skills = match self.session.skills.as_deref() {
+            Some(skills) => {
+                let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
+                router.expand_inline_skills_in_blocks(&mut resolved.content, skills)
             }
-        }
+            None => Vec::new(),
+        };
         (resolved.content, loaded_skills)
     }
 

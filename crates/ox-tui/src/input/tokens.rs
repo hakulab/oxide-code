@@ -45,7 +45,9 @@ impl AttachmentStore {
                 ..
             } => (
                 attachment_kind_label(media_type),
-                filename.as_deref().and_then(sanitize_attachment_filename),
+                filename
+                    .as_deref()
+                    .and_then(crate::sanitize_single_line_text),
             ),
             _ => ("File", None),
         };
@@ -138,7 +140,7 @@ pub(crate) fn span_containing(
 }
 
 #[must_use]
-pub(crate) fn span_ending_at(
+pub(crate) fn span_for_backspace(
     text: &str,
     cursor: usize,
     pastes: &PasteStore,
@@ -146,11 +148,11 @@ pub(crate) fn span_ending_at(
 ) -> Option<InlineTokenSpan> {
     find_inline_token_spans(text, pastes, attachments)
         .into_iter()
-        .find(|span| span.end == cursor)
+        .find(|span| span.start < cursor && cursor <= span.end)
 }
 
 #[must_use]
-pub(crate) fn span_starting_at(
+pub(crate) fn span_for_delete(
     text: &str,
     cursor: usize,
     pastes: &PasteStore,
@@ -158,7 +160,7 @@ pub(crate) fn span_starting_at(
 ) -> Option<InlineTokenSpan> {
     find_inline_token_spans(text, pastes, attachments)
         .into_iter()
-        .find(|span| span.start == cursor)
+        .find(|span| span.start <= cursor && cursor < span.end)
 }
 
 /// Resolves raw composer input into ordered [`ContentBlock`]s and history text in one left-to-right
@@ -215,10 +217,6 @@ fn attachment_kind_label(media_type: &str) -> &'static str {
     }
 }
 
-fn sanitize_attachment_filename(name: &str) -> Option<String> {
-    crate::sanitize_single_line_text(name)
-}
-
 fn flush_text_block(current_text: &mut String, content: &mut Vec<ContentBlock>) {
     if current_text.trim().is_empty() {
         current_text.clear();
@@ -235,20 +233,10 @@ mod tests {
 
     use super::{
         AttachmentStore, InlineTokenKind, InlineTokenSpan, ResolvedSubmission,
-        find_inline_token_spans, resolve_composer_blocks, span_containing, span_ending_at,
-        span_starting_at,
+        find_inline_token_spans, resolve_composer_blocks, span_containing, span_for_backspace,
+        span_for_delete,
     };
     use crate::input::paste::{PasteResult, PasteStore};
-
-    fn sample_attachment(media_type: &str, filename: Option<&str>) -> ContentBlock {
-        ContentBlock::Attachment {
-            media_type: media_type.to_owned(),
-            filename: filename.map(str::to_owned),
-            source: AttachmentSource::Base64 {
-                data: "aGVsbG8=".to_owned(),
-            },
-        }
-    }
 
     #[test]
     fn attachment_store_formats_kind_labels_case_insensitively() {
@@ -375,21 +363,26 @@ mod tests {
             Some(att_span)
         );
         assert_eq!(
-            span_ending_at(&text, paste_end, &pastes, &attachments),
+            span_for_backspace(&text, paste_end, &pastes, &attachments),
             Some(paste_span)
         );
         assert_eq!(
-            span_ending_at(&text, paste_start, &pastes, &attachments),
+            span_for_backspace(&text, paste_start + 1, &pastes, &attachments),
+            Some(paste_span)
+        );
+        assert_eq!(
+            span_for_backspace(&text, paste_start, &pastes, &attachments),
             None
         );
         assert_eq!(
-            span_starting_at(&text, att_start, &pastes, &attachments),
+            span_for_delete(&text, att_start, &pastes, &attachments),
             Some(att_span)
         );
         assert_eq!(
-            span_starting_at(&text, att_end, &pastes, &attachments),
-            None
+            span_for_delete(&text, att_start + 3, &pastes, &attachments),
+            Some(att_span)
         );
+        assert_eq!(span_for_delete(&text, att_end, &pastes, &attachments), None);
     }
 
     #[test]
@@ -509,5 +502,15 @@ mod tests {
             ]
         );
         assert_eq!(resolved.history_text, format!("{paste_body} and real "));
+    }
+
+    fn sample_attachment(media_type: &str, filename: Option<&str>) -> ContentBlock {
+        ContentBlock::Attachment {
+            media_type: media_type.to_owned(),
+            filename: filename.map(str::to_owned),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".to_owned(),
+            },
+        }
     }
 }

@@ -28,7 +28,7 @@ use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
 use crate::input::tokens::{
     AttachmentStore, InlineTokenSpan, ResolvedSubmission, find_inline_token_spans,
-    resolve_composer_blocks, span_containing, span_ending_at, span_starting_at,
+    resolve_composer_blocks, span_containing, span_for_backspace, span_for_delete,
 };
 use crate::input::trigger::ActiveTrigger;
 use crate::render::markdown::MarkdownCache;
@@ -706,27 +706,18 @@ impl ComposerState {
         expanded
     }
 
-    pub(super) fn insert_attachment(&mut self, block: ContentBlock) -> String {
-        self.snap_cursor_past_interior_token();
-        let placeholder = self.attachment_store.insert(block);
-        self.input.insert_str(&placeholder);
-        self.reset_history_browsing();
-        placeholder
-    }
-
-    pub(super) fn insert_attachments(&mut self, blocks: Vec<ContentBlock>) -> Vec<String> {
-        if blocks.is_empty() {
-            return Vec::new();
-        }
-        self.snap_cursor_past_interior_token();
+    pub(super) fn insert_attachments(&mut self, blocks: impl IntoIterator<Item = ContentBlock>) {
         let placeholders: Vec<String> = blocks
             .into_iter()
             .map(|block| self.attachment_store.insert(block))
             .collect();
+        if placeholders.is_empty() {
+            return;
+        }
+        self.snap_cursor_past_interior_token();
         let joined = placeholders.join(" ");
         self.input.insert_str(&joined);
         self.reset_history_browsing();
-        placeholders
     }
 
     pub(super) fn load_blocks(&mut self, blocks: Vec<ContentBlock>) {
@@ -745,7 +736,8 @@ impl ComposerState {
         if self.input.is_empty() {
             self.set_input(prefix);
         } else {
-            let combined = format!("{prefix}\n{}", self.input.as_str());
+            let existing = self.input.as_str();
+            let combined = format!("{prefix}\n{existing}");
             self.set_input(combined);
         }
     }
@@ -755,39 +747,18 @@ impl ComposerState {
     }
 
     fn snap_cursor_past_interior_token(&mut self) {
-        if let Some(span) = span_containing(
+        if let Some(span) = self.token_span_containing(self.input.cursor()) {
+            self.input.set_cursor(span.end);
+        }
+    }
+
+    pub(super) fn backspace_at_cursor(&mut self) {
+        if let Some(span) = span_for_backspace(
             self.input.as_str(),
             self.input.cursor(),
             &self.paste_store,
             &self.attachment_store,
         ) {
-            self.input.set_cursor(span.end);
-        }
-    }
-
-    fn snap_cursor_to_nearest_token_boundary(&mut self) {
-        let cursor = self.input.cursor();
-        if let Some(span) = span_containing(
-            self.input.as_str(),
-            cursor,
-            &self.paste_store,
-            &self.attachment_store,
-        ) {
-            let target = if cursor - span.start <= span.end - cursor {
-                span.start
-            } else {
-                span.end
-            };
-            self.input.set_cursor(target);
-        }
-    }
-
-    pub(super) fn backspace_at_cursor(&mut self) {
-        let text = self.input.as_str();
-        let cursor = self.input.cursor();
-        if let Some(span) = span_ending_at(text, cursor, &self.paste_store, &self.attachment_store)
-            .or_else(|| span_containing(text, cursor, &self.paste_store, &self.attachment_store))
-        {
             self.input.replace_range(span.start, span.end, "");
         } else {
             self.input.backspace();
@@ -795,13 +766,12 @@ impl ComposerState {
     }
 
     pub(super) fn delete_at_cursor(&mut self) {
-        let text = self.input.as_str();
-        let cursor = self.input.cursor();
-        if let Some(span) =
-            span_starting_at(text, cursor, &self.paste_store, &self.attachment_store).or_else(
-                || span_containing(text, cursor, &self.paste_store, &self.attachment_store),
-            )
-        {
+        if let Some(span) = span_for_delete(
+            self.input.as_str(),
+            self.input.cursor(),
+            &self.paste_store,
+            &self.attachment_store,
+        ) {
             self.input.replace_range(span.start, span.end, "");
         } else {
             self.input.delete();
@@ -810,24 +780,14 @@ impl ComposerState {
 
     pub(super) fn move_left(&mut self) {
         self.input.move_left();
-        if let Some(span) = span_containing(
-            self.input.as_str(),
-            self.input.cursor(),
-            &self.paste_store,
-            &self.attachment_store,
-        ) {
+        if let Some(span) = self.token_span_containing(self.input.cursor()) {
             self.input.set_cursor(span.start);
         }
     }
 
     pub(super) fn move_right(&mut self) {
         self.input.move_right();
-        if let Some(span) = span_containing(
-            self.input.as_str(),
-            self.input.cursor(),
-            &self.paste_store,
-            &self.attachment_store,
-        ) {
+        if let Some(span) = self.token_span_containing(self.input.cursor()) {
             self.input.set_cursor(span.end);
         }
     }
@@ -848,58 +808,59 @@ impl ComposerState {
         true
     }
 
-    pub(super) fn move_word_left(&mut self) {
-        let mut target = self.input.word_left_offset();
-        if let Some(span) = span_containing(
-            self.input.as_str(),
-            target,
-            &self.paste_store,
-            &self.attachment_store,
-        ) {
-            target = span.start;
+    fn snap_cursor_to_nearest_token_boundary(&mut self) {
+        let cursor = self.input.cursor();
+        if let Some(span) = self.token_span_containing(cursor) {
+            let target = if cursor - span.start <= span.end - cursor {
+                span.start
+            } else {
+                span.end
+            };
+            self.input.set_cursor(target);
         }
+    }
+
+    pub(super) fn move_word_left(&mut self) {
+        let target = self.word_left_boundary();
         self.input.set_cursor(target);
     }
 
     pub(super) fn move_word_right(&mut self) {
-        let mut target = self.input.word_right_offset();
-        if let Some(span) = span_containing(
-            self.input.as_str(),
-            target,
-            &self.paste_store,
-            &self.attachment_store,
-        ) {
-            target = span.end;
-        }
+        let target = self.word_right_boundary();
         self.input.set_cursor(target);
     }
 
     pub(super) fn kill_word_left(&mut self) {
         let cursor = self.input.cursor();
-        let mut start = self.input.word_left_offset();
-        if let Some(span) = span_containing(
-            self.input.as_str(),
-            start,
-            &self.paste_store,
-            &self.attachment_store,
-        ) {
-            start = span.start;
-        }
+        let start = self.word_left_boundary();
         self.input.kill_range(start, cursor);
     }
 
     pub(super) fn kill_word_right(&mut self) {
         let cursor = self.input.cursor();
-        let mut end = self.input.word_right_offset();
-        if let Some(span) = span_containing(
+        let end = self.word_right_boundary();
+        self.input.kill_range(cursor, end);
+    }
+
+    fn word_left_boundary(&self) -> usize {
+        let target = self.input.word_left_offset();
+        self.token_span_containing(target)
+            .map_or(target, |span| span.start)
+    }
+
+    fn word_right_boundary(&self) -> usize {
+        let target = self.input.word_right_offset();
+        self.token_span_containing(target)
+            .map_or(target, |span| span.end)
+    }
+
+    fn token_span_containing(&self, offset: usize) -> Option<InlineTokenSpan> {
+        span_containing(
             self.input.as_str(),
-            end,
+            offset,
             &self.paste_store,
             &self.attachment_store,
-        ) {
-            end = span.end;
-        }
-        self.input.kill_range(cursor, end);
+        )
     }
 
     pub(super) fn history_prev(&mut self) {
