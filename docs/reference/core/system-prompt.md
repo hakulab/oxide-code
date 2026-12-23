@@ -7,17 +7,17 @@ sidebar:
 
 In agent sessions, `ox` assembles the system prompt from ordered sections. You can customize individual sections with `AGENTS.md` files, plugin contributions, or Markdown overrides under `.ox/prompts/`.
 
-`ox complete` skips these layers and sends only `--system` or, if omitted, the active [profile]'s `system_prompt`.
+[`ox complete`][CLI] skips these layers and sends only `--system` or, if omitted, the active [profile]'s `system_prompt`.
 
 ## Named Sections
 
 `ox` registers built-in sections in this order, followed by any sections supplied by active plugins:
 
-| Section         | Purpose                                                              |
-| --------------- | -------------------------------------------------------------------- |
-| `instructions`  | Layered `AGENTS.md` files and CLI or profile instructions            |
-| `skills`        | Always-active skill bodies and on-demand skill index                 |
-| Plugin sections | Static `prompt_sections` from a plugin manifest or `prompt/sections` |
+| Section         | Purpose                                                                                |
+| --------------- | -------------------------------------------------------------------------------------- |
+| `instructions`  | Layered `AGENTS.md` files and CLI or profile instructions                              |
+| `skills`        | Always-active [skill][Skills] bodies and on-demand skill index                         |
+| Plugin sections | Static `prompt_sections` from a plugin manifest or [`prompt/sections`][Plugin Methods] |
 
 Updating a section by name replaces it in place while preserving section order, and new section names append at the end. When rendering the final system prompt, `ox` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
 
@@ -60,7 +60,7 @@ Directory loading follows these rules:
 
 ## Template Placeholders
 
-Declarative prompt overrides and custom compaction prompts expand `{{...}}` placeholders before replacing a section or system prompt.
+Declarative prompt overrides and custom [compaction][Compaction] prompts expand `{{...}}` placeholders before replacing a section or system prompt.
 
 - **Syntax**: Placeholders use `{{name}}` with lowercase ASCII letters, digits, or underscores (`[a-z0-9_]+`) and optional ASCII spaces inside the braces.
 - **Escaping**: Prefix a valid placeholder with a backslash (`\{{name}}`) to emit literal `{{name}}` without the backslash.
@@ -73,6 +73,10 @@ Declarative prompt overrides and custom compaction prompts expand `{{...}}` plac
 | `{{cwd}}`     | Active workspace directory path                                              |
 | `{{model}}`   | Active model identifier when available                                       |
 
+[CLI]: cli.md#ox-complete
+[Compaction]: compaction.md
 [Package Roots]: configuration.md#package-roots
+[Plugin Methods]: ../plugins/methods.md#promptsections
 [profile]: configuration.md#profiles
 [Project Trust]: trust.md
+[Skills]: ../extensions/skills.md

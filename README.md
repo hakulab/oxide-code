@@ -20,7 +20,7 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 
 - **Minimal Rust Core**
 
-  - Small, TUI-free Rust core (`ox-core`) with local SQLite session persistence, zero telemetry, and a workspace trust gate (see [Architecture]).
+  - Small, TUI-free Rust core (`ox-core`) with local SQLite session persistence, zero telemetry, and a workspace trust gate (see [Architecture] and [Architectural Principles]).
   - Lightweight native footprint: ~14 MiB stripped binary, <10 ms median startup, ~14 MiB idle TUI memory, and ~0.17 ms frame draws (~1% of a 60 FPS budget) (see [Performance]).
 
 - **Everything-as-a-Plugin**
@@ -75,6 +75,7 @@ Copyright (c) 2026 [Hakula]. Licensed under the [MIT License][license].
 [ACP]: docs/reference/extensions/acp.md
 [agent-memory]: https://github.com/hakulab/agent-memory
 [agents]: AGENTS.md
+[Architectural Principles]: docs/architecture/principles.md
 [Architecture]: docs/architecture/overview.md
 [Building Plugins]: docs/guides/building-plugins.md
 [ci]: https://github.com/hakulab/oxide-code/actions/workflows/ci.yml

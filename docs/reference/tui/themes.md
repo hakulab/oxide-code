@@ -9,7 +9,7 @@ The `ox` TUI supports built-in color palettes and custom TOML theme files. Built
 
 ## Selecting a Theme
 
-Set the top-level `theme` key in `config.toml` to a built-in palette name, a bare `themes/<name>.toml` stem (from the configuration root or a package root), or the path to a custom TOML theme file:
+Set the top-level `theme` key in [`config.toml`][Configuration] to a built-in palette name, a bare `themes/<name>.toml` stem (from the configuration root or a [package root][Package Roots]), or the path to a custom TOML theme file:
 
 ```toml title="config.toml"
 # Built-in palette
@@ -21,7 +21,7 @@ theme = "catppuccin-mocha"
 
 At startup, `ox` looks up a theme name in the configuration root, then in explicit `package_roots` (last to first), then in bundled packages, and finally in the built-in palettes.
 
-Run `/theme` to open the filterable picker. It lists built-in palettes and custom TOML files from the active configuration root's `themes/` directory. If that directory is missing, the picker looks in `$XDG_CONFIG_HOME/ox/themes/`.
+Run [`/theme`][Commands] to open the filterable picker. It lists built-in palettes and custom TOML files from the active configuration root's `themes/` directory. If that directory is missing, the picker looks in `$XDG_CONFIG_HOME/ox/themes/`.
 
 Highlighting an entry with `↑` / `↓` previews it live, `Esc` restores the previous theme, and `Enter` applies the choice for the current session without modifying `config.toml`.
 
@@ -106,7 +106,7 @@ Each slot table accepts any subset of these optional fields (omitted fields inhe
 
 ## Semantic Slots
 
-Slots are grouped into two-level TOML tables: `[chrome.*]`, `[message.*]`, `[tool.*]`, `[markdown.*]`, `[code.*]`, `[diff.*]`, `[overlay.*]`, and the optional `[statusline.*]` table.
+Slots are grouped into two-level TOML tables: `[chrome.*]`, `[message.*]`, `[tool.*]`, `[markdown.*]`, `[code.*]`, `[diff.*]`, `[overlay.*]`, and the optional [`[statusline.*]`][Statusline] table.
 
 | Slot                       | Usage                                                           |
 | -------------------------- | --------------------------------------------------------------- |
@@ -154,7 +154,11 @@ See [`catppuccin-mocha.toml`][catppuccin-mocha] for an example of the default pa
 [ansi]: ../../../crates/ox-tui/themes/ansi.toml
 [catppuccin-latte]: ../../../crates/ox-tui/themes/catppuccin-latte.toml
 [catppuccin-mocha]: ../../../crates/ox-tui/themes/catppuccin-mocha.toml
+[Commands]: commands.md
+[Configuration]: ../core/configuration.md#top-level-fields
 [material-dark]: ../../../crates/ox-tui/themes/material-dark.toml
+[Package Roots]: ../core/configuration.md#package-roots
+[Statusline]: statusline.md
 [themes-dir]: ../../../crates/ox-tui/themes/
 [TUI]: tui.md
 [tui-precedence]: tui.md#precedence

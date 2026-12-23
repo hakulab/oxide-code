@@ -16,7 +16,7 @@ ox acp --session-db /path/to/sessions.db
 ox acp --no-session
 ```
 
-`ox acp` accepts the [Provider] and [Workspace] flags, plus `--no-session` and `--session-db <path>` from the [Session] flags. By default, `ox acp` opens the shared SQLite session database (`sessions.db`), advertises session loading, listing, resuming, forking, and closing capabilities, and persists sessions so they survive reconnects and interoperate with `ox` TUI (`/resume`, `ox --session <id>`, `/export`), `ox sessions`, and `ox run`. Pass `--no-session` to run ephemerally in memory, advertising only `session/close` and rejecting persistence-backed session methods with `-32601`.
+`ox acp` accepts the [Provider] and [Workspace] flags, plus `--no-session` and `--session-db <path>` from the [Session] flags. By default, `ox acp` opens the shared SQLite session database (`sessions.db`, see [Sessions]), advertises session loading, listing, resuming, forking, and closing capabilities, and persists sessions so they survive reconnects and interoperate with `ox` TUI (`/resume`, `ox --session <id>`, `/export`), `ox sessions`, and `ox run`. Pass `--no-session` to run ephemerally in memory, advertising only `session/close` and rejecting persistence-backed session methods with `-32601`.
 
 ## Editor Configuration
 
@@ -65,23 +65,23 @@ Each live ACP session runs on its own background worker task, and outbound frame
 
 - **Concurrent sessions**: Multiple sessions can execute `session/prompt` turns, await independent `session/request_permission` responses, update modes or config options, and close independently without blocking one another.
 - **Per-session FIFO prompt queueing**: Sending `session/prompt` to a session that already has an active turn queues the prompt in FIFO order and executes it after the active turn completes (including after mid-turn auto-compaction) against the updated conversation history. `session/cancel` cancels both the active turn and all queued prompts on that session, whereas `$/cancel_request` / `$/cancelRequest` cancels only the targeted active or queued request ID.
-- **Mid-turn steering (`_session/steering`)**: `initialize` advertises `agentCapabilities._meta.steering = true`. Clients can send `_session/steering` with `{ sessionId, prompt, mode }` while a turn is active, where `prompt` accepts the same string or content-block array as `session/prompt` and `mode` is `"queue"` (default, injected at the next agent loop boundary) or `"interrupt"` (cancels the active stream or tool batch and injects immediately). Invalid modes or empty payloads return `-32602`, and unknown or idle sessions return `-32600`.
+- **Mid-turn steering (`_session/steering`)**: `initialize` advertises `agentCapabilities._meta.steering = true` (see [Mid-Stream Steering]). Clients can send `_session/steering` with `{ sessionId, prompt, mode }` while a turn is active, where `prompt` accepts the same string or content-block array as `session/prompt` and `mode` is `"queue"` (default, injected at the next agent loop boundary) or `"interrupt"` (cancels the active stream or tool batch and injects immediately). Invalid modes or empty payloads return `-32602`, and unknown or idle sessions return `-32600`.
 
 ## Session Modes and Configuration Options
 
 `session/new`, `session/load`, `session/resume`, and `session/fork` return both `modes` (`currentModeId` and `availableModes`) and `configOptions` reflecting the active session state:
 
 - `mode` (`category = "mode"`): switches the active session mode (`auto`, `plan`, `manual`, `yolo`). Availability matches TUI `/mode` and [Permissions]: `auto` is advertised and accepted only when a permission classifier plugin or `PermissionRequest` hook is active, and requesting `auto` without one returns `-32602` (`Invalid params`).
-- `model` (`category = "model"`): lists configured `[models.<key>]` entries (plus the active model when running with an explicit model override) and switches the active model for subsequent turns and plugin requests.
-- `thought_level` (`category = "thought_level"`): lists `"default"` followed by the active model's catalog-supported reasoning effort levels. When the active model does not support reasoning effort, `thought_level` is omitted from `configOptions` and updates to it return `-32602`.
+- `model` (`category = "model"`): lists configured [`[models.<key>]`][Configuration] entries (plus the active model when running with an explicit model override) and switches the active model for subsequent turns and plugin requests.
+- `thought_level` (`category = "thought_level"`): lists `"default"` followed by the active model's catalog-supported [reasoning effort][Models] levels. When the active model does not support reasoning effort, `thought_level` is omitted from `configOptions` and updates to it return `-32602`.
 
 Clients can switch modes with `session/set_mode` (`{ sessionId, modeId }`) or update any option with `session/set_config_option` (`{ sessionId, configId, value }`). Both methods validate against the active session's available options, reject unknown IDs or unsupported values with `-32602`, and emit `session/update` notifications (`current_mode_update` when the mode changes and `config_option_update` with the refreshed `configOptions` array).
 
 ## Slash Commands, Skills, and Plugin Commands
 
-Immediately after responding to `session/new`, `session/load`, `session/resume`, or `session/fork`, `ox acp` emits an `available_commands_update` notification containing a deterministically sorted `availableCommands` array (without leading `/`, with optional `input.hint` argument hints). When a plugin restarts, `ox acp` refreshes plugin commands via `command/list` (falling back to manifest declarations) and re-emits `available_commands_update` across all live sessions.
+Immediately after responding to `session/new`, `session/load`, `session/resume`, or `session/fork`, `ox acp` emits an `available_commands_update` notification containing a deterministically sorted `availableCommands` array (without leading `/`, with optional `input.hint` argument hints). When a plugin restarts, `ox acp` refreshes plugin commands via [`command/list`][Plugin Methods] (falling back to manifest declarations) and re-emits `available_commands_update` across all live sessions.
 
-Advertised commands include headless built-ins (`/compact`, `/context`, `/doctor`, `/effort`, `/mode`, and `/model`), user-invocable skills (`/<skill>`), and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix). TUI-only commands such as `/clear`, `/quit`, `/theme`, `/diff`, `/palette`, and `/help` are omitted.
+Advertised commands include headless built-ins ([`/compact`][Compaction], `/context`, `/doctor`, `/effort`, `/mode`, and `/model`), user-invocable [skills][Skills] (`/<skill>`), and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix). TUI-only commands such as `/clear`, `/quit`, `/theme`, `/diff`, `/palette`, and `/help` are omitted.
 
 When `session/prompt` begins with a cataloged slash command:
 
@@ -108,7 +108,7 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `current_mode_update`: active session mode change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), `/mode`, and agent-initiated `exit_plan_mode` transitions.
 - `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.
 - `available_commands_update`: deterministically ordered `availableCommands` array emitted after `session/new`, `session/load`, `session/resume`, `session/fork`, and plugin restarts.
-- `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array. If a `UserPromptSubmit` hook blocks a user steering message, the server skips injection and persistence and emits a warning `notice` (or an `agent_thought_chunk` fallback when `clientCapabilities.session.notices` is not advertised).
+- `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array. If a [`UserPromptSubmit` hook][Hooks] blocks a user steering message, the server skips injection and persistence and emits a warning `notice` (or an `agent_thought_chunk` fallback when `clientCapabilities.session.notices` is not advertised).
 - `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `agent_thought_chunk` fallback updates instead (`[compaction]` prefixed for compaction events).
 - `team_update`: emitted when the client advertises `clientCapabilities.session.team` during `initialize` and a session spawns background subagents or teammates. Structured payloads cover `spawned`, `state_changed`, and `agent_event` (`text_delta`, `thinking_delta`, `tool_call_start`, `tool_result`, `error`, and `prompt_rejected`). Clients that do not advertise `clientCapabilities.session.team` receive `[team]`-prefixed `agent_thought_chunk` summaries only for lifecycle transitions (`spawned` and `state_changed`) and omit incremental subagent execution events.
 
@@ -129,9 +129,17 @@ Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbo
 - `max_turn_requests`: agent reached `--max-turns`.
 - `cancelled`: cancelled by `session/cancel`, `session/close`, `$/cancel_request`, `$/cancelRequest`, `shutdown`, or client EOF.
 
+[Compaction]: ../core/compaction.md
+[Configuration]: ../core/configuration.md#modelsname
+[Hooks]: hooks.md
 [Interactive Approval]: ../core/permissions.md#interactive-approval
+[Mid-Stream Steering]: ../core/steering.md
+[Models]: ../core/models.md#reasoning-effort-clamping
 [Permissions]: ../core/permissions.md#session-modes
+[Plugin Methods]: ../plugins/methods.md#commandlist
 [Provider]: ../core/cli.md#provider-flags
 [Session]: ../core/cli.md#session-flags
+[Sessions]: ../core/sessions.md
+[Skills]: skills.md
 [Subagent]: ./subagents.md
 [Workspace]: ../core/cli.md#workspace-flags

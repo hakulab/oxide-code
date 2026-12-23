@@ -12,9 +12,9 @@ sidebar:
 Each subagent run is configured from the calling session's defaults, an optional profile, and per-call `invoke_subagent` overrides:
 
 - **Context and lifecycle**: Foreground and one-shot background runs start with a fresh history and return their final output when done. Persistent background teammates stay alive to receive follow-up mailbox messages.
-- **Session persistence**: Foreground subagents run ephemerally unless promoted to the background, while background subagents and persistent teammates persist a linked child session when session storage is active. If a persisted background subagent is cancelled before completion, completed progress is flushed to its child session so `/resume` retains it.
+- **Session persistence**: Foreground subagents run ephemerally unless promoted to the background, while background subagents and persistent teammates persist a linked child [session][Sessions] when session storage is active. If a persisted background subagent is cancelled before completion, completed progress is flushed to its child session so [`/resume`][Commands] retains it.
 - **Working directory and trust**: Child agents inherit the parent's working directory and workspace trust state.
-- **Model, prompt, and skills**: Subagents can target a named profile, a `[models.<name>]` key, or a raw wire model identifier, with optional `reasoning_effort`, `system_prompt`, and pinned `skills`.
+- **Model, prompt, and skills**: Subagents can target a named profile, a `[models.<name>]` key, or a raw wire model identifier, with optional `reasoning_effort`, `system_prompt`, and pinned [skills][Skills].
 - **Tool and safety bounds**: In addition to [tool filtering], subagents respect `max_turns` (default: unlimited), `max_stop_blocks` (default: `3`), and `max_depth` (default: `3`).
 
 ## Cross-Provider Model and Profile Resolution
@@ -57,7 +57,7 @@ flowchart TD
 
 ## Unified Agent Profiles
 
-Profiles are shared across `--profile` on the CLI, `invoke_subagent`, and `host/complete`. A profile can be declared inline in `config.toml` (`[profiles]` string shorthand or `[profiles.<name>]` table), as `profiles/<name>.toml`, or as a Markdown file with YAML frontmatter under `profiles/<name>.md`:
+Profiles are shared across `--profile` on the [CLI], `invoke_subagent`, and [`host/complete`][Plugin Callbacks]. A profile can be declared inline in `config.toml` (`[profiles]` string shorthand or `[profiles.<name>]` table), as `profiles/<name>.toml`, or as a Markdown file with YAML frontmatter under `profiles/<name>.md`:
 
 ```markdown title="profiles/explorer.md"
 ---
@@ -92,7 +92,7 @@ Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspa
 The root agent starts at depth `0`. An agent at `max_depth` (default `3`) can run but cannot spawn another child. `ox` checks the caller's depth before resolving the child's model or connecting to a provider.
 
 - **Inherited tools**: The top-level `--profile` limits the tools available to the session. The child's `tools` and the call's `allowed_tools` can each restrict this set further. If both lists are set, only tools on both lists are inherited.
-- **Read-only filtering**: A `read_only` profile restricts inherited tools to those that explicitly declare `read_only: true`. For MCP tools, `ox-plugin-mcp` uses `annotations.readOnlyHint`.
+- **Read-only filtering**: A `read_only` profile restricts inherited tools to those that explicitly declare `read_only: true`. For MCP tools, [`ox-plugin-mcp`][MCP Plugin] uses `annotations.readOnlyHint`.
 - **One-shot messaging**: Foreground subagents cannot use `send_message`. One-shot background agents get their own `send_message` even if the parent lacks it, subject to the child's allowlists and read-only restrictions.
 - **Mailbox exception**: Persistent teammates retain `send_message` and `list_peers` even when either allowlist omits them. The mutating `send_message` tool remains available even in read-only profiles.
 
@@ -143,17 +143,24 @@ Foreground `invoke_subagent` runs emit throttled single-line progress updates re
 
 ![Background task strip below the composer showing active and finished subagents](../../assets/tui/task-strip.webp)
 
-- **Background task strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name.
+- **Background task strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name (configured under [`[tui.tasks]`][TUI Tasks]).
 - **Opening live preview**: Press `Down` from the last line of the composer to focus the strip, or click any row to open its fullscreen live preview.
 - **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
 - **Background promotion**: In the interactive TUI, press `Ctrl+B Ctrl+B` (or your configured `detach-task` binding) while a foreground `invoke_subagent` or `bash` call is running to move it to the background without losing progress. Foreground `bash` commands without an explicit `timeout_secs` also move to the background automatically after 120 seconds when a background task slot is available.
 - **Exit guard**: When active background tasks exist, `/quit` and `quit` prompt before cancelling them, idle `Ctrl+C` / `Ctrl+D` double-press warns about the running count, and confirmed exit appends a cancellation summary to the persisted parent session.
 
 [ACP]: acp.md#streaming-updates
+[CLI]: ../core/cli.md#provider-flags
+[Commands]: ../tui/commands.md#session-picker
 [Configuration]: ../core/configuration.md#modelsname
 [configuration loading order]: ../core/configuration.md#directory-layout-and-layering
 [Keybindings]: ../tui/keybindings.md#task-preview
+[MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../core/models.md
+[Plugin Callbacks]: ../plugins/callbacks.md#hostcomplete
 [profiles-config]: ../core/configuration.md#profiles
+[Sessions]: ../core/sessions.md
+[Skills]: skills.md
 [Tool filtering]: #depth-enforcement-and-tool-filtering
+[TUI Tasks]: ../tui/tui.md#tuitasks
 [Workspace Trust]: ../core/trust.md

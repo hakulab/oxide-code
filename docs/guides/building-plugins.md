@@ -17,7 +17,7 @@ See [Plugin Protocol] for the full wire specification and JSON schemas, and [Plu
 
 ## Configuring a Plugin
 
-Register a plugin executable in `config.toml` under `[[plugins]]`:
+Register a plugin executable in [`config.toml`][Configuration] under `[[plugins]]`:
 
 ```toml title="config.toml"
 [[plugins]]
@@ -54,7 +54,7 @@ Subscribe to [lifecycle events] in the manifest's `hooks` array with optional `m
 
 ### System Prompt Sections
 
-Inject domain-specific instructions into the system prompt by returning static `prompt_sections` in the manifest or implementing [`prompt/sections`][proto-prompt-sections] to compute sections dynamically for the current working directory (`cwd`).
+Inject domain-specific instructions into the [system prompt][System Prompt] by returning static `prompt_sections` in the manifest or implementing [`prompt/sections`][proto-prompt-sections] to compute sections dynamically for the current working directory (`cwd`).
 
 ### Attachment Converters
 
@@ -67,21 +67,21 @@ Surface lightweight, contextual tips in the TUI hint bar either statically throu
 - **Namespacing**: Hint IDs are namespaced as `<plugin_name>:<id>` so plugins cannot collide with built-in or third-party hints.
 - **Sanitization**: Hint text is sanitized before display.
 - **Priority clamping**: Plugin hint priorities are clamped to the allowed plugin range.
-- **Rate-limiting**: Per-hint show caps, cooldowns, and minimum intervals from `[tui.hints]` apply automatically.
+- **Rate-limiting**: Per-hint show caps, cooldowns, and minimum intervals from [`[tui.hints]`][tui-hints] apply automatically.
 
 ## Host Callbacks
 
 While handling an in-flight request, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin Callbacks] for full parameter and result schemas, and [Plugin-to-Host Callbacks] for concurrency and error rules:
 
-| Method                | Purpose                                                                |
-| --------------------- | ---------------------------------------------------------------------- |
-| `host/log`            | Emit structured diagnostic logs to the host log stream                 |
-| `host/ask_permission` | Prompt the user through the host permission gate before sensitive work |
-| `host/invoke_tool`    | Call another registered tool through the host                          |
-| `host/complete`       | Request a one-shot LLM completion from the configured provider         |
-| `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                     |
-| `host/send_message`   | Deliver a direct or broadcast message through the active agent mailbox |
-| `host/list_peers`     | List registered peer identifiers and live cross-process `ox` sessions  |
+| Method                | Purpose                                                                               |
+| --------------------- | ------------------------------------------------------------------------------------- |
+| `host/log`            | Emit structured diagnostic logs to the host log stream                                |
+| `host/ask_permission` | Prompt the user through the [host permission gate][Permissions] before sensitive work |
+| `host/invoke_tool`    | Call another registered tool through the host                                         |
+| `host/complete`       | Request a one-shot LLM completion from the configured provider                        |
+| `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                                    |
+| `host/send_message`   | Deliver a direct or broadcast message through the active [agent mailbox][Subagents]   |
+| `host/list_peers`     | List registered peer identifiers and live cross-process `ox` sessions                 |
 
 ## Next Steps
 
@@ -96,6 +96,7 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 [Configuration]: ../reference/core/configuration.md
 [lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../reference/plugins/index.md
+[Permissions]: ../reference/core/permissions.md
 [Plugin Callbacks]: ../reference/plugins/callbacks.md
 [Plugin Methods]: ../reference/plugins/methods.md
 [Plugin Protocol]: ../reference/plugins/protocol.md
@@ -110,3 +111,6 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 [proto-initialize]: ../reference/plugins/protocol.md#initialize
 [proto-prompt-sections]: ../reference/plugins/methods.md#promptsections
 [proto-tool-call]: ../reference/plugins/methods.md#toolcall
+[Subagents]: ../reference/extensions/subagents.md
+[System Prompt]: ../reference/core/system-prompt.md
+[tui-hints]: ../reference/tui/tui.md#tuihints

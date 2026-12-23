@@ -94,7 +94,7 @@ cache_write = 3.75
 | `cache_write` | `float` | `0.0`    | USD per million cache-write input tokens |
 
 - Every rate must be a finite non-negative number, and unknown keys are rejected.
-- When pricing is configured for the active model, `ox` estimates per-turn costs for `/stats` and accumulates `cost_usd` in the statusline payload.
+- When pricing is configured for the active model, `ox` estimates per-turn costs for [`/stats`][Stats Plugin] and accumulates `cost_usd` in the [statusline][Statusline] payload.
 - `reasoning_tokens` is excluded from the sum because providers already count reasoning tokens inside `output_tokens`.
 
 ## Reasoning Effort Clamping
@@ -118,8 +118,11 @@ standard = "gemini-4-neon"
 mini = "gemini-helium"
 ```
 
-CLI `--profile <name>` and `invoke_subagent` look up profiles by key and fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical profile field table and standalone `profiles/` file schema.
+CLI `--profile <name>` and [`invoke_subagent`][Subagents] look up profiles by key and fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical profile field table and standalone `profiles/` file schema.
 
 [models-catalog]: ../../../crates/ox-core/catalog/models.toml
 [profiles-config]: configuration.md#profiles
 [Project Trust]: trust.md
+[Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md
+[Statusline]: ../tui/statusline.md
+[Subagents]: ../extensions/subagents.md

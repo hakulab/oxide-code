@@ -13,15 +13,15 @@ This page documents the shipped `ox` subcommands, flags, and session storage.
 
 Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 
-| Flag                       | Description                                                              |
-| -------------------------- | ------------------------------------------------------------------------ |
-| `--api-key <key>`          | Override the API key when no credential is set in config                 |
-| `--base-url <url>`         | Override the provider base URL                                           |
-| `--config <path>`          | Path to a TOML configuration file (also read from `OX_CONFIG`)           |
-| `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration        |
-| `--profile <name>`         | Named agent profile from config or `profiles/` (fails fast when missing) |
-| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                             |
-| `-s`, `--system <text>`    | Optional system instruction                                              |
+| Flag                       | Description                                                                          |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `--api-key <key>`          | Override the API key when no credential is set in config                             |
+| `--base-url <url>`         | Override the provider base URL                                                       |
+| `--config <path>`          | Path to a [TOML configuration][Configuration] file (also read from `OX_CONFIG`)      |
+| `-m`, `--model <name>`     | Model key in `[models]`, or a wire model ID without configuration                    |
+| `--profile <name>`         | Named [agent profile][Profiles] from config or `profiles/` (fails fast when missing) |
+| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                                         |
+| `-s`, `--system <text>`    | Optional system instruction                                                          |
 
 When `--config` and `OX_CONFIG` are unset, `ox` looks for `$XDG_CONFIG_HOME/ox/config.toml`. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
 
@@ -81,7 +81,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics across [configuration][Configuration], [model catalogs][Models], [instruction files][System Prompt], [skills][Skills], prompt overrides, [plugins][Official Plugins], [command hooks][Hooks], SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
 | Flag                  | Description                                                         |
 | --------------------- | ------------------------------------------------------------------- |
@@ -94,7 +94,7 @@ Runs offline, read-only diagnostics across configuration, model catalogs, instru
 
 ### `ox sessions`
 
-Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` globally.
+Manages persisted SQLite conversation sessions (see [Sessions] for schema, [compaction][Compaction] epochs, and pruning semantics). Accepts `--session-db <path>` globally.
 
 - `ox sessions list [--archived | --all]`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]` and archived sessions with `[archived]`. Shows active sessions by default, or pass `--archived` for archived-only or `--all` for both.
 
@@ -123,7 +123,7 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
 
 ### `ox mcp`
 
-Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a local Unix domain socket. Accepts `--socket <path>` (also read from `OX_MCP_SOCK`) globally.
+Calls and inspects MCP tools exposed by [`ox-plugin-mcp`][MCP Plugin] `--listen <path>` over a local Unix domain socket. Accepts `--socket <path>` (also read from `OX_MCP_SOCK`) globally.
 
 - `ox mcp list [--json]`: List available MCP tools as tab-separated `<name>\t<description>` lines, or as formatted JSON with `--json`.
 - `ox mcp call <tool> [json]`: Call `<server>__<tool>` with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
@@ -161,10 +161,20 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 
 [ACP]: ../extensions/acp.md
 [Commands]: ../tui/commands.md
+[Compaction]: compaction.md
+[Configuration]: configuration.md
+[Hooks]: ../extensions/hooks.md
 [Keybindings]: ../tui/keybindings.md
+[MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[Models]: models.md
+[Official Plugins]: ../plugins/index.md
 [Plugin Protocol conformance harness]: ../plugins/protocol.md#conformance-test-harness-ox-plugin-test
+[Profiles]: configuration.md#profiles
 [Project Trust]: trust.md
 [provider-flags]: #provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping
 [session-flags]: #session-flags
+[Sessions]: sessions.md
+[Skills]: ../extensions/skills.md
+[System Prompt]: system-prompt.md
 [workspace-flags]: #workspace-flags

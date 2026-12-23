@@ -25,7 +25,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 Invokes a tool declared in the plugin manifest. Optional context fields are omitted when unset:
 
 - `cwd`: Active session working directory.
-- `trusted`: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted).
+- `trusted`: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted, see [Project Trust]).
 - `session_id`: Active session identifier (for persisted sessions, ACP sessions, and subagents inheriting a parent session).
 - `agent_id`: Calling agent identifier (`"root"` for the top-level agent, `"subagent-<N>"` or `"subagent:<name>"` for spawned subagents, or `"teammate:<name>"` for team peers).
 
@@ -91,7 +91,7 @@ Response:
 
 `display` carries structured presentation metadata for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `display` block schema and clamping rules.
 
-`file_changes` is an optional array of `FileChangeSnapshot` entries returned by mutating tools such as `edit` and `write`. When `staged_pre_path` is set, the host validates that it is a non-symlink regular file directly inside the system temporary directory with the `ox-snap-` prefix, ingests up to 10 MiB into content-addressed session storage, and unlinks the temporary file.
+`file_changes` is an optional array of `FileChangeSnapshot` entries returned by mutating tools such as `edit` and `write`. When `staged_pre_path` is set, the host validates that it is a non-symlink regular file directly inside the system temporary directory with the `ox-snap-` prefix, ingests up to 10 MiB into content-addressed [session storage][Sessions], and unlinks the temporary file.
 
 ## `command/list`
 
@@ -259,7 +259,7 @@ Response:
 
 ## `prompt/sections`
 
-Optional request that queries dynamic system prompt sections for the current working directory. If a plugin returns `-32601` (`method not found`), the host falls back to the static `prompt_sections` array from `initialize`.
+Optional request that queries dynamic [system prompt sections][System Prompt] for the current working directory. If a plugin returns `-32601` (`method not found`), the host falls back to the static `prompt_sections` array from `initialize`.
 
 Request:
 
@@ -297,7 +297,7 @@ Response:
 
 ## `attachment/convert`
 
-Converts a multimodal attachment into one or more wire-neutral content block objects for models that do not accept the original media type or size natively. Plugins advertise supported MIME types or wildcard patterns in the manifest's `attachment_converters` array.
+Converts a multimodal attachment into one or more wire-neutral content block objects for models that do not accept the original media type or size natively (see [`[attachments]`][Configuration]). Plugins advertise supported MIME types or wildcard patterns in the manifest's `attachment_converters` array.
 
 Request:
 
@@ -507,16 +507,20 @@ Response:
 [command-list]: #commandlist
 [Compaction]: ../core/compaction.md
 [compaction-compact]: #compactioncompact
+[Configuration]: ../core/configuration.md#attachments
 [hook-invoke]: #hookinvoke
 [Hooks]: ../extensions/hooks.md#stdin-payload
 [Plugin Callbacks]: callbacks.md
-[plugin-manifest]: protocol.md#pluginmanifest
 [Plugin Protocol]: protocol.md
+[plugin-manifest]: protocol.md#initialize
 [plugin-ui-render-context]: ui.md#shared-render-context
 [plugin-ui-tooldisplay]: ui.md#semantic-tool-display-blocks
 [plugin-ui-views]: ui.md#fullscreen-plugin-view-shell
+[Project Trust]: ../core/trust.md
 [prompt-sections]: #promptsections
 [service-restart]: #servicerestart
+[Sessions]: ../core/sessions.md#file_snapshots
+[System Prompt]: ../core/system-prompt.md
 [task-cancel]: #taskcancel
 [task-detach]: #taskdetach
 [tool-call]: #toolcall

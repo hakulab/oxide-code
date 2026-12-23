@@ -11,7 +11,7 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Rewind, Branching & Steering
 
-`ox` stores sessions, pre-edit file snapshots, and non-destructive compaction epochs in SQLite, keeps mid-stream steering in normal history, and separates in-place or forked `/rewind` from ephemeral `/btw` side questions (see [Commands], [Sessions]). This avoids:
+`ox` stores sessions, pre-edit file snapshots, and non-destructive compaction epochs in SQLite, keeps [mid-stream steering][Steering] in normal history, and separates in-place or forked `/rewind` from ephemeral `/btw` side questions (see [Commands], [Sessions]). This avoids:
 
 - [Un-rewindable][codex-60063] or [un-branchable][codex-38865] mid-turn `steer` messages, and [hidden steered messages in desktop replay / fork][codex-19975]
 - [Mid-run steering derailing the primary task][codex-11062]
@@ -35,7 +35,7 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Read-Only Config & Multi-Provider Control
 
-`ox` keeps `config.toml` strictly read-only (storing workspace trust in `$XDG_STATE_HOME/ox/trusted.toml`) for Nix, Home Manager, and Git dotfiles, and supports `google`, `openai`, and `anthropic` wires with `base_url`, `extra_headers`, `extra_ca_certs`, `no_proxy`, and `auth_command`.
+`ox` keeps `config.toml` strictly read-only (storing [workspace trust][Project Trust] in `$XDG_STATE_HOME/ox/trusted.toml`) for Nix, Home Manager, and Git dotfiles, and supports `google`, `openai`, and `anthropic` wires with `base_url`, `extra_headers`, `extra_ca_certs`, `no_proxy`, and `auth_command`.
 
 ## File and Concept Mapping
 
@@ -103,8 +103,10 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/plugins/protocol.md
 [Plugin UI]: ../../reference/plugins/ui.md
+[Project Trust]: ../../reference/core/trust.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md
 [Statusline Plugin]: ../../../plugins/ox-plugin-statusline/README.md
+[Steering]: ../../reference/core/steering.md
 [Subagents]: ../../reference/extensions/subagents.md
 [System Prompt Sections]: ../../reference/core/system-prompt.md

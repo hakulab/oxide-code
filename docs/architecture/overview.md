@@ -5,9 +5,9 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` (`ox`) is a minimal Rust core agent harness built around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend.
+`oxide-code` (`ox`) is a minimal Rust core agent harness built around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, [terminal UI][TUI], and [Agent Client Protocol (ACP)][ACP] frontend.
 
-Domain capabilities run out of process as [plugins][Official Plugins].
+Domain capabilities run out of process as [plugins][Official Plugins]. See [Architectural Principles] for the design rationale behind the minimal core, orthogonal primitives, and one-way projections.
 
 ## Workspace Layout
 
@@ -80,10 +80,12 @@ flowchart TB
 - [`ox-core`][ox-core] runs sessions independently of the CLI and frontends.
 - [`ox-sys`][ox-sys] provides Unix OS primitives without depending on `ox-core`.
 - [`ox-tui-ansi`][ox-tui-ansi] and [`ox-tui-svg`][ox-tui-svg] render Ratatui buffers independently of the rest of the workspace.
-- [`ox-protocol`][ox-protocol] defines wire types independently of `ox-core`. The core passes tool `display` and plugin `view` payloads through as opaque JSON for frontends to decode and clamp.
+- [`ox-protocol`][ox-protocol] defines wire types independently of `ox-core` (see [Plugin Protocol] and [Plugin UI]). The core passes tool `display` and plugin `view` payloads through as opaque JSON for frontends to decode and clamp.
 - [`ox-jsonrpc`][ox-jsonrpc] handles JSON-RPC framing independently of the application protocols.
 - [Official Plugins] run as separate executables without linking to `ox-core`.
 
+[ACP]: ../reference/extensions/acp.md
+[Architectural Principles]: principles.md
 [Official Plugins]: ../reference/plugins/index.md
 [ox]: ../../crates/ox/Cargo.toml
 [ox-acp]: ../../crates/ox-acp/Cargo.toml
@@ -95,3 +97,6 @@ flowchart TB
 [ox-tui-ansi]: ../../crates/ox-tui-ansi/Cargo.toml
 [ox-tui-previews]: ../../crates/ox-tui-previews/Cargo.toml
 [ox-tui-svg]: ../../crates/ox-tui-svg/Cargo.toml
+[Plugin Protocol]: ../reference/plugins/protocol.md
+[Plugin UI]: ../reference/plugins/ui.md
+[TUI]: ../reference/tui/tui.md

@@ -5,11 +5,11 @@ sidebar:
   order: 6
 ---
 
-Every tool call in `oxide-code`, whether issued by the main agent, a spawned subagent, or a plugin, passes through the same unified permission gate before executing.
+Every tool call in `oxide-code`, whether issued by the main agent, a spawned [subagent][Subagents], or a [plugin][Official Plugins], passes through the same unified permission gate before executing.
 
 ## Session Modes
 
-The session mode controls tool access and approval. Only you can change it (`Shift+Tab` or `/mode [auto|plan|manual|yolo]`).
+The session mode controls tool access and approval. Only you can change it ([`Shift+Tab`][Keybindings] or [`/mode`][Commands] `[auto|plan|manual|yolo]`).
 
 | Mode     | Tool access                            | Approval behavior                                                                                                                    |
 | -------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -110,11 +110,18 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 
-- **Read-only / outside writable workspace**: `config.toml`, hook scripts, plugin binaries, `$XDG_STATE_HOME/ox/trusted.toml`, and `$XDG_STATE_HOME/ox/stats.db` must not be writable by untrusted tools executed inside the sandbox.
+- **Read-only / outside writable workspace**: [`config.toml`][Configuration], hook scripts, plugin binaries, [`$XDG_STATE_HOME/ox/trusted.toml`][Project Trust], and [`$XDG_STATE_HOME/ox/stats.db`][Stats Plugin] must not be writable by untrusted tools executed inside the sandbox.
 - **No self-escalation via plugins**: Tool calls initiated by plugins pass through the same unified gate, and spawned subagents inherit the parent session's interactive approval channel.
 
+[Commands]: ../tui/commands.md#session-modes
+[Configuration]: configuration.md
 [Hooks]: ../extensions/hooks.md
+[Keybindings]: ../tui/keybindings.md#global-and-session
 [keybindings-confirmation]: ../tui/keybindings.md#confirmation
+[Official Plugins]: ../plugins/index.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [ox-plugin-guard-file-edits]: ../../../plugins/ox-plugin-guard/README.md#workspace-file-edit-policy-file_edits
 [Plugin Methods]: ../plugins/methods.md
+[Project Trust]: trust.md
+[Stats Plugin]: ../../../plugins/ox-plugin-stats/README.md
+[Subagents]: ../extensions/subagents.md

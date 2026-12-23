@@ -54,12 +54,14 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 
 - **Prompt index**: When on-demand skills are registered, `ox` injects a deterministic `- <name>: <description>` list into the system prompt (excluding `activation: always` skills), and omits the index when none exist.
 - **On-demand loading**: The built-in `load_skill` tool accepts `{ "name": string }` and reads the matching `SKILL.md` without its frontmatter. The agent wraps the Markdown body in a `<skill name="...">` block identifying the skill actually loaded, including when a hook redirects the call. Unknown skill names return a tool error.
-- **Session-start injection**: `ox` renders `<skill name="...">...</skill>` blocks for `activation: always` skills in name order before the on-demand index in the `skills` prompt section (so `prompts/skills.md` overrides apply uniformly), and pre-marks them loaded so matchers do not re-inject them.
+- **Session-start injection**: `ox` renders `<skill name="...">...</skill>` blocks for `activation: always` skills in name order before the on-demand index in the `skills` [prompt section][System Prompt] (so `prompts/skills.md` overrides apply uniformly), and pre-marks them loaded so matchers do not re-inject them.
 - **Matcher-driven injection**: After a tool call succeeds, `ox` evaluates `on-files` against the tool call's `path` / `file_path` argument when it points to a file, skipping directory paths, and evaluates `on-tools` against the tool name. When both `on-files` and `on-tools` are configured, `on-match` controls how they combine: `all` (the default) requires both to match, and `any` fires when either matches. When only one matcher is configured, `on-match` has no effect. Unloaded matching skills are appended to the tool result and deduplicated across active uncompacted history, while compacted-away skills re-fire after compaction (see [Compaction]).
-- **User-invocable slash commands**: The interactive TUI registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing commands or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
+- **User-invocable slash commands**: The interactive TUI registers each `user-invocable: true` skill as `/<name>` with its frontmatter description, skipping collisions with existing [commands][Commands] or aliases. Running `/<name> [args]` wraps the body in `<skill name="...">...</skill>` with any trailing arguments and submits it as a prompt.
 
 [Bundled Resource Packages]: ../core/configuration.md#bundled-resource-packages
+[Commands]: ../tui/commands.md
 [Compaction]: ../core/compaction.md#deterministic-preservation
 [Package Roots]: ../core/configuration.md#package-roots
 [Project Trust]: ../core/trust.md
+[System Prompt]: ../core/system-prompt.md
 [YAML 1.2]: https://yaml.org/spec/1.2.2/

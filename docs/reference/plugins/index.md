@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` ships with official plugins for core file and shell tools, conversation compaction, declarative guard hooks, MCP server bridging, usage statistics, and TUI statuslines, alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
+`oxide-code` ships with official plugins for core file and shell tools, [conversation compaction][Compaction], declarative [guard hooks][Hooks], MCP server bridging, usage statistics, and [TUI statuslines][Statusline], alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
 
 | Plugin                                         | Capabilities                                                                                                   |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
@@ -34,7 +34,7 @@ At runtime, `ox` looks for each official plugin binary beside the `ox` executabl
 
 `ox` automatically enables core official plugins from a built-in allowlist when their binaries exist beside `ox` or on `PATH`. The TUI manages TUI plugins under their own configuration sections.
 
-Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when their top-level table (`[guard]` / `[mcp]`) or inline `[[plugins]]` config is set:
+Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when their top-level table (`[guard]` / `[mcp]`) or inline `[[plugins]]` config is set:
 
 | Name         | Binary                 | Host | Auto-enable policy                                                                       |
 | ------------ | ---------------------- | ---- | ---------------------------------------------------------------------------------------- |
@@ -71,8 +71,10 @@ Supplying an explicit `command` overrides auto-discovery for that plugin verbati
 To build your own plugin in any language, see the [Building Plugins] guide and the [Plugin Protocol] reference.
 
 [Building Plugins]: ../../guides/building-plugins.md
+[Compaction]: ../core/compaction.md
 [Configuration]: ../core/configuration.md
 [Getting Started]: ../../guides/getting-started.md
+[Hooks]: ../extensions/hooks.md
 [Nix]: ../../guides/nix.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
@@ -82,3 +84,5 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 [ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md
 [Plugin Protocol]: protocol.md
+[Project Trust]: ../core/trust.md
+[Statusline]: ../tui/statusline.md
