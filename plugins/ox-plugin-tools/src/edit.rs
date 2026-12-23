@@ -89,11 +89,13 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
     validate_edits(&args.edits)?;
+    ctx.check_write(&resolved, &args.path)?;
 
     let mutation = ctx.file_tracker.lock_mutations().await;
     let write_path =
         ctx.file_tracker
             .check_unchanged(ctx.session_id.as_deref(), &resolved, &args.path)?;
+    ctx.check_write(&write_path, &args.path)?;
 
     let raw_content = tokio::fs::read_to_string(&write_path)
         .await

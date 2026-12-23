@@ -1226,6 +1226,35 @@ fn check_sandbox_with_probe_reports_each_backend_and_disabled_state() {
     );
     assert_eq!(unavailable.status, CheckStatus::Warn);
     assert!(unavailable.summary.contains("kernel too old"));
+    assert!(
+        unavailable
+            .details
+            .iter()
+            .any(|d| d == "linux_backend: auto")
+    );
+
+    let strict_bwrap_cfg = SandboxConfig {
+        linux_backend: ox_core::config::LinuxSandboxBackend::Bwrap,
+        ..SandboxConfig::default()
+    };
+    let strict_bwrap_unavailable = check_sandbox_with_probe(
+        &strict_bwrap_cfg,
+        dir.path(),
+        SandboxProbe {
+            backend: SandboxBackend::Unavailable {
+                reason: "bwrap missing".to_owned(),
+            },
+            details: Vec::new(),
+        },
+    );
+    assert_eq!(strict_bwrap_unavailable.status, CheckStatus::Fail);
+    assert!(strict_bwrap_unavailable.summary.contains("bwrap missing"));
+    assert!(
+        strict_bwrap_unavailable
+            .details
+            .iter()
+            .any(|d| d == "linux_backend: bwrap")
+    );
 
     let disabled_cfg = SandboxConfig {
         enabled: false,

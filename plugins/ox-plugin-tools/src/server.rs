@@ -19,14 +19,15 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    BackgroundTaskStore, FileTracker, ToolContext, ToolDisplay, ToolError, ToolOutput, bash, edit,
-    format_search_summary, glob, grep, read, tasks, write,
+    BackgroundTaskStore, FileTracker, SandboxRuntime, ToolContext, ToolDisplay, ToolError,
+    ToolOutput, bash, edit, format_search_summary, glob, grep, read, tasks, write,
 };
 
 const PLUGIN_NAME: &str = "ox-plugin-tools";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
 type DetachMap = Arc<StdMutex<HashMap<String, CancellationToken>>>;
+type SandboxSlot = Arc<StdMutex<Option<Arc<SandboxRuntime>>>>;
 
 struct DetachEntryGuard {
     key: String,
@@ -48,6 +49,7 @@ where
     let file_tracker = Arc::new(FileTracker::new());
     let task_store = Arc::new(BackgroundTaskStore::new());
     let detach_tokens: DetachMap = Arc::new(StdMutex::new(HashMap::new()));
+    let sandbox: SandboxSlot = Arc::new(StdMutex::new(None));
     let dispatch_tasks = Arc::clone(&task_store);
 
     let result = serve_ndjson_concurrent(
@@ -62,6 +64,7 @@ where
                 &file_tracker,
                 &dispatch_tasks,
                 &detach_tokens,
+                &sandbox,
             )
         },
     )
@@ -78,6 +81,7 @@ fn dispatch_request(
     file_tracker: &Arc<FileTracker>,
     task_store: &Arc<BackgroundTaskStore>,
     detach_tokens: &DetachMap,
+    sandbox: &SandboxSlot,
 ) -> ConcurrentAction {
     let id = req
         .id
@@ -86,7 +90,15 @@ fn dispatch_request(
 
     match req.method.as_str() {
         "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
-            Ok(_) => ConcurrentAction::Reply(Response::ok_serialize(id, &plugin_manifest())),
+            Ok(init) => match SandboxRuntime::from_config_value(init.config) {
+                Ok(parsed_sandbox) => {
+                    *lock_unpoisoned(sandbox) = parsed_sandbox;
+                    ConcurrentAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
+                }
+                Err(msg) => {
+                    ConcurrentAction::Reply(Response::err(id, RpcError::invalid_params(msg)))
+                }
+            },
             Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
         },
 
@@ -96,6 +108,7 @@ fn dispatch_request(
             file_tracker,
             task_store,
             detach_tokens,
+            sandbox,
             notifications,
             cancel,
         ),
@@ -139,12 +152,17 @@ fn plugin_manifest() -> PluginManifest {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "dispatch_tool_call forwards per-server shared handles into the spawned tool task"
+)]
 fn dispatch_tool_call(
     id: Value,
     params: Value,
     file_tracker: &Arc<FileTracker>,
     task_store: &Arc<BackgroundTaskStore>,
     detach_tokens: &DetachMap,
+    sandbox: &SandboxSlot,
     notifications: &NotificationSender,
     cancel: CancellationToken,
 ) -> ConcurrentAction {
@@ -175,6 +193,7 @@ fn dispatch_tool_call(
 
     let task_tracker = Arc::clone(file_tracker);
     let task_store = Arc::clone(task_store);
+    let task_sandbox = lock_unpoisoned(sandbox).clone();
     let notifications = notifications.clone();
     let tool_name = parsed.name;
     let tool_args = parsed.arguments;
@@ -201,6 +220,7 @@ fn dispatch_tool_call(
             agent_id,
             file_tracker: task_tracker,
             tasks: task_store,
+            sandbox: task_sandbox,
             notifications: Some(notifications),
             cancel: cancel.clone(),
             detach,

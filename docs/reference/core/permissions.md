@@ -53,7 +53,7 @@ flowchart TD
 ```
 
 1. **`YOLO` bypass**: In `YOLO` mode, the gate allows the call immediately without running `PermissionRequest` hooks or prompting. `PreToolUse` safety hooks still run beforehand.
-2. **`PermissionRequest` hooks**: Command and plugin hooks run in order with the current session mode and read-only status. Returning `allow` permits execution immediately, `deny` blocks it immediately, and `ask` falls back to prompting. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request to prevent self-deadlock.
+2. **`PermissionRequest` hooks**: Command and plugin hooks run in order with the current session mode and read-only status. Returning `allow` permits execution immediately (except for unsandboxed `bash` calls with `sandbox: false`, which always escalate past hook `allow` to interactive approval or headless `ask`), `deny` blocks it immediately, and `ask` falls back to prompting. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request to prevent self-deadlock.
 3. **Read-only pass-through**: When no hook decides and no custom handler opts into inspecting every call, tools declared read-only are allowed without prompting. Mutating tools in both `Manual` and `Auto` modes (including when a classifier returns no opinion, times out, or errors) and explicit permission requests skip pass-through and fall back to prompting.
 4. **Interactive prompt or fail closed**: In an interactive session, `ox` checks the in-memory session rule cache first and prompts the user when no rule matches. In headless runs without an interactive prompt, unresolved requests fail closed and are denied.
 
@@ -98,7 +98,7 @@ When the interactive TUI prompts for permission, it opens a confirmation overlay
 | `n` | **Deny**                  | Denies this invocation                                          |
 | `d` | **Deny in this session**  | Denies matching invocations for the rest of the current session |
 
-When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`) and `exit_plan_mode` cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
+When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Sandboxed and unsandboxed `bash` commands use distinct session keys (`bash: <prefix>` vs `bash (unsandboxed): <prefix>`), so approving a sandboxed command never authorizes its unsandboxed equivalent. Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`), non-boolean `sandbox` values, and `exit_plan_mode` cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
 
 When a prompt opens while you are actively typing, overlay keys are briefly guarded (`keys guarded`) until typing pauses, as described in [Confirmation][keybindings-confirmation].
 
@@ -108,6 +108,8 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 
 ## Sandbox Control-Surface Invariants
 
+When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and always prompts the user (or fails closed in headless runs) unless `YOLO` mode is active, even when a `PermissionRequest` hook returns `allow`.
+
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 
 - **Read-only / outside writable workspace**: [`config.toml`][Configuration], hook scripts, plugin binaries, [`$XDG_STATE_HOME/ox/trusted.toml`][Project Trust], and [`$XDG_STATE_HOME/ox/stats.db`][Stats Plugin] must not be writable by untrusted tools executed inside the sandbox.
@@ -115,6 +117,7 @@ When running `ox` alongside OS-level or container sandboxes, treat the host poli
 
 [Commands]: ../tui/commands.md#session-modes
 [Configuration]: configuration.md
+[configuration-sandbox]: configuration.md#sandbox
 [Hooks]: ../extensions/hooks.md
 [Keybindings]: ../tui/keybindings.md#global-and-session
 [keybindings-confirmation]: ../tui/keybindings.md#confirmation

@@ -12,7 +12,7 @@ use landlock::{
     ABI, Access as _, AccessFs, CompatLevel, Compatible as _, PathBeneath, PathFd, Ruleset,
     RulesetAttr as _, RulesetCreatedAttr as _, RulesetStatus,
 };
-use ox_protocol::sandbox::SandboxSpec;
+use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule, TargetArch,
@@ -60,23 +60,70 @@ struct LinuxProbe {
 
 static CACHED_PROBE: OnceLock<LinuxProbe> = OnceLock::new();
 
-/// Probes the Linux host for Landlock kernel support and `bwrap` availability (cached per process).
-pub(super) fn probe_backend() -> SandboxProbe {
+/// Probes the Linux host for Landlock kernel support and `bwrap` availability (cached per process),
+/// applying the requested `mode`.
+pub(super) fn probe_backend_for(mode: LinuxSandboxBackend) -> SandboxProbe {
     let cached = cached_linux_probe();
-    let backend = match &cached.capability {
-        LinuxCapability::BwrapLandlock => SandboxBackend::LinuxBwrapLandlock,
-        LinuxCapability::LandlockOnly => SandboxBackend::LinuxLandlockOnly,
-        LinuxCapability::Unavailable(reason) => SandboxBackend::Unavailable {
+    probe_for_capability(mode, &cached.capability, &cached.details)
+}
+
+fn probe_for_capability(
+    mode: LinuxSandboxBackend,
+    capability: &LinuxCapability,
+    base_details: &[String],
+) -> SandboxProbe {
+    let mut details = base_details.to_vec();
+    let backend = match (mode, capability) {
+        (
+            LinuxSandboxBackend::Auto | LinuxSandboxBackend::Bwrap,
+            LinuxCapability::BwrapLandlock,
+        ) => SandboxBackend::LinuxBwrapLandlock,
+        (LinuxSandboxBackend::Auto, LinuxCapability::LandlockOnly) => {
+            SandboxBackend::LinuxLandlockOnly
+        }
+        (
+            LinuxSandboxBackend::Landlock,
+            LinuxCapability::BwrapLandlock | LinuxCapability::LandlockOnly,
+        ) => {
+            details.push("linux_backend: landlock (bwrap disabled by config)".to_owned());
+            SandboxBackend::LinuxLandlockOnly
+        }
+        (LinuxSandboxBackend::Bwrap, LinuxCapability::LandlockOnly) => {
+            SandboxBackend::Unavailable {
+                reason: "bwrap is unavailable on this host (required by linux_backend = \"bwrap\")"
+                    .to_owned(),
+            }
+        }
+        (_, LinuxCapability::Unavailable(reason)) => SandboxBackend::Unavailable {
             reason: reason.clone(),
         },
     };
-    SandboxProbe {
-        backend,
-        details: cached.details.clone(),
+    SandboxProbe { backend, details }
+}
+
+fn select_use_bwrap(mode: LinuxSandboxBackend, capability: &LinuxCapability) -> io::Result<bool> {
+    match (mode, capability) {
+        (
+            LinuxSandboxBackend::Auto | LinuxSandboxBackend::Bwrap,
+            LinuxCapability::BwrapLandlock,
+        ) => Ok(true),
+        (LinuxSandboxBackend::Auto, LinuxCapability::LandlockOnly)
+        | (
+            LinuxSandboxBackend::Landlock,
+            LinuxCapability::BwrapLandlock | LinuxCapability::LandlockOnly,
+        ) => Ok(false),
+        (LinuxSandboxBackend::Bwrap, LinuxCapability::LandlockOnly) => Err(io::Error::new(
+            ErrorKind::Unsupported,
+            "bwrap is unavailable on this host (required by linux_backend = \"bwrap\")",
+        )),
+        (_, LinuxCapability::Unavailable(reason)) => {
+            Err(io::Error::new(ErrorKind::Unsupported, reason.clone()))
+        }
     }
 }
 
-/// Builds a [`Command`] wrapped in `bwrap` (when available) and the `ox --sandbox-exec` trampoline.
+/// Builds a [`Command`] wrapped in `bwrap` (when selected and available) and the `ox --sandbox-exec`
+/// trampoline.
 pub(super) fn build_sandboxed_command(
     spec: &SandboxSpec,
     ox_bin: &Path,
@@ -84,13 +131,7 @@ pub(super) fn build_sandboxed_command(
     args: &[&str],
     cwd: &Path,
 ) -> io::Result<Command> {
-    let use_bwrap = match &cached_linux_probe().capability {
-        LinuxCapability::BwrapLandlock => true,
-        LinuxCapability::LandlockOnly => false,
-        LinuxCapability::Unavailable(reason) => {
-            return Err(io::Error::new(ErrorKind::Unsupported, reason.clone()));
-        }
-    };
+    let use_bwrap = select_use_bwrap(spec.linux_backend, &cached_linux_probe().capability)?;
 
     let mut spec_file = tempfile::tempfile()?;
     serde_json::to_writer(&mut spec_file, spec).map_err(|err| {
@@ -394,10 +435,13 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use ox_protocol::sandbox::SandboxSpec;
+    use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
     use tempfile::TempDir;
 
-    use super::{build_bwrap_argv, build_network_seccomp_filter};
+    use super::{
+        LinuxCapability, SandboxBackend, build_bwrap_argv, build_network_seccomp_filter,
+        probe_for_capability, select_use_bwrap,
+    };
 
     #[test]
     fn build_bwrap_argv_maps_existing_paths_masks_secrets_and_toggles_network() {
@@ -420,6 +464,7 @@ mod tests {
             deny_read_paths: vec![secret_dir.clone(), secret_file.clone(), missing.clone()],
             allow_network: false,
             enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
         };
 
         let argv = build_bwrap_argv(
@@ -466,5 +511,57 @@ mod tests {
     fn build_network_seccomp_filter_compiles_bpf_program() {
         let bpf = build_network_seccomp_filter().expect("compile seccomp BPF filter");
         assert_ne!(bpf, [] as [seccompiler::sock_filter; 0]);
+    }
+
+    #[test]
+    fn probe_and_select_honor_linux_backend_modes() {
+        let both = LinuxCapability::BwrapLandlock;
+        let ll_only = LinuxCapability::LandlockOnly;
+        let none = LinuxCapability::Unavailable("no landlock".to_owned());
+
+        let auto_both = probe_for_capability(LinuxSandboxBackend::Auto, &both, &[]);
+        assert_eq!(auto_both.backend, SandboxBackend::LinuxBwrapLandlock);
+        assert!(select_use_bwrap(LinuxSandboxBackend::Auto, &both).expect("auto both"));
+
+        let auto_ll = probe_for_capability(LinuxSandboxBackend::Auto, &ll_only, &[]);
+        assert_eq!(auto_ll.backend, SandboxBackend::LinuxLandlockOnly);
+        assert!(!select_use_bwrap(LinuxSandboxBackend::Auto, &ll_only).expect("auto ll"));
+
+        let forced_ll = probe_for_capability(LinuxSandboxBackend::Landlock, &both, &[]);
+        assert_eq!(forced_ll.backend, SandboxBackend::LinuxLandlockOnly);
+        assert!(
+            forced_ll
+                .details
+                .iter()
+                .any(|d| d == "linux_backend: landlock (bwrap disabled by config)")
+        );
+        assert!(!select_use_bwrap(LinuxSandboxBackend::Landlock, &both).expect("forced ll"));
+
+        let forced_bwrap_ok = probe_for_capability(LinuxSandboxBackend::Bwrap, &both, &[]);
+        assert_eq!(forced_bwrap_ok.backend, SandboxBackend::LinuxBwrapLandlock);
+        assert!(select_use_bwrap(LinuxSandboxBackend::Bwrap, &both).expect("forced bwrap ok"));
+
+        let forced_bwrap_missing = probe_for_capability(LinuxSandboxBackend::Bwrap, &ll_only, &[]);
+        assert!(matches!(
+            forced_bwrap_missing.backend,
+            SandboxBackend::Unavailable { .. }
+        ));
+        let err = select_use_bwrap(LinuxSandboxBackend::Bwrap, &ll_only)
+            .expect_err("forced bwrap without bwrap must fail closed");
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+
+        for mode in [
+            LinuxSandboxBackend::Auto,
+            LinuxSandboxBackend::Landlock,
+            LinuxSandboxBackend::Bwrap,
+        ] {
+            let unavail = probe_for_capability(mode, &none, &[]);
+            assert!(matches!(
+                unavail.backend,
+                SandboxBackend::Unavailable { .. }
+            ));
+            let err = select_use_bwrap(mode, &none).expect_err("unavailable must fail closed");
+            assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        }
     }
 }

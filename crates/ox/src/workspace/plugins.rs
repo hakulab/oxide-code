@@ -11,7 +11,7 @@ use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
-use ox_core::config::{AgentProfile, AttachmentsConfig};
+use ox_core::config::{AgentProfile, AttachmentsConfig, SandboxConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageTool};
 use ox_core::permissions::SessionMode;
@@ -275,6 +275,37 @@ fn resolve_effective_plugins_with_ctx(
     }
 
     effective
+}
+
+pub(crate) fn inject_tools_sandbox_config(
+    plugins: &mut [PluginConfig],
+    sandbox: &SandboxConfig,
+    workdir: &Path,
+    ox_bin: Option<&Path>,
+) {
+    if !sandbox.enabled {
+        return;
+    }
+    let spec = sandbox.resolve(workdir);
+    let Ok(spec_value) = serde_json::to_value(&spec) else {
+        return;
+    };
+    for plugin in plugins.iter_mut() {
+        if plugin.name != "tools" {
+            continue;
+        }
+        if !plugin.config.is_object() {
+            plugin.config = Value::Object(serde_json::Map::new());
+        }
+        if let Some(obj) = plugin.config.as_object_mut() {
+            obj.insert("sandbox".to_owned(), spec_value.clone());
+            if let Some(bin) = ox_bin
+                && let Ok(bin_value) = serde_json::to_value(bin)
+            {
+                obj.insert("ox_bin".to_owned(), bin_value);
+            }
+        }
+    }
 }
 
 fn apply_official_timeout_defaults(entry: &mut PluginConfig, spec: &OfficialPluginSpec) {
@@ -1724,6 +1755,41 @@ mod tests {
         assert!(trusted_prompt.contains("Workspace override"));
         assert!(!trusted_prompt.contains("Dynamic plugin section"));
         assert!(trusted_prompt.contains("Manifest fallback section"));
+    }
+
+    #[test]
+    fn inject_tools_sandbox_config_populates_tools_plugin_and_preserves_existing_keys() {
+        let dir = TempDir::new().expect("tempdir");
+        let ox_bin = Path::new("/usr/local/bin/ox");
+        let mut plugins = vec![
+            PluginConfig {
+                config: json!({ "existing_key": "keep" }),
+                ..plugin_entry("tools")
+            },
+            plugin_entry("memory"),
+        ];
+
+        let enabled_cfg = super::SandboxConfig::default();
+        super::inject_tools_sandbox_config(&mut plugins, &enabled_cfg, dir.path(), Some(ox_bin));
+
+        let tools_cfg = plugins[0].config.as_object().expect("tools config object");
+        assert_eq!(tools_cfg.get("existing_key"), Some(&json!("keep")));
+        assert_eq!(tools_cfg.get("ox_bin"), Some(&json!("/usr/local/bin/ox")));
+        assert!(tools_cfg.get("sandbox").is_some());
+        assert_eq!(plugins[1].config, Value::Null);
+
+        let mut disabled_plugins = vec![plugin_entry("tools")];
+        let disabled_cfg = super::SandboxConfig {
+            enabled: false,
+            ..super::SandboxConfig::default()
+        };
+        super::inject_tools_sandbox_config(
+            &mut disabled_plugins,
+            &disabled_cfg,
+            dir.path(),
+            Some(ox_bin),
+        );
+        assert_eq!(disabled_plugins[0].config, Value::Null);
     }
 
     fn test_callback(workdir: &Path) -> Arc<WorkspaceHostCallback> {

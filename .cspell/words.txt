@@ -121,6 +121,7 @@ unarchiving
 uncacheable
 uncompacted
 unpoisoned
+unsandboxed
 uring
 usize
 WakaTime

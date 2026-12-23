@@ -21,14 +21,19 @@ use tokio_util::sync::CancellationToken;
 use crate::display::clamped_text_block;
 use crate::tasks::{ActiveSlotGuard, AdoptTaskRequest, SpawnTaskRequest, StartedTask};
 use crate::{
-    BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext,
-    ToolDisplay, ToolError, ToolOutput, parse_args, sanitize_single_line,
+    BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, SandboxRuntime,
+    TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput, parse_args,
+    sanitize_single_line,
 };
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 pub(crate) const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
+
+fn default_sandbox() -> bool {
+    true
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +43,9 @@ struct BashArgs {
     #[serde(default)]
     run_in_background: bool,
     description: Option<String>,
+    #[serde(default = "default_sandbox")]
+    sandbox: bool,
+    reason: Option<String>,
 }
 
 /// Returns the manifest definition for the `bash` tool.
@@ -64,6 +72,14 @@ pub(crate) fn spec() -> ToolDefinition {
                 "description": {
                     "type": "string",
                     "description": "Optional short description of the command shown in background task status."
+                },
+                "sandbox": {
+                    "type": "boolean",
+                    "description": "When true (default), execute inside the host OS sandbox when enabled. Set to false only when a command requires host resources blocked by the sandbox (requires a non-empty reason and explicit user approval)."
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Required non-empty justification when sandbox is false, shown in the user approval prompt."
                 }
             },
             "required": ["command"],
@@ -74,6 +90,21 @@ pub(crate) fn spec() -> ToolDefinition {
         backgroundable: true,
         display_arg: Some("command".to_owned()),
     }
+}
+
+/// Builds a `sh -c` [`Command`] routed through `sandbox` when active and requested, or a plain
+/// unsandboxed shell command otherwise.
+pub(crate) fn build_bash_command(
+    command: &str,
+    cwd: &Path,
+    session_id: Option<&str>,
+    sandbox: Option<&SandboxRuntime>,
+    use_sandbox: bool,
+) -> Result<Command, ToolError> {
+    if use_sandbox && let Some(runtime) = sandbox {
+        return runtime.build_bash_command(command, cwd, session_id);
+    }
+    Ok(build_shell_command(command, cwd, session_id))
 }
 
 /// Builds a non-interactive `sh -c` [`Command`] rooted at `cwd` with piped stdout and stderr.
@@ -115,6 +146,17 @@ pub(crate) async fn execute_with_default_timeout(
         ));
     }
 
+    if !args.sandbox
+        && args
+            .reason
+            .as_deref()
+            .is_none_or(|reason| reason.trim().is_empty())
+    {
+        return Err(ToolError::InvalidArgs(
+            "reason must be a non-empty string when sandbox is false".into(),
+        ));
+    }
+
     if ctx.cancel.is_cancelled() {
         let mut display = ToolDisplay::default().with_preview("cancelled");
         if let Some(summary) = sanitize_single_line(&args.command) {
@@ -133,6 +175,7 @@ pub(crate) async fn execute_with_default_timeout(
                 timeout_secs: args.timeout_secs,
                 session_id: ctx.session_id.clone(),
                 agent_id: ctx.agent_id.clone(),
+                sandbox: args.sandbox.then(|| ctx.sandbox.clone()).flatten(),
                 notifications: ctx.notifications.clone(),
                 cancel: ctx.cancel.child_token(),
             })
@@ -158,7 +201,13 @@ async fn execute_foreground(
         .timeout_secs
         .unwrap_or_else(|| default_timeout.as_secs().max(1));
 
-    let mut cmd = build_shell_command(&args.command, &ctx.cwd, ctx.session_id.as_deref());
+    let mut cmd = build_bash_command(
+        &args.command,
+        &ctx.cwd,
+        ctx.session_id.as_deref(),
+        ctx.sandbox.as_deref(),
+        args.sandbox,
+    )?;
     let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
     let mut readers = ForegroundReaders::spawn(&mut child);
 

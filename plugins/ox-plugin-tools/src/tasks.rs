@@ -24,8 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 use self::runner::{BackgroundTaskRun, emit_notification, emit_task_output, run_background_task};
 pub(crate) use self::tools::{execute_output, execute_stop, output_spec, stop_spec};
-use crate::bash::{MAX_SPILL_BYTES, StreamCapture, build_shell_command};
-use crate::{BoundedLogWriter, ToolError, sanitize_single_line};
+use crate::bash::{MAX_SPILL_BYTES, StreamCapture, build_bash_command};
+use crate::{BoundedLogWriter, SandboxRuntime, ToolError, sanitize_single_line};
 
 /// Maximum number of concurrently running background bash tasks.
 pub(crate) const MAX_CONCURRENT_TASKS: usize = 16;
@@ -66,6 +66,7 @@ pub(crate) struct SpawnTaskRequest<'a> {
     pub(crate) timeout_secs: Option<u64>,
     pub(crate) session_id: Option<String>,
     pub(crate) agent_id: Option<String>,
+    pub(crate) sandbox: Option<Arc<SandboxRuntime>>,
     pub(crate) notifications: Option<NotificationSender>,
     pub(crate) cancel: CancellationToken,
 }
@@ -159,7 +160,13 @@ impl BackgroundTaskStore {
         if req.cancel.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let mut cmd = build_shell_command(req.command, req.cwd, req.session_id.as_deref());
+        let mut cmd = build_bash_command(
+            req.command,
+            req.cwd,
+            req.session_id.as_deref(),
+            req.sandbox.as_deref(),
+            req.sandbox.is_some(),
+        )?;
         let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
         let stdout = child.take_stdout();
         let stderr = child.take_stderr();

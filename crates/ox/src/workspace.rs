@@ -36,8 +36,8 @@ use self::plugins::{
 pub(crate) use self::plugins::{
     SubagentWiring, build_attachment_resolver, build_tool_registry, collect_plugin_prompt_sections,
     collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
-    fold_configured_plugins, merge_inline_plugin_tables, resolve_effective_plugins,
-    resolve_official_plugin_binary, shutdown_plugins,
+    fold_configured_plugins, inject_tools_sandbox_config, merge_inline_plugin_tables,
+    resolve_effective_plugins, resolve_official_plugin_binary, shutdown_plugins,
 };
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
@@ -281,6 +281,13 @@ impl WorkspaceRuntime {
         let mut runtime = resolve_provider(lookup).await?;
         runtime.extensions.plugins =
             resolve_effective_plugins(&runtime.extensions.plugins, &workdir, trust);
+        let ox_bin = std::env::current_exe().ok();
+        inject_tools_sandbox_config(
+            &mut runtime.extensions.plugins,
+            &runtime.extensions.sandbox,
+            &workdir,
+            ox_bin.as_deref(),
+        );
         let wire = build_wire(runtime.model.provider.clone())?;
         Ok(Self {
             workdir,

@@ -169,12 +169,13 @@ pub async fn evaluate_pre_tool_use(
 ///
 /// Precedence:
 /// 1. [`SessionMode::Yolo`] allows immediately, bypassing `PermissionRequest` hooks and handlers.
-/// 2. `PermissionRequest` hooks (`Allow` allows, `Deny` blocks, `Ask` delegates to the handler).
-/// 3. Read-only pass-through allows when `request.read_only == Some(true)`, no hook decided, and
-///    no handler opts into unspecified checks.
-/// 4. Non-read-only tools with no decisive hook verdict (including `Auto` classifier no-opinion,
-///    timeout, or error) delegate to the fallback [`PermissionHandler`], or return
-///    [`PermissionDecision::Ask`] if absent.
+/// 2. `PermissionRequest` hooks (`Deny` blocks, `Allow` allows unless `request` is an unsandboxed
+///    `bash` invocation with `sandbox: false`, and `Ask` delegates to the handler).
+/// 3. Read-only pass-through allows when `request.read_only == Some(true)`, not unsandboxed `bash`,
+///    no hook decided, and no handler opts into unspecified checks.
+/// 4. Unsandboxed `bash` (`sandbox: false`) and non-read-only tools with no decisive hook verdict
+///    (including `Auto` classifier no-opinion, timeout, or error) delegate to the fallback
+///    [`PermissionHandler`], or return [`PermissionDecision::Ask`] if absent.
 pub async fn evaluate_tool_permission(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
@@ -216,6 +217,10 @@ pub fn format_plan_mode_tool_disabled(tool_name: &str, suggest_exit: bool) -> St
     }
 }
 
+fn is_unsandboxed_bash(request: &PermissionRequest<'_>) -> bool {
+    request.tool_name == "bash" && request.arguments.get("sandbox") == Some(&Value::Bool(false))
+}
+
 async fn evaluate_permission_inner(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
@@ -227,6 +232,8 @@ async fn evaluate_permission_inner(
             reason: None,
         };
     }
+
+    let unsandboxed_bash = is_unsandboxed_bash(request);
 
     let hook_outcome = if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
         let perm_input = HookInput::permission_request(
@@ -250,7 +257,7 @@ async fn evaluate_permission_inner(
     };
 
     match hook_decision {
-        Some(PermissionDecision::Allow) => {
+        Some(PermissionDecision::Allow) if !unsandboxed_bash => {
             return PermissionCheckOutcome {
                 decision: PermissionDecision::Allow,
                 reason: hook_reason,
@@ -264,10 +271,10 @@ async fn evaluate_permission_inner(
             };
         }
 
-        Some(PermissionDecision::Ask) | None => {}
+        Some(PermissionDecision::Allow | PermissionDecision::Ask) | None => {}
     }
 
-    let requires_approval = request.read_only != Some(true);
+    let requires_approval = unsandboxed_bash || request.read_only != Some(true);
 
     if allow_when_unspecified
         && !requires_approval
@@ -280,14 +287,27 @@ async fn evaluate_permission_inner(
         };
     }
 
+    let unsandboxed_reason = unsandboxed_bash.then(|| {
+        let detail = request
+            .arguments
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match detail {
+            Some(detail) => format!("Unsandboxed bash execution requested: {detail}"),
+            None => "Unsandboxed bash execution requested".to_owned(),
+        }
+    });
     let default_reason = requires_approval.then_some(match ctx.session_mode {
         SessionMode::Manual => "Manual mode requires approval",
         SessionMode::Auto => "Auto mode classifier did not approve this tool",
         SessionMode::Plan => "Plan mode requires approval",
         SessionMode::Yolo => "",
     });
-    let effective_reason = hook_reason
+    let effective_reason = unsandboxed_reason
         .as_deref()
+        .or(hook_reason.as_deref())
         .or(request.reason)
         .or(default_reason.filter(|reason| !reason.is_empty()));
     match ctx.handler {
@@ -540,6 +560,109 @@ mod tests {
             fail_closed.reason.as_deref(),
             Some("Manual mode requires approval")
         );
+    }
+
+    #[tokio::test]
+    async fn unsandboxed_bash_escalates_past_allow_hooks_but_honors_deny_and_yolo() {
+        let dir = TempDir::new().expect("create temp dir");
+        let args = json!({
+            "command": "docker ps",
+            "sandbox": false,
+            "reason": "needs host docker socket",
+        });
+        let req = PermissionRequest::new("bash", &args);
+        let allow_hooks = permission_hook("allow", "approved by policy");
+        let deny_hooks = permission_hook("deny", "forbidden by policy");
+
+        // Hook Allow must not short-circuit unsandboxed bash; headless mode returns Ask with reason.
+        let headless_ctx = PermissionGateContext {
+            cwd: dir.path(),
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
+            hooks: &allow_hooks,
+            handler: None,
+        };
+        let headless = evaluate_tool_permission(&headless_ctx, &req).await;
+        assert_eq!(headless.decision, PermissionDecision::Ask);
+        assert_eq!(
+            headless.reason.as_deref(),
+            Some("Unsandboxed bash execution requested: needs host docker socket")
+        );
+
+        // Interactive handler is invoked with the unsandboxed reason even when a hook returned Allow.
+        let recording = RecordingHandler {
+            decision: PermissionDecision::Allow,
+            last_reason: std::sync::Mutex::new(None),
+            calls: AtomicUsize::new(0),
+        };
+        let interactive_ctx = PermissionGateContext {
+            cwd: dir.path(),
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
+            hooks: &allow_hooks,
+            handler: Some(&recording),
+        };
+        let prompted = evaluate_tool_permission(&interactive_ctx, &req).await;
+        assert_eq!(prompted.decision, PermissionDecision::Allow);
+        assert_eq!(recording.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            recording.last_reason.lock().expect("lock").as_deref(),
+            Some("Unsandboxed bash execution requested: needs host docker socket")
+        );
+
+        // Hook Deny still blocks unsandboxed bash without calling the handler.
+        let deny_ctx = PermissionGateContext {
+            cwd: dir.path(),
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode: SessionMode::Auto,
+            hooks: &deny_hooks,
+            handler: Some(&recording),
+        };
+        let denied = evaluate_tool_permission(&deny_ctx, &req).await;
+        assert_eq!(denied.decision, PermissionDecision::Deny);
+        assert_eq!(denied.reason.as_deref(), Some("forbidden by policy"));
+        assert_eq!(recording.calls.load(Ordering::SeqCst), 1);
+
+        // YOLO mode still allows unsandboxed bash immediately.
+        let yolo_ctx = PermissionGateContext {
+            cwd: dir.path(),
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode: SessionMode::Yolo,
+            hooks: &deny_hooks,
+            handler: Some(&recording),
+        };
+        let yolo = evaluate_tool_permission(&yolo_ctx, &req).await;
+        assert_eq!(yolo.decision, PermissionDecision::Allow);
+        assert_eq!(recording.calls.load(Ordering::SeqCst), 1);
+
+        // Empty or missing reason falls back to generic unsandboxed reason.
+        let no_reason_args = json!({ "command": "docker ps", "sandbox": false, "reason": "   " });
+        let no_reason_req = PermissionRequest::new("bash", &no_reason_args);
+        let no_reason = evaluate_tool_permission(&headless_ctx, &no_reason_req).await;
+        assert_eq!(no_reason.decision, PermissionDecision::Ask);
+        assert_eq!(
+            no_reason.reason.as_deref(),
+            Some("Unsandboxed bash execution requested")
+        );
+    }
+
+    struct RecordingHandler {
+        decision: PermissionDecision,
+        last_reason: std::sync::Mutex<Option<String>>,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PermissionHandler for RecordingHandler {
+        async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.last_reason.lock().expect("lock") = request.reason.map(str::to_owned);
+            self.decision
+        }
     }
 
     struct CountingHandler {

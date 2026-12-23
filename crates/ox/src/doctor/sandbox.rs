@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use ox_core::config::{LoadedConfig, SandboxConfig};
-use ox_sys::sandbox::{SandboxBackend, SandboxProbe, probe_backend};
+use ox_core::config::{LinuxSandboxBackend, LoadedConfig, SandboxConfig};
+use ox_sys::sandbox::{SandboxBackend, SandboxProbe, probe_backend_for};
 
 use super::{CheckStatus, DiagnosticCheck};
 
@@ -14,7 +14,7 @@ pub(super) fn check_sandbox(
 ) -> DiagnosticCheck {
     let default_cfg = SandboxConfig::default();
     let cfg = loaded_config.map_or(&default_cfg, |loaded| &loaded.config.sandbox);
-    check_sandbox_with_probe(cfg, workdir, probe_backend())
+    check_sandbox_with_probe(cfg, workdir, probe_backend_for(cfg.linux_backend))
 }
 
 pub(super) fn check_sandbox_with_probe(
@@ -31,6 +31,7 @@ pub(super) fn check_sandbox_with_probe(
 
     let mut details = vec![
         format!("enabled: {}", cfg.enabled),
+        format!("linux_backend: {}", cfg.linux_backend),
         format!("network: {network_label}"),
         format!("enforce_file_tools: {}", spec.enforce_file_tools),
         format!("writable_roots: {}", spec.writable_roots.len()),
@@ -74,10 +75,14 @@ pub(super) fn check_sandbox_with_probe(
                     .to_owned(),
             )
         }
-        SandboxBackend::Unavailable { reason } => (
-            CheckStatus::Warn,
-            format!("OS sandbox unavailable ({reason})"),
-        ),
+        SandboxBackend::Unavailable { reason } => {
+            let status = if cfg.linux_backend == LinuxSandboxBackend::Bwrap {
+                CheckStatus::Fail
+            } else {
+                CheckStatus::Warn
+            };
+            (status, format!("OS sandbox unavailable ({reason})"))
+        }
     };
 
     DiagnosticCheck {
