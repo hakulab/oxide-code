@@ -12,9 +12,12 @@ use ox_core::agent::{
 };
 use ox_core::client::{ClientError, StopReason};
 use ox_core::compaction::{CompactionOutcome, CompactionTrigger};
-use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
-use ox_core::message::Message;
-use ox_core::session::{ForkPoint, SessionArchiveFilter, SessionStore};
+use ox_core::mailbox::{AgentMailbox, PeerMessage, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::session::{
+    DEFAULT_SESSION_TITLE, ForkPoint, INTERACTIVE_PLACEHOLDER_TITLE, SessionArchiveFilter,
+    SessionStore,
+};
 use ox_core::subagent::AgentSpawner;
 use ox_core::test_support::{AgentTestBuilder, SessionSeed, error_turn, text_turn, tool_call_turn};
 use ratatui::Terminal;
@@ -23,7 +26,8 @@ use ratatui::backend::TestBackend;
 use super::super::{
     ActiveBackgroundOp, ActiveTurn, AgentHost, CompactOutcome, CompactPrepared, EditorOutcome,
     RunnerHost as _, TurnPersistence, ensure_agent_session, handle_agent_event,
-    persist_agent_turn_messages, rewind_agent_session, run_loop, switch_agent_session,
+    persist_agent_turn_messages, rewind_agent_session, run_loop, start_mailbox_turn,
+    switch_agent_session,
 };
 use super::{
     TestHost, fork_from_store, run_loop_with_noop_handlers, run_test_loop, test_forked_session,
@@ -2108,6 +2112,7 @@ async fn clear_after_transient_ensure_session_failure_persists_turn_before_clear
         .list_sessions(SessionArchiveFilter::All)
         .expect("list sessions");
     assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].title, "important draft");
     assert_eq!(
         guard
             .load_active_messages(&sessions[0].id)
@@ -2400,4 +2405,331 @@ fn literal_compaction_summary_in_first_user_prompt_preserves_rewind_numbering_an
             "SQLite active messages must match TUI messages after rewind ({session_id})"
         );
     }
+}
+
+#[tokio::test]
+async fn interactive_session_auto_titles_on_first_prompt_and_preserves_title_on_second_prompt() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let agent = RefCell::new(
+        AgentTestBuilder::new(dir.path())
+            .turns([text_turn("reply 1"), text_turn("reply 2")])
+            .build(),
+    );
+    let mut app = test_app().with_session_store(Arc::clone(&store));
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<io::Result<Event>>();
+    send_input_line(&tx, "  Fix   flaky session tests  ");
+    let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let mut signals = stream::pending();
+    let mut turn_count = 0usize;
+    let tx_turn = tx.clone();
+    let host = TestHost::<TestBackend> {
+        ensure_session: Box::new(|title, model, working_dir| {
+            ensure_agent_session(
+                &mut agent.borrow_mut(),
+                Some(&store),
+                title,
+                model,
+                working_dir,
+            )
+        }),
+        start_turn: Box::new(|messages, steering, cancel| {
+            turn_count += 1;
+            let current_turn = turn_count;
+            let opts = RunOptions::default()
+                .with_steering(steering)
+                .with_cancel(cancel);
+            let tx_next = tx_turn.clone();
+            Box::pin(agent.borrow().run(messages, opts).inspect(move |event| {
+                if matches!(event, AgentEvent::Done { .. }) {
+                    if current_turn == 1 {
+                        send_input_line(&tx_next, "Follow-up prompt should not rename");
+                    } else {
+                        send_input_line(&tx_next, "/quit");
+                    }
+                }
+            }))
+        }),
+        persist_turn_messages: Box::new(|messages, prefix_len, compacted| {
+            persist_agent_turn_messages(&agent.borrow(), messages, prefix_len, compacted)
+        }),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        super::RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should succeed");
+
+    let session_id = app.session_id().expect("session materialized");
+    let record = store
+        .lock()
+        .expect("lock store")
+        .get_session(session_id)
+        .expect("get session")
+        .expect("session record");
+    assert_eq!(record.title, "Fix flaky session tests");
+}
+
+#[tokio::test]
+async fn attachments_only_first_prompt_uses_untitled_then_follow_up_text_updates_title() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let agent = RefCell::new(
+        AgentTestBuilder::new(dir.path())
+            .turns([text_turn("saw image"), text_turn("explained")])
+            .build(),
+    );
+    let mut app = test_app().with_session_store(Arc::clone(&store));
+    app.load_composer_blocks(vec![ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("diagram.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    }]);
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<io::Result<Event>>();
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("submit attachment-only prompt");
+    let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let mut signals = stream::pending();
+    let store_check = Arc::clone(&store);
+    let mut turn_count = 0usize;
+    let tx_turn = tx.clone();
+    let host = TestHost::<TestBackend> {
+        ensure_session: Box::new(|title, model, working_dir| {
+            ensure_agent_session(
+                &mut agent.borrow_mut(),
+                Some(&store),
+                title,
+                model,
+                working_dir,
+            )
+        }),
+        start_turn: Box::new(|messages, steering, cancel| {
+            turn_count += 1;
+            let current_turn = turn_count;
+            if current_turn == 1 {
+                let sessions = store_check
+                    .lock()
+                    .expect("lock store")
+                    .list_sessions(SessionArchiveFilter::All)
+                    .expect("list sessions");
+                assert_eq!(sessions.len(), 1);
+                assert_eq!(sessions[0].title, DEFAULT_SESSION_TITLE);
+            }
+            let opts = RunOptions::default()
+                .with_steering(steering)
+                .with_cancel(cancel);
+            let tx_next = tx_turn.clone();
+            Box::pin(agent.borrow().run(messages, opts).inspect(move |event| {
+                if matches!(event, AgentEvent::Done { .. }) {
+                    if current_turn == 1 {
+                        send_input_line(&tx_next, "Summarize this architecture diagram");
+                    } else {
+                        send_input_line(&tx_next, "/quit");
+                    }
+                }
+            }))
+        }),
+        persist_turn_messages: Box::new(|messages, prefix_len, compacted| {
+            persist_agent_turn_messages(&agent.borrow(), messages, prefix_len, compacted)
+        }),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        super::RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should succeed");
+
+    let session_id = app.session_id().expect("session materialized");
+    let record = store
+        .lock()
+        .expect("lock store")
+        .get_session(session_id)
+        .expect("get session")
+        .expect("session record");
+    assert_eq!(record.title, "Summarize this architecture diagram");
+}
+
+#[tokio::test]
+async fn resumed_placeholder_session_auto_titles_on_next_prompt() {
+    for placeholder in [INTERACTIVE_PLACEHOLDER_TITLE, DEFAULT_SESSION_TITLE, ""] {
+        let title = run_prompt_on_persisted_session_and_read_title(
+            placeholder,
+            None,
+            "Audit SQLite lock handling",
+        )
+        .await;
+        assert_eq!(
+            title, "Audit SQLite lock handling",
+            "placeholder {placeholder:?} should auto-title"
+        );
+    }
+}
+
+#[tokio::test]
+async fn manually_renamed_session_title_is_preserved_on_next_prompt() {
+    let custom_title = run_prompt_on_persisted_session_and_read_title(
+        "My custom title",
+        None,
+        "Do not overwrite custom title",
+    )
+    .await;
+    assert_eq!(custom_title, "My custom title");
+
+    let renamed_title = run_prompt_on_persisted_session_and_read_title(
+        INTERACTIVE_PLACEHOLDER_TITLE,
+        Some("Manually renamed via /resume"),
+        "Do not overwrite manual title",
+    )
+    .await;
+    assert_eq!(renamed_title, "Manually renamed via /resume");
+}
+
+async fn run_prompt_on_persisted_session_and_read_title(
+    initial_title: &str,
+    manual_rename: Option<&str>,
+    prompt: &str,
+) -> String {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let (app, store) = test_app_with_sessions([SessionSeed::new("s-title").title(initial_title)]);
+    if let Some(renamed) = manual_rename {
+        store
+            .lock()
+            .expect("lock store")
+            .update_title("s-title", renamed)
+            .expect("rename session");
+    }
+    let mut app = app.with_session_id("s-title");
+    let agent = RefCell::new(
+        AgentTestBuilder::new(dir.path())
+            .turns([text_turn("done")])
+            .build()
+            .with_session(Arc::clone(&store), "s-title"),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<io::Result<Event>>();
+    send_input_line(&tx, prompt);
+    let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
+    let mut signals = stream::pending();
+    let tx_done = tx.clone();
+    let host = TestHost::<TestBackend> {
+        start_turn: Box::new(|messages, steering, cancel| {
+            let opts = RunOptions::default()
+                .with_steering(steering)
+                .with_cancel(cancel);
+            let tx_next = tx_done.clone();
+            Box::pin(agent.borrow().run(messages, opts).inspect(move |event| {
+                if matches!(event, AgentEvent::Done { .. }) {
+                    send_input_line(&tx_next, "/quit");
+                }
+            }))
+        }),
+        persist_turn_messages: Box::new(|messages, prefix_len, compacted| {
+            persist_agent_turn_messages(&agent.borrow(), messages, prefix_len, compacted)
+        }),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        super::RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should succeed");
+
+    store
+        .lock()
+        .expect("lock store")
+        .get_session("s-title")
+        .expect("get session")
+        .expect("session exists")
+        .title
+}
+
+#[test]
+fn mailbox_turn_does_not_hijack_or_overwrite_session_title() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let agent = RefCell::new(AgentTestBuilder::new(dir.path()).build());
+    let mut app = test_app().with_session_store(Arc::clone(&store));
+    let mut active_turn = ActiveTurn::default();
+    let mut host = TestHost::<TestBackend> {
+        ensure_session: Box::new(|title, model, working_dir| {
+            ensure_agent_session(
+                &mut agent.borrow_mut(),
+                Some(&store),
+                title,
+                model,
+                working_dir,
+            )
+        }),
+        start_turn: Box::new(|_, _, _| Box::pin(stream::pending())),
+        ..TestHost::default()
+    };
+    let mail = PeerMessage {
+        id: 1,
+        from: "worker-1".into(),
+        to: ROOT_PEER_ID.into(),
+        body: "Background build finished".into(),
+        timestamp_ms: 0,
+        sender_meta: None,
+    };
+
+    start_mailbox_turn(
+        &mut app,
+        std::slice::from_ref(&mail),
+        &mut active_turn,
+        &mut host,
+    );
+    let session_id = app
+        .session_id()
+        .expect("mailbox materialized session")
+        .to_owned();
+    let after_mail = store
+        .lock()
+        .expect("lock store")
+        .get_session(&session_id)
+        .expect("get session")
+        .expect("session exists");
+    assert_eq!(after_mail.title, DEFAULT_SESSION_TITLE);
+
+    store
+        .lock()
+        .expect("lock store")
+        .update_title(&session_id, INTERACTIVE_PLACEHOLDER_TITLE)
+        .expect("set placeholder title");
+    start_mailbox_turn(
+        &mut app,
+        std::slice::from_ref(&mail),
+        &mut active_turn,
+        &mut host,
+    );
+    let after_second_mail = store
+        .lock()
+        .expect("lock store")
+        .get_session(&session_id)
+        .expect("get session")
+        .expect("session exists");
+    assert_eq!(after_second_mail.title, INTERACTIVE_PLACEHOLDER_TITLE);
 }

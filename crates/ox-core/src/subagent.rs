@@ -29,7 +29,9 @@ use crate::message::ToolSpec;
 use crate::message::{ContentBlock, Message, Role};
 use crate::permissions::SessionMode;
 use crate::plugin::PluginManager;
-use crate::session::{ForkPoint, SessionError, SessionStore, generate_session_id};
+use crate::session::{
+    DEFAULT_SESSION_TITLE, ForkPoint, SessionError, SessionStore, generate_session_id,
+};
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 
@@ -784,7 +786,7 @@ fn generate_subagent_id() -> String {
 fn derive_spawn_title(prompt: &str) -> String {
     ox_protocol::display::sanitize_single_line_checked(prompt, MAX_SPAWN_TITLE_CHARS)
         .0
-        .unwrap_or_else(|| "Untitled".to_owned())
+        .unwrap_or_else(|| DEFAULT_SESSION_TITLE.to_owned())
 }
 
 #[cfg(test)]

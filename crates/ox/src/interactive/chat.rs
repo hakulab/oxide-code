@@ -12,7 +12,7 @@ use ox_core::plugin::{
     PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
-use ox_core::session::{SessionStore, generate_session_id};
+use ox_core::session::{INTERACTIVE_PLACEHOLDER_TITLE, SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
@@ -372,7 +372,7 @@ pub(super) fn attach_chat_session(
     let session_ctx = SessionContext {
         model: wire_model,
         workdir,
-        prompt: "Interactive session",
+        prompt: INTERACTIVE_PLACEHOLDER_TITLE,
     };
     let active = {
         let guard = lock_unpoisoned(&store);

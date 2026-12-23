@@ -2387,6 +2387,36 @@ fn normalize_working_dir_canonicalizes_symlinks_and_trims_trailing_slashes() {
 }
 
 #[test]
+fn is_placeholder_session_title_matches_blank_and_defaults_only() {
+    for placeholder in [
+        "",
+        "   \n\t ",
+        DEFAULT_SESSION_TITLE,
+        "  Untitled  ",
+        INTERACTIVE_PLACEHOLDER_TITLE,
+        "  Interactive session  ",
+    ] {
+        assert!(
+            is_placeholder_session_title(placeholder),
+            "expected placeholder: {placeholder:?}"
+        );
+    }
+
+    for custom in [
+        "My custom title",
+        "untitled",
+        "interactive session",
+        "Untitled draft",
+        "Interactive session notes",
+    ] {
+        assert!(
+            !is_placeholder_session_title(custom),
+            "expected non-placeholder: {custom:?}"
+        );
+    }
+}
+
+#[test]
 fn derive_session_title_normalizes_and_truncates() {
     let long_prompt = "a".repeat(80);
     let expected_long = format!("{}...", "a".repeat(60));
@@ -2407,6 +2437,62 @@ fn derive_session_title_normalizes_and_truncates() {
     for (label, prompt, expected) in cases {
         assert_eq!(derive_session_title(prompt), expected, "case: {label}");
     }
+}
+
+#[test]
+fn derive_session_title_from_message_extracts_and_truncates_text_blocks() {
+    let attachment = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("shot.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "aGVsbG8=".into(),
+        },
+    };
+    let emoji_prompt = "🦀".repeat(65);
+    let expected_emoji = format!("{}...", "🦀".repeat(60));
+
+    assert_eq!(
+        derive_session_title_from_message(&Message::user("  fix   failing\n tests ")),
+        Some("fix failing tests".to_owned())
+    );
+    assert_eq!(
+        derive_session_title_from_message(&Message::new(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: "first part".into(),
+                },
+                ContentBlock::Text {
+                    text: "second   part".into(),
+                },
+            ],
+        )),
+        Some("first part second part".to_owned())
+    );
+    assert_eq!(
+        derive_session_title_from_message(&Message::user("   \n\t  ")),
+        None
+    );
+    assert_eq!(
+        derive_session_title_from_message(&Message::new(Role::User, vec![attachment.clone()])),
+        None
+    );
+    assert_eq!(
+        derive_session_title_from_message(&Message::new(
+            Role::User,
+            vec![
+                attachment,
+                ContentBlock::Text {
+                    text: "Explain this screenshot".into(),
+                },
+            ],
+        )),
+        Some("Explain this screenshot".to_owned())
+    );
+    assert_eq!(
+        derive_session_title_from_message(&Message::user(emoji_prompt)),
+        Some(expected_emoji)
+    );
 }
 
 #[test]
