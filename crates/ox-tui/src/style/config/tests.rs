@@ -92,6 +92,7 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
     assert!(!nerd.glyphs.is_ascii());
     assert_eq!(nerd.glyphs.code_copy_label(), "\u{f0c5} copy");
     assert_eq!(nerd.glyphs.code_copied_label(), "\u{f00c} copied");
+    assert_eq!(nerd.glyphs.tip, "\u{f0eb}");
     let expected_nerd = [
         "\u{ee06}", "\u{ee07}", "\u{ee08}", "\u{ee09}", "\u{ee0a}", "\u{ee0b}", "\u{ee06}",
     ];
@@ -108,6 +109,7 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
     assert!(!ascii.glyphs.is_nerd());
     assert_eq!(ascii.glyphs.code_copy_label(), "copy");
     assert_eq!(ascii.glyphs.code_copied_label(), "+ copied");
+    assert_eq!(ascii.glyphs.tip, "");
     for (tick, expected) in ["|", "/", "-", "\\", "|"].into_iter().enumerate() {
         assert_eq!(ascii.glyphs.spinner_frame(tick), expected);
         assert_eq!(ascii.glyphs.tool_running_frame(tick), expected);
@@ -116,6 +118,7 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
     let default_cfg = TuiConfig::default();
     assert_eq!(default_cfg.glyphs.code_copy_label(), "⧉ copy");
     assert_eq!(default_cfg.glyphs.code_copied_label(), "✓ copied");
+    assert_eq!(default_cfg.glyphs.tip, "✦");
     let whitespace_copy: toml::Table = toml::from_str(indoc! {r#"
         [glyphs]
         copy = "   "
@@ -125,6 +128,35 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
     let trimmed = resolve_tui_config(None, None, &whitespace_copy).expect("resolve whitespace");
     assert_eq!(trimmed.glyphs.code_copy_label(), "copy");
     assert_eq!(trimmed.glyphs.code_copied_label(), "copied");
+}
+
+#[test]
+fn glyph_tip_override_updates_ascii_and_nerd_detection() {
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+
+    let unicode_tip: toml::Table = toml::from_str(indoc! {r#"
+        [glyphs]
+        tip = "✦"
+    "#})
+    .expect("unicode tip override should parse");
+    let from_ascii_unicode =
+        resolve_tui_config(None, Some(&ascii_preset), &unicode_tip).expect("resolve unicode tip");
+    assert!(!from_ascii_unicode.glyphs.is_ascii());
+    assert!(!from_ascii_unicode.glyphs.is_nerd());
+
+    let nerd_tip: toml::Table = toml::from_str(indoc! {r#"
+        [glyphs]
+        tip = "\uf0eb"
+    "#})
+    .expect("nerd tip override should parse");
+    let from_ascii_nerd =
+        resolve_tui_config(None, Some(&ascii_preset), &nerd_tip).expect("resolve nerd tip");
+    assert!(!from_ascii_nerd.glyphs.is_ascii());
+    assert!(from_ascii_nerd.glyphs.is_nerd());
+
+    let from_default_nerd =
+        resolve_tui_config(None, None, &nerd_tip).expect("resolve default with nerd tip");
+    assert!(from_default_nerd.glyphs.is_nerd());
 }
 
 #[test]

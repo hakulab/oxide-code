@@ -133,6 +133,11 @@ pub(crate) fn truncate_spans_with_ellipsis(
         return spans;
     }
 
+    let ellipsis = if ellipsis.width() <= max_width {
+        Cow::Borrowed(ellipsis)
+    } else {
+        Cow::Owned(fit_grapheme_prefix(ellipsis, max_width))
+    };
     let visible_limit = max_width.saturating_sub(ellipsis.width());
     let mut out = Vec::new();
     let mut used = 0usize;
@@ -153,7 +158,7 @@ pub(crate) fn truncate_spans_with_ellipsis(
         break;
     }
     if !ellipsis.is_empty() {
-        out.push(Span::styled(ellipsis.to_owned(), ellipsis_style));
+        out.push(Span::styled(ellipsis.into_owned(), ellipsis_style));
     }
     out
 }
@@ -207,7 +212,7 @@ pub(crate) fn wrap_raw_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usi
     let options = Options::new(max_width)
         .word_splitter(WordSplitter::NoHyphenation)
         .break_words(true)
-        .wrap_algorithm(WrapAlgorithm::OptimalFit(Penalties::new()));
+        .wrap_algorithm(WrapAlgorithm::OptimalFit(wrap_penalties(max_width)));
 
     let wrapped = textwrap::wrap(raw_line, options);
     recover_ranges(raw_line, &wrapped, "", "")
@@ -410,7 +415,7 @@ fn wrap_line_slow(
         .subsequent_indent(&subsequent_pad)
         .word_splitter(WordSplitter::NoHyphenation)
         .break_words(true)
-        .wrap_algorithm(WrapAlgorithm::OptimalFit(Penalties::new()));
+        .wrap_algorithm(WrapAlgorithm::OptimalFit(wrap_penalties(options.width)));
 
     let wrapped = textwrap::wrap(&full_text, tw_options);
     let ranges = recover_ranges(&full_text, &wrapped, &initial_pad, &subsequent_pad);
@@ -434,6 +439,22 @@ fn wrap_line_slow(
             build_line(row_spans, line)
         })
         .collect()
+}
+
+// Keep `overflow_penalty` above the split cost so `OptimalFit` never prefers overflowing a line
+// over splitting around an indent or multi-space run.
+// cspell:ignore nline
+fn wrap_penalties(width: usize) -> Penalties {
+    let mut penalties = Penalties::new();
+    penalties.overflow_penalty = penalties.overflow_penalty.max(
+        width
+            .saturating_mul(width)
+            .saturating_mul(2)
+            .saturating_add(penalties.nline_penalty)
+            .saturating_add(penalties.short_last_line_penalty)
+            .saturating_add(1),
+    );
+    penalties
 }
 
 fn recover_ranges(
@@ -526,8 +547,8 @@ mod tests {
 
     use super::{
         WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, spans_width,
-        truncate_spans_to_width, truncate_to_width, wrap_line, wrap_lines, wrap_markdown_lines,
-        wrap_owned_line, wrap_raw_line_ranges,
+        truncate_spans_to_width, truncate_spans_with_ellipsis, truncate_to_width, wrap_line,
+        wrap_lines, wrap_markdown_lines, wrap_owned_line, wrap_raw_line_ranges,
     };
     use crate::test_support::line_text;
 
@@ -793,6 +814,58 @@ mod tests {
     }
 
     #[test]
+    fn truncate_spans_with_ellipsis_clamps_oversized_ellipsis_to_max_width() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let ellipsis_style = Style::default().fg(Color::DarkGray);
+        let cases = [
+            (
+                "ascii ellipsis clamped to max_width",
+                vec![Span::styled("hello", bold)],
+                2,
+                "...",
+                vec![Span::styled("..", ellipsis_style)],
+            ),
+            (
+                "cjk ellipsis drops whole wide glyph when narrower than 2 cols",
+                vec![Span::styled("hello", bold)],
+                1,
+                "你好",
+                vec![Span::styled("h", bold)],
+            ),
+            (
+                "cjk ellipsis clamps to fitting prefix and leaves room for content",
+                vec![Span::styled("hello", bold)],
+                3,
+                "你好",
+                vec![Span::styled("h", bold), Span::styled("你", ellipsis_style)],
+            ),
+            (
+                "vs16 emoji ellipsis clamps on grapheme boundary",
+                vec![Span::styled("hello", bold)],
+                3,
+                "⚠️...",
+                vec![Span::styled("⚠️.", ellipsis_style)],
+            ),
+            (
+                "vs16 emoji ellipsis drops whole emoji at width 1",
+                vec![Span::styled("hello", bold)],
+                1,
+                "⚠️...",
+                vec![Span::styled("h", bold)],
+            ),
+        ];
+
+        for (label, spans, max_width, ellipsis, expected) in cases {
+            let actual = truncate_spans_with_ellipsis(spans, max_width, ellipsis, ellipsis_style);
+            assert!(
+                spans_width(&actual) <= max_width,
+                "{label}: width overflow ({actual:?})"
+            );
+            assert_eq!(actual, expected, "{label}");
+        }
+    }
+
+    #[test]
     fn wrap_raw_line_ranges_handles_ascii_words_and_mid_word_breaks() {
         let text = "hello world foo";
         let ranges = wrap_raw_line_ranges(text, 10);
@@ -818,6 +891,50 @@ mod tests {
 
         assert_eq!(wrap_raw_line_ranges("", 10), vec![(0, 0)]);
         assert_eq!(wrap_raw_line_ranges("hello", 0), vec![(0, 5)]);
+    }
+
+    #[test]
+    fn optimal_fit_never_overflows_width_on_indented_long_tokens_or_multi_space_runs() {
+        let width = 60;
+        let long_token = "a".repeat(55);
+        let indented_rows = wrap_line(
+            &Line::from(long_token.as_str()),
+            &WrapOptions::new(width).initial_indent(vec![Span::raw(" ".repeat(8))]),
+        );
+        let indented_texts: Vec<String> = indented_rows.iter().map(line_text).collect();
+        assert_eq!(indented_texts, vec![" ".repeat(8), long_token]);
+        for row in &indented_texts {
+            assert!(
+                row.width() <= width,
+                "indented row overflowed {width}: {row:?}"
+            );
+        }
+
+        let multi_space = format!("a{}{} {}", " ".repeat(11), "b".repeat(49), "c".repeat(60));
+        let wrapped_rows = wrap_line(&Line::from(multi_space.as_str()), &WrapOptions::new(width));
+        for row in &wrapped_rows {
+            let text = line_text(row);
+            assert!(
+                text.width() <= width,
+                "wrap_line multi-space row overflowed {width}: {text:?}"
+            );
+        }
+
+        let ranges = wrap_raw_line_ranges(&multi_space, width);
+        for &(start, end) in &ranges {
+            let piece = &multi_space[start..end];
+            assert!(
+                piece.width() <= width,
+                "wrap_raw_line_ranges multi-space row overflowed {width}: {piece:?}"
+            );
+        }
+        assert_eq!(
+            ranges
+                .iter()
+                .map(|&(s, e)| &multi_space[s..e])
+                .collect::<Vec<_>>(),
+            wrapped_rows.iter().map(line_text).collect::<Vec<_>>()
+        );
     }
 
     #[test]

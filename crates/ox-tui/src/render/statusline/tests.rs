@@ -386,7 +386,7 @@ fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
             region(0, 5, 4, 0, "/context"),
             region(out_of_bounds_row, 0, 4, 1, "/context"),
         ],
-        MAX_EXTERNAL_STATUSLINE_LINES,
+        MAX_EXTERNAL_STATUSLINE_LINES + 1,
     );
     assert_eq!(
         parsed,

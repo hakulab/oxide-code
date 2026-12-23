@@ -1881,24 +1881,46 @@ fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
     );
 }
 
+struct HintStyleCase {
+    name: &'static str,
+    app: App,
+    expected_row: &'static str,
+    badge: &'static str,
+    separator: &'static str,
+    uses_pill: bool,
+    expect_status_bar_bg: bool,
+    expect_ascii: bool,
+}
+
 #[test]
 fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_ascii() {
-    struct HintStyleCase {
-        name: &'static str,
-        app: App,
-        expected_row: &'static str,
-        badge: &'static str,
-        separator: &'static str,
-        uses_pill: bool,
-        expect_status_bar_bg: bool,
-        expect_ascii: bool,
-    }
-
     let tip_body = "Try /stats for token usage";
-    let cases = [
+    let mut reset_bg_theme = Theme::default();
+    reset_bg_theme.chrome.status_bar = reset_bg_theme.chrome.status_bar.bg(Color::Reset);
+    let mut decorated_status_theme = Theme::default();
+    decorated_status_theme.chrome.status_bar = Style::default()
+        .fg(Color::Yellow)
+        .bg(Color::Blue)
+        .add_modifier(Modifier::UNDERLINED | Modifier::ITALIC);
+    let mut blank_tip_cfg = TuiConfig::default();
+    blank_tip_cfg.glyphs.tip = " \x1b[31m \x1b[0m ".to_owned();
+    let mut ascii_star_cfg = preset_config("ascii");
+    ascii_star_cfg.glyphs.tip = "*".to_owned();
+
+    let cases = vec![
         HintStyleCase {
             name: "default pill",
             app: test_app(),
+            expected_row: " ✦ Tip  Try /stats for token usage · Esc to dismiss",
+            badge: " ✦ Tip ",
+            separator: " · ",
+            uses_pill: true,
+            expect_status_bar_bg: true,
+            expect_ascii: false,
+        },
+        HintStyleCase {
+            name: "status_bar modifiers do not leak into pill",
+            app: test_app().with_theme(decorated_status_theme),
             expected_row: " ✦ Tip  Try /stats for token usage · Esc to dismiss",
             badge: " ✦ Tip ",
             separator: " · ",
@@ -1917,6 +1939,16 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
             expect_ascii: false,
         },
         HintStyleCase {
+            name: "reset status_bar bg omits pill",
+            app: test_app().with_theme(reset_bg_theme),
+            expected_row: "✦ Tip Try /stats for token usage · Esc to dismiss",
+            badge: "✦ Tip",
+            separator: " · ",
+            uses_pill: false,
+            expect_status_bar_bg: true,
+            expect_ascii: false,
+        },
+        HintStyleCase {
             name: "ascii",
             app: test_app().with_tui_config(preset_config("ascii")),
             expected_row: "[Tip] Try /stats for token usage | Esc to dismiss",
@@ -1926,66 +1958,91 @@ fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_asc
             expect_status_bar_bg: true,
             expect_ascii: true,
         },
+        HintStyleCase {
+            name: "nerd pill",
+            app: test_app().with_tui_config(preset_config("nerd")),
+            expected_row: " \u{f0eb} Tip  Try /stats for token usage · Esc to dismiss",
+            badge: " \u{f0eb} Tip ",
+            separator: " · ",
+            uses_pill: true,
+            expect_status_bar_bg: true,
+            expect_ascii: false,
+        },
+        HintStyleCase {
+            name: "whitespace and ANSI-only tip glyph falls back to bare pill",
+            app: test_app().with_tui_config(blank_tip_cfg),
+            expected_row: " Tip  Try /stats for token usage · Esc to dismiss",
+            badge: " Tip ",
+            separator: " · ",
+            uses_pill: true,
+            expect_status_bar_bg: true,
+            expect_ascii: false,
+        },
+        HintStyleCase {
+            name: "ascii preset with custom tip glyph",
+            app: test_app().with_tui_config(ascii_star_cfg),
+            expected_row: "[* Tip] Try /stats for token usage | Esc to dismiss",
+            badge: "[* Tip]",
+            separator: " | ",
+            uses_pill: false,
+            expect_status_bar_bg: true,
+            expect_ascii: true,
+        },
     ];
 
-    for mut case in cases {
-        activate_dynamic_hint(&mut case.app, "test.style", tip_body);
+    for case in cases {
+        assert_hint_style_case(case, tip_body);
+    }
+}
 
-        let buf = render_buffer(&case.app, 100, 12);
-        let screen = buffer_text(&buf);
+fn assert_hint_style_case(mut case: HintStyleCase, tip_body: &str) {
+    let name = case.name;
+    activate_dynamic_hint(&mut case.app, "test.style", tip_body);
 
-        if case.expect_ascii {
-            assert!(
-                screen.is_ascii(),
-                "{}: ascii preset must render only ASCII:\n{screen}",
-                case.name
-            );
-        }
-        let y = u16::try_from(find_row(&screen, case.expected_row)).expect("row fits u16");
-        let row = row_text(&buf, y);
-        let theme = case.app.theme();
-        assert_eq!(
-            theme.chrome.status_bar.bg.is_some(),
-            case.expect_status_bar_bg,
-            "{}: status_bar bg expectation",
-            case.name
-        );
-        let expected_badge = if case.uses_pill {
-            theme.chrome.status_bar.patch(theme.overlay.title)
-        } else {
-            theme.overlay.title
-        };
-        let badge_width = u16::try_from(case.badge.width()).expect("badge width fits u16");
-        for col in 0..badge_width {
-            assert_cell_style(&buf[(col, y)], expected_badge, case.name, "badge");
-        }
-        let body_col = u16::try_from(row[..row.find(tip_body).expect("tip body")].width())
-            .expect("body col fits u16");
-        assert_eq!(
-            buf[(body_col, y)].symbol(),
-            "T",
-            "{}: body start",
-            case.name
-        );
-        assert_cell_style(&buf[(body_col, y)], theme.overlay.item, case.name, "body");
-        let sep_col = u16::try_from(row[..row.find(case.separator).expect("separator")].width())
-            .expect("sep col fits u16");
-        assert_cell_style(
-            &buf[(sep_col + 1, y)],
-            theme.chrome.border,
-            case.name,
-            "separator",
-        );
-        let dismiss_col =
-            u16::try_from(row[..row.find("Esc to dismiss").expect("dismiss text")].width())
-                .expect("dismiss col fits u16");
-        assert_cell_style(
-            &buf[(dismiss_col, y)],
-            theme.chrome.muted,
-            case.name,
-            "dismiss",
+    let buf = render_buffer(&case.app, 100, 12);
+    let screen = buffer_text(&buf);
+
+    if case.expect_ascii {
+        assert!(
+            screen.is_ascii(),
+            "{name}: ascii preset must render only ASCII:\n{screen}"
         );
     }
+    let y = u16::try_from(find_row(&screen, case.expected_row)).expect("row fits u16");
+    let row = row_text(&buf, y);
+    let theme = case.app.theme();
+    assert_eq!(
+        theme.chrome.status_bar.bg.is_some(),
+        case.expect_status_bar_bg,
+        "{name}: status_bar bg expectation"
+    );
+    let expected_badge = if case.uses_pill {
+        Style::default()
+            .bg(theme.chrome.status_bar.bg.expect("pill status_bar bg"))
+            .patch(theme.overlay.title)
+    } else {
+        theme.overlay.title
+    };
+    let badge_width = u16::try_from(case.badge.width()).expect("badge width fits u16");
+    for col in 0..badge_width {
+        assert_cell_style(&buf[(col, y)], expected_badge, name, "badge");
+    }
+    let body_col = u16::try_from(row[..row.find(tip_body).expect("tip body")].width())
+        .expect("body col fits u16");
+    assert_eq!(buf[(body_col, y)].symbol(), "T", "{name}: body start");
+    assert_cell_style(&buf[(body_col, y)], theme.overlay.item, name, "body");
+    let sep_col = u16::try_from(row[..row.find(case.separator).expect("separator")].width())
+        .expect("sep col fits u16");
+    assert_cell_style(
+        &buf[(sep_col + 1, y)],
+        theme.chrome.border,
+        name,
+        "separator",
+    );
+    let dismiss_col =
+        u16::try_from(row[..row.find("Esc to dismiss").expect("dismiss text")].width())
+            .expect("dismiss col fits u16");
+    assert_cell_style(&buf[(dismiss_col, y)], theme.chrome.muted, name, "dismiss");
 }
 
 fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {

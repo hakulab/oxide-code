@@ -215,9 +215,13 @@ impl GlyphFrames {
 
     #[must_use]
     pub fn is_ascii(&self) -> bool {
+        !self.any_frame(|frame| !frame.is_ascii())
+    }
+
+    fn any_frame(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
         match self {
-            Self::Single(frame) => frame.is_ascii(),
-            Self::Frames(frames) => frames.iter().all(|frame| frame.is_ascii()),
+            Self::Single(frame) => pred(frame),
+            Self::Frames(frames) => frames.iter().any(|frame| pred(frame)),
         }
     }
 }
@@ -399,6 +403,7 @@ pub struct TuiGlyphsConfig {
     pub attachment: String,
     pub search: String,
     pub copy: String,
+    pub tip: String,
 }
 
 impl Default for TuiGlyphsConfig {
@@ -410,44 +415,47 @@ impl Default for TuiGlyphsConfig {
 impl TuiGlyphsConfig {
     #[must_use]
     pub fn is_ascii(&self) -> bool {
-        self.tool_collapsed.is_ascii()
-            && self.tool_expanded.is_ascii()
-            && self.tool_ok.is_ascii()
-            && self.tool_error.is_ascii()
-            && self.spinner.is_ascii()
-            && self.tool_running.as_ref().is_none_or(GlyphFrames::is_ascii)
-            && self.status_separator.is_ascii()
-            && self.attachment.is_ascii()
-            && self.search.is_ascii()
-            && self.copy.is_ascii()
+        !self.any_glyph(|s| !s.is_ascii())
     }
 
     /// True when any glyph uses a Private Use Area (Nerd Font) codepoint.
     #[must_use]
     pub fn is_nerd(&self) -> bool {
-        fn has_pua(s: &str) -> bool {
+        self.any_glyph(|s| {
             s.chars()
                 .map(u32::from)
                 .any(|cp| matches!(cp, 0xE000..=0xF8FF | 0x000F_0000..=0x000F_FFFD))
-        }
+        })
+    }
 
-        fn has_pua_frames(frames: &GlyphFrames) -> bool {
-            match frames {
-                GlyphFrames::Single(frame) => has_pua(frame),
-                GlyphFrames::Frames(list) => list.iter().any(|frame| has_pua(frame)),
-            }
-        }
+    fn any_glyph(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
+        let Self {
+            tool_collapsed,
+            tool_expanded,
+            tool_ok,
+            tool_error,
+            spinner,
+            tool_running,
+            status_separator,
+            attachment,
+            search,
+            copy,
+            tip,
+        } = self;
 
-        has_pua(&self.tool_collapsed)
-            || has_pua(&self.tool_expanded)
-            || has_pua(&self.tool_ok)
-            || has_pua(&self.tool_error)
-            || has_pua_frames(&self.spinner)
-            || self.tool_running.as_ref().is_some_and(has_pua_frames)
-            || has_pua(&self.status_separator)
-            || has_pua(&self.attachment)
-            || has_pua(&self.search)
-            || has_pua(&self.copy)
+        pred(tool_collapsed)
+            || pred(tool_expanded)
+            || pred(tool_ok)
+            || pred(tool_error)
+            || spinner.any_frame(&mut pred)
+            || tool_running
+                .as_ref()
+                .is_some_and(|frames| frames.any_frame(&mut pred))
+            || pred(status_separator)
+            || pred(attachment)
+            || pred(search)
+            || pred(copy)
+            || pred(tip)
     }
 
     /// Falls back to `"..."` when `spinner` is empty.

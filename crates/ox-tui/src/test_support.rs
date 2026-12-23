@@ -18,6 +18,7 @@ use ratatui::buffer::Buffer;
 use ratatui::text::Line;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::App;
 use crate::permissions::PendingPermissionRequest;
@@ -202,9 +203,7 @@ pub(crate) fn line_text(line: &Line<'_>) -> String {
 }
 
 pub(crate) fn row_text(buf: &Buffer, row: u16) -> String {
-    (0..buf.area.width)
-        .map(|x| buf[(x, row)].symbol())
-        .collect()
+    row_cells(buf, row).map(|(_, sym)| sym).collect()
 }
 
 pub(crate) fn is_blank_boxed_row(line: &str) -> bool {
@@ -214,8 +213,8 @@ pub(crate) fn is_blank_boxed_row(line: &str) -> bool {
 pub(crate) fn buffer_text(buf: &Buffer) -> String {
     let mut out = String::new();
     for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
+        for (_, sym) in row_cells(buf, y) {
+            out.push_str(sym);
         }
         out.push('\n');
     }
@@ -258,9 +257,9 @@ pub(crate) fn try_find_text(buf: &Buffer, needle: &str) -> Option<(u16, u16)> {
 pub(crate) fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Option<u16> {
     let mut text = String::new();
     let mut col_starts = Vec::with_capacity(usize::from(buf.area.width));
-    for x in 0..buf.area.width {
+    for (x, sym) in row_cells(buf, row) {
         col_starts.push((text.len(), x));
-        text.push_str(buf[(x, row)].symbol());
+        text.push_str(sym);
     }
     let byte_idx = text.find(needle)?;
     col_starts
@@ -268,4 +267,20 @@ pub(crate) fn try_find_text_in_row(buf: &Buffer, row: u16, needle: &str) -> Opti
         .rev()
         .find(|&&(start, _)| start <= byte_idx)
         .map(|&(_, x)| x)
+}
+
+fn row_cells(buf: &Buffer, row: u16) -> impl Iterator<Item = (u16, &str)> {
+    let mut x = 0;
+    let width = buf.area.width;
+    std::iter::from_fn(move || {
+        if x >= width {
+            return None;
+        }
+        let col = x;
+        let sym = buf[(col, row)].symbol();
+        // Advancing by `sym.width()` skips Ratatui's placeholder cells after wide glyphs.
+        let advance = u16::try_from(sym.width()).unwrap_or(1).max(1);
+        x = x.saturating_add(advance);
+        Some((col, sym))
+    })
 }

@@ -8,7 +8,7 @@ use super::{
     extract_code_blocks, render_inline_markdown, render_markdown, render_markdown_incremental,
     render_markdown_incremental_with_anchors, render_markdown_with_anchors,
 };
-use crate::style::theme::{Theme, fg_only};
+use crate::style::theme::Theme;
 use crate::test_support::line_text;
 
 #[test]
@@ -1269,6 +1269,9 @@ fn render_inline_markdown_styles_inline_syntax_strips_markers_and_coalesces_span
         .expect("strikethrough span");
     assert_eq!(struck.style, plain_base.add_modifier(Modifier::CROSSED_OUT));
 
+    let inline_code_fg = theme.markdown.inline_code.fg.expect("inline_code theme fg");
+    let link_fg = theme.markdown.link.fg.expect("link theme fg");
+
     let code = spans
         .iter()
         .find(|s| s.content == "code")
@@ -1277,14 +1280,14 @@ fn render_inline_markdown_styles_inline_syntax_strips_markers_and_coalesces_span
         code.style,
         plain_base
             .remove_modifier(Modifier::ITALIC)
-            .patch(fg_only(theme.markdown.inline_code))
+            .fg(inline_code_fg)
     );
 
     let link = spans
         .iter()
         .find(|s| s.content == "docs")
         .expect("link span");
-    assert_eq!(link.style, plain_base.patch(fg_only(theme.markdown.link)));
+    assert_eq!(link.style, plain_base.fg(link_fg));
 
     let period = spans.last().expect("trailing period span");
     assert_eq!(period.content, ".");
@@ -1301,7 +1304,7 @@ fn render_inline_markdown_styles_inline_syntax_strips_markers_and_coalesces_span
         thinking_code.style,
         thinking_base
             .remove_modifier(Modifier::ITALIC)
-            .patch(fg_only(theme.markdown.inline_code))
+            .fg(inline_code_fg)
     );
     let trailing = thinking_spans.last().expect("trailing span");
     assert_eq!(
@@ -1342,6 +1345,8 @@ fn render_inline_markdown_composes_nested_formatting() {
     let theme = Theme::default();
     let plain_base = theme.message.assistant_body;
     let thinking_base = theme.message.thinking_body;
+    let inline_code_fg = theme.markdown.inline_code.fg.expect("inline_code theme fg");
+    let link_fg = theme.markdown.link.fg.expect("link theme fg");
 
     let bold_link =
         render_inline_markdown("**[bold link](https://example.com)**", plain_base, &theme);
@@ -1349,9 +1354,7 @@ fn render_inline_markdown_composes_nested_formatting() {
         bold_link,
         vec![Span::styled(
             "bold link",
-            plain_base
-                .add_modifier(Modifier::BOLD)
-                .patch(fg_only(theme.markdown.link)),
+            plain_base.add_modifier(Modifier::BOLD).fg(link_fg),
         )]
     );
 
@@ -1375,7 +1378,7 @@ fn render_inline_markdown_composes_nested_formatting() {
                 thinking_base
                     .add_modifier(Modifier::BOLD)
                     .remove_modifier(Modifier::ITALIC)
-                    .patch(fg_only(theme.markdown.inline_code)),
+                    .fg(inline_code_fg),
             ),
         ]
     );
