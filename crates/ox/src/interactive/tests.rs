@@ -35,7 +35,7 @@ use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 use crate::workspace::{
     WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime, shutdown_plugins,
 };
-use crate::{ChatArgs, ProviderArgs, SessionArgs, WorkspaceArgs};
+use crate::{ChatArgs, ChatSessionArgs, ProviderArgs, WorkspaceArgs};
 
 #[tokio::test]
 async fn acp_session_factory_gates_project_overrides_on_cwd_trust() {
@@ -364,7 +364,7 @@ async fn acp_session_factory_persists_sessions_loadable_by_chat_resume() {
     client.prompt(2, &session_id, "hi from acp").await;
     client.finish().await;
 
-    let resume_mode = SessionArgs {
+    let resume_mode = ChatSessionArgs {
         session: Some(session_id.clone()),
         storage: crate::SessionStorageArgs {
             session_db: Some(db_path),
@@ -372,7 +372,8 @@ async fn acp_session_factory_persists_sessions_loadable_by_chat_resume() {
         },
         ..Default::default()
     }
-    .to_mode();
+    .to_mode()
+    .expect("valid resume mode");
     let (app, agent, _) = attach_chat_session(
         App::new(TEST_MODEL),
         AgentTestBuilder::new(dir.path()).build(),
@@ -1036,7 +1037,7 @@ async fn build_chat_agent_skips_plugin_spawn_when_session_attach_fails() {
                 max_turns: None,
                 trust: false,
             },
-            session: SessionArgs {
+            session: ChatSessionArgs {
                 session: Some("missing-session".to_owned()),
                 storage: crate::SessionStorageArgs {
                     session_db: Some(db_path),
@@ -1157,7 +1158,7 @@ fn attach_chat_session_loads_prior_history_into_app_and_agent() {
     let reopened = Arc::new(std::sync::Mutex::new(
         SessionStore::open(&db_path).expect("reopen session store"),
     ));
-    let resume_mode = SessionArgs {
+    let resume_mode = ChatSessionArgs {
         session: Some("session-42".to_owned()),
         storage: crate::SessionStorageArgs {
             session_db: Some(db_path),
@@ -1165,7 +1166,8 @@ fn attach_chat_session_loads_prior_history_into_app_and_agent() {
         },
         ..Default::default()
     }
-    .to_mode();
+    .to_mode()
+    .expect("valid resume mode");
     let (app, agent, title) = attach_chat_session(
         App::new(TEST_MODEL),
         AgentTestBuilder::new(dir.path()).build(),
@@ -1185,7 +1187,10 @@ fn attach_chat_session_loads_prior_history_into_app_and_agent() {
         App::new(TEST_MODEL),
         AgentTestBuilder::new(dir.path()).build(),
         None,
-        ephemeral_session_args().to_mode().as_ref(),
+        ephemeral_session_args()
+            .to_mode()
+            .expect("valid ephemeral mode")
+            .as_ref(),
         TEST_MODEL,
         dir.path(),
     )
@@ -1203,14 +1208,15 @@ fn attach_chat_session_defers_new_session_creation_until_first_turn() {
     let store = Arc::new(std::sync::Mutex::new(
         SessionStore::open(&db_path).expect("open session store"),
     ));
-    let new_mode = SessionArgs {
+    let new_mode = ChatSessionArgs {
         storage: crate::SessionStorageArgs {
             session_db: Some(db_path),
             ..Default::default()
         },
         ..Default::default()
     }
-    .to_mode();
+    .to_mode()
+    .expect("valid new mode");
 
     let (app, agent, title) = attach_chat_session(
         App::new(TEST_MODEL),
@@ -1234,6 +1240,133 @@ fn attach_chat_session_defers_new_session_creation_until_first_turn() {
     assert!(
         rows.is_empty(),
         "new interactive session must not insert a SQLite row before the first turn"
+    );
+}
+
+#[test]
+fn attach_chat_session_pick_opens_resume_picker_without_creating_row() {
+    let dir = TempDir::new().expect("create temp dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    let pick_mode = ChatSessionArgs {
+        resume: Some(None),
+        storage: crate::SessionStorageArgs {
+            session_db: Some(db_path),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .to_mode()
+    .expect("valid pick mode");
+
+    let (app, agent, title) = attach_chat_session(
+        App::new(TEST_MODEL),
+        AgentTestBuilder::new(dir.path()).build(),
+        Some(Arc::clone(&store)),
+        pick_mode.as_ref(),
+        TEST_MODEL,
+        dir.path(),
+    )
+    .expect("attach_chat_session for pick mode should succeed");
+
+    assert!(app.is_resume_picker_open());
+    assert_eq!(app.session_id(), None);
+    assert!(app.session_store().is_some());
+    assert!(agent.session().is_none());
+    assert_eq!(title, None);
+    let rows = store
+        .lock()
+        .expect("lock store")
+        .list_sessions(ox_core::session::SessionArchiveFilter::All)
+        .expect("list sessions");
+    assert!(
+        rows.is_empty(),
+        "--resume picker must not insert a SQLite row before a session is selected or started"
+    );
+}
+
+#[test]
+fn attach_chat_session_resumes_by_flag_and_continues_latest() {
+    let dir = TempDir::new().expect("create temp dir");
+    let db_path = dir.path().join("sessions.db");
+    let store = SessionStore::open(&db_path).expect("open session store");
+    store
+        .create_session("session-a", "First", TEST_MODEL, "/tmp")
+        .expect("create older session");
+    store
+        .append_message("session-a", &Message::user("first prompt"))
+        .expect("append first prompt");
+    store
+        .create_session("session-b", "Latest", TEST_MODEL, "/tmp")
+        .expect("create latest session");
+    store
+        .append_message("session-b", &Message::user("latest prompt"))
+        .expect("append latest prompt");
+    store
+        .set_updated_at("session-a", 1_000)
+        .expect("pin older timestamp");
+    store
+        .set_updated_at("session-b", 2_000)
+        .expect("pin newer timestamp");
+    drop(store);
+
+    let shared_store = Arc::new(std::sync::Mutex::new(
+        SessionStore::open(&db_path).expect("reopen store"),
+    ));
+
+    let resume_mode = ChatSessionArgs {
+        resume: Some(Some("session-a".to_owned())),
+        storage: crate::SessionStorageArgs {
+            session_db: Some(db_path.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .to_mode()
+    .expect("valid resume mode");
+    let (resumed_app, resumed_agent, resumed_title) = attach_chat_session(
+        App::new(TEST_MODEL),
+        AgentTestBuilder::new(dir.path()).build(),
+        Some(Arc::clone(&shared_store)),
+        resume_mode.as_ref(),
+        TEST_MODEL,
+        dir.path(),
+    )
+    .expect("attach_chat_session should resume via --resume <id>");
+    assert!(!resumed_app.is_resume_picker_open());
+    assert_eq!(resumed_app.session_id(), Some("session-a"));
+    assert_eq!(resumed_title.as_deref(), Some("First"));
+    assert_eq!(resumed_app.messages(), &[Message::user("first prompt")]);
+    assert_eq!(resumed_agent.session().map(|(_, id)| id), Some("session-a"));
+
+    let continue_mode = ChatSessionArgs {
+        continue_session: true,
+        storage: crate::SessionStorageArgs {
+            session_db: Some(db_path),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+    .to_mode()
+    .expect("valid continue mode");
+    let (continued_app, continued_agent, continued_title) = attach_chat_session(
+        App::new(TEST_MODEL),
+        AgentTestBuilder::new(dir.path()).build(),
+        Some(shared_store),
+        continue_mode.as_ref(),
+        TEST_MODEL,
+        dir.path(),
+    )
+    .expect("attach_chat_session should continue latest via -c");
+    assert!(!continued_app.is_resume_picker_open());
+    assert_eq!(continued_app.session_id(), Some("session-b"));
+    assert_eq!(continued_title.as_deref(), Some("Latest"));
+    assert_eq!(continued_app.messages(), &[Message::user("latest prompt")]);
+    assert_eq!(
+        continued_agent.session().map(|(_, id)| id),
+        Some("session-b")
     );
 }
 
@@ -1723,8 +1856,8 @@ fn empty_plugin_apply_inputs<'a>(
     }
 }
 
-fn ephemeral_session_args() -> SessionArgs {
-    SessionArgs {
+fn ephemeral_session_args() -> ChatSessionArgs {
+    ChatSessionArgs {
         storage: crate::SessionStorageArgs {
             no_session: true,
             ..Default::default()

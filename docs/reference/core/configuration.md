@@ -7,7 +7,7 @@ sidebar:
 
 `ox` loads its primary TOML configuration file from the first matching source:
 
-1. `-c` / `--config <path>`
+1. `--config <path>`
 2. `OX_CONFIG` environment variable
 3. `$XDG_CONFIG_HOME/ox/config.toml`
 

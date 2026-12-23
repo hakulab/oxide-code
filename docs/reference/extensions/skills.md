@@ -12,7 +12,7 @@ sidebar:
 `ox` discovers skills across ordered roots so project-local, user, and package skills override bundled defaults on name collision:
 
 1. `<cwd>/.agents/skills` and `<cwd>/.ox/skills` (requires workspace trust, see [Project Trust])
-2. `<config-root>/skills` when `-c` / `--config` or `OX_CONFIG` selects a custom configuration root
+2. `<config-root>/skills` when `--config` or `OX_CONFIG` selects a custom configuration root
 3. `$XDG_CONFIG_HOME/ox/skills`
 4. `~/.agents/skills`
 5. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
