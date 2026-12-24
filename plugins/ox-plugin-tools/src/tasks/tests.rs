@@ -427,7 +427,8 @@ async fn run_adopted_task(
         .expect("adopt task");
     let output = execute_output(ctx, json!({ "task_id": started.task_id, "wait_secs": 5 }))
         .await
-        .expect("read finished task output");
+        .expect("read task output");
+    assert!(output.content.contains("status: failed"), "{command}");
     let log = fs::read_to_string(&started.output_path).expect("read task log");
     _ = fs::remove_file(&started.output_path);
     (output, log)
