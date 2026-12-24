@@ -747,4 +747,32 @@ mod tests {
             } if id == "call_1" && *duration == expected_duration
         )));
     }
+
+    #[test]
+    fn side_chat_clear_input_clears_multiline_draft_while_streaming_without_cancelling() {
+        let mut app = test_app();
+        app.open_side_chat(None, "Clear test".into(), vec![Message::user("m1")], 1);
+        app.side_chat.as_mut().expect("side").streaming = true;
+
+        assert_eq!(app.handle_key(alt('u')), None);
+        assert!(app.side_chat().expect("side").streaming);
+
+        type_text(&mut app, "first line");
+        app.handle_key(shift(KeyCode::Enter));
+        type_text(&mut app, "second line");
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "first line\nsecond line"
+        );
+
+        assert_eq!(app.handle_key(alt('u')), None);
+        assert_eq!(app.side_chat().expect("side").input(), "");
+        assert!(app.side_chat().expect("side").streaming);
+
+        assert_eq!(app.handle_key(alt('z')), None);
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "first line\nsecond line"
+        );
+    }
 }

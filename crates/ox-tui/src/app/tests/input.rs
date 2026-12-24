@@ -2336,3 +2336,130 @@ fn exit_guard_warns_on_ctrl_c_and_confirms_on_quit_when_background_tasks_running
     );
     assert!(app.should_quit());
 }
+
+#[test]
+fn clear_input_clears_multiline_buffer_supports_undo_and_is_noop_when_empty() {
+    let mut app = test_app();
+
+    assert_eq!(app.handle_key(alt('u')), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(!app.should_quit());
+
+    type_text(&mut app, "line one");
+    app.handle_key(shift(KeyCode::Enter));
+    type_text(&mut app, "line two");
+    assert_eq!(app.input(), "line one\nline two");
+
+    assert_eq!(app.handle_key(alt('u')), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.cursor(), 0);
+    assert_eq!(app.quit_confirm_hint(), None);
+
+    assert_eq!(app.handle_key(ctrl('_')), None);
+    assert_eq!(app.input(), "line one\nline two");
+}
+
+#[test]
+fn clear_input_clears_attachments_and_folded_paste_with_undo() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let png = dir.path().join("shot.png");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
+    let long_paste = (1..=10)
+        .map(|i| format!("payload line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut app = test_app().with_attachment_max_bytes(1024);
+    type_text(&mut app, "see ");
+    app.handle_paste(png.display().to_string());
+    type_text(&mut app, " ");
+    app.handle_paste(long_paste.clone());
+    assert_eq!(
+        app.input(),
+        "see [◫ Image #1: shot.png] [◫ File #2: pasted-1.txt]"
+    );
+
+    assert_eq!(app.handle_key(alt('u')), None);
+    assert_eq!(app.input(), "");
+
+    assert_eq!(app.handle_key(ctrl('_')), None);
+    assert_eq!(
+        app.input(),
+        "see [◫ Image #1: shot.png] [◫ File #2: pasted-1.txt]"
+    );
+
+    let Some(AppAction::Submit {
+        content,
+        loaded_skills,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected Submit action after undo");
+    };
+    assert_eq!(loaded_skills, Vec::<String>::new());
+    assert_eq!(content.len(), 3);
+    assert_eq!(
+        content[0],
+        ContentBlock::Text {
+            text: "see ".into(),
+        }
+    );
+    assert!(matches!(
+        content[1],
+        ContentBlock::Attachment {
+            ref media_type,
+            ref filename,
+            ..
+        } if media_type == "image/png" && filename.as_deref() == Some("shot.png")
+    ));
+    assert_eq!(
+        content[2],
+        ox_core::attachments::attachment_from_bytes(
+            long_paste.as_bytes(),
+            "text/plain",
+            Some("pasted-1.txt".into()),
+            app.attachment_max_bytes(),
+        )
+        .expect("expected text attachment")
+    );
+}
+
+#[test]
+fn clear_input_during_history_browsing_preserves_history_entries() {
+    let mut app = test_app();
+    for prompt in ["first prompt", "second prompt"] {
+        type_text(&mut app, prompt);
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::Submit { .. })
+        ));
+    }
+    assert_eq!(app.history(), &["first prompt", "second prompt"]);
+
+    app.handle_key(ctrl('p'));
+    assert_eq!(app.input(), "second prompt");
+
+    assert_eq!(app.handle_key(alt('u')), None);
+    assert_eq!(app.input(), "");
+    assert_eq!(app.history(), &["first prompt", "second prompt"]);
+
+    app.handle_key(ctrl('p'));
+    assert_eq!(app.input(), "second prompt");
+    app.handle_key(ctrl('p'));
+    assert_eq!(app.input(), "first prompt");
+}
+
+#[test]
+fn clear_input_while_busy_clears_buffer_without_interrupting_turn() {
+    let mut app = test_app();
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    type_text(&mut app, "draft line 1");
+    app.handle_key(shift(KeyCode::Enter));
+    type_text(&mut app, "draft line 2");
+
+    assert_eq!(app.handle_key(alt('u')), None);
+    assert_eq!(app.input(), "");
+    assert!(app.is_busy());
+    assert_eq!(app.quit_confirm_hint(), None);
+}

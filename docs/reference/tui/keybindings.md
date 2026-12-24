@@ -60,6 +60,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 | `Ctrl+Delete`, `Alt+Delete`                 | `kill-word-right`    | Kill the word after the cursor                     |
 | `Ctrl+U`, `Cmd+Backspace`                   | `kill-to-line-start` | Kill text to the start of the current line         |
 | `Ctrl+K`                                    | `kill-to-line-end`   | Kill text to the end of the current line           |
+| `Alt+U`                                     | `clear-input`        | Clear the entire input buffer                      |
 | `Ctrl+Y`                                    | `yank`               | Yank the most recently killed text at the cursor   |
 | `Ctrl+_`, `Ctrl+Shift+-`, `Alt+Z`, `Cmd+Z`  | `undo`               | Undo last input edit                               |
 | `Alt+Shift+Z`, `Cmd+Shift+Z`                | `redo`               | Redo last undone input edit                        |

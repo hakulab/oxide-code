@@ -318,6 +318,7 @@ pub enum CommandId {
     KillWordRight,
     KillToLineStart,
     KillToLineEnd,
+    ClearInput,
     Yank,
     Undo,
     Redo,
@@ -368,6 +369,7 @@ impl CommandId {
         Self::KillWordRight,
         Self::KillToLineStart,
         Self::KillToLineEnd,
+        Self::ClearInput,
         Self::Yank,
         Self::Undo,
         Self::Redo,
@@ -418,6 +420,7 @@ impl CommandId {
             Self::KillWordRight => "kill-word-right",
             Self::KillToLineStart => "kill-to-line-start",
             Self::KillToLineEnd => "kill-to-line-end",
+            Self::ClearInput => "clear-input",
             Self::Yank => "yank",
             Self::Undo => "undo",
             Self::Redo => "redo",
@@ -474,6 +477,7 @@ impl CommandId {
             Self::KillWordRight => "Kill word right",
             Self::KillToLineStart => "Kill to start of line",
             Self::KillToLineEnd => "Kill to end of line",
+            Self::ClearInput => "Clear entire input buffer",
             Self::Yank => "Yank killed text",
             Self::Undo => "Undo last input edit",
             Self::Redo => "Redo last undone input edit",
@@ -520,6 +524,7 @@ impl CommandId {
                 | Self::KillWordRight
                 | Self::KillToLineStart
                 | Self::KillToLineEnd
+                | Self::ClearInput
                 | Self::Yank
                 | Self::Undo
                 | Self::Redo
@@ -553,6 +558,7 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::KillWordRight, &["ctrl+delete", "alt+delete"]),
     (CommandId::KillToLineStart, &["ctrl+u", "super+backspace"]),
     (CommandId::KillToLineEnd, &["ctrl+k"]),
+    (CommandId::ClearInput, &["alt+u"]),
     (CommandId::Yank, &["ctrl+y"]),
     (
         CommandId::Undo,
