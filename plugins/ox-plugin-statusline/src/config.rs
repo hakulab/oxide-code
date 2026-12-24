@@ -86,12 +86,26 @@ pub struct StatusLineRow {
     /// Right-aligned segments on this row.
     #[serde(default)]
     pub right: Vec<StatusSegment>,
+    /// Optional per-row visual layout style override (defaults to [`StatusLineConfig::style`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<StatusLineStyle>,
 }
 
 impl StatusLineRow {
-    /// Creates a row with `left` and `right` segment lists.
+    /// Creates a row with `left` and `right` segment lists and no style override.
     pub const fn new(left: Vec<StatusSegment>, right: Vec<StatusSegment>) -> Self {
-        Self { left, right }
+        Self {
+            left,
+            right,
+            style: None,
+        }
+    }
+
+    /// Overrides the visual layout style for this row.
+    #[must_use]
+    pub const fn with_style(mut self, style: StatusLineStyle) -> Self {
+        self.style = Some(style);
+        self
     }
 }
 
@@ -524,29 +538,29 @@ impl StatusLineConfig {
             return vec![StatusLineRow {
                 left: self.left.clone().unwrap_or_else(default_single_row_left),
                 right: self.right.clone().unwrap_or_else(default_single_row_right),
+                style: None,
             }];
         }
         default_rows()
     }
 }
 
-/// Returns the default 2-row statusline layout.
+/// Returns the default single-row statusline layout.
 pub fn default_rows() -> Vec<StatusLineRow> {
-    vec![
-        StatusLineRow::new(vec![StatusSegment::dir(), StatusSegment::git()], vec![]),
-        StatusLineRow::new(
-            vec![
-                StatusSegment::model(),
-                StatusSegment::context(),
-                StatusSegment::cost(),
-            ],
-            vec![StatusSegment::expanded()],
-        ),
-    ]
+    vec![StatusLineRow::new(
+        default_single_row_left(),
+        default_single_row_right(),
+    )]
 }
 
 fn default_single_row_left() -> Vec<StatusSegment> {
-    vec![StatusSegment::model(), StatusSegment::context()]
+    vec![
+        StatusSegment::dir(),
+        StatusSegment::git(),
+        StatusSegment::model(),
+        StatusSegment::context(),
+        StatusSegment::cost(),
+    ]
 }
 
 fn default_single_row_right() -> Vec<StatusSegment> {
@@ -558,8 +572,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusSegment,
-        default_rows,
+        DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle,
+        StatusSegment, default_rows,
     };
     use crate::protocol::ThemeStyle;
 
@@ -724,7 +738,7 @@ mod tests {
     fn multi_row_dir_git_cost_config_roundtrips_and_validates_constraints() {
         let raw = json!({
             "rows": [
-                { "left": ["dir", "git"] },
+                { "left": ["dir", "git"], "style": "plain" },
                 { "left": ["model", "context", "cost"], "right": ["mode", "expanded"] },
             ],
             "dir": { "style": "fish", "max_depth": 3 },
@@ -741,7 +755,8 @@ mod tests {
         assert_eq!(
             cfg.resolved_rows(),
             vec![
-                StatusLineRow::new(vec![StatusSegment::dir(), StatusSegment::git()], vec![]),
+                StatusLineRow::new(vec![StatusSegment::dir(), StatusSegment::git()], vec![])
+                    .with_style(StatusLineStyle::Plain),
                 StatusLineRow::new(
                     vec![
                         StatusSegment::model(),
@@ -790,7 +805,13 @@ mod tests {
         assert_eq!(
             right_only.resolved_rows(),
             vec![StatusLineRow::new(
-                vec![StatusSegment::model(), StatusSegment::context()],
+                vec![
+                    StatusSegment::dir(),
+                    StatusSegment::git(),
+                    StatusSegment::model(),
+                    StatusSegment::context(),
+                    StatusSegment::cost(),
+                ],
                 vec![StatusSegment::status()],
             )]
         );

@@ -4978,6 +4978,17 @@
             ],
             "description": "Status bar background and default foreground."
           },
+          "success": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Positive / clean semantic color (for example clean Git status)."
+          },
           "tool_error": {
             "anyOf": [
               {
@@ -5611,6 +5622,17 @@
           }
         ],
         "description": "Status bar background and default foreground."
+      },
+      "success": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Positive / clean semantic color (for example clean Git status)."
       },
       "tool_error": {
         "anyOf": [

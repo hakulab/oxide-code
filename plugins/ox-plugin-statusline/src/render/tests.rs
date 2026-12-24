@@ -121,41 +121,41 @@ fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
     pill      unicode plan  : | Test Model   Plan   ◔ 21% |
     pill      unicode manual: | Test Model   Manual   ◔ 21% |
     pill      unicode yolo  : | Test Model   ⚠ YOLO   ◔ 21% |
-    pill      nerd    none  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
-    pill      nerd    auto  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Auto\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
-    pill      nerd    plan  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Plan\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
-    pill      nerd    manual: |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Manual\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
-    pill      nerd    yolo  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}⚠ YOLO\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    none  : |Test Model 󰪟 21%|
+    pill      nerd    auto  : |Test Model Auto 󰪟 21%|
+    pill      nerd    plan  : |Test Model Plan 󰪟 21%|
+    pill      nerd    manual: |Test Model Manual 󰪟 21%|
+    pill      nerd    yolo  : |Test Model ⚠ YOLO 󰪟 21%|
     pill      ascii   none  : |[Test Model] [21%]|
     pill      ascii   auto  : |[Test Model] [Auto] [21%]|
     pill      ascii   plan  : |[Test Model] [Plan] [21%]|
     pill      ascii   manual: |[Test Model] [Manual] [21%]|
     pill      ascii   yolo  : |[Test Model] [! YOLO] [21%]|
-    plain     unicode none  : | Test Model · Ctx: 21%                                  |
-    plain     unicode auto  : | Test Model · Auto · Ctx: 21%                           |
-    plain     unicode plan  : | Test Model · Plan · Ctx: 21%                           |
-    plain     unicode manual: | Test Model · Manual · Ctx: 21%                         |
-    plain     unicode yolo  : | Test Model · ⚠ YOLO · Ctx: 21%                         |
-    plain     nerd    none  : | Test Model · Ctx: 21%                                  |
-    plain     nerd    auto  : | Test Model · Auto · Ctx: 21%                           |
-    plain     nerd    plan  : | Test Model · Plan · Ctx: 21%                           |
-    plain     nerd    manual: | Test Model · Manual · Ctx: 21%                         |
-    plain     nerd    yolo  : | Test Model · ⚠ YOLO · Ctx: 21%                         |
-    plain     ascii   none  : | Test Model · Ctx: 21%                                  |
-    plain     ascii   auto  : | Test Model · Auto · Ctx: 21%                           |
-    plain     ascii   plan  : | Test Model · Plan · Ctx: 21%                           |
-    plain     ascii   manual: | Test Model · Manual · Ctx: 21%                         |
-    plain     ascii   yolo  : | Test Model · ! YOLO · Ctx: 21%                         |
+    plain     unicode none  : | Test Model · Ctx: 21%|
+    plain     unicode auto  : | Test Model · Auto · Ctx: 21%|
+    plain     unicode plan  : | Test Model · Plan · Ctx: 21%|
+    plain     unicode manual: | Test Model · Manual · Ctx: 21%|
+    plain     unicode yolo  : | Test Model · ⚠ YOLO · Ctx: 21%|
+    plain     nerd    none  : | Test Model · Ctx: 21%|
+    plain     nerd    auto  : | Test Model · Auto · Ctx: 21%|
+    plain     nerd    plan  : | Test Model · Plan · Ctx: 21%|
+    plain     nerd    manual: | Test Model · Manual · Ctx: 21%|
+    plain     nerd    yolo  : | Test Model · ⚠ YOLO · Ctx: 21%|
+    plain     ascii   none  : | Test Model · Ctx: 21%|
+    plain     ascii   auto  : | Test Model · Auto · Ctx: 21%|
+    plain     ascii   plan  : | Test Model · Plan · Ctx: 21%|
+    plain     ascii   manual: | Test Model · Manual · Ctx: 21%|
+    plain     ascii   yolo  : | Test Model · ! YOLO · Ctx: 21%|
     powerline unicode none  : | Test Model > Ctx: 21% >                                |
     powerline unicode auto  : | Test Model > Auto > Ctx: 21% >                         |
     powerline unicode plan  : | Test Model > Plan > Ctx: 21% >                         |
     powerline unicode manual: | Test Model > Manual > Ctx: 21% >                       |
     powerline unicode yolo  : | Test Model > ⚠ YOLO > Ctx: 21% >                       |
-    powerline nerd    none  : | Test Model \u{e0b0} Ctx: 21% \u{e0b0}                                |
-    powerline nerd    auto  : | Test Model \u{e0b0} Auto \u{e0b0} Ctx: 21% \u{e0b0}                         |
-    powerline nerd    plan  : | Test Model \u{e0b0} Plan \u{e0b0} Ctx: 21% \u{e0b0}                         |
-    powerline nerd    manual: | Test Model \u{e0b0} Manual \u{e0b0} Ctx: 21% \u{e0b0}                       |
-    powerline nerd    yolo  : | Test Model \u{e0b0} ⚠ YOLO \u{e0b0} Ctx: 21% \u{e0b0}                       |
+    powerline nerd    none  : | Test Model  Ctx: 21%                                 |
+    powerline nerd    auto  : | Test Model  Auto  Ctx: 21%                          |
+    powerline nerd    plan  : | Test Model  Plan  Ctx: 21%                          |
+    powerline nerd    manual: | Test Model  Manual  Ctx: 21%                        |
+    powerline nerd    yolo  : | Test Model  ⚠ YOLO  Ctx: 21%                        |
     powerline ascii   none  : | Test Model > Ctx: 21% >                                |
     powerline ascii   auto  : | Test Model > Auto > Ctx: 21% >                         |
     powerline ascii   plan  : | Test Model > Plan > Ctx: 21% >                         |
@@ -278,10 +278,7 @@ fn assert_mode_span_style(
         }
         StatusLineStyle::Plain => {
             assert_eq!(mode_span.style.fg, expected_text_fg, "plain fg for {case}");
-            assert_eq!(
-                mode_span.style.bg, theme.status_bar.bg,
-                "plain bg for {case}"
-            );
+            assert_eq!(mode_span.style.bg, None, "plain bg for {case}");
             assert_eq!(
                 mode_span.style.add_effects.contains(Effects::BOLD),
                 is_yolo,
@@ -289,19 +286,23 @@ fn assert_mode_span_style(
             );
         }
         StatusLineStyle::Powerline => {
+            let expected_bg = match mode {
+                SessionMode::Auto => theme.border.fg,
+                SessionMode::Plan => theme.border_focused.fg,
+                SessionMode::Manual => theme.tool_running.fg,
+                SessionMode::Yolo => theme.tool_error.fg,
+            };
+            assert_eq!(mode_span.style.bg, expected_bg, "powerline bg for {case}");
+            assert_ne!(
+                mode_span.style.fg, expected_bg,
+                "powerline contrast for {case}"
+            );
+            assert_eq!(
+                mode_span.style.add_effects.contains(Effects::BOLD),
+                is_yolo,
+                "powerline bold for {case}"
+            );
             if is_yolo {
-                assert_eq!(
-                    mode_span.style.bg, theme.tool_error.fg,
-                    "powerline YOLO bg for {case}"
-                );
-                assert_ne!(
-                    mode_span.style.fg, theme.tool_error.fg,
-                    "powerline YOLO contrast for {case}"
-                );
-                assert!(
-                    mode_span.style.add_effects.contains(Effects::BOLD),
-                    "powerline YOLO bold for {case}"
-                );
                 let chevron = if !ascii && nerd { "\u{e0b0}" } else { ">" };
                 let prev = spans[..mode_idx]
                     .iter()
@@ -319,19 +320,6 @@ fn assert_mode_span_style(
                 assert_eq!(
                     next.style.fg, theme.tool_error.fg,
                     "outgoing chevron fg for {case}"
-                );
-            } else {
-                assert_eq!(
-                    mode_span.style.fg, expected_text_fg,
-                    "powerline fg for {case}"
-                );
-                assert_eq!(
-                    mode_span.style.bg, theme.status_bar.bg,
-                    "powerline bg for {case}"
-                );
-                assert!(
-                    !mode_span.style.add_effects.contains(Effects::BOLD),
-                    "powerline non-YOLO should not be bold for {case}"
                 );
             }
         }
@@ -364,7 +352,7 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
             let mut framed = input.clone();
             framed.width = width;
             let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-            assert_eq!(plain.width(), usize::from(width));
+            assert!(plain.width() <= usize::from(width));
             format!("{width:2}: |{plain}|")
         })
         .collect::<Vec<_>>()
@@ -373,12 +361,12 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     assert_snapshot!(
         matrix,
         @"
-    47: | Test Model · bash · Ctx: 21% · main  expanded |
-    46: | Test Model · bash · Ctx: 21% · main          |
-    36: | Test Model · bash · Ctx: 21%       |
-    29: | Test Model · bash           |
-    18: | Test Model       |
-    10: | Test Mo… |
+    47: | Test Model · bash · Ctx: 21% · main  expanded|
+    46: | Test Model · bash · Ctx: 21% · main|
+    36: | Test Model · bash · Ctx: 21%|
+    29: | Test Model · bash|
+    18: | Test Model|
+    10: | Test Mo…|
     "
     );
 }
@@ -406,7 +394,7 @@ fn narrow_width_preserves_mode_over_context_and_yolo_over_model() {
             let mut framed = plan_input.clone();
             framed.width = width;
             let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-            assert_eq!(plain.width(), usize::from(width));
+            assert!(plain.width() <= usize::from(width));
             format!("plan {width:2}: |{plain}|")
         })
         .collect::<Vec<_>>()
@@ -422,7 +410,7 @@ fn narrow_width_preserves_mode_over_context_and_yolo_over_model() {
             let mut framed = yolo_input.clone();
             framed.width = width;
             let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-            assert_eq!(plain.width(), usize::from(width));
+            assert!(plain.width() <= usize::from(width));
             format!("yolo {width:2}: |{plain}|")
         })
         .collect::<Vec<_>>()
@@ -448,13 +436,13 @@ fn narrow_width_preserves_mode_over_context_and_yolo_over_model() {
     assert_snapshot!(
         format!("{plan_matrix}\n{yolo_matrix}\nexplicit 14: |{explicit_plain}|"),
         @"
-    plan 30: | Test Model · Plan · Ctx: 21% |
-    plan 20: | Test Model · Plan  |
-    plan 14: | Test Model   |
-    yolo 32: | Test Model · ⚠ YOLO · Ctx: 21% |
-    yolo 22: | Test Model · ⚠ YOLO  |
-    yolo 14: | ⚠ YOLO       |
-    explicit 14: | Test Model   |
+    plan 30: | Test Model · Plan · Ctx: 21%|
+    plan 20: | Test Model · Plan|
+    plan 14: | Test Model|
+    yolo 32: | Test Model · ⚠ YOLO · Ctx: 21%|
+    yolo 22: | Test Model · ⚠ YOLO|
+    yolo 14: | ⚠ YOLO|
+    explicit 14: | Test Model|
     "
     );
 }
@@ -483,7 +471,7 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
             let mut framed = input.clone();
             framed.width = width;
             let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-            assert_eq!(plain.width(), usize::from(width));
+            assert!(plain.width() <= usize::from(width));
             format!("{width:2}: |{plain}|")
         })
         .collect::<Vec<_>>()
@@ -492,10 +480,10 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     assert_snapshot!(
         matrix,
         @"
-    36: | ModelA · Ctx: 21%  feat · expanded |
-    35: | ModelA            feat · expanded |
-    24: | ModelA        expanded |
-    17: |        expanded |
+    36: | ModelA · Ctx: 21%  feat · expanded|
+    35: | ModelA            feat · expanded|
+    24: | ModelA        expanded|
+    17: |        expanded|
     "
     );
 }
@@ -531,7 +519,7 @@ fn equal_priority_breaks_ties_right_before_left_then_rightmost_first() {
             let mut framed = input.clone();
             framed.width = width;
             let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-            assert_eq!(plain.width(), usize::from(width));
+            assert!(plain.width() <= usize::from(width));
             format!("{width:2}: |{plain}|")
         })
         .collect::<Vec<_>>()
@@ -540,10 +528,10 @@ fn equal_priority_breaks_ties_right_before_left_then_rightmost_first() {
     assert_snapshot!(
         matrix,
         @"
-    26: | AAAA · BBBB  CCCC · DDDD |
-    25: | AAAA · BBBB        CCCC |
-    18: | AAAA · BBBB      |
-    12: | AAAA       |
+    26: | AAAA · BBBB  CCCC · DDDD|
+    25: | AAAA · BBBB        CCCC|
+    18: | AAAA · BBBB|
+    12: | AAAA|
     "
     );
 }
@@ -580,9 +568,7 @@ fn tiny_widths_never_exceed_budget_across_styles() {
                     plain_width <= usize::from(width),
                     "style={style:?} ascii={ascii} nerd={nerd} width={width} produced {plain:?} (w={plain_width})"
                 );
-                if matches!(style, StatusLineStyle::Plain | StatusLineStyle::Powerline)
-                    && !plain.is_empty()
-                {
+                if style == StatusLineStyle::Powerline && !plain.is_empty() {
                     assert_eq!(
                         plain.width(),
                         usize::from(width),
@@ -637,7 +623,7 @@ fn default_right_segments_omit_status_even_when_busy() {
 
     let busy = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
     assert!(
-        !busy.contains("bash") && busy.ends_with(" expanded "),
+        !busy.contains("bash") && busy.ends_with(" expanded"),
         "expected default right segments to omit status while keeping expanded: {busy:?}"
     );
 }
@@ -655,14 +641,14 @@ fn explicit_status_segment_renders_before_expanded_when_busy() {
 
     let busy = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
     assert!(
-        busy.ends_with("bash · expanded "),
+        busy.ends_with("bash · expanded"),
         "expected explicit right segments to render status before expanded: {busy:?}"
     );
 
     input.status = "idle".to_owned();
     let idle = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
     assert!(
-        !idle.contains("bash") && idle.ends_with(" expanded "),
+        !idle.contains("bash") && idle.ends_with(" expanded"),
         "expected idle status to stay hidden while keeping expanded: {idle:?}"
     );
 }
@@ -789,7 +775,7 @@ fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
         );
 
         let plain = strip_ansi(&line);
-        assert_eq!(plain.width(), usize::from(input.width), "{style:?}");
+        assert!(plain.width() <= usize::from(input.width), "{style:?}");
         assert!(
             plain.contains("Test Model") && plain.contains("run cmd"),
             "{style:?}: plain={plain:?}"
@@ -807,7 +793,7 @@ fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
 }
 
 #[test]
-fn default_two_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
+fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
     let git = GitInfo {
         branch: "main".to_owned(),
         ahead: 2,
@@ -834,7 +820,7 @@ fn default_two_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
             let mut input = sample_input();
             input.cwd = "/home/user/src/oxide-code".to_owned();
             input.cost_usd = Some(0.42);
-            input.width = 56;
+            input.width = 92;
             input.glyphs.nerd = nerd;
             input.glyphs.ascii = ascii;
 
@@ -846,43 +832,30 @@ fn default_two_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
                 Some(Path::new("/home/user")),
                 None,
             );
-            assert_eq!(out.lines.len(), 2, "{style_label}/{glyph_label}");
+            assert_eq!(out.lines.len(), 1, "{style_label}/{glyph_label}");
             assert_eq!(out.regions.len(), 1, "{style_label}/{glyph_label}");
-            assert_eq!(out.regions[0].row, 1, "{style_label}/{glyph_label}");
+            assert_eq!(out.regions[0].row, 0, "{style_label}/{glyph_label}");
 
             let row0 = strip_ansi(&out.lines[0]);
-            let row1 = strip_ansi(&out.lines[1]);
             if ascii || !nerd {
                 assert_no_pua_chrome(&row0);
-                assert_no_pua_chrome(&row1);
             }
-            entries.push(format!(
-                "{style_label:9} {glyph_label:7} r0: |{row0}|\n{style_label:9} {glyph_label:7} r1: |{row1}|"
-            ));
+            entries.push(format!("{style_label:9} {glyph_label:7}: |{row0}|"));
         }
     }
 
     assert_snapshot!(
         entries.join("\n"),
         @"
-    pill      unicode r0: | oxide-code   main +! ↑2↓1 |
-    pill      unicode r1: | Test Model   ◔ 21%   $0.42                    expanded |
-    pill      nerd    r0: |\u{e0b6}\u{f024b} oxide-code\u{e0b4} \u{e0b6}\u{e0a0} main +! ↑2↓1\u{e0b4}|
-    pill      nerd    r1: |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4} \u{e0b6}$0.42\u{e0b4}                  \u{e0b6}expanded\u{e0b4}|
-    pill      ascii   r0: |[oxide-code] [main +! >2<1]|
-    pill      ascii   r1: |[Test Model] [21%] [$0.42]                    [expanded]|
-    plain     unicode r0: | oxide-code · main +! ↑2↓1                              |
-    plain     unicode r1: | Test Model · Ctx: 21% · $0.42                 expanded |
-    plain     nerd    r0: | \u{f024b} oxide-code · \u{e0a0} main +! ↑2↓1                          |
-    plain     nerd    r1: | Test Model · Ctx: 21% · $0.42                 expanded |
-    plain     ascii   r0: | oxide-code · main +! >2<1                              |
-    plain     ascii   r1: | Test Model · Ctx: 21% · $0.42                 expanded |
-    powerline unicode r0: | oxide-code > main +! ↑2↓1 >                            |
-    powerline unicode r1: | Test Model > Ctx: 21% > $0.42 >             < expanded |
-    powerline nerd    r0: | \u{f024b} oxide-code \u{e0b0} \u{e0a0} main +! ↑2↓1 \u{e0b0}                        |
-    powerline nerd    r1: | Test Model \u{e0b0} Ctx: 21% \u{e0b0} $0.42 \u{e0b0}             \u{e0b2} expanded |
-    powerline ascii   r0: | oxide-code > main +! >2<1 >                            |
-    powerline ascii   r1: | Test Model > Ctx: 21% > $0.42 >             < expanded |
+    pill      unicode: | oxide-code   main +! ↑2↓1   Test Model   ◔ 21%   $0.42                            expanded |
+    pill      nerd   : |󰉋 oxide-code  main +! ↑2↓1 Test Model 󰪟 21% $0.42                      expanded|
+    pill      ascii  : |[oxide-code] [main +! >2<1] [Test Model] [21%] [$0.42]                            [expanded]|
+    plain     unicode: | oxide-code · main +! ↑2↓1 · Test Model · Ctx: 21% · $0.42                         expanded|
+    plain     nerd   : | 󰉋 oxide-code ·  main +! ↑2↓1 · Test Model · Ctx: 21% · $0.42                     expanded|
+    plain     ascii  : | oxide-code · main +! >2<1 · Test Model · Ctx: 21% · $0.42                         expanded|
+    powerline unicode: | oxide-code > main +! ↑2↓1 > Test Model > Ctx: 21% > $0.42 >                     < expanded |
+    powerline nerd   : | 󰉋 oxide-code   main +! ↑2↓1  Test Model  Ctx: 21%  $0.42                   expanded |
+    powerline ascii  : | oxide-code > main +! >2<1 > Test Model > Ctx: 21% > $0.42 >                     < expanded |
     "
     );
 }
@@ -890,6 +863,10 @@ fn default_two_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
 #[test]
 fn git_segment_applies_semantic_colors_in_pill_and_multi_span_in_plain() {
     let theme = resolve_theme(&ThemeInput::default());
+    assert_ne!(
+        theme.success.fg, theme.tool_ok.fg,
+        "clean git green must stay distinct from Catppuccin blue context_low"
+    );
     let states = [
         (
             "clean",
@@ -897,7 +874,7 @@ fn git_segment_applies_semantic_colors_in_pill_and_multi_span_in_plain() {
                 branch: "main".to_owned(),
                 ..GitInfo::default()
             },
-            theme.tool_ok.fg,
+            theme.success.fg,
         ),
         (
             "dirty",
@@ -923,6 +900,7 @@ fn git_segment_applies_semantic_colors_in_pill_and_multi_span_in_plain() {
 
     let pill_cfg = StatusLineConfig::with_segments(vec![StatusSegment::git()], vec![]);
     let plain_cfg = pill_cfg.clone().with_style(StatusLineStyle::Plain);
+    let powerline_cfg = pill_cfg.clone().with_style(StatusLineStyle::Powerline);
     let input = sample_input();
 
     for (label, info, expected_color) in states {
@@ -935,9 +913,29 @@ fn git_segment_applies_semantic_colors_in_pill_and_multi_span_in_plain() {
             .expect("pill git span");
         assert_eq!(branch_span.style.bg, expected_color, "pill bg for {label}");
 
+        let powerline_out = render_statusline_output_with_git(
+            &powerline_cfg,
+            &input,
+            &BTreeMap::new(),
+            Some(&info),
+        );
+        let powerline_spans = parse_ansi_spans(&powerline_out.lines[0]);
+        let powerline_branch = powerline_spans
+            .iter()
+            .find(|s| s.text.contains("main"))
+            .expect("powerline git span");
+        assert_eq!(
+            powerline_branch.style.bg, expected_color,
+            "powerline bg for {label}"
+        );
+
         let plain_out =
             render_statusline_output_with_git(&plain_cfg, &input, &BTreeMap::new(), Some(&info));
         let plain_spans = parse_ansi_spans(&plain_out.lines[0]);
+        assert!(
+            plain_spans.iter().all(|s| s.style.bg.is_none()),
+            "plain git spans must remain transparent for {label}: {plain_spans:?}"
+        );
         let plain_branch = plain_spans
             .iter()
             .find(|s| s.text == "main")
@@ -1115,8 +1113,62 @@ fn git_and_dir_options_control_visibility_and_formatting() {
     );
 }
 
+#[test]
+fn per_row_style_override_renders_mixed_styles_across_rows() {
+    let cfg = StatusLineConfig::with_rows(vec![
+        StatusLineRow::new(vec![StatusSegment::dir(), StatusSegment::git()], vec![])
+            .with_style(StatusLineStyle::Plain),
+        StatusLineRow::new(
+            vec![StatusSegment::model(), StatusSegment::context()],
+            vec![StatusSegment::expanded()],
+        ),
+    ])
+    .with_style(StatusLineStyle::Pill);
+
+    let git = GitInfo {
+        branch: "main".to_owned(),
+        ..GitInfo::default()
+    };
+    let mut input = sample_input();
+    input.cwd = "/home/user/src/oxide-code".to_owned();
+    input.width = 60;
+
+    let out = render_statusline_output_with_env(
+        &cfg,
+        &input,
+        &BTreeMap::new(),
+        Some(&git),
+        Some(Path::new("/home/user")),
+        None,
+    );
+    assert_eq!(out.lines.len(), 2);
+
+    // Row 0 uses the per-row `plain` override on a transparent background.
+    let row0_spans = parse_ansi_spans(&out.lines[0]);
+    assert!(
+        row0_spans.iter().all(|s| s.style.bg.is_none()),
+        "plain row should stay transparent: {row0_spans:?}"
+    );
+    let row0_plain = strip_ansi(&out.lines[0]);
+    assert!(
+        row0_plain.contains("oxide-code · main"),
+        "row0={row0_plain:?}"
+    );
+
+    // Row 1 inherits the top-level `pill` style.
+    let row1_spans = parse_ansi_spans(&out.lines[1]);
+    assert!(
+        row1_spans
+            .iter()
+            .any(|s| s.text == "Test Model" && s.style.bg.is_some()),
+        "pill row should carry pill background: {row1_spans:?}"
+    );
+    assert_eq!(out.regions.len(), 1);
+    assert_eq!(out.regions[0].row, 1);
+}
+
 #[tokio::test]
-async fn statusline_engine_renders_two_rows_for_git_repo_subdirectory() {
+async fn statusline_engine_renders_single_row_for_git_repo_subdirectory() {
     let dir = tempdir().expect("tempdir");
     let repo = dir.path().join("demo-repo");
     let subdir = repo.join("crates/ox-tui");
@@ -1132,22 +1184,21 @@ async fn statusline_engine_renders_two_rows_for_git_repo_subdirectory() {
     let engine = StatuslineEngine::for_once();
     let mut input = sample_input();
     input.cwd = subdir.to_string_lossy().into_owned();
-    input.width = 70;
+    input.width = 90;
     input.config = json!({
         "style": "plain",
         "dir": { "style": "relative_to_git" },
     });
 
     let out = engine.render(&input).await.expect("engine render succeeds");
-    assert_eq!(out.lines.len(), 2);
+    assert_eq!(out.lines.len(), 1);
     assert_eq!(out.regions.len(), 1);
-    assert_eq!(out.regions[0].row, 1);
+    assert_eq!(out.regions[0].row, 0);
 
     let row0 = strip_ansi(&out.lines[0]);
-    let row1 = strip_ansi(&out.lines[1]);
     assert!(row0.contains("demo-repo/crates/ox-tui"), "row0={row0:?}");
     assert!(row0.contains("main"), "row0={row0:?}");
-    assert!(row1.contains("Test Model"), "row1={row1:?}");
+    assert!(row0.contains("Test Model"), "row0={row0:?}");
 }
 
 fn assert_context_region(

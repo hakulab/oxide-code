@@ -6,7 +6,7 @@ use super::{
     BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot,
     TextGitMode, render_bar, render_label_spans, render_text_segment,
 };
-use crate::color::StyledSpan;
+use crate::color::{Style, StyledSpan};
 use crate::config::{StatusLineConfig, StatusLineRow};
 use crate::protocol::ResolvedTheme;
 
@@ -16,14 +16,15 @@ pub(super) fn render_plain_bar(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
+    let bar_style = transparent_bar_style(theme);
     let layout = BarLayout {
         available: usize::from(ctx.width).saturating_sub(2),
         sep_width: ctx.separator.width(),
         min_gap: 2,
         leading_pad: true,
         trailing_pad: 1,
-        gap_style: theme.status_bar,
-        pad_fill: Some(theme.status_bar),
+        gap_style: bar_style,
+        pad_fill: None,
     };
     render_bar(
         row,
@@ -42,12 +43,18 @@ pub(super) fn render_plain_bar(
     )
 }
 
+const fn transparent_bar_style(theme: &ResolvedTheme) -> Style {
+    let mut style = theme.status_bar;
+    style.bg = None;
+    style
+}
+
 fn build_plain_side(
     slots: &[SegmentSlot<RenderedSegment>],
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
-    let bar_style = theme.status_bar;
+    let bar_style = transparent_bar_style(theme);
     let sep_style = bar_style.patch(theme.muted);
     let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
@@ -56,7 +63,11 @@ fn build_plain_side(
         }
         let payload = &slot.payload;
         let base_style = if payload.ansi_spans.is_empty() {
-            bar_style.patch(payload.style)
+            let mut slot_style = payload.style;
+            if payload.override_style.and_then(|s| s.bg).is_none() {
+                slot_style.bg = None;
+            }
+            bar_style.patch(slot_style)
         } else {
             bar_style
         };
@@ -82,11 +93,11 @@ mod tests {
 
     use super::super::render_statusline_line;
     use super::super::tests::{sample_input, strip_ansi};
-    use crate::color::{parse_ansi_spans, rgb};
+    use crate::color::parse_ansi_spans;
     use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
 
     #[test]
-    fn plain_mode_snapshot_and_full_row_background_padding() {
+    fn plain_mode_snapshot_uses_transparent_background() {
         let cfg = StatusLineConfig::with_segments(
             vec![
                 StatusSegment::model(),
@@ -102,17 +113,16 @@ mod tests {
 
         let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
         let plain = strip_ansi(&line);
-        assert_eq!(plain.width(), 50);
+        assert_eq!(plain.width(), 49);
         assert_snapshot!(
             plain,
-            @" Test Model · Ctx: 21% · bash            expanded "
+            @" Test Model · Ctx: 21% · bash            expanded"
         );
 
         let spans = parse_ansi_spans(&line);
-        let status_bar_bg = Some(rgb(0x31, 0x32, 0x44));
         assert!(
-            spans.iter().all(|s| s.style.bg == status_bar_bg),
-            "every plain-mode span should carry status_bar.bg: {spans:?}"
+            spans.iter().all(|s| s.style.bg.is_none()),
+            "plain-mode spans should stay transparent: {spans:?}"
         );
     }
 }

@@ -329,6 +329,9 @@ pub struct ThemeInput {
     /// Healthy / ok semantic color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_ok: Option<ThemeStyle>,
+    /// Positive / clean semantic color (for example clean Git status).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<ThemeStyle>,
     /// Active / warning semantic color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_running: Option<ThemeStyle>,

@@ -11,10 +11,9 @@ nix build '.#ox-plugin-statusline'
 
 ## Configuration
 
-By default, `ox-plugin-statusline` renders a 2-row pill layout (up to 4 rows via `[[statusline.rows]]`, collapsing any row that produces zero visible segments):
+By default, `ox-plugin-statusline` renders a single-row pill layout with `dir`, `git` (omitted outside Git repositories), active model display name (`model`, falling back to the wire model ID), context usage (`context`, `<pct>%` when the window size is known or `<used>k` otherwise, prefixed with `Ctx:` in `plain` and `powerline` styles), and estimated session cost (`cost`, omitted when unset or under `$0.005`) on the left, with `expanded` on the right when tool details are expanded (`Ctrl+O`). The context badge uses the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
 
-- **Row 0**: Current working directory (`dir`) and Git branch / working-tree status (`git`, omitted outside Git repositories) on the left.
-- **Row 1**: Active model display name (falling back to the wire model ID), context usage (`<pct>%` when the window size is known or `<used>k` otherwise, prefixed with `Ctx:` in `plain` and `powerline` styles), and estimated session cost (`cost`, omitted when unset or under `$0.005`) on the left, with `expanded` on the right when tool details are expanded (`Ctrl+O`). The context badge uses the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
+For multi-row layouts, configure up to 4 `[[statusline.rows]]` entries, each with its own `left`, `right`, and optional `style` override (defaulting to the top-level `statusline.style`). Any row that produces zero visible segments collapses automatically.
 
 The optional `mode` segment renders the active [session mode][Permissions], and `status` shows current agent activity. Both are omitted from the default layout because the TUI already displays the mode badge on the composer border and an activity spinner above the composer.
 
@@ -25,7 +24,9 @@ All fields under `[statusline]` other than `enabled` and `command` are forwarded
 enabled = true
 style = "pill"
 
+# Optional multi-row layout (mutually exclusive with top-level `left` / `right`):
 [[statusline.rows]]
+style = "plain" # optional per-row override; defaults to `statusline.style`
 left = ["dir", "git"]
 
 [[statusline.rows]]
@@ -62,8 +63,8 @@ Top-level `left` and `right` provide a single-row shorthand and are mutually exc
 | Style       | Description                                                                                                                                                           |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `pill`      | Default. Badge chips with theme-derived backgrounds and 1-cell Unicode icons (rounded caps with the `nerd` preset, padded chips on plain Unicode, `[` / `]` in ASCII) |
-| `plain`     | Minimal flush-left segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels                                                       |
-| `powerline` | Alternating pill backgrounds joined by chevron transitions with the `nerd` preset (falling back to `>` / `<` on plain Unicode and ASCII)                              |
+| `plain`     | Minimal transparent-background segments with an accent model label, configured `status_separator`, and `Ctx: <pct>%` labels                                           |
+| `powerline` | Semantic segment backgrounds joined by chevron transitions with the `nerd` preset (falling back to `>` / `<` on plain Unicode and ASCII)                              |
 
 ### Segments
 
@@ -93,7 +94,7 @@ Segment styles resolve from highest to lowest priority:
 
 In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
 
-The `git` segment uses `tool.ok` when clean, `tool.running` when dirty, and `tool.error` when conflicts exist in `pill` mode, and renders multi-span colors for the branch, status markers, and ahead / behind counts in `plain` mode. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
+The `git` segment uses the theme's green success color when clean, `tool.running` when dirty, and `tool.error` when conflicts exist in `pill` and `powerline` styles, and renders multi-span colors for the branch, status markers, and ahead / behind counts in `plain` mode. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
 
 ### Narrow-Terminal Priority
 

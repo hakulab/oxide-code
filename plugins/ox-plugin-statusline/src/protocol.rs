@@ -25,6 +25,8 @@ pub struct ResolvedTheme {
     pub selected: Style,
     /// Healthy / ok semantic style.
     pub tool_ok: Style,
+    /// Positive / clean semantic style (for example clean Git status).
+    pub success: Style,
     /// Active / warning semantic style.
     pub tool_running: Style,
     /// Error / critical semantic style.
@@ -51,6 +53,7 @@ pub fn resolve_theme(theme: &ThemeInput) -> ResolvedTheme {
         .bg(rgb(0xb4, 0xbe, 0xfe))
         .add_effect(Effects::BOLD);
     let default_tool_ok = Style::default().fg(rgb(0x89, 0xb4, 0xfa));
+    let default_success = Style::default().fg(rgb(0xa6, 0xe3, 0xa1));
     let default_tool_running = Style::default().fg(rgb(0xf9, 0xe2, 0xaf));
     let default_tool_error = Style::default().fg(rgb(0xf3, 0x8b, 0xa8));
 
@@ -79,6 +82,10 @@ pub fn resolve_theme(theme: &ThemeInput) -> ResolvedTheme {
             .tool_ok
             .as_ref()
             .map_or(default_tool_ok, resolve_theme_style),
+        success: theme
+            .success
+            .as_ref()
+            .map_or(default_success, resolve_theme_style),
         tool_running: theme
             .tool_running
             .as_ref()

@@ -14,10 +14,10 @@ pub(super) fn render_powerline_bar(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
-    let (left_chevron, right_chevron) = if !ctx.ascii && ctx.nerd {
-        ("\u{e0b0}", "\u{e0b2}")
+    let (left_chevrons, right_chevrons) = if !ctx.ascii && ctx.nerd {
+        (("\u{e0b0}", "\u{e0b1}"), ("\u{e0b2}", "\u{e0b3}"))
     } else {
-        (">", "<")
+        ((">", ">"), ("<", "<"))
     };
     let layout = BarLayout {
         available: usize::from(ctx.width),
@@ -42,11 +42,11 @@ pub(super) fn render_powerline_bar(
             })
         },
         |slots, side| {
-            let chevron = match side {
-                Side::Left => left_chevron,
-                Side::Right => right_chevron,
+            let (chevron, thin_chevron) = match side {
+                Side::Left => left_chevrons,
+                Side::Right => right_chevrons,
             };
-            build_powerline_side(slots, side, chevron, theme)
+            build_powerline_side(slots, side, chevron, thin_chevron, theme)
         },
     )
 }
@@ -55,21 +55,28 @@ fn build_powerline_side(
     slots: &[SegmentSlot<RenderedSegment>],
     side: Side,
     chevron: &'static str,
+    thin_chevron: &'static str,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
     let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
-        let pill = slot_pill_style(idx, slot, theme);
+        let pill = slot_pill_style(slot, theme);
         let neighbor = match side {
-            Side::Left => slots
-                .get(idx + 1)
-                .map(|next| slot_pill_style(idx + 1, next, theme)),
+            Side::Left => slots.get(idx + 1).map(|next| slot_pill_style(next, theme)),
             Side::Right => idx
                 .checked_sub(1)
-                .map(|prev| slot_pill_style(prev, &slots[prev], theme)),
+                .map(|prev| slot_pill_style(&slots[prev], theme)),
         }
         .unwrap_or(theme.status_bar);
-        let cap = StyledSpan::styled(chevron, chevron_style(pill, neighbor));
+        let cap = if pill.bg == neighbor.bg {
+            let mut style = theme.muted;
+            if let Some(bg) = pill.bg {
+                style = style.bg(bg);
+            }
+            StyledSpan::styled(thin_chevron, style)
+        } else {
+            StyledSpan::styled(chevron, chevron_style(pill, neighbor))
+        };
         let content_spans = build_powerline_content(slot, pill, theme);
         let push_segment = |bar: &mut RenderedBar| {
             bar.push_region(slot.action.as_ref(), |bar| {
@@ -93,29 +100,18 @@ fn build_powerline_side(
     bar
 }
 
-fn slot_pill_style(
-    index: usize,
-    slot: &SegmentSlot<RenderedSegment>,
-    theme: &ResolvedTheme,
-) -> Style {
-    let mut pill = powerline_pill_style(index, theme);
+fn slot_pill_style(slot: &SegmentSlot<RenderedSegment>, theme: &ResolvedTheme) -> Style {
+    let mut pill = theme.status_bar;
     if let Some(bg) = slot
         .payload
         .override_style
         .and_then(|s| s.bg)
         .or(slot.payload.semantic_bg)
+        .or(theme.border.fg)
     {
         pill = pill.bg(bg);
     }
     pill
-}
-
-const fn powerline_pill_style(index: usize, theme: &ResolvedTheme) -> Style {
-    if index.is_multiple_of(2) {
-        theme.selected
-    } else {
-        theme.status_bar
-    }
 }
 
 const fn chevron_style(from_style: Style, to_style: Style) -> Style {
@@ -157,11 +153,12 @@ fn resolve_powerline_content_style(
     let custom_background =
         payload.override_style.is_some_and(|s| s.bg.is_some()) || payload.semantic_bg.is_some();
     if !explicit_foreground && let Some(bg) = pill_style.bg {
-        if custom_background {
-            style = style.fg(contrast_fg_for(bg, None));
-        } else if pill_style.bg == theme.selected.bg {
-            style = style.fg(contrast_fg_for(bg, theme.selected.fg));
-        }
+        let preferred = if custom_background {
+            theme.selected.fg
+        } else {
+            theme.status_bar.fg
+        };
+        style = style.fg(contrast_fg_for(bg, preferred));
     }
     style
 }
