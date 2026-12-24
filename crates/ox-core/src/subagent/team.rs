@@ -15,10 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::progress::{SubagentProgressTracker, next_event_with_progress};
 use super::{
-    AgentSpawner, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult,
-    SpawnRun, SpawnSpec,
+    AgentSpawner, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult, SpawnRun, SpawnSpec,
 };
-use crate::agent::{AgentEvent, AgentStopReason, RunOptions, steering_channel};
+use crate::agent::{Agent, AgentEvent, AgentStopReason, RunOptions, steering_channel};
 use crate::client::Usage;
 use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
@@ -457,25 +456,19 @@ impl TeamHandle {
         let (steering_tx, steering_rx) = steering_channel();
         let notify = self.mailbox.register(name.clone(), steering_tx);
 
-        let initial_spec = spec.clone();
-        spec.prompt.clear();
-        spec.context = SpawnContext::Fresh;
-
         let cancelled_messages = Arc::new(Mutex::new(None));
         let run_options = RunOptions::default()
             .with_steering(steering_rx)
             .with_cancel(cancel.clone())
             .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
-        let (initial_run, system) =
-            match spawner.spawn_stream_with_system(initial_spec, run_options) {
-                Ok(run) => run,
-                Err(err) => {
-                    self.mailbox.unregister(&name);
-                    self.rollback_slot(&name, previous_entry);
-                    return Err(err);
-                }
-            };
-        spec.system_prompt = system;
+        let (agent, initial_run) = match spawner.start_agent(&mut spec, run_options) {
+            Ok(run) => run,
+            Err(err) => {
+                self.mailbox.unregister(&name);
+                self.rollback_slot(&name, previous_entry);
+                return Err(err);
+            }
+        };
 
         Ok(PreparedSpawn {
             name,
@@ -485,6 +478,7 @@ impl TeamHandle {
             cancelled_individually,
             notify,
             notify_peer: options.notify_peer,
+            agent,
             initial_run,
             initial_prefix_len,
             cancelled_messages,
@@ -507,6 +501,7 @@ impl TeamHandle {
             cancelled_individually,
             notify,
             notify_peer,
+            agent,
             initial_run,
             initial_prefix_len,
             cancelled_messages,
@@ -560,6 +555,7 @@ impl TeamHandle {
             }
             let handle = tokio::spawn(run_agent_loop(
                 context,
+                agent,
                 initial_run,
                 initial_prefix_len,
                 cancelled_messages,
@@ -724,6 +720,7 @@ struct PreparedSpawn {
     cancelled_individually: Arc<AtomicBool>,
     notify: Arc<Notify>,
     notify_peer: Option<String>,
+    agent: Agent,
     initial_run: SpawnRun,
     initial_prefix_len: usize,
     cancelled_messages: Arc<Mutex<Option<Vec<Message>>>>,
@@ -882,6 +879,7 @@ fn build_teammate_spawner(
 
 async fn run_agent_loop(
     mut ctx: AgentTaskContext,
+    mut agent: Agent,
     mut current_run: SpawnRun,
     mut prefix_len: usize,
     mut cancelled_messages: Arc<Mutex<Option<Vec<Message>>>>,
@@ -964,7 +962,7 @@ async fn run_agent_loop(
             break (cancelled_state(&ctx), None);
         }
 
-        match next_persistent_run(&ctx, messages, session_id.as_deref()).await {
+        match next_persistent_run(&ctx, &mut agent, messages).await {
             Ok(Some((run, next_prefix, next_sink))) => {
                 current_run = run;
                 prefix_len = next_prefix;
@@ -1284,8 +1282,8 @@ fn cancelled_state(ctx: &AgentTaskContext) -> TeammateState {
 
 async fn next_persistent_run(
     ctx: &AgentTaskContext,
+    agent: &mut Agent,
     messages: Vec<Message>,
-    session_id: Option<&str>,
 ) -> Result<Option<(SpawnRun, usize, Arc<Mutex<Option<Vec<Message>>>>)>, SpawnError> {
     let mut pending = ctx.mailbox.drain_inbox(&ctx.name);
     if pending.is_empty() {
@@ -1301,13 +1299,8 @@ async fn next_persistent_run(
     let prompt = PeerMessage::format_messages_for_agent(&pending);
     let prefix_len = messages.len();
 
-    let mut next_spec = ctx.base_spec.clone();
-    next_spec.prompt = prompt;
-    next_spec.context = SpawnContext::Continue(messages);
-    next_spec.lifecycle = SpawnLifecycle::Persistent;
-    next_spec.persistence = session_id.map_or(SpawnPersistence::Ephemeral, |id| {
-        SpawnPersistence::AttachSession(id.to_owned())
-    });
+    let target = ctx.spawner.resolve_model_target(&ctx.base_spec)?;
+    agent.apply_model_target_with_resolver(&target, ctx.spawner.attachment_resolver_for(&target));
 
     set_state(ctx, TeammateState::Running);
 
@@ -1316,7 +1309,7 @@ async fn next_persistent_run(
         .with_steering(steering_rx)
         .with_cancel(ctx.cancel.clone())
         .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
-    let run = ctx.spawner.spawn_stream(next_spec, options)?;
+    let run = SpawnRun::start(agent, target, messages, prompt, options);
     Ok(Some((run, prefix_len, cancelled_messages)))
 }
 

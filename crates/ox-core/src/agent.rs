@@ -686,6 +686,24 @@ impl Agent {
         target: &ResolvedModelTarget,
         catalog_model: Option<&CatalogModel>,
     ) {
+        let resolver = self.runtime.attachments_config.as_ref().and_then(|config| {
+            let plugins = self.runtime.plugins.clone().or_else(|| {
+                self.runtime
+                    .attachment_resolver
+                    .as_ref()
+                    .and_then(|resolver| resolver.plugins().cloned())
+            });
+            AttachmentResolver::from_optional_model(config.clone(), catalog_model.cloned())
+                .map(|resolver| Arc::new(resolver.with_optional_plugins(plugins)))
+        });
+        self.apply_model_target_with_resolver(target, resolver);
+    }
+
+    pub(crate) fn apply_model_target_with_resolver(
+        &mut self,
+        target: &ResolvedModelTarget,
+        resolver: Option<Arc<AttachmentResolver>>,
+    ) {
         let model_changed = self.config.model != target.model;
         self.runtime.wire = Arc::clone(&target.wire);
         self.config.model.clone_from(&target.model);
@@ -694,17 +712,7 @@ impl Agent {
         self.config.context_window = target.context_window;
         self.config.max_output_tokens = target.max_output_tokens;
         self.config.reasoning_effort = target.reasoning_effort;
-        self.runtime.attachment_resolver =
-            self.runtime.attachments_config.as_ref().and_then(|config| {
-                let plugins = self.runtime.plugins.clone().or_else(|| {
-                    self.runtime
-                        .attachment_resolver
-                        .as_ref()
-                        .and_then(|resolver| resolver.plugins().cloned())
-                });
-                AttachmentResolver::from_optional_model(config.clone(), catalog_model.cloned())
-                    .map(|resolver| Arc::new(resolver.with_optional_plugins(plugins)))
-            });
+        self.runtime.attachment_resolver = resolver;
         if model_changed {
             self.refresh_system_prompt();
         }

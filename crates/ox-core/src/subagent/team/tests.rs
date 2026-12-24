@@ -10,14 +10,17 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::*;
+use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
 use crate::session::{SessionArchiveFilter, SessionStore};
+use crate::subagent::tests::test_target;
+use crate::subagent::{ConfigModelResolver, ModelResolution, SpawnContext};
 use crate::test_support::{
-    RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, error_turn, find_tool_result,
-    mock_hook_command, text_turn_with_usage, tool_call_turn,
+    RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn,
+    find_tool_result, mock_hook_command, text_turn_with_usage, tool_call_turn,
 };
 use crate::tools::ToolRegistry;
 
@@ -160,7 +163,7 @@ async fn external_mailbox_send_wakes_waiting_teammate_with_injected_tools() {
 }
 
 #[tokio::test]
-async fn persistent_teammate_keeps_its_system_prompt_across_wake_ups() {
+async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake() {
     let dir = tempdir().unwrap();
     for (context, heading) in [
         (SpawnContext::Fresh, "## Deferred Tools"),
@@ -169,14 +172,35 @@ async fn persistent_teammate_keeps_its_system_prompt_across_wake_ups() {
             "## Tool Restrictions",
         ),
     ] {
-        let wire = Arc::new(ScriptedWire::from_turns([
-            text_turn_with_usage("ready", 4, 2),
-            text_turn_with_usage("done", 6, 3),
-        ]));
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+            "ready", 4, 2,
+        )]));
+        let switched = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+            "done", 6, 3,
+        )]));
+        let initial_wire: Arc<dyn Wire> = wire.clone();
+        let next_wire: Arc<dyn Wire> = switched.clone();
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&initial_wire),
+            None,
+            test_target(
+                &initial_wire,
+                TEST_MODEL,
+                "openai",
+                ModelResolution::Inherited,
+            ),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        ));
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(StubTool::new("search").deferred().read_only()));
         tools.register(Arc::new(StubTool::new("write")));
-        let team = TeamHandle::new(AgentSpawner::new(wire.clone(), Arc::new(tools), TEST_MODEL));
+        let team = TeamHandle::new(
+            AgentSpawner::new(initial_wire, Arc::new(tools), TEST_MODEL)
+                .with_model_resolver(resolver.clone()),
+        );
         let mut spec = SpawnSpec::new("start worker", dir.path());
         spec.context = context;
         spec.read_only = true;
@@ -186,6 +210,12 @@ async fn persistent_teammate_keeps_its_system_prompt_across_wake_ups() {
             s.state == TeammateState::Waiting && s.turns == 1
         })
         .await;
+        resolver.set_default_target(test_target(
+            &next_wire,
+            TEST_MODEL_ALT,
+            "anthropic",
+            ModelResolution::Inherited,
+        ));
         team.mailbox()
             .send("coordinator", "worker", "follow up")
             .unwrap();
@@ -194,10 +224,12 @@ async fn persistent_teammate_keeps_its_system_prompt_across_wake_ups() {
         })
         .await;
 
-        let requests = wire.recorded_requests();
-        assert_eq!(requests.len(), 2);
-        assert!(requests[0].system.as_deref().unwrap().contains(heading));
-        assert_eq!(requests[0].system, requests[1].system);
+        let initial = &wire.recorded_requests()[0];
+        let next = &switched.recorded_requests()[0];
+        assert_eq!(initial.model, TEST_MODEL);
+        assert_eq!(next.model, TEST_MODEL_ALT);
+        assert!(initial.system.as_deref().unwrap().contains(heading));
+        assert_eq!(initial.system, next.system);
         _ = team.shutdown().await;
     }
 }
@@ -828,7 +860,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
         crate::test_support::text_turn("catalog done"),
         crate::test_support::text_turn("fallback done"),
     ]));
-    let catalog = crate::catalog::ModelCatalog::from_toml(indoc! {r#"
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
         [[models]]
         id = "named-wire-model"
         name = "Display Test Model"
@@ -837,7 +869,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
         max_output_tokens = 1024
     "#})
     .unwrap();
-    let resolver = Arc::new(crate::subagent::ConfigModelResolver::new(
+    let resolver = Arc::new(ConfigModelResolver::new(
         Arc::clone(&wire),
         None,
         crate::subagent::ResolvedModelTarget {
@@ -850,7 +882,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
-            resolution: crate::subagent::ModelResolution::Inherited,
+            resolution: ModelResolution::Inherited,
         },
         BTreeMap::new(),
         BTreeMap::new(),

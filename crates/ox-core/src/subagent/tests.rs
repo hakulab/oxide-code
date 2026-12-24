@@ -618,11 +618,11 @@ fn persistent_spawn_preserves_parent_compaction_while_oneshot_disables_it() {
         parent_cfg.clone(),
     );
     let spawner = AgentSpawner::from_agent(&parent);
+    let mut persistent_spec = SpawnSpec::new("continue", dir.path());
     let target = spawner
-        .resolve_model_target(None, None, None)
+        .resolve_model_target(&persistent_spec)
         .expect("resolve model target");
 
-    let mut persistent_spec = SpawnSpec::new("continue", dir.path());
     persistent_spec.lifecycle = SpawnLifecycle::Persistent;
     let persistent_cfg = spawner.build_agent_config(&persistent_spec, &target);
     assert_eq!(persistent_cfg.compaction, parent_cfg.compaction);

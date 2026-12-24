@@ -33,23 +33,20 @@ pub enum SpawnContext {
     Fresh,
     /// Fork from a parent conversation's message history with the spawn prompt appended.
     Fork(Vec<Message>),
-    /// Resume an agent's own message history, using `system_prompt` verbatim without appending
-    /// spawn tool context.
-    Continue(Vec<Message>),
 }
 
 impl SpawnContext {
     pub(super) fn history_len(&self) -> usize {
         match self {
             Self::Fresh => 0,
-            Self::Fork(history) | Self::Continue(history) => history.len(),
+            Self::Fork(history) => history.len(),
         }
     }
 
     pub(super) fn into_history(self) -> Vec<Message> {
         match self {
             Self::Fresh => Vec::new(),
-            Self::Fork(history) | Self::Continue(history) => history,
+            Self::Fork(history) => history,
         }
     }
 }
