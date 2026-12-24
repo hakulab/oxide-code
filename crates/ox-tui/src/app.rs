@@ -1192,6 +1192,13 @@ impl App {
     }
 
     #[must_use]
+    pub fn is_detach_confirm_pending(&self) -> bool {
+        self.pending_chord
+            .as_ref()
+            .is_some_and(|pending| pending.is_detach_confirm)
+    }
+
+    #[must_use]
     pub fn pending_steering(&self) -> Vec<SteeringMessage> {
         self.activity.pending_steering()
     }

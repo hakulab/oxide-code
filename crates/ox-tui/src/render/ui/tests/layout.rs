@@ -5,7 +5,8 @@ use crossterm::event::KeyCode;
 use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{
-    AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
+    AgentEvent, AgentStopReason, CancellationToken, DetachHandle, SteeringMessage, SteeringMode,
+    steering_channel,
 };
 use ox_core::attachments::attachment_from_bytes;
 use ox_core::client::StopReason;
@@ -552,6 +553,164 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let done_screen = render_to_string(&app, 80, 14);
     assert!(!done_screen.contains("Thinking..."));
     assert!(!done_screen.contains("Running bash..."));
+}
+
+#[test]
+fn render_activity_indicator_formats_compact_elapsed_durations() {
+    let cases = [(60, "(1m)"), (125, "(2m05s)"), (3660, "(1h01m)")];
+    let mut app = test_app();
+    app.submit_user_message("long task".into(), Vec::new());
+
+    for (secs, expected) in cases {
+        app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(secs)));
+        let screen = render_to_string(&app, 80, 14);
+        assert!(
+            screen.contains(&format!("⣾ Thinking... {expected}")),
+            "secs={secs} expected {expected} in:\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_drop() {
+    let now = Instant::now();
+    let detach = DetachHandle::new();
+    let mut app = test_app();
+    app.set_active_detach(Some(detach.clone()));
+    app.submit_user_message("run build".into(), Vec::new());
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(125)));
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
+    });
+
+    let unarmed = render_to_string(&app, 80, 14);
+    assert!(
+        !unarmed.contains("background"),
+        "unarmed detach handle must not show detach hint:\n{unarmed}"
+    );
+
+    let guard = detach.arm_for_test(CancellationToken::new());
+    let default_screen = render_to_string(&app, 80, 14);
+    assert!(
+        default_screen.contains("⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background"),
+        "default detach hint missing:\n{default_screen}"
+    );
+
+    // Pending detach confirmation hides the inline hint while the urgent notice is active.
+    assert_eq!(app.handle_key_at(ctrl('b'), now), None);
+    assert!(app.is_detach_confirm_pending());
+    let armed_screen = render_to_string(&app, 80, 14);
+    assert!(
+        !armed_screen.contains("Ctrl+B Ctrl+B background"),
+        "detach hint must hide while detach confirm is pending:\n{armed_screen}"
+    );
+    assert!(
+        armed_screen.contains("Press Ctrl+B again to move running task to background"),
+        "urgent detach notice missing:\n{armed_screen}"
+    );
+    assert!(
+        armed_screen.contains("Esc cancel"),
+        "Esc cancel action hint missing:\n{armed_screen}"
+    );
+
+    // Cancelling the pending confirm restores the inline hint.
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Esc), now + Duration::from_millis(50)),
+        None
+    );
+    assert!(!app.is_detach_confirm_pending());
+    let restored_screen = render_to_string(&app, 80, 14);
+    assert!(
+        restored_screen.contains("⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background"),
+        "detach hint should return after Esc cancel:\n{restored_screen}"
+    );
+
+    // Requesting detach immediately hides the hint even while DetachGuard is still alive.
+    assert!(detach.request_detach());
+    let detached_screen = render_to_string(&app, 80, 14);
+    assert!(
+        !detached_screen.contains("background"),
+        "detach hint must disappear immediately after request_detach:\n{detached_screen}"
+    );
+    drop(guard);
+
+    // Dropping the guard also hides the hint.
+    let guard2 = detach.arm_for_test(CancellationToken::new());
+    assert!(render_to_string(&app, 80, 14).contains("Ctrl+B Ctrl+B background"));
+    drop(guard2);
+    assert!(!render_to_string(&app, 80, 14).contains("background"));
+}
+
+#[test]
+fn render_activity_indicator_detach_hint_respects_glyphs_and_keybindings() {
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+
+    // ASCII preset uses the ASCII status separator.
+    let mut ascii_app = test_app().with_tui_config(preset_config("ascii"));
+    ascii_app.set_active_detach(Some(detach.clone()));
+    ascii_app.submit_user_message("run build".into(), Vec::new());
+    ascii_app.set_turn_started_at(
+        ascii_app
+            .task_clock_now()
+            .checked_sub(Duration::from_secs(5)),
+    );
+    let ascii_screen = render_to_string(&ascii_app, 80, 14);
+    assert!(
+        ascii_screen.contains("| Thinking... (5s) | Ctrl+B Ctrl+B background"),
+        "ASCII detach hint missing:\n{ascii_screen}"
+    );
+
+    // Rebound keybinding renders the configured sequence.
+    let rebound_toml = toml::toml! {
+        "detach-task" = "ctrl+x ctrl+b"
+    };
+    let rebound_cfg = crate::input::keymap::parse_keybindings_table(rebound_toml)
+        .expect("rebound keybindings should parse");
+    let rebound_keymap =
+        crate::input::keymap::Keymap::from_config(&rebound_cfg).expect("rebound keymap");
+    let mut rebound_app = test_app().with_keymap(rebound_keymap);
+    rebound_app.set_active_detach(Some(detach.clone()));
+    rebound_app.submit_user_message("run build".into(), Vec::new());
+    rebound_app.set_turn_started_at(
+        rebound_app
+            .task_clock_now()
+            .checked_sub(Duration::from_secs(5)),
+    );
+    let rebound_screen = render_to_string(&rebound_app, 80, 14);
+    assert!(
+        rebound_screen.contains("⣾ Thinking... (5s) · Ctrl+X Ctrl+B background"),
+        "rebound detach hint missing:\n{rebound_screen}"
+    );
+
+    // Unbound detach-task omits the detach hint cleanly.
+    let unbound_toml = toml::toml! {
+        "detach-task" = []
+    };
+    let unbound_cfg = crate::input::keymap::parse_keybindings_table(unbound_toml)
+        .expect("unbound keybindings should parse");
+    let unbound_keymap =
+        crate::input::keymap::Keymap::from_config(&unbound_cfg).expect("unbound keymap");
+    let mut unbound_app = test_app().with_keymap(unbound_keymap);
+    unbound_app.set_active_detach(Some(detach));
+    unbound_app.submit_user_message("run build".into(), Vec::new());
+    unbound_app.set_turn_started_at(
+        unbound_app
+            .task_clock_now()
+            .checked_sub(Duration::from_secs(5)),
+    );
+    let unbound_screen = render_to_string(&unbound_app, 80, 14);
+    assert!(
+        unbound_screen.contains("⣾ Thinking... (5s)"),
+        "activity indicator should still render when detach is unbound:\n{unbound_screen}"
+    );
+    assert!(
+        !unbound_screen.contains("background"),
+        "unbound detach-task must omit detach hint:\n{unbound_screen}"
+    );
 }
 
 #[test]
@@ -1483,6 +1642,40 @@ fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narr
     assert!(
         narrow_notice_y < narrow_activity_y && narrow_activity_y < narrow_input_y,
         "narrow terminal should stack NoticeBar above ActivityIndicator above input in:\n{narrow}"
+    );
+}
+
+#[test]
+fn notice_bar_stacks_when_detach_hint_widens_activity_indicator() {
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+    let mut app = test_app();
+    app.set_active_detach(Some(detach));
+    app.submit_user_message("check status".into(), Vec::new());
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(5)));
+    app.notices_mut().upsert(
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
+    );
+
+    // Wide enough for full activity indicator + detach hint + gap + notice bar.
+    let wide = render_to_string(&app, 110, 12);
+    let wide_activity_y = find_row(&wide, "Ctrl+B Ctrl+B background");
+    let wide_notice_y = find_row(&wide, "proxy/db: failed");
+    assert_eq!(
+        wide_activity_y, wide_notice_y,
+        "wide terminal should co-locate activity + detach hint with NoticeBar:\n{wide}"
+    );
+
+    // 80 columns fits without detach hint, but with detach hint it must stack cleanly.
+    let medium = render_to_string(&app, 80, 12);
+    let medium_notice_y = find_row(&medium, "proxy/db: failed");
+    let medium_activity_y = find_row(&medium, "Ctrl+B Ctrl+B background");
+    assert!(
+        medium_notice_y < medium_activity_y,
+        "medium terminal should stack NoticeBar above activity + detach hint:\n{medium}"
     );
 }
 

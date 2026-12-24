@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crossterm::event::KeyCode;
 use insta::assert_snapshot;
-use ox_core::agent::AgentEvent;
+use ox_core::agent::{AgentEvent, CancellationToken, DetachHandle};
 use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::SessionSeed;
@@ -61,6 +61,48 @@ fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
     for tiny in [0_u16, 1, 2, 5, 10] {
         _ = render_to_string(&app, tiny, 12);
     }
+}
+
+#[test]
+fn narrow_activity_indicator_drops_detach_hint_whole_without_truncating_shortcut() {
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+    let mut app = test_app();
+    app.set_active_detach(Some(detach));
+    app.submit_user_message("run checks".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(125)));
+
+    // Full line: "⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background" (width 52).
+    let exact_fit = render_to_string(&app, 52, 12);
+    let fit_row = exact_fit
+        .lines()
+        .find(|row| row.contains("Running bash..."))
+        .expect("activity row at exact width");
+    assert!(
+        fit_row.contains("⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background"),
+        "expected full detach hint at width 52, got: {fit_row:?}"
+    );
+
+    // One column narrower must drop the entire detach hint instead of truncating the shortcut.
+    let dropped = render_to_string(&app, 51, 12);
+    let dropped_row = dropped
+        .lines()
+        .find(|row| row.contains("Running bash..."))
+        .expect("activity row at width 51");
+    assert!(
+        dropped_row.contains("⣾ Running bash... (2m05s)"),
+        "expected label and elapsed preserved at width 51, got: {dropped_row:?}"
+    );
+    assert!(
+        !dropped_row.contains("Ctrl+B") && !dropped_row.contains("background"),
+        "detach hint must drop whole without partial shortcut, got: {dropped_row:?}"
+    );
 }
 
 #[test]

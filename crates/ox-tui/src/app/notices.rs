@@ -92,6 +92,7 @@ impl App {
         };
         self.notices.upsert_at(
             Notice::new(DETACH_PENDING_NOTICE_KEY, NoticeSeverity::Info, message)
+                .with_action_hint("Esc cancel")
                 .with_urgent(true)
                 .transient_until(now + DETACH_CONFIRM_WINDOW),
             now,

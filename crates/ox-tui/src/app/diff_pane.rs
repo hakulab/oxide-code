@@ -270,7 +270,7 @@ impl App {
                     .can_detach_running_task()
                     .then_some(AppAction::DetachRunningTask);
             }
-            ChordStep::Prefix => return None,
+            ChordStep::Prefix | ChordStep::Cancelled => return None,
             ChordStep::Exact(_) | ChordStep::ExactAndPrefix { .. } | ChordStep::None { .. } => {}
         }
 
