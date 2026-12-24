@@ -306,6 +306,7 @@ async fn adopt_foreground_process(
                 description: args.description.clone(),
                 timeout_secs,
                 agent_id: ctx.agent_id.clone(),
+                sandbox: args.sandbox.then(|| ctx.sandbox.clone()).flatten(),
                 notifications: ctx.notifications.clone(),
                 child,
                 stdout: stdout_reader,

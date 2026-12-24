@@ -17,8 +17,8 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinSet;
 
 use super::{BackgroundTaskStore, TaskEntry, TaskRunStatus};
-use crate::BoundedLogWriter;
 use crate::bash::{DRAIN_TIMEOUT, Termination, format_signal_summary};
+use crate::{BoundedLogWriter, SandboxRuntime};
 
 /// Minimum interval between throttled `task/output` notifications per stream.
 const OUTPUT_THROTTLE_INTERVAL: Duration = Duration::from_millis(100);
@@ -35,6 +35,7 @@ pub(super) struct BackgroundTaskRun {
     pub(super) stderr: Option<ChildStderr>,
     pub(super) log_writer: Arc<AsyncMutex<BoundedLogWriter>>,
     pub(super) timeout_secs: Option<u64>,
+    pub(super) sandbox: Option<Arc<SandboxRuntime>>,
     pub(super) notifications: Option<NotificationSender>,
     pub(super) done_tx: watch::Sender<bool>,
 }
@@ -49,6 +50,7 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
         stderr,
         log_writer,
         timeout_secs,
+        sandbox,
         notifications,
         done_tx,
     } = run;
@@ -108,16 +110,22 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
         }
     }
 
-    _ = log_writer.lock().await.finish().await;
+    let sandbox_hint =
+        finish_log_with_sandbox_hint(termination, sandbox.as_deref(), &entry, &log_writer).await;
 
     let (final_state, exit_code, summary) = classify_termination(termination);
+    let notification_summary = match &sandbox_hint {
+        Some(hint) => format!("{summary} [sandbox: {hint}]"),
+        None => summary.clone(),
+    };
     {
         let mut state = lock_unpoisoned(&entry.state);
         state.status = TaskRunStatus::Finished {
             state: final_state,
             exit_code,
-            summary: summary.clone(),
+            summary,
         };
+        state.sandbox_hint = sandbox_hint;
         state.finished_at = Some(Instant::now());
     }
 
@@ -127,7 +135,7 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
         task_id,
         state: final_state,
         exit_code,
-        summary: Some(summary),
+        summary: Some(notification_summary),
     };
     emit_notification(
         notifications.as_ref(),
@@ -136,6 +144,37 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
     );
 
     _ = done_tx.send(true);
+}
+
+async fn finish_log_with_sandbox_hint(
+    termination: Termination,
+    sandbox: Option<&SandboxRuntime>,
+    entry: &TaskEntry,
+    log_writer: &AsyncMutex<BoundedLogWriter>,
+) -> Option<String> {
+    let sandbox_hint = match termination {
+        Termination::Exited(code) if code != 0 => sandbox.and_then(|runtime| {
+            let (stdout, stderr) = {
+                let state = lock_unpoisoned(&entry.state);
+                (
+                    state.stdout_tail.to_lossy_string(),
+                    state.stderr_tail.to_lossy_string(),
+                )
+            };
+            runtime.bash_failure_hint(&stdout, &stderr)
+        }),
+        _ => None,
+    };
+
+    let mut writer = log_writer.lock().await;
+    if let Some(hint) = &sandbox_hint {
+        let footer = format!("\n[sandbox: {hint}]\n");
+        if writer.write_chunk(footer.as_bytes()).await {
+            lock_unpoisoned(&entry.state).log_capped = true;
+        }
+    }
+    _ = writer.finish().await;
+    sandbox_hint
 }
 
 async fn read_background_stream<R: AsyncRead + Unpin>(

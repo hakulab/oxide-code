@@ -77,6 +77,7 @@ pub(crate) struct AdoptTaskRequest<'a> {
     pub(crate) description: Option<String>,
     pub(crate) timeout_secs: Option<u64>,
     pub(crate) agent_id: Option<String>,
+    pub(crate) sandbox: Option<Arc<SandboxRuntime>>,
     pub(crate) notifications: Option<NotificationSender>,
     pub(crate) child: ProcessGroupChild,
     pub(crate) stdout: Option<ChildStdout>,
@@ -112,6 +113,7 @@ struct TaskEntry {
 #[derive(Debug)]
 struct TaskState {
     status: TaskRunStatus,
+    sandbox_hint: Option<String>,
     stdout_tail: TailRingBuffer,
     stderr_tail: TailRingBuffer,
     log_capped: bool,
@@ -132,6 +134,7 @@ enum TaskRunStatus {
 #[derive(Debug)]
 struct TaskSnapshot {
     status: TaskRunStatus,
+    sandbox_hint: Option<String>,
     output_path: PathBuf,
     stdout: String,
     stdout_truncated: bool,
@@ -185,6 +188,7 @@ impl BackgroundTaskStore {
                 description: req.description,
                 timeout_secs: req.timeout_secs,
                 agent_id: req.agent_id,
+                sandbox: req.sandbox,
                 notifications: req.notifications,
                 cancel: req.cancel,
                 child,
@@ -245,6 +249,7 @@ impl BackgroundTaskStore {
                 description: req.description,
                 timeout_secs: req.timeout_secs,
                 agent_id: req.agent_id,
+                sandbox: req.sandbox,
                 notifications: req.notifications,
                 cancel: CancellationToken::new(),
                 child: req.child,
@@ -272,6 +277,7 @@ impl BackgroundTaskStore {
             description,
             timeout_secs,
             agent_id,
+            sandbox,
             notifications,
             cancel,
             child,
@@ -295,6 +301,7 @@ impl BackgroundTaskStore {
             done_rx,
             state: StdMutex::new(TaskState {
                 status: TaskRunStatus::Running,
+                sandbox_hint: None,
                 stdout_tail,
                 stderr_tail,
                 log_capped,
@@ -321,6 +328,7 @@ impl BackgroundTaskStore {
             stderr,
             log_writer,
             timeout_secs,
+            sandbox,
             notifications: notifications.clone(),
             done_tx,
         };
@@ -479,6 +487,7 @@ struct RegisterProcessParams<'a> {
     description: Option<String>,
     timeout_secs: Option<u64>,
     agent_id: Option<String>,
+    sandbox: Option<Arc<SandboxRuntime>>,
     notifications: Option<NotificationSender>,
     cancel: CancellationToken,
     child: ProcessGroupChild,
@@ -559,6 +568,7 @@ impl TaskEntry {
             .saturating_duration_since(state.started_at);
         TaskSnapshot {
             status: state.status.clone(),
+            sandbox_hint: state.sandbox_hint.clone(),
             output_path: self.output_path.clone(),
             stdout: state.stdout_tail.to_lossy_string(),
             stdout_truncated: state.stdout_tail.truncated,

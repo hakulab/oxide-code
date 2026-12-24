@@ -1,6 +1,7 @@
 use std::fs;
 use std::sync::Arc;
 
+use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -9,7 +10,7 @@ use super::tools::format_task_output;
 use super::*;
 use crate::bash;
 use crate::test_support::display_field;
-use crate::{MAX_OUTPUT_BYTES, ToolContext};
+use crate::{DisplayBlock, MAX_OUTPUT_BYTES, SandboxRuntime, ToolContext};
 
 const CLOSE_STDOUT: &str = include_str!("../../tests/fixtures/close_stdout.sh");
 
@@ -271,6 +272,7 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
             exit_code: Some(1),
             summary: "exit 1".to_owned(),
         },
+        sandbox_hint: None,
         elapsed: Duration::from_secs(2),
         output_path: PathBuf::from("/tmp/ox-bg-test.log"),
         stdout,
@@ -292,6 +294,28 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
             .ends_with("\n\n[output truncated. Full log at /tmp/ox-bg-test.log]")
     );
 
+    let sandbox_snapshot = TaskSnapshot {
+        sandbox_hint: Some("Command ran inside the sandbox.".to_owned()),
+        stdout: snapshot.stdout.clone(),
+        stderr: snapshot.stderr.clone(),
+        output_path: snapshot.output_path.clone(),
+        status: snapshot.status.clone(),
+        ..snapshot
+    };
+    let sandbox_out = format_task_output("bash-1", &sandbox_snapshot, None);
+    assert!(sandbox_out.content.len() <= MAX_OUTPUT_BYTES);
+    assert!(
+        sandbox_out
+            .content
+            .ends_with("\n\n[sandbox: Command ran inside the sandbox.]"),
+        "sandbox hint must survive truncation: {}",
+        sandbox_out.content
+    );
+    assert_eq!(
+        display_field(&sandbox_out, "sandbox"),
+        "Command ran inside the sandbox."
+    );
+
     let stdout_only_snapshot = TaskSnapshot {
         stderr: String::new(),
         ..snapshot
@@ -300,4 +324,132 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
     assert!(stdout_only.content.len() <= MAX_OUTPUT_BYTES);
     assert!(!stdout_only.content.contains("oldest-marker"));
     assert!(stdout_only.content.contains("newest-marker"));
+}
+
+async fn run_adopted_task(
+    ctx: &ToolContext,
+    command: &str,
+    sandbox: Option<Arc<SandboxRuntime>>,
+) -> (crate::ToolOutput, String) {
+    let slot = ctx.tasks.reserve_slot().expect("reserve slot");
+    let mut cmd = build_bash_command(command, &ctx.cwd, None, None).expect("build cmd");
+    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+    let stdout = child.take_stdout();
+    let stderr = child.take_stderr();
+    let started = ctx
+        .tasks
+        .adopt(
+            slot,
+            AdoptTaskRequest {
+                command,
+                description: None,
+                timeout_secs: None,
+                agent_id: None,
+                sandbox,
+                notifications: None,
+                child,
+                stdout,
+                stderr,
+                stdout_capture: StreamCapture::default(),
+                stderr_capture: StreamCapture::default(),
+            },
+        )
+        .await
+        .expect("adopt task");
+    let output = execute_output(ctx, json!({ "task_id": started.task_id, "wait_secs": 5 }))
+        .await
+        .expect("read finished task output");
+    let log = fs::read_to_string(&started.output_path).expect("read task log");
+    _ = fs::remove_file(&started.output_path);
+    (output, log)
+}
+
+#[tokio::test]
+async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permission_errors() {
+    let dir = tempdir().expect("tempdir");
+    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+    let runtime = Arc::new(SandboxRuntime::new(
+        SandboxSpec {
+            workdir: canonical_root.clone(),
+            writable_roots: vec![canonical_root],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        },
+        None,
+    ));
+    let ctx = ToolContext::new(dir.path());
+
+    let (denied_out, denied_log) = run_adopted_task(
+        &ctx,
+        "printf 'error: io error: Permission denied (os error 13)\\n' >&2; exit 1",
+        Some(Arc::clone(&runtime)),
+    )
+    .await;
+    assert!(
+        denied_out
+            .content
+            .contains("[sandbox: Command ran inside the "),
+        "expected sandbox hint in bash_output content: {}",
+        denied_out.content
+    );
+    assert!(
+        denied_out.content.contains("[sandbox].writable_paths"),
+        "expected writable_paths guidance in bash_output: {}",
+        denied_out.content
+    );
+    let sandbox_field = display_field(&denied_out, "sandbox");
+    assert!(sandbox_field.contains("[sandbox].writable_paths"));
+    assert!(sandbox_field.contains("sandbox: false"));
+    assert!(
+        denied_log.contains("[sandbox: Command ran inside the "),
+        "expected sandbox hint in background task log: {denied_log}"
+    );
+
+    let (normal_out, normal_log) = run_adopted_task(
+        &ctx,
+        "printf 'assertion failed\\n' >&2; exit 1",
+        Some(Arc::clone(&runtime)),
+    )
+    .await;
+    assert!(
+        !normal_out.content.contains("[sandbox:"),
+        "normal failure must not emit sandbox hint: {}",
+        normal_out.content
+    );
+    assert!(
+        !normal_log.contains("[sandbox:"),
+        "normal failure log must not emit sandbox hint: {normal_log}"
+    );
+    let has_sandbox_field = normal_out.display.as_ref().is_some_and(|display| {
+        display.blocks.iter().any(|block| {
+            matches!(
+                block,
+                DisplayBlock::Fields { fields, .. }
+                    if fields.iter().any(|field| field.key == "sandbox")
+            )
+        })
+    });
+    assert!(
+        !has_sandbox_field,
+        "normal failure must not include sandbox display field"
+    );
+
+    let (unsandboxed_out, unsandboxed_log) = run_adopted_task(
+        &ctx,
+        "printf 'error: io error: Permission denied (os error 13)\\n' >&2; exit 1",
+        None,
+    )
+    .await;
+    assert!(
+        !unsandboxed_out.content.contains("[sandbox:"),
+        "unsandboxed failure must not emit sandbox hint: {}",
+        unsandboxed_out.content
+    );
+    assert!(
+        !unsandboxed_log.contains("[sandbox:"),
+        "unsandboxed failure log must not emit sandbox hint: {unsandboxed_log}"
+    );
 }
