@@ -414,13 +414,6 @@ pub struct FinishedTaskCounts {
     pub cancelled: usize,
 }
 
-impl FinishedTaskCounts {
-    #[must_use]
-    pub const fn total(self) -> usize {
-        self.completed + self.failed + self.cancelled
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskStripItem {
     Task(usize),
@@ -489,17 +482,11 @@ impl BackgroundTaskStripState {
     }
 
     pub(super) fn strip_items(&self) -> Vec<TaskStripItem> {
-        if self.records.is_empty() {
-            return Vec::new();
+        if !self.has_finished_group() {
+            return (0..self.records.len()).map(TaskStripItem::Task).collect();
         }
         let active_count = self.active_count();
         let finished_count = self.records.len().saturating_sub(active_count);
-        if finished_count == 0 {
-            return (0..active_count).map(TaskStripItem::Task).collect();
-        }
-        if active_count == 0 && finished_count == 1 {
-            return vec![TaskStripItem::Task(0)];
-        }
         let extra = if self.finished_expanded {
             finished_count
         } else {
@@ -590,14 +577,7 @@ impl BackgroundTaskStripState {
     }
 
     pub(super) fn toggle_finished_group(&mut self) -> bool {
-        if !self.has_finished_group() {
-            self.finished_expanded = false;
-            return false;
-        }
-        let prev = self.capture_selection();
-        self.finished_expanded = !self.finished_expanded;
-        self.restore_selection(prev);
-        true
+        self.set_finished_expanded(!self.finished_expanded)
     }
 
     pub(super) fn set_finished_expanded(&mut self, expanded: bool) -> bool {
@@ -612,14 +592,6 @@ impl BackgroundTaskStripState {
         self.finished_expanded = expanded;
         self.restore_selection(prev);
         true
-    }
-
-    pub(super) fn collapse_finished(&mut self) {
-        if self.finished_expanded {
-            let prev = self.capture_selection();
-            self.finished_expanded = false;
-            self.restore_selection(prev);
-        }
     }
 
     pub(super) const fn is_finished_expanded(&self) -> bool {
@@ -810,6 +782,11 @@ impl BackgroundTaskStripState {
             self.selected = 0;
             return;
         }
+        let finished_group_pos = || {
+            items
+                .iter()
+                .position(|item| matches!(item, TaskStripItem::FinishedGroup { .. }))
+        };
         match prev {
             Some(TaskStripSelection::Task(id)) => {
                 if let Some(pos) = items.iter().position(
@@ -817,9 +794,7 @@ impl BackgroundTaskStripState {
                 ) {
                     self.selected = pos;
                 } else if self.records.iter().any(|r| r.id == id)
-                    && let Some(group_pos) = items
-                        .iter()
-                        .position(|item| matches!(item, TaskStripItem::FinishedGroup { .. }))
+                    && let Some(group_pos) = finished_group_pos()
                 {
                     self.selected = group_pos;
                 } else {
@@ -827,10 +802,7 @@ impl BackgroundTaskStripState {
                 }
             }
             Some(TaskStripSelection::FinishedToggle) => {
-                if let Some(group_pos) = items
-                    .iter()
-                    .position(|item| matches!(item, TaskStripItem::FinishedGroup { .. }))
-                {
+                if let Some(group_pos) = finished_group_pos() {
                     self.selected = group_pos;
                 } else {
                     self.selected = self.selected.min(items.len() - 1);
@@ -972,7 +944,7 @@ impl App {
     }
 
     pub fn unfocus_task_strip(&mut self) {
-        self.tasks.collapse_finished();
+        _ = self.tasks.set_finished_expanded(false);
         if matches!(self.normal_focus, NormalFocus::TaskStrip) {
             self.normal_focus = NormalFocus::Composer;
         }

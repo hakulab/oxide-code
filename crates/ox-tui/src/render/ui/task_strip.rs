@@ -7,14 +7,14 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar, hint_separator, nav_vertical_key};
-use super::primitives::{list_item_prefix, visible_window};
+use super::primitives::{disclosure_chevron, list_item_prefix, visible_window};
 use super::{LayoutPlanInputs, reserved_rows_without_task_strip};
 use crate::app::{
     App, BackgroundTaskRecord, FinishedTaskCounts, TaskState, TaskStripItem, format_elapsed_compact,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{truncate_spans_to_width, truncate_to_width};
-use crate::style::config::{TaskStripSegment, TuiConfig};
+use crate::style::config::{TaskStripSegment, TuiConfig, TuiGlyphsConfig};
 use crate::style::theme::RenderCtx;
 
 pub(super) struct TaskStripPlan {
@@ -129,7 +129,7 @@ pub(super) fn render_background_task_strip(
         } else {
             ctx.theme.chrome.muted
         };
-        let (row_spans, hit_target) = match items[item_idx] {
+        let (mut row_spans, hit_target) = match items[item_idx] {
             TaskStripItem::Task(record_idx) => {
                 let task = &tasks[record_idx];
                 let elapsed_text = format_elapsed_compact(task.elapsed(now));
@@ -146,17 +146,27 @@ pub(super) fn render_background_task_strip(
                     elapsed_text: &elapsed_text,
                     summary: summary.as_deref(),
                     summary_budget,
-                    selected,
                     ascii,
                 });
                 (spans, HitTarget::TaskChip(record_idx))
             }
             TaskStripItem::FinishedGroup { expanded, counts } => {
-                let spans =
-                    build_finished_group_spans(&prefix, expanded, counts, ctx, selected, ascii);
+                let spans = build_finished_group_spans(
+                    &prefix,
+                    &config.glyphs,
+                    expanded,
+                    counts,
+                    ctx,
+                    ascii,
+                );
                 (spans, HitTarget::TaskFinishedToggle)
             }
         };
+        if selected {
+            for span in &mut row_spans {
+                span.style = ctx.theme.overlay.selected;
+            }
+        }
         let rendered_spans = truncate_spans_to_width(row_spans, width, ascii, ellipsis_style);
         lines.push(Line::from(rendered_spans));
         if row_y < height {
@@ -224,7 +234,6 @@ struct TaskRowView<'a> {
     elapsed_text: &'a str,
     summary: Option<&'a str>,
     summary_budget: usize,
-    selected: bool,
     ascii: bool,
 }
 
@@ -238,7 +247,6 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
         elapsed_text,
         summary,
         summary_budget,
-        selected,
         ascii,
     } = view;
     let ok_glyph = &config.glyphs.tool_ok;
@@ -311,33 +319,21 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
         }
         TaskState::Running(_) | TaskState::Completed | TaskState::Failed(_) => {}
     }
-
-    if selected {
-        for span in &mut spans {
-            span.style = ctx.theme.overlay.selected;
-        }
-    }
     spans
 }
 
 fn build_finished_group_spans(
     prefix: &str,
+    glyphs: &TuiGlyphsConfig,
     expanded: bool,
     counts: FinishedTaskCounts,
     ctx: RenderCtx<'_>,
-    selected: bool,
     ascii: bool,
 ) -> Vec<Span<'static>> {
     let muted = ctx.theme.chrome.muted;
-    let chevron = match (ascii, expanded) {
-        (true, true) => "v",
-        (true, false) => ">",
-        (false, true) => "▾",
-        (false, false) => "▸",
-    };
     let mut spans = vec![
         Span::styled(prefix.to_owned(), muted),
-        Span::styled(format!("{chevron} "), muted),
+        Span::styled(disclosure_chevron(glyphs, expanded), muted),
     ];
 
     let sep = hint_separator(ascii);
@@ -350,20 +346,19 @@ fn build_finished_group_spans(
         spans.push(Span::styled(text, style));
     };
 
-    if counts.completed > 0 {
-        push_part(format!("{} completed", counts.completed), muted);
+    let FinishedTaskCounts {
+        completed,
+        failed,
+        cancelled,
+    } = counts;
+    if completed > 0 {
+        push_part(format!("{completed} completed"), muted);
     }
-    if counts.failed > 0 {
-        push_part(format!("{} failed", counts.failed), ctx.theme.tool.error);
+    if failed > 0 {
+        push_part(format!("{failed} failed"), ctx.theme.tool.error);
     }
-    if counts.cancelled > 0 {
-        push_part(format!("{} cancelled", counts.cancelled), muted);
-    }
-
-    if selected {
-        for span in &mut spans {
-            span.style = ctx.theme.overlay.selected;
-        }
+    if cancelled > 0 {
+        push_part(format!("{cancelled} cancelled"), muted);
     }
     spans
 }

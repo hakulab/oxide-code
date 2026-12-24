@@ -148,18 +148,18 @@ impl App {
         }
         self.diff_pane.visible = true;
         if focus {
-            self.normal_focus = NormalFocus::DiffPane;
+            self.set_normal_focus(NormalFocus::DiffPane);
         } else if matches!(self.normal_focus, NormalFocus::SideChat) {
-            self.normal_focus = NormalFocus::Composer;
+            self.set_normal_focus(NormalFocus::Composer);
         }
         self.request_diff_refresh(false)
     }
 
-    pub const fn focus_diff_pane(&mut self) -> bool {
+    pub fn focus_diff_pane(&mut self) -> bool {
         if !self.diff_pane.visible {
             return false;
         }
-        self.normal_focus = NormalFocus::DiffPane;
+        self.set_normal_focus(NormalFocus::DiffPane);
         true
     }
 
@@ -180,7 +180,7 @@ impl App {
     pub fn toggle_diff_pane(&mut self) -> Option<AppAction> {
         if self.diff_pane.visible {
             if !self.diff_pane.last_render_wide.get() && !self.is_diff_pane_focused() {
-                self.normal_focus = NormalFocus::DiffPane;
+                self.set_normal_focus(NormalFocus::DiffPane);
                 return Some(self.request_diff_refresh(false));
             }
             self.close_diff_pane();

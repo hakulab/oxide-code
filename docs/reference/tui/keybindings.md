@@ -161,16 +161,16 @@ When a permission prompt opens while you are actively typing in the composer, si
 
 When background subagents, teammates, or plugin tasks are active, a task strip renders below the composer (configured under [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the first row.
 
-| Key     | Description                                                                                         |
-| ------- | --------------------------------------------------------------------------------------------------- |
-| `Up`    | Move to the previous background task row (or return to composer on the first row)                   |
-| `Down`  | Move to the next background task row                                                                |
-| `Right` | Expand the selected collapsed finished-tasks summary row                                            |
-| `Left`  | Collapse the finished-tasks summary row (or jump to it from an expanded finished task)              |
-| `Enter` | Open the fullscreen live preview for the selected task, or toggle the finished-tasks summary row    |
-| `k`     | Cancel the selected active background task                                                          |
-| `x`     | Dismiss the selected finished task row, or dismiss all finished tasks from the finished summary row |
-| `Esc`   | Return keyboard focus to the composer                                                               |
+| Key     | Description                                                                                               |
+| ------- | --------------------------------------------------------------------------------------------------------- |
+| `Up`    | Move to the previous background task row (or return to composer on the first row)                         |
+| `Down`  | Move to the next background task row                                                                      |
+| `Right` | Expand the selected collapsed finished-tasks summary row                                                  |
+| `Left`  | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)      |
+| `Enter` | Open the fullscreen live preview for the selected task, or toggle the finished-tasks summary row          |
+| `k`     | Cancel the selected active background task                                                                |
+| `x`     | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row |
+| `Esc`   | Return keyboard focus to the composer                                                                     |
 
 ## Diff Side Pane
 
