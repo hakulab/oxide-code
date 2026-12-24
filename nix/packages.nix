@@ -61,8 +61,7 @@ let
       pkgs.makeBinaryWrapper
     ];
     postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-      wrapProgram $out/bin/ox \
-        --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}
+      wrapProgram $out/bin/ox --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}
     '';
   };
 
