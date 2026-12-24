@@ -2,7 +2,7 @@
 
 use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    format_mode_label, render_bar, render_label_spans, resolve_command_segment,
+    format_mode_label, mode_accent_style, render_bar, render_label_spans, resolve_command_segment,
     resolve_context_usage, resolved_segment_override,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
@@ -131,27 +131,16 @@ fn render_pill_mode(
 ) -> Option<(String, Option<Color>, Style)> {
     let mode = ctx.session_mode?;
     let label = format_mode_label(mode, ctx.ascii).to_owned();
-    let bar_style = track_style(theme);
-    let (bg, style) = match mode {
-        SessionMode::Yolo => pill_body_style(
-            theme.tool_error.fg,
+    let (bg, style) = if let Some(accent) = mode_accent_style(mode, theme) {
+        pill_body_style(
+            accent.fg,
             theme.selected.fg,
-            true,
-            theme.tool_error,
-        ),
-        SessionMode::Manual => pill_body_style(
-            theme.tool_running.fg,
-            theme.selected.fg,
-            false,
-            theme.tool_running,
-        ),
-        SessionMode::Plan => pill_body_style(
-            theme.border_focused.fg,
-            theme.selected.fg,
-            false,
-            theme.border_focused,
-        ),
-        SessionMode::Auto => pill_body_style(theme.border.fg, bar_style.fg, false, bar_style),
+            mode == SessionMode::Yolo,
+            accent,
+        )
+    } else {
+        let bar_style = track_style(theme);
+        pill_body_style(theme.border.fg, bar_style.fg, false, bar_style)
     };
     Some((label, bg, style))
 }

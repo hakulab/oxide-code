@@ -53,7 +53,7 @@ pub enum StatusLineStyle {
 pub enum StatusSegmentKind {
     /// Active model display name or wire model identifier.
     Model,
-    /// Active session execution mode (`Auto`, `Plan`, `Manual`, or `YOLO`).
+    /// Active [`SessionMode`](crate::protocol::SessionMode) execution posture.
     Mode,
     /// Context token usage with configurable color thresholds.
     Context,

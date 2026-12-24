@@ -4,12 +4,12 @@ use insta::assert_snapshot;
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use super::{render_statusline_line, render_statusline_output};
-use crate::color::{AnsiColor, Color, Effects, parse_ansi_spans, rgb};
+use super::{format_mode_label, render_statusline_line, render_statusline_output};
+use crate::color::{AnsiColor, Color, Effects, StyledSpan, parse_ansi_spans, rgb};
 use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
 use crate::protocol::{
-    ContextInput, GlyphsInput, HitRegionAction, ModelInput, SessionMode, StatusLineInput,
-    SurfaceHitRegion, ThemeInput, ThemeStyle,
+    ContextInput, GlyphsInput, HitRegionAction, ModelInput, ResolvedTheme, SessionMode,
+    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, resolve_theme,
 };
 
 pub(super) fn sample_input() -> StatusLineInput {
@@ -96,51 +96,6 @@ fn three_layer_color_overrides_and_wcag_contrast_fg() {
 }
 
 #[test]
-fn narrow_width_hides_whole_segments_in_default_priority_order() {
-    let cmd = vec!["git".to_owned(), "branch".to_owned()];
-    let mut outputs = BTreeMap::new();
-    outputs.insert(cmd.clone(), "main".to_owned());
-
-    let cfg = StatusLineConfig::with_segments(
-        vec![
-            StatusSegment::model(),
-            StatusSegment::status(),
-            StatusSegment::context(),
-            StatusSegment::command_segment(cmd),
-        ],
-        vec![StatusSegment::expanded()],
-    )
-    .with_style(StatusLineStyle::Plain);
-
-    let mut input = sample_input();
-    input.status = "tool:bash".to_owned();
-
-    let matrix = [47_u16, 46, 36, 29, 18, 10]
-        .into_iter()
-        .map(|width| {
-            let mut framed = input.clone();
-            framed.width = width;
-            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-            assert_eq!(plain.width(), usize::from(width));
-            format!("{width:2}: |{plain}|")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert_snapshot!(
-        matrix,
-        @"
-    47: | Test Model · bash · Ctx: 21% · main  expanded |
-    46: | Test Model · bash · Ctx: 21% · main          |
-    36: | Test Model · bash · Ctx: 21%       |
-    29: | Test Model · bash           |
-    18: | Test Model       |
-    10: | Test Mo… |
-    "
-    );
-}
-
-#[test]
 fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
     let rows = collect_mode_matrix_rows();
     assert_snapshot!(
@@ -196,7 +151,7 @@ fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
 }
 
 fn collect_mode_matrix_rows() -> Vec<String> {
-    let theme = crate::protocol::resolve_theme(&ThemeInput::default());
+    let theme = resolve_theme(&ThemeInput::default());
     let modes = [
         ("none", None),
         ("auto", Some(SessionMode::Auto)),
@@ -261,29 +216,35 @@ fn collect_mode_matrix_rows() -> Vec<String> {
 }
 
 fn assert_mode_span_style(
-    spans: &[crate::color::StyledSpan],
+    spans: &[StyledSpan],
     style: StatusLineStyle,
     mode: SessionMode,
     nerd: bool,
     ascii: bool,
-    theme: &crate::protocol::ResolvedTheme,
+    theme: &ResolvedTheme,
     case: &str,
 ) {
-    let label = super::format_mode_label(mode, ascii);
+    let label = format_mode_label(mode, ascii);
     let mode_idx = spans
         .iter()
         .position(|s| s.text.contains(label))
         .unwrap_or_else(|| panic!("missing mode span {label:?} for {case}: {spans:?}"));
     let mode_span = &spans[mode_idx];
     let is_yolo = mode == SessionMode::Yolo;
+    let expected_text_fg = match mode {
+        SessionMode::Auto => theme.muted.fg,
+        SessionMode::Plan => theme.border_focused.fg,
+        SessionMode::Manual => theme.tool_running.fg,
+        SessionMode::Yolo => theme.tool_error.fg,
+    };
 
     match style {
         StatusLineStyle::Pill => {
             let expected_bg = match mode {
-                SessionMode::Yolo => theme.tool_error.fg,
-                SessionMode::Manual => theme.tool_running.fg,
-                SessionMode::Plan => theme.border_focused.fg,
                 SessionMode::Auto => theme.border.fg,
+                SessionMode::Plan => theme.border_focused.fg,
+                SessionMode::Manual => theme.tool_running.fg,
+                SessionMode::Yolo => theme.tool_error.fg,
             };
             assert_eq!(mode_span.style.bg, expected_bg, "pill bg for {case}");
             assert_eq!(
@@ -293,13 +254,7 @@ fn assert_mode_span_style(
             );
         }
         StatusLineStyle::Plain => {
-            let expected_fg = match mode {
-                SessionMode::Yolo => theme.tool_error.fg,
-                SessionMode::Manual => theme.tool_running.fg,
-                SessionMode::Plan => theme.border_focused.fg,
-                SessionMode::Auto => theme.muted.fg,
-            };
-            assert_eq!(mode_span.style.fg, expected_fg, "plain fg for {case}");
+            assert_eq!(mode_span.style.fg, expected_text_fg, "plain fg for {case}");
             assert_eq!(
                 mode_span.style.bg, theme.status_bar.bg,
                 "plain bg for {case}"
@@ -344,12 +299,65 @@ fn assert_mode_span_style(
                 );
             } else {
                 assert_eq!(
+                    mode_span.style.fg, expected_text_fg,
+                    "powerline fg for {case}"
+                );
+                assert_eq!(
                     mode_span.style.bg, theme.status_bar.bg,
                     "powerline bg for {case}"
+                );
+                assert!(
+                    !mode_span.style.add_effects.contains(Effects::BOLD),
+                    "powerline non-YOLO should not be bold for {case}"
                 );
             }
         }
     }
+}
+
+#[test]
+fn narrow_width_hides_whole_segments_in_default_priority_order() {
+    let cmd = vec!["git".to_owned(), "branch".to_owned()];
+    let mut outputs = BTreeMap::new();
+    outputs.insert(cmd.clone(), "main".to_owned());
+
+    let cfg = StatusLineConfig::with_segments(
+        vec![
+            StatusSegment::model(),
+            StatusSegment::status(),
+            StatusSegment::context(),
+            StatusSegment::command_segment(cmd),
+        ],
+        vec![StatusSegment::expanded()],
+    )
+    .with_style(StatusLineStyle::Plain);
+
+    let mut input = sample_input();
+    input.status = "tool:bash".to_owned();
+
+    let matrix = [47_u16, 46, 36, 29, 18, 10]
+        .into_iter()
+        .map(|width| {
+            let mut framed = input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            format!("{width:2}: |{plain}|")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert_snapshot!(
+        matrix,
+        @"
+    47: | Test Model · bash · Ctx: 21% · main  expanded |
+    46: | Test Model · bash · Ctx: 21% · main          |
+    36: | Test Model · bash · Ctx: 21%       |
+    29: | Test Model · bash           |
+    18: | Test Model       |
+    10: | Test Mo… |
+    "
+    );
 }
 
 #[test]

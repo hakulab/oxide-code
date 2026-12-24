@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::plugin::SessionMode;
+
 const DEFAULT_WIDTH: u16 = 80;
 const DEFAULT_STATUS_SEPARATOR: &str = " · ";
 
@@ -369,7 +371,7 @@ pub struct StatusLineInput {
     pub status: String,
     /// Active session execution mode, omitted when suppressed (for example during startup).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_mode: Option<crate::plugin::SessionMode>,
+    pub session_mode: Option<SessionMode>,
     /// Number of currently active background tasks, omitted when zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_tasks: Option<u32>,

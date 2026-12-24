@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::catalog::ModelPricing;
@@ -355,10 +356,7 @@ fn statusline_input_populates_visible_session_mode() {
     );
 
     app.begin_plugin_load(PluginLoadKind::Startup);
-    app.handle_key(crossterm::event::KeyEvent::new(
-        crossterm::event::KeyCode::BackTab,
-        crossterm::event::KeyModifiers::SHIFT,
-    ));
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
     app.set_session_mode_silent(SessionMode::Manual);
     assert_eq!(
         app.statusline_input(80).session_mode,

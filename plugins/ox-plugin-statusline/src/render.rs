@@ -336,21 +336,6 @@ fn effective_slot_priority(segment: &StatusSegment, ctx: &RenderContext<'_>) -> 
     }
 }
 
-pub(super) const fn format_mode_label(mode: SessionMode, ascii: bool) -> &'static str {
-    match mode {
-        SessionMode::Auto => "Auto",
-        SessionMode::Plan => "Plan",
-        SessionMode::Manual => "Manual",
-        SessionMode::Yolo => {
-            if ascii {
-                "! YOLO"
-            } else {
-                "⚠ YOLO"
-            }
-        }
-    }
-}
-
 fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
     match kind {
         StatusSegmentKind::Context => Some(HitRegionAction::SlashCommand {
@@ -513,14 +498,11 @@ fn render_text_segment(
         StatusSegmentKind::Mode => {
             let mode = ctx.session_mode?;
             let label = format_mode_label(mode, ctx.ascii).to_owned();
-            let (style, bg) = match mode {
-                SessionMode::Yolo => (
-                    theme.tool_error.add_effect(Effects::BOLD),
-                    theme.tool_error.fg,
-                ),
-                SessionMode::Manual => (theme.tool_running, None),
-                SessionMode::Plan => (theme.border_focused, None),
-                SessionMode::Auto => (theme.muted, None),
+            let base = mode_accent_style(mode, theme).unwrap_or(theme.muted);
+            let (style, bg) = if mode == SessionMode::Yolo {
+                (base.add_effect(Effects::BOLD), base.fg)
+            } else {
+                (base, None)
             };
             (label, style, Vec::new(), bg)
         }
@@ -585,6 +567,30 @@ fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> 
         (Some(theme_style), None) => Some(theme_style),
         (None, Some(seg_style)) => Some(seg_style),
         (None, None) => None,
+    }
+}
+
+const fn format_mode_label(mode: SessionMode, ascii: bool) -> &'static str {
+    match mode {
+        SessionMode::Auto => "Auto",
+        SessionMode::Plan => "Plan",
+        SessionMode::Manual => "Manual",
+        SessionMode::Yolo => {
+            if ascii {
+                "! YOLO"
+            } else {
+                "⚠ YOLO"
+            }
+        }
+    }
+}
+
+const fn mode_accent_style(mode: SessionMode, theme: &ResolvedTheme) -> Option<Style> {
+    match mode {
+        SessionMode::Auto => None,
+        SessionMode::Plan => Some(theme.border_focused),
+        SessionMode::Manual => Some(theme.tool_running),
+        SessionMode::Yolo => Some(theme.tool_error),
     }
 }
 
