@@ -5,13 +5,14 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use indoc::indoc;
 use ox_protocol::display::ToolDisplay;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    AgentSpawner, PromoteOutcome, SpawnLifecycle, SpawnPersistence, SpawnSpec, TeamHandle,
-    TeamSpawnOptions,
+    AgentSpawner, DefaultModelSummary, PromoteOutcome, SpawnLifecycle, SpawnPersistence, SpawnSpec,
+    TeamHandle, TeamSpawnOptions,
 };
 #[cfg(doc)]
 use crate::agent::Agent;
@@ -26,6 +27,7 @@ use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
 const MAX_SPEC_MODEL_KEYS: usize = 20;
+const MAX_PROFILE_TOOLS: usize = 12;
 
 /// Built-in tool that delegates a self-contained task to a spawned [`Agent`].
 pub struct InvokeSubagentTool {
@@ -182,31 +184,46 @@ impl InvokeSubagentTool {
     }
 
     fn build_description(&self) -> String {
-        let mut description =
-            "Delegate a self-contained task to a fresh subagent and return its final response."
-                .to_owned();
-        let described: Vec<(&str, &str)> = self
-            .spawner
-            .profiles
-            .iter()
-            .filter_map(|(name, profile)| {
-                profile
-                    .description
-                    .as_deref()
-                    .map(|desc| (name.as_str(), desc))
-            })
-            .collect();
-        if !described.is_empty() {
-            description.push_str("\n\nAvailable profiles:");
-            for (name, desc) in described {
-                description.push_str("\n- ");
-                description.push_str(name);
-                description.push_str(": ");
-                description.push_str(desc);
-            }
+        let mut description = "Delegate a self-contained task to a fresh subagent.".to_owned();
+
+        let default_target = format_default_model_target(&self.spawner.default_model_summary());
+        _ = write!(
+            description,
+            "\n\nIf neither the call nor its profile specifies `model`, the subagent inherits the active session model {default_target}."
+        );
+
+        if self.team.is_some() {
+            description.push_str("\n\n");
+            description.push_str(indoc! {"
+                Background execution:
+                - Runs in the foreground by default and returns the final response directly.
+                - Pass `background: true` for long-running or parallel work to return immediately with the assigned agent name and receive a completion notification by default (`notify_on_complete: true`).
+                - Pass `persistent: true` (implies `background: true`) to keep a teammate alive for follow-up turns. Persistent teammates retain `send_message` and `list_peers` even with a restricted profile."
+            });
+        } else {
+            description.push_str(
+                "\n\nBackground execution: foreground only in this runtime (`background: true` and `persistent: true` are unavailable).",
+            );
         }
 
         let model_keys = self.spawner.configured_model_keys();
+        let described = self.spawner.profiles.iter().filter_map(|(name, profile)| {
+            profile
+                .description
+                .as_deref()
+                .map(|desc| (name, desc, profile))
+        });
+        for (index, (name, desc, profile)) in described.enumerate() {
+            if index == 0 {
+                description.push_str("\n\nAvailable profiles:");
+            }
+            _ = write!(description, "\n- {name}: {desc}");
+            let meta = format_profile_metadata(profile, &model_keys);
+            if !meta.is_empty() {
+                _ = write!(description, " [{meta}]");
+            }
+        }
+
         if !model_keys.is_empty() {
             description.push_str("\n\nAvailable model keys:");
             for (key, provider) in model_keys.iter().take(MAX_SPEC_MODEL_KEYS) {
@@ -424,6 +441,59 @@ impl Tool for InvokeSubagentTool {
     }
 }
 
+fn format_default_model_target(summary: &DefaultModelSummary) -> String {
+    let model = &summary.model;
+    let distinct_key = summary.model_key.as_deref().filter(|key| *key != model);
+    match (distinct_key, summary.provider.as_deref()) {
+        (Some(key), Some(provider)) => format!("`{key}` (`{model}`, provider: {provider})"),
+        (Some(key), None) => format!("`{key}` (`{model}`)"),
+        (None, Some(provider)) => format!("`{model}` (provider: {provider})"),
+        (None, None) => format!("`{model}`"),
+    }
+}
+
+fn format_profile_metadata(profile: &AgentProfile, model_keys: &[(String, String)]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+
+    if profile.read_only {
+        parts.push("read-only".to_owned());
+    }
+    if let Some(tools) = profile.tools.as_deref() {
+        parts.push(format_profile_tools(tools));
+    }
+
+    if let Some(model) = profile.model.as_deref() {
+        if let Some((_, provider)) = model_keys.iter().find(|(key, _)| key == model) {
+            parts.push(format!("model: {model} (provider: {provider})"));
+        } else {
+            parts.push(format!("model: {model}"));
+        }
+    }
+
+    if let Some(effort) = profile.reasoning_effort {
+        parts.push(format!("effort: {effort}"));
+    }
+
+    if let Some(max_turns) = profile.max_turns {
+        parts.push(format!("max_turns: {max_turns}"));
+    }
+
+    parts.join("; ")
+}
+
+fn format_profile_tools(tools: &[String]) -> String {
+    if tools.is_empty() {
+        return "tool allowlist: none".to_owned();
+    }
+    let mut listed: Vec<_> = tools.iter().take(MAX_PROFILE_TOOLS).cloned().collect();
+    if tools.len() > MAX_PROFILE_TOOLS {
+        let remaining = tools.len() - MAX_PROFILE_TOOLS;
+        listed.push(format!("... ({remaining} more)"));
+    }
+    let joined = listed.join(", ");
+    format!("tool allowlist: {joined}")
+}
+
 fn derive_notify_peer(agent_id: Option<&str>) -> String {
     let Some(raw) = agent_id.map(str::trim).filter(|id| !id.is_empty()) else {
         return ROOT_PEER_ID.to_owned();
@@ -471,31 +541,197 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use super::InvokeSubagentTool;
+    use super::{DefaultModelSummary, InvokeSubagentTool, format_default_model_target};
     use crate::catalog::ModelCatalog;
-    use crate::client::Wire;
-    use crate::config::{ModelConfig, ProviderWire};
-    use crate::subagent::{
-        AgentSpawner, ConfigModelResolver, ModelResolution, ResolvedModelTarget,
-    };
-    use crate::test_support::{ScriptedWire, TEST_MODEL, test_provider_config};
+    use crate::client::{ReasoningEffort, Wire};
+    use crate::config::{AgentProfile, ProviderWire};
+    use crate::subagent::tests::{test_model, test_target};
+    use crate::subagent::{AgentSpawner, ConfigModelResolver, ModelResolution, TeamHandle};
+    use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
     use crate::tools::{Tool as _, ToolRegistry};
+
+    #[test]
+    fn invoke_subagent_spec_documents_default_model_routing_and_dynamic_switch() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+
+        let fallback_spawner =
+            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let fallback_desc = InvokeSubagentTool::new(fallback_spawner).spec().description;
+        assert!(
+            fallback_desc.contains(&format!(
+                "inherits the active session model `{TEST_MODEL}`."
+            )),
+            "unexpected fallback description: {fallback_desc}"
+        );
+
+        let default_target = test_target(&wire, TEST_MODEL, "openai", ModelResolution::Inherited);
+        let models = BTreeMap::from([
+            ("main".to_owned(), test_model("primary", TEST_MODEL)),
+            ("alt".to_owned(), test_model("secondary", TEST_MODEL_ALT)),
+        ]);
+        let resolver = Arc::new(
+            ConfigModelResolver::new(
+                Arc::clone(&wire),
+                Some("primary".to_owned()),
+                default_target,
+                BTreeMap::new(),
+                models,
+                BTreeMap::new(),
+                ModelCatalog::default(),
+            )
+            .with_default_model_key(Some("main".to_owned())),
+        );
+        let spawner =
+            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL)
+                .with_model_resolver(resolver.clone());
+        let tool = InvokeSubagentTool::new(spawner);
+
+        let initial_desc = tool.spec().description;
+        assert!(
+            initial_desc.contains(&format!("`main` (`{TEST_MODEL}`, provider: primary)")),
+            "unexpected initial description: {initial_desc}"
+        );
+
+        let switched_target = test_target(
+            &wire,
+            TEST_MODEL_ALT,
+            "anthropic",
+            ModelResolution::ConfiguredKey {
+                key: "alt".to_owned(),
+                provider_alias: "secondary".to_owned(),
+            },
+        );
+        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
+
+        let switched_desc = tool.spec().description;
+        assert!(
+            switched_desc.contains(&format!("`alt` (`{TEST_MODEL_ALT}`, provider: secondary)")),
+            "unexpected switched description: {switched_desc}"
+        );
+    }
+
+    #[test]
+    fn invoke_subagent_spec_documents_background_guidance_by_team_support() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+
+        let fg_desc = InvokeSubagentTool::new(spawner.clone()).spec().description;
+        assert!(fg_desc.contains("foreground only"));
+        assert!(!fg_desc.contains("`notify_on_complete: true`"));
+
+        let team = Arc::new(TeamHandle::new(spawner.clone()));
+        let team_desc = InvokeSubagentTool::with_team(spawner, team)
+            .spec()
+            .description;
+        assert!(!team_desc.contains("foreground only"));
+        assert!(team_desc.contains("`background: true`"));
+        assert!(team_desc.contains("`notify_on_complete: true`"));
+        assert!(team_desc.contains("`persistent: true`"));
+        assert!(team_desc.contains("`send_message`"));
+        assert!(team_desc.contains("`list_peers`"));
+    }
+
+    #[test]
+    fn invoke_subagent_spec_annotates_profile_metadata_and_hides_without_description() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let default_target = test_target(&wire, TEST_MODEL, "openai", ModelResolution::Inherited);
+        let models = BTreeMap::from([("fast".to_owned(), test_model("secondary", TEST_MODEL_ALT))]);
+        let many_tools: Vec<String> = (0..15).map(|idx| format!("tool_{idx:02}")).collect();
+        let profiles = BTreeMap::from([
+            (
+                "explorer".to_owned(),
+                AgentProfile {
+                    description: Some("Read-only researcher".to_owned()),
+                    model: Some("fast".to_owned()),
+                    reasoning_effort: Some(ReasoningEffort::Low),
+                    read_only: true,
+                    max_turns: Some(8),
+                    ..AgentProfile::default()
+                },
+            ),
+            (
+                "inspector".to_owned(),
+                AgentProfile {
+                    description: Some("Inspector".to_owned()),
+                    read_only: true,
+                    tools: Some(vec!["read".to_owned()]),
+                    ..AgentProfile::default()
+                },
+            ),
+            (
+                "many".to_owned(),
+                AgentProfile {
+                    description: Some("Broad worker".to_owned()),
+                    tools: Some(many_tools),
+                    model: Some("raw-wire".to_owned()),
+                    ..AgentProfile::default()
+                },
+            ),
+            (
+                "no-tools".to_owned(),
+                AgentProfile {
+                    description: Some("Pure thinker".to_owned()),
+                    tools: Some(Vec::new()),
+                    ..AgentProfile::default()
+                },
+            ),
+            (
+                "plain".to_owned(),
+                AgentProfile {
+                    description: Some("Plain helper".to_owned()),
+                    ..AgentProfile::default()
+                },
+            ),
+            (
+                "hidden".to_owned(),
+                AgentProfile {
+                    model: Some("fast".to_owned()),
+                    read_only: true,
+                    ..AgentProfile::default()
+                },
+            ),
+        ]);
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&wire),
+            Some("primary".to_owned()),
+            default_target,
+            BTreeMap::new(),
+            models,
+            profiles.clone(),
+            ModelCatalog::default(),
+        ));
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+            .with_model_resolver(resolver)
+            .with_profiles(Arc::new(profiles));
+        let desc = InvokeSubagentTool::new(spawner).spec().description;
+
+        let profile = |prefix: &str| desc.lines().find(|line| line.starts_with(prefix)).unwrap();
+        let explorer = profile("- explorer:");
+        assert!(explorer.contains("read-only"));
+        assert!(explorer.contains("model: fast"));
+        assert!(explorer.contains("provider: secondary"));
+        assert!(explorer.contains("effort: low"));
+        assert!(explorer.contains("max_turns: 8"));
+
+        let inspector = profile("- inspector:");
+        assert!(inspector.contains("read-only"));
+        assert!(inspector.contains("tool allowlist: read"));
+
+        let many = profile("- many:");
+        assert!(many.contains("tool_11"));
+        assert!(many.contains("3 more"));
+        assert!(!many.contains("tool_12"));
+        assert!(many.contains("model: raw-wire"));
+
+        assert!(profile("- no-tools:").contains("tool allowlist: none"));
+        assert!(desc.lines().any(|line| line == "- plain: Plain helper"));
+        assert!(!desc.contains("hidden"));
+    }
 
     #[test]
     fn invoke_subagent_spec_clarifies_model_and_lists_available_model_keys() {
         let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let default_target = ResolvedModelTarget {
-            wire: Arc::clone(&wire),
-            model: TEST_MODEL.to_owned(),
-            provider: Some("openai".to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ModelResolution::Inherited,
-        };
+        let default_target = test_target(&wire, TEST_MODEL, "openai", ModelResolution::Inherited);
         let providers = BTreeMap::from([(
             "primary".to_owned(),
             test_provider_config(ProviderWire::OpenAi),
@@ -504,15 +740,7 @@ mod tests {
         for idx in 0..22 {
             models.insert(
                 format!("model-{idx:02}"),
-                ModelConfig {
-                    provider: "primary".to_owned(),
-                    model: format!("wire-model-{idx:02}"),
-                    extends: None,
-                    context_window: None,
-                    max_output_tokens: None,
-                    reasoning_effort: None,
-                    pricing: None,
-                },
+                test_model("primary", &format!("wire-model-{idx:02}")),
             );
         }
         let resolver = Arc::new(ConfigModelResolver::new(
@@ -540,5 +768,32 @@ mod tests {
         assert!(spec.description.contains("- model-19 (provider: primary)"));
         assert!(!spec.description.contains("- model-20 (provider: primary)"));
         assert!(spec.description.contains("- ... (2 more)"));
+    }
+
+    #[test]
+    fn default_model_target_omits_absent_and_duplicate_fields() {
+        for (key, provider, expected) in [
+            (None, None, "`test-model`"),
+            (Some(TEST_MODEL), None, "`test-model`"),
+            (Some("main"), None, "`main` (`test-model`)"),
+            (None, Some("primary"), "`test-model` (provider: primary)"),
+            (
+                Some(TEST_MODEL),
+                Some("primary"),
+                "`test-model` (provider: primary)",
+            ),
+            (
+                Some("main"),
+                Some("primary"),
+                "`main` (`test-model`, provider: primary)",
+            ),
+        ] {
+            let summary = DefaultModelSummary {
+                model_key: key.map(str::to_owned),
+                model: TEST_MODEL.to_owned(),
+                provider: provider.map(str::to_owned),
+            };
+            assert_eq!(format_default_model_target(&summary), expected);
+        }
     }
 }

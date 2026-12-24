@@ -10,16 +10,19 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::*;
+use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
 use crate::session::{SessionArchiveFilter, SessionStore};
+use crate::subagent::tests::test_target;
+use crate::subagent::{ConfigModelResolver, ModelResolution, SpawnContext};
 use crate::test_support::{
-    RoutingWire, ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, find_tool_result,
-    mock_hook_command, text_turn_with_usage, tool_call_turn,
+    RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn,
+    find_tool_result, mock_hook_command, text_turn_with_usage, tool_call_turn,
 };
-use crate::tools::ToolRegistry;
+use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
 
 #[tokio::test]
 async fn teammates_exchange_messages_and_wake_idle_peer() {
@@ -157,6 +160,86 @@ async fn external_mailbox_send_wakes_waiting_teammate_with_injected_tools() {
     assert_eq!(final_snapshots.len(), 1);
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
     assert_eq!(final_snapshots[0].turns, 2);
+}
+
+#[tokio::test]
+async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake() {
+    let dir = tempdir().unwrap();
+    for (context, heading) in [
+        (SpawnContext::Fresh, "## Deferred Tools"),
+        (
+            SpawnContext::Fork(vec![Message::user("prior")]),
+            "## Tool Restrictions",
+        ),
+    ] {
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+            "ready", 4, 2,
+        )]));
+        let switched = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+            "done", 6, 3,
+        )]));
+        let initial_wire: Arc<dyn Wire> = wire.clone();
+        let next_wire: Arc<dyn Wire> = switched.clone();
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&initial_wire),
+            None,
+            test_target(
+                &initial_wire,
+                TEST_MODEL,
+                "openai",
+                ModelResolution::Inherited,
+            ),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        ));
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubTool::new("search").deferred().read_only()));
+        tools.register(Arc::new(StubTool::new("write")));
+        let lookup = Arc::new(StubTool::new("lookup").read_only());
+        lookup.set_available(false);
+        tools.register(lookup.clone());
+        let team = TeamHandle::new(
+            AgentSpawner::new(initial_wire, Arc::new(tools), TEST_MODEL)
+                .with_model_resolver(resolver.clone()),
+        );
+        let mut spec = SpawnSpec::new("start worker", dir.path());
+        spec.context = context;
+        spec.read_only = true;
+        spawn_teammate(&team, "worker", spec).unwrap();
+
+        _ = wait_for_snapshot(&team, "worker", |s| {
+            s.state == TeammateState::Waiting && s.turns == 1
+        })
+        .await;
+        lookup.set_available(true);
+        resolver.set_default_target(test_target(
+            &next_wire,
+            TEST_MODEL_ALT,
+            "anthropic",
+            ModelResolution::Inherited,
+        ));
+        team.mailbox()
+            .send("coordinator", "worker", "follow up")
+            .unwrap();
+        let snapshot = wait_for_snapshot(&team, "worker", |s| {
+            s.state == TeammateState::Waiting && s.turns == 2
+        })
+        .await;
+
+        let initial = &wire.recorded_requests()[0];
+        let next = &switched.recorded_requests()[0];
+        assert_eq!(initial.model, TEST_MODEL);
+        assert_eq!(next.model, TEST_MODEL_ALT);
+        assert_eq!(snapshot.model, TEST_MODEL_ALT);
+        assert!(!initial.tools.iter().any(|tool| tool.name == "lookup"));
+        assert!(next.tools.iter().any(|tool| tool.name == "lookup"));
+        assert!(!next.tools.iter().any(|tool| tool.name == "write"));
+        assert!(initial.system.as_deref().unwrap().contains(heading));
+        assert_eq!(initial.system, next.system);
+        _ = team.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -530,7 +613,7 @@ async fn persistent_read_only_and_plan_mode_teammates_retain_send_message() {
         ]));
 
         let mut tools = ToolRegistry::new();
-        tools.register(Arc::new(crate::test_support::StubTool::new("write_file")));
+        tools.register(Arc::new(StubTool::new("write_file")));
         let mode_handle = Arc::new(std::sync::RwLock::new(session_mode));
         let spawner = AgentSpawner::new(
             Arc::clone(&wire) as Arc<dyn Wire>,
@@ -604,10 +687,12 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
     ]));
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(
-        crate::test_support::StubTool::new("read_file").read_only(),
-    ));
-    tools.register(Arc::new(crate::test_support::StubTool::new("write_file")));
+    tools.register(Arc::new(StubTool::new("read_file").read_only()));
+    tools.register(Arc::new(StubTool::new("write_file")));
+    tools.register(Arc::new(StubTool::new("edit").deferred()));
+    let lookup = Arc::new(StubTool::new("lookup").read_only().deferred());
+    lookup.set_available(false);
+    tools.register(lookup.clone());
     let mode_handle = Arc::new(std::sync::RwLock::new(SessionMode::Plan));
     let spawner = AgentSpawner::new(
         Arc::clone(&wire) as Arc<dyn Wire>,
@@ -631,6 +716,19 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
     assert_eq!(requests_in_plan.len(), 2);
     assert!(
         !requests_in_plan[0]
+            .system
+            .as_deref()
+            .unwrap()
+            .contains("## Deferred Tools")
+    );
+    assert!(
+        !requests_in_plan[0]
+            .tools
+            .iter()
+            .any(|tool| tool.name == LOAD_TOOL_SCHEMAS_NAME)
+    );
+    assert!(
+        !requests_in_plan[0]
             .tools
             .iter()
             .any(|spec| spec.name == "write_file"),
@@ -643,6 +741,7 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
         "write_file must be blocked in Plan mode"
     );
 
+    lookup.set_available(true);
     *mode_handle.write().expect("lock session mode") = SessionMode::Manual;
     team.mailbox()
         .send("lead", "worker", "plan approved, write now")
@@ -656,6 +755,15 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
 
     let requests_after = wire.recorded_requests();
     assert_eq!(requests_after.len(), 4);
+    let catalog = requests_after[2].system.as_deref().unwrap();
+    assert!(catalog.contains("- `edit`"));
+    assert!(catalog.contains("- `lookup`"));
+    assert!(
+        requests_after[2]
+            .tools
+            .iter()
+            .any(|tool| tool.name == LOAD_TOOL_SCHEMAS_NAME)
+    );
     assert!(
         requests_after[2]
             .tools
@@ -787,7 +895,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
         crate::test_support::text_turn("catalog done"),
         crate::test_support::text_turn("fallback done"),
     ]));
-    let catalog = crate::catalog::ModelCatalog::from_toml(indoc! {r#"
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
         [[models]]
         id = "named-wire-model"
         name = "Display Test Model"
@@ -796,7 +904,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
         max_output_tokens = 1024
     "#})
     .unwrap();
-    let resolver = Arc::new(crate::subagent::ConfigModelResolver::new(
+    let resolver = Arc::new(ConfigModelResolver::new(
         Arc::clone(&wire),
         None,
         crate::subagent::ResolvedModelTarget {
@@ -809,7 +917,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
-            resolution: crate::subagent::ModelResolution::Inherited,
+            resolution: ModelResolution::Inherited,
         },
         BTreeMap::new(),
         BTreeMap::new(),

@@ -823,12 +823,14 @@ fn render_subagent_strip_appears_below_input_only_when_active() {
 
     app.apply_team_event(ox_core::subagent::TeamEvent::StateChanged {
         name: "reviewer".into(),
+        model: TEST_MODEL.to_owned(),
         state: TeammateState::Completed,
         turns: 1,
         session_id: None,
     });
     app.apply_team_event(ox_core::subagent::TeamEvent::StateChanged {
         name: "tester".into(),
+        model: TEST_MODEL.to_owned(),
         state: TeammateState::Completed,
         turns: 1,
         session_id: None,

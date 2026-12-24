@@ -31,8 +31,24 @@ pub enum SpawnContext {
     /// Start with a clean conversation containing only the spawn prompt.
     #[default]
     Fresh,
-    /// Continue from an existing message history with the spawn prompt appended.
+    /// Fork from a parent conversation's message history with the spawn prompt appended.
     Fork(Vec<Message>),
+}
+
+impl SpawnContext {
+    pub(super) fn history_len(&self) -> usize {
+        match self {
+            Self::Fresh => 0,
+            Self::Fork(history) => history.len(),
+        }
+    }
+
+    pub(super) fn into_history(self) -> Vec<Message> {
+        match self {
+            Self::Fresh => Vec::new(),
+            Self::Fork(history) => history,
+        }
+    }
 }
 
 /// Lifecycle policy for a spawned [`Agent`].
@@ -67,7 +83,7 @@ pub enum SpawnPersistence {
 pub struct SpawnSpec {
     /// User prompt that starts the spawned agent's run.
     pub prompt: String,
-    /// Whether the subagent starts with an empty history or forks the parent conversation.
+    /// Initial conversation history and how to apply the spawn prompt.
     pub context: SpawnContext,
     /// Whether the subagent exits after one task or stays alive for follow-up messages.
     pub lifecycle: SpawnLifecycle,

@@ -40,7 +40,10 @@ use crate::prompt::PromptTokenBreakdown;
 use crate::session::{SessionLease, SessionStore};
 use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
-use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
+use crate::tools::{
+    ToolContext, ToolRegistry, exit_plan_mode_spec, format_deferred_tools_section,
+    load_tool_schemas_spec,
+};
 
 pub use self::compaction::PreparedCompaction;
 pub use self::complete::{HostCompleteError, run_host_complete, run_host_complete_cancellable};
@@ -386,6 +389,7 @@ pub type SystemPromptRefresher =
 pub(super) struct AgentRuntime {
     pub(super) wire: Arc<dyn Wire>,
     pub(super) tools: Arc<ToolRegistry>,
+    include_deferred_catalog: bool,
     pub(super) tool_ctx: ToolContext,
     pub(super) hooks: HookRunner,
     pub(super) skills: Arc<SkillRegistry>,
@@ -434,6 +438,7 @@ impl Agent {
             runtime: AgentRuntime {
                 wire,
                 tools,
+                include_deferred_catalog: false,
                 tool_ctx,
                 hooks: HookRunner::default(),
                 skills: Arc::new(SkillRegistry::new()),
@@ -465,6 +470,12 @@ impl Agent {
     #[must_use]
     pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
         self.runtime.skills = skills;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_deferred_tool_catalog(mut self) -> Self {
+        self.runtime.include_deferred_catalog = true;
         self
     }
 
@@ -686,6 +697,24 @@ impl Agent {
         target: &ResolvedModelTarget,
         catalog_model: Option<&CatalogModel>,
     ) {
+        let resolver = self.runtime.attachments_config.as_ref().and_then(|config| {
+            let plugins = self.runtime.plugins.clone().or_else(|| {
+                self.runtime
+                    .attachment_resolver
+                    .as_ref()
+                    .and_then(|resolver| resolver.plugins().cloned())
+            });
+            AttachmentResolver::from_optional_model(config.clone(), catalog_model.cloned())
+                .map(|resolver| Arc::new(resolver.with_optional_plugins(plugins)))
+        });
+        self.apply_model_target_with_resolver(target, resolver);
+    }
+
+    pub(crate) fn apply_model_target_with_resolver(
+        &mut self,
+        target: &ResolvedModelTarget,
+        resolver: Option<Arc<AttachmentResolver>>,
+    ) {
         let model_changed = self.config.model != target.model;
         self.runtime.wire = Arc::clone(&target.wire);
         self.config.model.clone_from(&target.model);
@@ -694,17 +723,7 @@ impl Agent {
         self.config.context_window = target.context_window;
         self.config.max_output_tokens = target.max_output_tokens;
         self.config.reasoning_effort = target.reasoning_effort;
-        self.runtime.attachment_resolver =
-            self.runtime.attachments_config.as_ref().and_then(|config| {
-                let plugins = self.runtime.plugins.clone().or_else(|| {
-                    self.runtime
-                        .attachment_resolver
-                        .as_ref()
-                        .and_then(|resolver| resolver.plugins().cloned())
-                });
-                AttachmentResolver::from_optional_model(config.clone(), catalog_model.cloned())
-                    .map(|resolver| Arc::new(resolver.with_optional_plugins(plugins)))
-            });
+        self.runtime.attachment_resolver = resolver;
         if model_changed {
             self.refresh_system_prompt();
         }
@@ -993,8 +1012,8 @@ impl LoopState {
         };
 
         let mode = self.ctx.session_mode();
-        let specs = self.build_active_tool_specs(mode);
-        let req = build_turn_request(&self.config, mode, wire_messages, specs);
+        let (specs, catalog) = self.build_active_tool_specs(mode);
+        let req = build_turn_request(&self.config, mode, wire_messages, specs, catalog.as_deref());
 
         let turn = match run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
         {
@@ -1057,7 +1076,7 @@ impl LoopState {
             .await
     }
 
-    fn build_active_tool_specs(&self, mode: SessionMode) -> Vec<ToolSpec> {
+    fn build_active_tool_specs(&self, mode: SessionMode) -> (Vec<ToolSpec>, Option<String>) {
         let read_only = mode == SessionMode::Plan;
         let active_names: BTreeSet<&str> = self
             .active_deferred_tools
@@ -1076,13 +1095,23 @@ impl LoopState {
         {
             specs.push(tool.spec());
         }
-        if self.ctx.runtime.tools.has_deferred_for_mode(read_only) {
+        let tools = &self.ctx.runtime.tools;
+        let (has_deferred, catalog) = if self.ctx.runtime.include_deferred_catalog {
+            let deferred = tools.deferred_specs_for_mode(read_only);
+            (
+                !deferred.is_empty(),
+                format_deferred_tools_section(&deferred),
+            )
+        } else {
+            (tools.has_deferred_for_mode(read_only), None)
+        };
+        if has_deferred {
             specs.push(load_tool_schemas_spec());
         }
         if mode == SessionMode::Plan && self.ctx.is_root_agent() {
             specs.push(exit_plan_mode_spec());
         }
-        specs
+        (specs, catalog)
     }
 
     async fn emit_turn_end(
@@ -1204,8 +1233,12 @@ fn build_turn_request(
     session_mode: SessionMode,
     messages: Vec<Message>,
     tools: Vec<ToolSpec>,
+    catalog: Option<&str>,
 ) -> Request {
     let mut system = config.system.clone();
+    if let Some(catalog) = catalog {
+        append_system_context(&mut system, catalog);
+    }
     if session_mode == SessionMode::Plan {
         append_system_context(&mut system, PLAN_MODE_GUIDANCE);
     }
@@ -1235,7 +1268,7 @@ fn build_hook_usage(usage: Usage, pricing: Option<ModelPricing>) -> HookUsage {
     }
 }
 
-pub(super) fn append_system_context(system: &mut Option<String>, ctx: &str) {
+pub(crate) fn append_system_context(system: &mut Option<String>, ctx: &str) {
     match system {
         Some(existing) if !existing.is_empty() => {
             existing.push_str("\n\n");

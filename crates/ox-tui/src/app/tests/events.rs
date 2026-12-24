@@ -9,7 +9,7 @@ use ox_core::plugin::{
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
 };
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
-use ox_core::test_support::TEST_MODEL;
+use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -292,10 +292,12 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
 
     app.apply_team_event(TeamEvent::StateChanged {
         name: "agent-1".into(),
+        model: TEST_MODEL_ALT.to_owned(),
         state: TeammateState::Completed,
         turns: 2,
         session_id: Some("session-1".into()),
     });
+    assert_eq!(app.background_tasks()[0].model(), Some(TEST_MODEL_ALT));
     assert!(!app.needs_spinner());
     app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
         "active-peer",
@@ -310,16 +312,15 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
             "task",
             TeammateState::Running,
         )));
-        app.apply_team_event(TeamEvent::StateChanged {
+        app.apply_team_event(state_change(
             name,
-            state: if idx % 2 == 0 {
+            if idx % 2 == 0 {
                 TeammateState::Completed
             } else {
                 TeammateState::Failed("boom".into())
             },
-            turns: 1,
-            session_id: None,
-        });
+            1,
+        ));
     }
 
     let names: Vec<&str> = app
@@ -338,12 +339,7 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
     assert_eq!(app.statusline_input(80).active_tasks, Some(1));
     assert!(!app.needs_spinner());
 
-    app.apply_team_event(TeamEvent::StateChanged {
-        name: "active-peer".into(),
-        state: TeammateState::Cancelled,
-        turns: 1,
-        session_id: None,
-    });
+    app.apply_team_event(state_change("active-peer", TeammateState::Cancelled, 1));
     assert_eq!(app.active_task_count(), 0);
     assert_eq!(app.statusline_input(80).active_tasks, None);
     assert!(!app.needs_spinner());
@@ -365,20 +361,10 @@ fn finished_retention_evicts_oldest_finished_rather_than_oldest_spawned() {
             "quick job",
             TeammateState::Running,
         )));
-        app.apply_team_event(TeamEvent::StateChanged {
-            name,
-            state: TeammateState::Completed,
-            turns: 1,
-            session_id: None,
-        });
+        app.apply_team_event(state_change(name, TeammateState::Completed, 1));
     }
 
-    app.apply_team_event(TeamEvent::StateChanged {
-        name: "agent-long".into(),
-        state: TeammateState::Completed,
-        turns: 3,
-        session_id: None,
-    });
+    app.apply_team_event(state_change("agent-long", TeammateState::Completed, 3));
 
     let names: Vec<&str> = app
         .background_tasks()
@@ -506,12 +492,7 @@ fn task_strip_orders_active_before_finished_and_preserves_selection() {
     assert_eq!(app.selected_task_index(), Some(1));
     assert_eq!(app.background_tasks()[1].name, "run-2");
 
-    app.apply_team_event(TeamEvent::StateChanged {
-        name: "run-1".into(),
-        state: TeammateState::Completed,
-        turns: 2,
-        session_id: None,
-    });
+    app.apply_team_event(state_change("run-1", TeammateState::Completed, 2));
     let names_after: Vec<&str> = app
         .background_tasks()
         .iter()
@@ -524,12 +505,7 @@ fn task_strip_orders_active_before_finished_and_preserves_selection() {
     assert_eq!(app.selected_task_index(), Some(0));
     assert_eq!(app.background_tasks()[0].name, "run-2");
 
-    app.apply_team_event(TeamEvent::StateChanged {
-        name: "run-2".into(),
-        state: TeammateState::Completed,
-        turns: 2,
-        session_id: None,
-    });
+    app.apply_team_event(state_change("run-2", TeammateState::Completed, 2));
     assert_eq!(app.selected_task_strip_index(), Some(1));
     assert!(matches!(
         app.task_strip_items().get(1),
@@ -981,6 +957,16 @@ fn spawn_snapshot(name: &str, description: &str, state: TeammateState) -> Teamma
         lifecycle: SpawnLifecycle::OneShot,
         state,
         turns: 0,
+        session_id: None,
+    }
+}
+
+fn state_change(name: impl Into<String>, state: TeammateState, turns: usize) -> TeamEvent {
+    TeamEvent::StateChanged {
+        name: name.into(),
+        model: TEST_MODEL.to_owned(),
+        state,
+        turns,
         session_id: None,
     }
 }

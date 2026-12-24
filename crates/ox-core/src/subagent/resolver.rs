@@ -84,6 +84,17 @@ impl ResolvedModelTarget {
     }
 }
 
+/// Summary of the inherited default model and provider used when a subagent omits `model`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultModelSummary {
+    /// Active `[models.<key>]` configuration key, if known.
+    pub model_key: Option<String>,
+    /// Wire-level model identifier.
+    pub model: String,
+    /// Active provider alias or wire identifier, if known.
+    pub provider: Option<String>,
+}
+
 /// Resolves a subagent's optional `profile`, `model`, and `reasoning_effort` into a wire target.
 pub trait ModelResolver: Send + Sync {
     /// Resolves the streaming wire client and model parameters for a subagent spawn.
@@ -97,6 +108,11 @@ pub trait ModelResolver: Send + Sync {
     /// Returns configured `(model_key, provider_alias)` pairs in deterministic order.
     fn configured_model_keys(&self) -> Vec<(String, String)> {
         Vec::new()
+    }
+
+    /// Returns the current inherited default model and provider summary, if known.
+    fn default_model_summary(&self) -> Option<DefaultModelSummary> {
+        None
     }
 }
 
@@ -415,6 +431,18 @@ impl ModelResolver for ConfigModelResolver {
             .map(|(key, cfg)| (key.clone(), cfg.provider.clone()))
             .collect()
     }
+
+    fn default_model_summary(&self) -> Option<DefaultModelSummary> {
+        let guard = read_unpoisoned(&self.default_target);
+        Some(DefaultModelSummary {
+            model_key: guard.model_key.clone(),
+            model: guard.target.model.clone(),
+            provider: guard
+                .provider_alias
+                .clone()
+                .or_else(|| guard.target.provider.clone()),
+        })
+    }
 }
 
 pub(crate) fn log_raw_model_fallback(
@@ -507,28 +535,26 @@ mod tests {
 
     use indoc::indoc;
 
-    use super::{ConfigModelResolver, ModelResolution, ModelResolver as _, ResolvedModelTarget};
+    use super::{
+        ConfigModelResolver, DefaultModelSummary, ModelResolution, ModelResolver as _,
+        ResolvedModelTarget,
+    };
     use crate::catalog::{ModelCatalog, ModelPricing};
     use crate::client::{ReasoningEffort, Wire};
     use crate::config::{ModelConfig, ProviderWire};
+    use crate::subagent::tests::{test_model, test_target};
     use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
 
     #[test]
     fn resolve_raw_model_uses_switched_default_target_wire_and_provider() {
         let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
         let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let initial_target = ResolvedModelTarget {
-            wire: Arc::clone(&initial_wire),
-            model: TEST_MODEL.to_owned(),
-            provider: Some("openai".to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ModelResolution::Inherited,
-        };
+        let initial_target = test_target(
+            &initial_wire,
+            TEST_MODEL,
+            "openai",
+            ModelResolution::Inherited,
+        );
         let resolver = ConfigModelResolver::new(
             initial_wire,
             Some("primary".to_owned()),
@@ -539,19 +565,13 @@ mod tests {
             ModelCatalog::builtin(),
         );
 
-        let switched_target = ResolvedModelTarget {
-            wire: Arc::clone(&switched_wire),
-            model: TEST_MODEL_ALT.to_owned(),
-            provider: Some("anthropic".to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ModelResolution::Inherited,
-        };
-        resolver.set_default_target(switched_target);
+        let switched_target = test_target(
+            &switched_wire,
+            TEST_MODEL_ALT,
+            "anthropic",
+            ModelResolution::Inherited,
+        );
+        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
 
         let raw = resolver
             .resolve(None, Some("raw-custom-model"), None)
@@ -559,6 +579,16 @@ mod tests {
         assert_eq!(raw.model, "raw-custom-model");
         assert_eq!(raw.provider.as_deref(), Some("anthropic"));
         assert!(Arc::ptr_eq(&raw.wire, &switched_wire));
+
+        resolver.set_default_target(raw);
+        assert_eq!(
+            resolver.default_model_summary(),
+            Some(DefaultModelSummary {
+                model_key: None,
+                model: "raw-custom-model".to_owned(),
+                provider: Some("anthropic".to_owned()),
+            })
+        );
     }
 
     #[test]
@@ -927,37 +957,5 @@ mod tests {
                 matching_configured_keys: Vec::new(),
             }
         );
-    }
-
-    fn test_model(provider: &str, wire_model: &str) -> ModelConfig {
-        ModelConfig {
-            provider: provider.to_owned(),
-            model: wire_model.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        }
-    }
-
-    fn test_target(
-        wire: &Arc<dyn Wire>,
-        model: &str,
-        provider: &str,
-        resolution: ModelResolution,
-    ) -> ResolvedModelTarget {
-        ResolvedModelTarget {
-            wire: Arc::clone(wire),
-            model: model.to_owned(),
-            provider: Some(provider.to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution,
-        }
     }
 }

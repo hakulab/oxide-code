@@ -545,6 +545,7 @@ fn seed_task_strip_tasks(app: &mut App) {
     app.apply_team_event_at(
         TeamEvent::StateChanged {
             name: "bench".to_owned(),
+            model: google.to_owned(),
             state: TeammateState::Completed,
             turns: 1,
             session_id: Some("s-sub-bench".to_owned()),

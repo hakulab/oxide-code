@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use indoc::{formatdoc, indoc};
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 
 #[cfg(test)]
@@ -18,6 +19,7 @@ use self::progress::{DEFAULT_PROGRESS_THROTTLE, MAX_PROGRESS_DETAIL_CHARS};
 use self::progress::{SubagentProgressTracker, next_event_with_progress};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, DEFAULT_MAX_STOP_BLOCKS, PermissionHandler, RunOptions,
+    append_system_context,
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
@@ -36,7 +38,7 @@ use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 
 pub use self::resolver::{
-    ConfigModelResolver, ModelResolution, ModelResolver, ResolvedModelTarget,
+    ConfigModelResolver, DefaultModelSummary, ModelResolution, ModelResolver, ResolvedModelTarget,
 };
 pub(crate) use self::resolver::{log_raw_model_fallback, raw_model_fallback_note};
 pub use self::spec::{
@@ -50,6 +52,7 @@ pub use self::team::{
 pub use self::tool::{INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
+const MAX_FORK_REMOVED_TOOLS: usize = 20;
 
 static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -321,10 +324,7 @@ impl AgentSpawner {
         let lifecycle = spec.lifecycle;
         let fire_hooks = spec.fire_hooks;
         let is_new_session = matches!(spec.persistence, SpawnPersistence::PersistNew { .. });
-        let prefix_len = match &spec.context {
-            SpawnContext::Fresh => 0,
-            SpawnContext::Fork(history) => history.len(),
-        };
+        let prefix_len = spec.context.history_len();
 
         let SpawnRun {
             mut stream,
@@ -438,9 +438,17 @@ impl AgentSpawner {
     /// [`HookEvent::SubagentStop`]: crate::hooks::HookEvent::SubagentStop
     pub fn spawn_stream(
         &self,
-        spec: SpawnSpec,
+        mut spec: SpawnSpec,
         options: RunOptions,
     ) -> Result<SpawnRun, SpawnError> {
+        self.start_agent(&mut spec, options).map(|(_, run)| run)
+    }
+
+    fn start_agent(
+        &self,
+        spec: &mut SpawnSpec,
+        options: RunOptions,
+    ) -> Result<(Agent, SpawnRun), SpawnError> {
         let max_depth = spec.max_depth.unwrap_or(self.default_max_depth);
         if self.current_depth >= max_depth {
             return Err(SpawnError::MaxDepthExceeded {
@@ -449,29 +457,16 @@ impl AgentSpawner {
             });
         }
 
-        let target = self.resolve_model_target(
-            spec.profile.as_deref(),
-            spec.model.as_deref(),
-            spec.reasoning_effort,
-        )?;
-
-        let resolved_model_display = target.display_model().to_owned();
-        let resolved_provider = target.provider.clone();
-        let resolved_resolution = target.resolution.clone();
-        log_raw_model_fallback(
-            &resolved_resolution,
-            resolved_provider.as_deref(),
-            "subagent",
-        );
-        let config = self.build_agent_config(&spec, &target);
+        let target = self.resolve_model_target(spec)?;
+        let mut config = self.build_agent_config(spec, &target);
 
         let persisted_session_id =
             self.resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)?;
         let effective_session_id = persisted_session_id
             .clone()
-            .or(spec.session_id)
+            .or_else(|| spec.session_id.clone())
             .or_else(|| self.session_id.clone());
-        let agent_id = spec.agent_id.unwrap_or_else(generate_subagent_id);
+        let agent_id = spec.agent_id.take().unwrap_or_else(generate_subagent_id);
 
         let effective_mode = self
             .session_mode
@@ -480,13 +475,14 @@ impl AgentSpawner {
         let child_read_only = spec.read_only
             || (spec.lifecycle != SpawnLifecycle::Persistent
                 && effective_mode == SessionMode::Plan);
-        let child_tools = self.build_child_registry(
-            spec.allowed_tools.as_deref(),
-            child_read_only,
-            spec.lifecycle == SpawnLifecycle::Persistent,
-            max_depth,
-        );
-        let mut tool_ctx = ToolContext::new(spec.cwd).with_agent_id(agent_id);
+        let child_tools = self.build_child_registry(spec, child_read_only);
+        if matches!(spec.context, SpawnContext::Fork(_))
+            && let Some(notice) =
+                format_fork_tool_restriction_notice(&self.tools, &child_tools, child_read_only)
+        {
+            append_system_context(&mut config.system, &notice);
+        }
+        let mut tool_ctx = ToolContext::new(spec.cwd.clone()).with_agent_id(agent_id);
         let effective_trust = spec.trusted.or(self.trusted);
         if let Some(trusted) = effective_trust {
             tool_ctx = tool_ctx.with_trusted(trusted);
@@ -495,8 +491,11 @@ impl AgentSpawner {
             tool_ctx = tool_ctx.with_session_id(session_id);
         }
 
-        let mut agent = Agent::new(target.wire, child_tools, tool_ctx, config)
+        let mut agent = Agent::new(Arc::clone(&target.wire), child_tools, tool_ctx, config)
             .with_skills(Arc::clone(&self.skills));
+        if matches!(spec.context, SpawnContext::Fresh) {
+            agent = agent.with_deferred_tool_catalog();
+        }
         if let Some(handle) = &self.session_mode {
             agent = agent.with_session_mode_handle(Arc::clone(handle));
         }
@@ -511,35 +510,15 @@ impl AgentSpawner {
                 .with_session(Arc::clone(store), id.clone())
                 .without_steering_persistence();
         }
-        if let Some(resolver) = &self.attachment_resolver {
-            if let Some(model) = target.catalog_model {
-                agent = agent.with_attachment_resolver(Arc::new(resolver.with_model(model)));
-            } else if target.model == resolver.model().id
-                || (self.model_resolver.is_none() && target.model == self.default_model)
-            {
-                agent = agent.with_attachment_resolver(Arc::clone(resolver));
-            } else if let Some(fallback) = resolver.for_optional_model(None) {
-                agent = agent.with_attachment_resolver(Arc::new(fallback));
-            }
-        }
+        agent.set_attachment_resolver(self.attachment_resolver_for(&target));
         if let Some(handler) = &self.permission_handler {
             agent = agent.with_permission_handler(Arc::clone(handler));
         }
 
-        let mut messages = match spec.context {
-            SpawnContext::Fresh => Vec::new(),
-            SpawnContext::Fork(history) => history,
-        };
-        messages.push(Message::user(spec.prompt));
-
-        let stream = agent.run(messages, options);
-        Ok(SpawnRun {
-            stream,
-            session_id: persisted_session_id,
-            model: resolved_model_display,
-            provider: resolved_provider,
-            resolution: resolved_resolution,
-        })
+        let messages = std::mem::take(&mut spec.context).into_history();
+        let prompt = std::mem::take(&mut spec.prompt);
+        let run = SpawnRun::start(&agent, target, messages, prompt, options);
+        Ok((agent, run))
     }
 
     /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child
@@ -669,12 +648,21 @@ impl AgentSpawner {
             .unwrap_or_default()
     }
 
-    fn resolve_model_target(
-        &self,
-        profile: Option<&str>,
-        model: Option<&str>,
-        reasoning_effort: Option<ReasoningEffort>,
-    ) -> Result<ResolvedModelTarget, SpawnError> {
+    fn default_model_summary(&self) -> DefaultModelSummary {
+        self.model_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.default_model_summary())
+            .unwrap_or_else(|| DefaultModelSummary {
+                model_key: None,
+                model: self.default_model.clone(),
+                provider: None,
+            })
+    }
+
+    fn resolve_model_target(&self, spec: &SpawnSpec) -> Result<ResolvedModelTarget, SpawnError> {
+        let profile = spec.profile.as_deref();
+        let model = spec.model.as_deref();
+        let reasoning_effort = spec.reasoning_effort;
         if let Some(resolver) = &self.model_resolver {
             return resolver.resolve(profile, model, reasoning_effort);
         }
@@ -787,16 +775,11 @@ impl AgentSpawner {
         config
     }
 
-    fn build_child_registry(
-        &self,
-        allowed_tools: Option<&[String]>,
-        read_only: bool,
-        keep_send_message: bool,
-        max_depth: usize,
-    ) -> Arc<ToolRegistry> {
+    fn build_child_registry(&self, spec: &SpawnSpec, read_only: bool) -> Arc<ToolRegistry> {
+        let allowed_tools = spec.allowed_tools.as_deref();
         let mut child = filter_tool_registry(&self.tools, allowed_tools, read_only);
 
-        if keep_send_message {
+        if spec.lifecycle == SpawnLifecycle::Persistent {
             if child.get(SEND_MESSAGE_TOOL_NAME).is_none()
                 && allowed_tools
                     .is_none_or(|list| list.iter().any(|name| name == SEND_MESSAGE_TOOL_NAME))
@@ -812,7 +795,7 @@ impl AgentSpawner {
             let mut child_spawner = self
                 .clone()
                 .with_depth(self.current_depth + 1)
-                .with_max_depth(max_depth);
+                .with_max_depth(spec.max_depth.unwrap_or(self.default_max_depth));
             child_spawner.tools = Arc::new(child.clone());
             child_spawner.send_message_rebound = false;
             let child_tool = match self.team.as_ref().and_then(Weak::upgrade) {
@@ -824,6 +807,104 @@ impl AgentSpawner {
 
         Arc::new(child)
     }
+
+    fn attachment_resolver_for(
+        &self,
+        target: &ResolvedModelTarget,
+    ) -> Option<Arc<AttachmentResolver>> {
+        let resolver = self.attachment_resolver.as_ref()?;
+        if target.catalog_model.is_none()
+            && (target.model == resolver.model().id
+                || (self.model_resolver.is_none() && target.model == self.default_model))
+        {
+            return Some(Arc::clone(resolver));
+        }
+        resolver
+            .for_optional_model(target.catalog_model.as_ref())
+            .map(Arc::new)
+    }
+}
+
+impl SpawnRun {
+    fn start(
+        agent: &Agent,
+        target: ResolvedModelTarget,
+        mut messages: Vec<Message>,
+        prompt: String,
+        options: RunOptions,
+    ) -> Self {
+        log_raw_model_fallback(&target.resolution, target.provider.as_deref(), "subagent");
+        messages.push(Message::user(prompt));
+        Self {
+            stream: agent.run(messages, options),
+            session_id: agent.session().map(|(_, id)| id.to_owned()),
+            model: target.display_model().to_owned(),
+            provider: target.provider,
+            resolution: target.resolution,
+        }
+    }
+}
+
+fn format_fork_tool_restriction_notice(
+    parent_tools: &ToolRegistry,
+    child_tools: &ToolRegistry,
+    child_read_only: bool,
+) -> Option<String> {
+    let child_names: HashSet<_> = child_tools
+        .available_specs_for_mode(false)
+        .map(|spec| spec.name)
+        .collect();
+    let mut removed_eager = Vec::new();
+    let mut removed_deferred = Vec::new();
+    for spec in parent_tools.available_specs_for_mode(false) {
+        if child_names.contains(&spec.name) {
+            continue;
+        }
+        if spec.deferred {
+            removed_deferred.push(spec.name);
+        } else {
+            removed_eager.push(spec.name);
+        }
+    }
+
+    let total_removed = removed_eager.len() + removed_deferred.len();
+    if total_removed == 0 {
+        return None;
+    }
+
+    if child_names.is_empty() {
+        return Some(
+            indoc! {"
+                ## Tool Restrictions
+
+                No tools are enabled in this forked session. Answer directly from the conversation context without attempting to invoke tools."
+            }
+            .to_owned(),
+        );
+    }
+
+    let mut listed: Vec<String> = removed_eager
+        .into_iter()
+        .chain(removed_deferred)
+        .take(MAX_FORK_REMOVED_TOOLS)
+        .map(|name| format!("`{name}`"))
+        .collect();
+    if total_removed > MAX_FORK_REMOVED_TOOLS {
+        let remaining = total_removed - MAX_FORK_REMOVED_TOOLS;
+        listed.push(format!("... ({remaining} more)"));
+    }
+    let unavailable = listed.join(", ");
+    let lead = if child_read_only {
+        "This is a read-only forked session."
+    } else {
+        "This forked session has a restricted tool set."
+    };
+
+    Some(formatdoc! {"
+        ## Tool Restrictions
+
+        {lead} Tools from the parent conversation that are unavailable here: {unavailable}. Do not attempt to call them or claim they are available."
+    })
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {

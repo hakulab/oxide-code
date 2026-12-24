@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
+use indoc::indoc;
+use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay, sanitize_single_line};
 use ox_protocol::plugin::FileChangeSnapshot;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -336,24 +337,22 @@ impl ToolRegistry {
 
     /// Returns the [`ToolSpec`] for every registered tool in deterministic name order.
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools
-            .values()
-            .filter(|tool| tool.is_available())
-            .map(|tool| tool.spec())
-            .filter(|spec| self.allows_in_mode(spec, false))
-            .collect()
+        self.available_specs_for_mode(false).collect()
     }
 
     /// Returns `true` if any registered tool matching `read_only` filtering has
     /// [`ToolSpec::deferred`] set.
     pub fn has_deferred_for_mode(&self, read_only: bool) -> bool {
-        self.tools.values().any(|tool| {
-            if !tool.is_available() {
-                return false;
-            }
-            let spec = tool.spec();
-            spec.deferred && self.allows_in_mode(&spec, read_only)
-        })
+        self.available_specs_for_mode(read_only)
+            .any(|spec| spec.deferred)
+    }
+
+    /// Returns [`ToolSpec`] entries for all available deferred tools matching `read_only`
+    /// filtering in deterministic name order.
+    pub(crate) fn deferred_specs_for_mode(&self, read_only: bool) -> Vec<ToolSpec> {
+        self.available_specs_for_mode(read_only)
+            .filter(|spec| spec.deferred)
+            .collect()
     }
 
     /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
@@ -363,15 +362,20 @@ impl ToolRegistry {
         active_deferred: &BTreeSet<&str>,
         read_only: bool,
     ) -> Vec<ToolSpec> {
+        self.available_specs_for_mode(read_only)
+            .filter(|spec| !spec.deferred || active_deferred.contains(spec.name.as_str()))
+            .collect()
+    }
+
+    pub(crate) fn available_specs_for_mode(
+        &self,
+        read_only: bool,
+    ) -> impl Iterator<Item = ToolSpec> + '_ {
         self.tools
             .values()
             .filter(|tool| tool.is_available())
             .map(|tool| tool.spec())
-            .filter(|spec| {
-                self.allows_in_mode(spec, read_only)
-                    && (!spec.deferred || active_deferred.contains(spec.name.as_str()))
-            })
-            .collect()
+            .filter(move |spec| self.allows_in_mode(spec, read_only))
     }
 
     /// Dispatches a tool call by name.
@@ -439,6 +443,31 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
         subagent_only: false,
         display_arg: Some("names".to_owned()),
     }
+}
+
+/// Formats a markdown system-prompt section advertising deferred `specs` loadable via
+/// [`LOAD_TOOL_SCHEMAS_NAME`], or `None` when `specs` is empty.
+#[must_use]
+pub(crate) fn format_deferred_tools_section(specs: &[ToolSpec]) -> Option<String> {
+    if specs.is_empty() {
+        return None;
+    }
+
+    let mut content = String::from(indoc! {"
+        ## Deferred Tools
+
+        The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them."
+    });
+
+    content.push('\n');
+    for spec in specs {
+        let name = &spec.name;
+        match sanitize_single_line(&spec.description) {
+            Some(desc) => _ = write!(content, "\n- `{name}`: {desc}"),
+            None => _ = write!(content, "\n- `{name}`"),
+        }
+    }
+    Some(content)
 }
 
 #[derive(Deserialize)]
@@ -689,6 +718,47 @@ mod tests {
     }
 
     #[test]
+    fn deferred_specs_for_mode_filters_by_mode_and_subagent_visibility() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool::new("eager_read").read_only()));
+        registry.register(Arc::new(StubTool::new("mcp__zeta_write").deferred()));
+        registry.register(Arc::new(
+            StubTool::new("mcp__alpha_read").deferred().read_only(),
+        ));
+        registry.register(Arc::new(
+            StubTool::new("mcp__private_read")
+                .deferred()
+                .read_only()
+                .subagent_only(),
+        ));
+
+        let all_names: Vec<String> = registry
+            .deferred_specs_for_mode(false)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(all_names, vec!["mcp__alpha_read", "mcp__zeta_write"]);
+
+        let read_only_names: Vec<String> = registry
+            .deferred_specs_for_mode(true)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(read_only_names, vec!["mcp__alpha_read"]);
+
+        registry.set_include_subagent_only(true);
+        let subagent_ro_names: Vec<String> = registry
+            .deferred_specs_for_mode(true)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(
+            subagent_ro_names,
+            vec!["mcp__alpha_read", "mcp__private_read"]
+        );
+    }
+
+    #[test]
     fn registry_hides_subagent_only_tools_until_enabled_and_exposes_them_for_subagents() {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(StubTool::new("shared").read_only()));
@@ -748,6 +818,23 @@ mod tests {
         assert_eq!(registry.specs().len(), 3);
         registry.set_include_subagent_only(false);
         assert_eq!(registry.specs().len(), 1);
+    }
+
+    #[test]
+    fn deferred_catalog_preserves_tool_names_and_flattens_descriptions() {
+        assert_eq!(format_deferred_tools_section(&[]), None);
+        let specs = [
+            StubTool::new("custom")
+                .deferred()
+                .with_description("  ")
+                .spec(),
+            StubTool::new("docs__search")
+                .deferred()
+                .with_description("Line one\n  line two")
+                .spec(),
+        ];
+        let catalog = format_deferred_tools_section(&specs).unwrap();
+        assert!(catalog.ends_with("\n- `custom`\n- `docs__search`: Line one line two"));
     }
 
     #[test]
