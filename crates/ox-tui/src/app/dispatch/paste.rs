@@ -26,7 +26,7 @@ impl App {
     }
 
     #[cfg(test)]
-    pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
+    pub(in crate::app) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         let now = self.task_clock_now();
         self.handle_paste_with_remote_at(text, is_remote, now);
     }

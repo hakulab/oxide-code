@@ -1,4 +1,4 @@
-//! Slash-command dispatch, effect execution, and session picker overlays for [`App`].
+//! Slash-command dispatch, effect execution, and command picker overlays for [`App`].
 
 use std::path::Path;
 

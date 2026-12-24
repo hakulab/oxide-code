@@ -276,17 +276,17 @@ pub(in crate::app) fn apply_text_input_command(input: &mut TextInput, command: C
     }
 }
 
+fn history_previews(entries: &[String]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| format_history_preview(entry))
+        .collect()
+}
+
 fn reverse_search_title(all_projects: bool) -> &'static str {
     if all_projects {
         "Reverse search (all projects)"
     } else {
         "Reverse search"
     }
-}
-
-fn history_previews(entries: &[String]) -> Vec<String> {
-    entries
-        .iter()
-        .map(|entry| format_history_preview(entry))
-        .collect()
 }

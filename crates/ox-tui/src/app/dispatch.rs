@@ -1,4 +1,4 @@
-//! Keyboard, paste, trigger, slash-command, and prompt-history dispatch for [`App`].
+//! Keyboard, paste, trigger, slash-command, and prompt-history dispatch for [`super::App`].
 
 mod commands;
 mod input;
