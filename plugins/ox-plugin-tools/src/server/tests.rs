@@ -1421,6 +1421,11 @@ async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
             .expect("poll sandboxed background task");
         assert!(!out.is_error);
         assert!(out.content.contains("status: failed"));
+        assert!(
+            out.content.contains("[sandbox].writable_paths"),
+            "{}",
+            out.content
+        );
         assert!(!bg_blocked.exists());
     }
 

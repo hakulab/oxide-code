@@ -714,7 +714,6 @@ mod tests {
         .to_string();
         // Guard caps classifier diagnostics at 512 characters.
         let prefix: String = matching_err.chars().take(512).collect();
-        assert!(prefix.contains("`fast` (provider: google)"), "{prefix}");
         assert!(matching_err.contains("unknown model: raw-fast-wire-id"));
         assert!(
             matching_err.contains("`raw-fast-wire-id` is not a configured `[models.<key>]` alias"),
@@ -725,9 +724,8 @@ mod tests {
             "got: {matching_err}"
         );
         assert!(
-            matching_err
-                .contains("Configured model keys for this wire ID: `fast` (provider: google)"),
-            "got: {matching_err}"
+            prefix.contains("Configured model keys for this wire ID: `fast` (provider: google)"),
+            "got: {prefix}"
         );
 
         let fallback_wire: Arc<dyn Wire> =
@@ -821,6 +819,10 @@ mod tests {
         .expect_err("mid-stream error should fail")
         .to_string();
         assert!(
+            mid_stream_err.contains("upstream reset mid-stream"),
+            "{mid_stream_err}"
+        );
+        assert!(
             !mid_stream_err.contains("is not a configured `[models.<key>]` alias"),
             "mid-stream error after tokens arrived should not include raw-fallback note: {mid_stream_err}"
         );
@@ -860,16 +862,7 @@ mod tests {
                 resolution,
                 configured_keys: vec![("fast".into(), "google".into())],
             };
-            let params = HostCompleteParams {
-                prompt: "Classify".into(),
-                system: None,
-                profile: None,
-                model: Some("fast".into()),
-                reasoning_effort: None,
-                max_tokens: Some(64),
-                session_id: None,
-                timeout_ms: None,
-            };
+            let params = raw_complete_params("fast");
 
             let err = run_host_complete_cancellable(
                 Arc::clone(&wire),
