@@ -81,7 +81,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across [configuration][Configuration], [model catalogs][Models], [instruction files][System Prompt], [skills][Skills], prompt overrides, [plugins][Official Plugins], [command hooks][Hooks], [OS sandbox][configuration-sandbox] backend and policy, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics across [configuration][Configuration], [model catalogs][Models], [instruction files][System Prompt], [skills][Skills], prompt overrides, [plugins][Official Plugins], [hooks][Hooks], [guard rules][Guard Plugin], [OS sandbox][configuration-sandbox] backend and policy, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
 | Flag                  | Description                                                         |
 | --------------------- | ------------------------------------------------------------------- |
@@ -165,6 +165,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 [Compaction]: compaction.md
 [Configuration]: configuration.md
 [configuration-sandbox]: configuration.md#sandbox
+[Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Hooks]: ../extensions/hooks.md
 [Keybindings]: ../tui/keybindings.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md

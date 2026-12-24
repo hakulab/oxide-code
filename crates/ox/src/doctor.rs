@@ -2,6 +2,7 @@
 
 mod config;
 mod network;
+mod policy;
 mod sandbox;
 mod storage;
 mod workspace;
@@ -19,11 +20,10 @@ use serde::Serialize;
 
 use self::config::{check_config_with_bundled, check_models_catalog, check_packages};
 use self::network::check_tls_proxy;
+use self::policy::{check_guard_policy, check_hooks};
 use self::sandbox::check_sandbox;
 use self::storage::{check_session_storage, check_stats_storage};
-use self::workspace::{
-    check_hooks, check_instructions, check_plugins, check_prompts, check_skills,
-};
+use self::workspace::{check_instructions, check_plugins, check_prompts, check_skills};
 use crate::logging;
 use crate::runtime::{resolve_default_config_path, resolve_workdir};
 use crate::workspace::{
@@ -203,7 +203,7 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         None => Vec::new(),
     };
     let effective_plugins = resolve_effective_plugins(&configured_plugins, &workdir, trust);
-    let (plugin_checks, plugin_hook_count) = check_plugins(&effective_plugins).await;
+    let (plugin_checks, plugin_probes) = check_plugins(&effective_plugins).await;
     checks.extend(plugin_checks);
 
     let configured_hooks: &[HookConfig] =
@@ -211,9 +211,14 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     let path_env = env::var_os("PATH");
     checks.push(check_hooks(
         configured_hooks,
-        plugin_hook_count,
+        &plugin_probes,
         &workdir,
         path_env.as_deref(),
+    ));
+    checks.push(check_guard_policy(
+        &effective_plugins,
+        &plugin_probes,
+        &workdir,
     ));
 
     checks.push(check_session_storage(args.session_db.clone()));

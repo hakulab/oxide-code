@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,7 +67,6 @@ async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_read
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: Vec::new(),
-                guard_rules: None,
             }))
             .expect("release prepare gate");
 
@@ -149,7 +148,6 @@ async fn submit_while_loading_queues_pending_submit_and_auto_dispatches_on_ready
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: Vec::new(),
-                guard_rules: None,
             }))
             .expect("release prepare gate");
 
@@ -256,7 +254,6 @@ async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatchin
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: Vec::new(),
-                guard_rules: None,
             }))
             .expect("release prepare gate");
         _ = wait_for_frame(
@@ -353,7 +350,6 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&beta)],
                 failed: Vec::new(),
-                guard_rules: None,
             }))
             .expect("release reload gate");
 
@@ -497,7 +493,6 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: vec![("broken".to_owned(), "spawn failed".to_owned())],
-                guard_rules: None,
             }))
             .expect("release prepare gate with partial failure");
 
@@ -719,7 +714,6 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
             SinglePluginReloadOutcome::Full(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&beta)],
                 failed: Vec::new(),
-                guard_rules: None,
             })
         }),
         ..TestHost::default()
@@ -780,6 +774,61 @@ fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_re
         *recorded.lock().expect("lock recorded"),
         vec![SessionMode::Manual]
     );
+}
+
+#[test]
+fn plugin_lifecycle_unavailable_and_restarted_resync_classifier_and_mode_picker() {
+    let classifier_active = Arc::new(AtomicBool::new(false));
+    let classifier_flag = Arc::clone(&classifier_active);
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_modes = Arc::clone(&recorded);
+    let mut host = TestHost::<TestBackend> {
+        has_permission_classifier: Box::new(move || classifier_flag.load(Ordering::SeqCst)),
+        on_set_session_mode: Box::new(move |mode| {
+            recorded_modes.lock().expect("lock recorded").push(mode);
+        }),
+        ..TestHost::default()
+    };
+
+    let mut app = App::new(TEST_MODEL)
+        .with_permission_classifier(true)
+        .with_session_mode(SessionMode::Auto);
+
+    super::super::handle_plugin_lifecycle_event(
+        ox_core::plugin::PluginLifecycleEvent::Unavailable {
+            plugin: "ox-plugin-guard".to_owned(),
+            reason: "process exited unexpectedly".to_owned(),
+        },
+        &mut app,
+        &mut host,
+    );
+    assert!(!app.has_permission_classifier());
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![SessionMode::Manual]
+    );
+    app.open_mode_picker();
+    let Some(crate::input::overlay::Overlay::Select { details, .. }) = app.overlay() else {
+        panic!("expected mode picker overlay");
+    };
+    assert_eq!(
+        details,
+        &[
+            "Auto unavailable: ox-plugin-guard failed (process exited unexpectedly). Run /plugin reload or /doctor.",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
+
+    classifier_active.store(true, Ordering::SeqCst);
+    super::super::handle_plugin_lifecycle_event(
+        ox_core::plugin::PluginLifecycleEvent::Restarted {
+            plugin: "ox-plugin-guard".to_owned(),
+        },
+        &mut app,
+        &mut host,
+    );
+    assert!(app.has_permission_classifier());
 }
 
 #[tokio::test]

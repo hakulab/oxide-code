@@ -1219,7 +1219,6 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
         PluginReloadOutcome {
             plugins: vec![Arc::clone(&alpha)],
             failed: Vec::new(),
-            guard_rules: None,
         },
     );
     assert_eq!(app.plugins().len(), 1);
@@ -1233,7 +1232,6 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
         PluginReloadOutcome {
             plugins: vec![alpha],
             failed: vec![("broken".into(), "spawn failed".into())],
-            guard_rules: None,
         },
     );
     assert_eq!(

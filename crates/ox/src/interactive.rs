@@ -2,7 +2,6 @@
 
 mod acp;
 mod chat;
-mod guard_summary;
 mod tui_config;
 
 use async_trait::async_trait;
@@ -15,8 +14,6 @@ pub(crate) use acp::run_acp;
 pub(crate) use chat::run_chat;
 #[cfg(test)]
 use chat::{attach_chat_session, build_chat_agent};
-#[cfg(test)]
-use guard_summary::collect_guard_rule_summaries_from_plugins;
 #[cfg(test)]
 use tui_config::{resolve_theme, resolve_themes_dir, resolve_tui_preset};
 

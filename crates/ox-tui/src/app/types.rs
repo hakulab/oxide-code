@@ -183,12 +183,6 @@ pub(crate) enum PluginLoadKind {
     Reload,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ModePolicySummary {
-    pub hooks: Vec<String>,
-    pub guard_rules: Vec<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {
     Submit {

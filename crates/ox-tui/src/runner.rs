@@ -18,6 +18,8 @@ use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{Stream, StreamExt as _};
 use ox_core::agent::Agent;
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::PluginLifecycleEvent;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -266,7 +268,9 @@ where
             }
 
             maybe_lifecycle = next_from_rx(&mut state.plugin_lifecycle_rx), if state.plugin_lifecycle_rx.is_some() => {
-                handle_optional_event(maybe_lifecycle, &mut state.plugin_lifecycle_rx, &mut state.redraw, |e| app.apply_plugin_lifecycle_event(e));
+                handle_optional_event(maybe_lifecycle, &mut state.plugin_lifecycle_rx, &mut state.redraw, |event| {
+                    handle_plugin_lifecycle_event(event, app, &mut host);
+                });
             }
 
             maybe_task = next_from_rx(&mut state.plugin_task_event_rx), if state.plugin_task_event_rx.is_some() => {
@@ -311,6 +315,26 @@ where
     app.cancel_pending_permissions();
     app.clear_permission_cache();
     Ok(())
+}
+
+fn handle_plugin_lifecycle_event<B, H>(event: PluginLifecycleEvent, app: &mut App, host: &mut H)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let sync_classifier = matches!(
+        event,
+        PluginLifecycleEvent::Unavailable { .. } | PluginLifecycleEvent::Restarted { .. }
+    );
+    app.apply_plugin_lifecycle_event(event);
+    if sync_classifier {
+        let has_classifier = host.has_permission_classifier();
+        app.set_permission_classifier(has_classifier);
+        if !has_classifier && app.session_mode() == SessionMode::Auto {
+            host.set_session_mode(SessionMode::Manual);
+            app.set_session_mode_silent(SessionMode::Manual);
+        }
+    }
 }
 
 #[cfg(test)]

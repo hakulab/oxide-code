@@ -18,13 +18,12 @@ use ox_core::subagent::{ConfigModelResolver, ModelResolver, TeamEvent, TeamHandl
 use ox_core::trust::TrustDecision;
 use ox_sys::sync::lock_unpoisoned;
 use ox_tui::{
-    App, HintStore, HistoryStore, ModePolicySummary, PluginReloadOutcome, PluginReloader,
-    PreparedPlugins, SinglePluginReloadOutcome,
+    App, HintStore, HistoryStore, PluginReloadOutcome, PluginReloader, PreparedPlugins,
+    SinglePluginReloadOutcome,
 };
 use tokio::sync::mpsc;
 
 use super::WorkspaceDoctorRunner;
-use super::guard_summary::collect_guard_rule_summaries;
 use super::tui_config::parse_tui_config;
 use crate::ChatArgs;
 use crate::doctor::DoctorArgs;
@@ -248,12 +247,7 @@ fn finalize_chat_app(
     ws: &WorkspaceRuntime,
     session_title: Option<String>,
 ) -> App {
-    attach_peer_session_handle(app, mailbox, &ws.workdir, session_title).with_mode_policy(
-        ModePolicySummary {
-            hooks: Vec::new(),
-            guard_rules: collect_guard_rule_summaries(ws),
-        },
-    )
+    attach_peer_session_handle(app, mailbox, &ws.workdir, session_title)
 }
 
 fn attach_peer_session_handle(
@@ -463,7 +457,6 @@ impl PluginReloader for WorkspacePluginReloader {
                     "plugins".to_owned(),
                     "internal error: mismatched prepared plugins payload".to_owned(),
                 )],
-                guard_rules: None,
             };
         };
         let old_plugins = std::mem::take(&mut *lock_unpoisoned(&self.active_plugins));
@@ -485,11 +478,7 @@ impl PluginReloader for WorkspacePluginReloader {
             self.ws
                 .apply_prepared_plugins(agent, prepared, self.apply_inputs());
         lock_unpoisoned(&self.active_plugins).clone_from(&plugins);
-        PluginReloadOutcome {
-            plugins,
-            failed,
-            guard_rules: Some(collect_guard_rule_summaries(&self.ws)),
-        }
+        PluginReloadOutcome { plugins, failed }
     }
 
     async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {

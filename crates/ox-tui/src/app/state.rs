@@ -23,7 +23,7 @@ use super::events::{
     compaction_summary_entry, format_blocks_inline, is_rewindable_user_turn,
     messages_to_transcript_entries,
 };
-use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ModePolicySummary, TranscriptEntry};
+use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, TranscriptEntry};
 use crate::hints::HintStore;
 use crate::input::history::{HistoryStore, PromptHistory};
 use crate::input::text_input::TextInput;
@@ -251,7 +251,6 @@ pub(super) struct SessionMeta {
     pub(super) session_mode: SessionMode,
     pub(super) has_permission_classifier: bool,
     pub(super) user_selected_session_mode: bool,
-    pub(super) mode_policy: ModePolicySummary,
 }
 
 impl SessionMeta {
@@ -273,7 +272,6 @@ impl SessionMeta {
             session_mode: SessionMode::default(),
             has_permission_classifier: false,
             user_selected_session_mode: false,
-            mode_policy: ModePolicySummary::default(),
         }
     }
 }

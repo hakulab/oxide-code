@@ -69,9 +69,9 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, CodeBlockId, CodeBlockSurface, DEFAULT_CLEAR_KEEP_TURNS,
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
-    LocalNotice, ModePolicySummary, NormalFocus, PendingSubmit, PluginRestartStatus,
-    PluginViewState, ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId,
-    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    LocalNotice, NormalFocus, PendingSubmit, PluginRestartStatus, PluginViewState,
+    ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId, TaskPreviewState,
+    TaskState, ToolCallStatus, TranscriptEntry,
 };
 #[cfg(test)]
 pub use self::types::{
@@ -452,21 +452,6 @@ impl App {
             notice = notice.with_action_hint(hint);
         }
         self.upsert_notice(notice);
-    }
-
-    #[must_use]
-    pub fn with_mode_policy(mut self, policy: ModePolicySummary) -> Self {
-        self.session.mode_policy = policy;
-        self
-    }
-
-    pub fn set_mode_policy(&mut self, policy: ModePolicySummary) {
-        self.session.mode_policy = policy;
-    }
-
-    #[must_use]
-    pub const fn mode_policy(&self) -> &ModePolicySummary {
-        &self.session.mode_policy
     }
 
     #[must_use]
