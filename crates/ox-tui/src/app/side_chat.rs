@@ -36,7 +36,6 @@ pub struct SideChatState {
     expand_overrides: ExpandOverrides,
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     pub(crate) render_cache: RefCell<TranscriptRenderCache>,
-    pub streaming: bool,
     turn_started_at: Option<Instant>,
     pub visible: bool,
 }
@@ -69,7 +68,6 @@ impl SideChatState {
             expand_overrides: ExpandOverrides::new(),
             markdown_caches: RefCell::new(Vec::new()),
             render_cache: RefCell::new(TranscriptRenderCache::new()),
-            streaming: false,
             turn_started_at: None,
             visible: true,
         }
@@ -130,6 +128,11 @@ impl SideChatState {
     }
 
     #[must_use]
+    pub const fn is_streaming(&self) -> bool {
+        self.turn_started_at.is_some()
+    }
+
+    #[must_use]
     pub(crate) fn elapsed_turn_secs(&self, now: Instant) -> Option<u64> {
         self.turn_started_at
             .map(|started| now.saturating_duration_since(started).as_secs())
@@ -147,7 +150,6 @@ impl SideChatState {
                 messages,
             }) => {
                 self.messages = messages;
-                self.streaming = false;
                 self.turn_started_at = None;
                 if matches!(reason, AgentStopReason::MaxTurnsReached) {
                     self.entries.push(TranscriptEntry::System(format!(
@@ -157,7 +159,6 @@ impl SideChatState {
             }
 
             Err(AgentEvent::PromptRejected { reason }) => {
-                self.streaming = false;
                 self.turn_started_at = None;
                 if let Some(pos) = self
                     .entries
@@ -183,7 +184,6 @@ impl SideChatState {
             }
 
             Err(AgentEvent::Error(err)) => {
-                self.streaming = false;
                 self.turn_started_at = None;
                 self.entries
                     .push(TranscriptEntry::System(format!("error: {err}")));
@@ -215,7 +215,6 @@ impl SideChatState {
     }
 
     fn interrupt_at(&mut self, now: Instant) {
-        self.streaming = false;
         self.turn_started_at = None;
         cancel_running_tool_calls(&mut self.entries, now);
         self.push_system_message("Interrupted.");
@@ -395,7 +394,7 @@ impl App {
     fn submit_side_chat_input(&mut self) -> Option<AppAction> {
         let now = self.task_clock_now();
         let side = self.side_chat.as_mut()?;
-        if side.streaming {
+        if side.is_streaming() {
             return None;
         }
         let raw = side.input.take_text();
@@ -405,7 +404,6 @@ impl App {
         }
         self.activity.clear_typing();
         side.entries.push(TranscriptEntry::User(prompt.clone()));
-        side.streaming = true;
         side.turn_started_at = Some(now);
         side.scroll.reset();
         Some(AppAction::SubmitSideChat { prompt })
@@ -451,7 +449,7 @@ impl App {
     pub(super) fn handle_side_chat_interrupt(&mut self) -> Option<AppAction> {
         let now = self.task_clock_now();
         let side = self.side_chat.as_mut()?;
-        if side.streaming {
+        if side.is_streaming() {
             side.interrupt_at(now);
             Some(AppAction::CancelSideChat)
         } else if !side.input.is_empty() {
@@ -740,7 +738,8 @@ mod tests {
         let start = std::time::Instant::now();
         app.set_task_clock_override(Some(start));
         app.open_side_chat(None, "Clock test".into(), Vec::new(), 0);
-        app.side_chat.as_mut().expect("side").streaming = true;
+        type_text(&mut app, "check");
+        app.handle_key(key(KeyCode::Enter));
         app.apply_side_chat_event(AgentEvent::ToolCallStart {
             id: "call_1".into(),
             name: "bash".into(),
@@ -756,7 +755,7 @@ mod tests {
         );
 
         let side = app.side_chat().expect("side");
-        assert!(!side.streaming);
+        assert!(!side.is_streaming());
         assert!(side.entries.iter().any(|entry| matches!(
             entry,
             TranscriptEntry::ToolCall {
@@ -771,10 +770,11 @@ mod tests {
     fn side_chat_clear_input_clears_multiline_draft_while_streaming_without_cancelling() {
         let mut app = test_app();
         app.open_side_chat(None, "Clear test".into(), vec![Message::user("m1")], 1);
-        app.side_chat.as_mut().expect("side").streaming = true;
+        type_text(&mut app, "check");
+        app.handle_key(key(KeyCode::Enter));
 
         assert_eq!(app.handle_key(alt('u')), None);
-        assert!(app.side_chat().expect("side").streaming);
+        assert!(app.side_chat().expect("side").is_streaming());
 
         type_text(&mut app, "first line");
         app.handle_key(shift(KeyCode::Enter));
@@ -786,7 +786,7 @@ mod tests {
 
         assert_eq!(app.handle_key(alt('u')), None);
         assert_eq!(app.side_chat().expect("side").input(), "");
-        assert!(app.side_chat().expect("side").streaming);
+        assert!(app.side_chat().expect("side").is_streaming());
 
         assert_eq!(app.handle_key(alt('z')), None);
         assert_eq!(

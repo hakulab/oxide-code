@@ -423,7 +423,8 @@ fn render_footer(
                 render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
             } else {
                 let ascii = view.config.glyphs.is_ascii();
-                let scroll_hint = format!("{} scroll", nav_vertical_key(ascii));
+                let nav = nav_vertical_key(ascii);
+                let scroll_hint = format!("{nav} scroll");
                 let prefix = format!("/{}", view.state.command_name);
                 let mut items: Vec<(HintItem<'_>, Option<HitTarget>)> = Vec::new();
                 let tab_hint =

@@ -288,7 +288,7 @@ async fn side_chat_streams_concurrently_while_main_is_busy_and_persists_turns() 
 
     let side = app.side_chat().expect("side chat should remain open");
     assert_eq!(side.title, "cache design");
-    assert!(!side.streaming);
+    assert!(!side.is_streaming());
     assert!(side.visible);
     assert!(
         !app.is_side_chat_focused(),
@@ -465,7 +465,7 @@ async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides()
         .expect("hidden side chat should remain in state");
     assert_eq!(side.session_id, None);
     assert_eq!(side.title, "Side chat");
-    assert!(!side.streaming);
+    assert!(!side.is_streaming());
     assert!(!side.visible);
     assert!(!app.is_side_chat_focused());
     assert_eq!(side.input(), "");
@@ -579,7 +579,7 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
         app.is_side_chat_focused(),
         "/side with no args must refocus existing pane"
     );
-    assert!(!side.streaming);
+    assert!(!side.is_streaming());
 
     assert!(
         side.entries

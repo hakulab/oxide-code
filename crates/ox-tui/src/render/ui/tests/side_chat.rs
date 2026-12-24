@@ -1,8 +1,12 @@
+use std::time::{Duration, Instant};
+
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ox_core::agent::AgentEvent;
+use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::{render_buffer, render_frame, render_to_string, row_text, test_app};
+use crate::input::keymap::CommandId;
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
@@ -264,7 +268,7 @@ fn side_chat_renders_streaming_spinner_multiline_composer_and_compact_heights() 
 }
 
 #[test]
-fn side_chat_busy_activity_row_elapsed_time_working_placeholder_and_wide_close_hint() {
+fn side_chat_header_shows_bound_shortcuts_for_the_current_focus() {
     let mut app = test_app().with_messages(vec![Message::user("main hello")]);
     app.open_side_chat(None, "Side chat".into(), app.messages().to_vec(), 1);
 
@@ -274,18 +278,47 @@ fn side_chat_busy_activity_row_elapsed_time_working_placeholder_and_wide_close_h
         "wide side chat header must advertise close shortcut:\n{wide_idle}"
     );
 
+    app.unfocus_side_chat();
+    let unfocused = render_to_string(&app, 150, 24);
+    assert!(!unfocused.contains("Ctrl+C close"));
+    assert!(!unfocused.contains("Esc main"));
+    assert!(app.focus_side_chat());
+    app.keymap_mut().unbind_command(CommandId::Interrupt);
+    let unbound = render_to_string(&app, 150, 24);
+    assert!(unbound.contains("Alt+S switch · Esc main"));
+    assert!(!unbound.contains("Ctrl+C close"));
+}
+
+#[test]
+fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
+    let mut app = test_app();
+    app.open_side_chat(None, "Side chat".into(), Vec::new(), 0);
+    let start = Instant::now();
+    app.set_task_clock_override(Some(start));
     app.handle_paste("check cache".into());
+    assert!(!render_to_string(&app, 150, 24).contains("Ctrl+C close"));
     _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
 
+    app.set_task_clock_override(Some(start + Duration::from_secs(5)));
+    let spinner = format!(
+        "{} Side chat",
+        app.tui_config().glyphs.spinner_frame(app.spinner_tick())
+    );
     let wide_busy = render_to_string(&app, 150, 24);
+    assert!(!wide_busy.contains(&spinner));
+    assert!(!wide_busy.contains("Ctrl+C close"));
     assert!(
-        wide_busy.contains("Thinking... (0s)"),
+        wide_busy.contains("Thinking... (5s)"),
         "busy side chat must show activity row with elapsed time:\n{wide_busy}"
     );
     assert!(
         wide_busy.contains("Working..."),
         "busy side chat composer placeholder must match main session:\n{wide_busy}"
     );
+
+    let short = render_to_string(&app, 150, 7);
+    assert!(short.contains(&spinner), "{short}");
+    assert!(!short.contains("Thinking..."));
 
     app.apply_side_chat_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
@@ -295,9 +328,28 @@ fn side_chat_busy_activity_row_elapsed_time_working_placeholder_and_wide_close_h
     });
     let wide_tool = render_to_string(&app, 150, 24);
     assert!(
-        wide_tool.contains("Running read... (0s)"),
+        wide_tool.contains("Running read... (5s)"),
         "busy side chat running a tool must show tool activity label:\n{wide_tool}"
     );
+
+    let mut config = app.tui_config().clone();
+    config.chrome.activity_indicator = false;
+    app = app.with_tui_config(config.clone());
+    let compact = render_to_string(&app, 150, 24);
+    assert!(compact.contains(&spinner));
+    assert!(!compact.contains("Running read..."));
+
+    config.chrome.activity_indicator = true;
+    app = app.with_tui_config(config);
+    app.apply_side_chat_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("check cache"), Message::assistant("done")],
+    });
+    let finished = render_to_string(&app, 150, 24);
+    assert!(!finished.contains("Running read..."));
+    assert!(!finished.contains("Thinking..."));
+    assert!(finished.contains("Ask a side question..."));
 }
 
 #[test]

@@ -1495,17 +1495,19 @@ fn prompt_rejected_discards_user_prompt_even_after_interleaved_shell_injection()
 
 #[test]
 fn side_chat_prompt_rejected_removes_user_entry_and_cache_and_steering_rejected_keeps_streaming() {
-    let mut side = crate::app::SideChatState::new(None, "Side".into(), Vec::new(), 0, false);
-    side.entries.push(TranscriptEntry::User("blocked".into()));
+    let mut app = test_app();
+    app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+    type_text(&mut app, "blocked");
+    app.handle_key(key(KeyCode::Enter));
+    let side = app.side_chat.as_mut().expect("side chat");
     side.markdown_caches()
         .borrow_mut()
         .resize_with(side.entries.len(), Default::default);
-    side.streaming = true;
 
     side.apply_agent_event(AgentEvent::SteeringRejected {
         reason: "steer blocked".into(),
     });
-    assert!(side.streaming);
+    assert!(side.is_streaming());
     assert_eq!(
         side.entries.last(),
         Some(&TranscriptEntry::System(
@@ -1516,7 +1518,7 @@ fn side_chat_prompt_rejected_removes_user_entry_and_cache_and_steering_rejected_
     side.apply_agent_event(AgentEvent::PromptRejected {
         reason: "prompt blocked".into(),
     });
-    assert!(!side.streaming);
+    assert!(!side.is_streaming());
     assert!(
         !side
             .entries

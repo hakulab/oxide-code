@@ -27,7 +27,7 @@ use super::state::{
 };
 use super::statusline::StatuslineRefresher;
 use super::{SignalEvent, SyncOutputBackend, draw_synchronized};
-use crate::app::{App, AppAction, FullscreenMode, with_session_store};
+use crate::app::{App, AppAction, FullscreenMode, SideChatState, with_session_store};
 use crate::render::statusline::RenderedStatusline;
 use crate::render::ui::statusline_slot_width;
 
@@ -646,7 +646,7 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         active_side.session_id = None;
         active_side.prefix_len = 0;
         active_side.compacted = false;
-        if app.side_chat().is_some_and(|side| side.streaming) {
+        if app.side_chat().is_some_and(SideChatState::is_streaming) {
             app.apply_side_chat_event(AgentEvent::Error(
                 "side chat stream ended unexpectedly".into(),
             ));

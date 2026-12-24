@@ -1952,15 +1952,22 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
         app.notices().primary().map(|notice| notice.severity),
         Some(NoticeSeverity::Warn)
     );
-    let yolo_screen = render_to_string(&app, 100, 16);
+    let buf = render_buffer(&app, 100, 16);
+    let yolo_screen = buffer_text(&buf);
     assert!(
         yolo_screen.contains("⚠ YOLO mode active"),
         "YOLO notice should use warning icon matching composer badge:\n{yolo_screen}"
     );
     assert!(
-        !yolo_screen.contains("× YOLO mode active"),
+        !yolo_screen.contains("✗ YOLO mode active"),
         "YOLO notice must not use error icon:\n{yolo_screen}"
     );
+    let (x, y) = find_text(&buf, "⚠ YOLO mode active");
+    for offset in [0, 2] {
+        let cell = &buf[(x + offset, y)];
+        assert_eq!(cell.style().fg, app.theme().tool.error.fg);
+        assert!(cell.modifier.contains(Modifier::BOLD | Modifier::REVERSED));
+    }
     assert!(yolo_screen.contains("Shift+Tab or /mode"));
 
     app.open_mode_picker();
@@ -1970,6 +1977,16 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
     assert!(picker_screen.contains("Run /doctor to inspect active hooks and guard rules."));
     assert!(!picker_screen.contains("Active hooks:"));
     assert!(!picker_screen.contains("Guard rules"));
+
+    app.keymap_mut()
+        .unbind_command(crate::input::keymap::CommandId::CycleSessionMode);
+    app.set_session_mode(SessionMode::Manual);
+    assert_eq!(
+        app.notices()
+            .primary()
+            .and_then(|notice| notice.action_hint.as_deref()),
+        Some("/mode")
+    );
 }
 
 #[test]

@@ -7,7 +7,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::chrome::{build_side_chat_activity_parts, render_activity_indicator};
-use super::hint_bar::join_hints;
+use super::hint_bar::hint_separator;
 use super::input::{
     CursorLayout, PromptInputStyles, build_prompted_input_lines, compute_input_cursor,
     compute_vertical_scroll, count_prompted_visual_lines, place_input_cursor,
@@ -66,13 +66,11 @@ pub(super) fn render_side_chat(
         inner.width,
         inner.height,
     );
-    let activity = (side.streaming && config.chrome.activity_indicator)
-        .then(|| build_side_chat_activity_parts(app, side, config))
-        .flatten();
 
-    if let Some(activity) = activity
-        && inner.height >= composer_h + 5
-    {
+    if inner.height >= composer_h + 4 {
+        let show_activity = side.is_streaming()
+            && config.chrome.activity_indicator
+            && inner.height >= composer_h + 5;
         let [
             header_area,
             top_div,
@@ -84,37 +82,26 @@ pub(super) fn render_side_chat(
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(1),
-            Constraint::Length(1),
+            Constraint::Length(u16::from(show_activity)),
             Constraint::Length(1),
             Constraint::Length(composer_h),
         ])
         .areas(inner);
 
-        render_side_header(view, ctx, focused, false, frame, header_area);
-        render_divider(border_style, ascii, None, frame, top_div);
-        render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
-        render_activity_indicator(&activity, ctx, ascii, frame, activity_area);
-        render_divider(border_style, ascii, None, frame, bottom_div);
-        render_side_composer(side, ctx, config, focused, frame, composer_area);
-    } else if inner.height >= composer_h + 4 {
-        let [
+        render_side_header(
+            view,
+            ctx,
+            focused,
+            side.is_streaming() && !show_activity,
+            frame,
             header_area,
-            top_div,
-            transcript_area,
-            bottom_div,
-            composer_area,
-        ] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(composer_h),
-        ])
-        .areas(inner);
-
-        render_side_header(view, ctx, focused, side.streaming, frame, header_area);
+        );
         render_divider(border_style, ascii, None, frame, top_div);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
+        if show_activity {
+            let activity = build_side_chat_activity_parts(app, side, config);
+            render_activity_indicator(&activity, ctx, ascii, frame, activity_area);
+        }
         render_divider(border_style, ascii, None, frame, bottom_div);
         render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else if inner.height >= 3 {
@@ -125,14 +112,14 @@ pub(super) fn render_side_chat(
         ])
         .areas(inner);
 
-        render_side_header(view, ctx, focused, side.streaming, frame, header_area);
+        render_side_header(view, ctx, focused, side.is_streaming(), frame, header_area);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
         render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else {
         let [header_area, composer_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
 
-        render_side_header(view, ctx, focused, side.streaming, frame, header_area);
+        render_side_header(view, ctx, focused, side.is_streaming(), frame, header_area);
         if composer_area.height > 0 {
             render_side_composer(side, ctx, config, focused, frame, composer_area);
         }
@@ -185,25 +172,38 @@ fn render_side_header(
     };
 
     let remaining = width.saturating_sub(prefix_w);
-    let selected_hint = if view.wide {
-        let close_hint = app
-            .keymap()
-            .sequences_for(CommandId::Interrupt)
+    let hint = |command, action| {
+        app.keymap()
+            .chords_for(command)
             .into_iter()
             .next()
-            .map_or_else(|| "Ctrl+C close".to_owned(), |seq| format!("{seq} close"));
-        let full_hint = join_hints(&["Alt+S switch", "Esc main", &close_hint], ascii);
-        let title_reserve = title_text.width().min(10) + 2;
-        if remaining >= full_hint.width() + title_reserve {
-            Some(full_hint)
-        } else {
-            let compact_hint = join_hints(&["Alt+S switch", "Esc main"], ascii);
-            (remaining > compact_hint.width() + 6).then_some(compact_hint)
-        }
-    } else {
-        let narrow_hint = join_hints(&["Alt+S switch", "Esc hide"], ascii);
-        (remaining > narrow_hint.width() + 6).then_some(narrow_hint)
+            .map(|key| format!("{key} {action}"))
     };
+    let separator = hint_separator(ascii);
+    let mut hints = Vec::new();
+    hints.extend(hint(CommandId::ToggleSideChat, "switch"));
+    if focused {
+        hints.extend(hint(
+            CommandId::DismissOverlay,
+            if view.wide { "main" } else { "hide" },
+        ));
+        if view.wide
+            && !side.is_streaming()
+            && side.input().is_empty()
+            && let Some(close) = hint(CommandId::Interrupt, "close")
+        {
+            let hint_width = hints
+                .iter()
+                .map(|hint| hint.width() + separator.width())
+                .sum::<usize>()
+                + close.width();
+            if remaining >= hint_width + title_text.width().min(10) + 2 {
+                hints.push(close);
+            }
+        }
+    }
+    let hint = hints.join(separator);
+    let selected_hint = (!hint.is_empty() && remaining > hint.width() + 6).then_some(hint);
 
     if let Some(hint) = selected_hint {
         let title_budget = remaining - hint.width() - 2;
@@ -270,7 +270,7 @@ fn render_side_composer(
     let prompt_width = u16::try_from(prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
 
-    let placeholder = if side.streaming {
+    let placeholder = if side.is_streaming() {
         "Working..."
     } else {
         "Ask a side question..."

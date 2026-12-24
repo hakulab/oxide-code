@@ -1168,6 +1168,15 @@ fn clicking_session_recap_card_collapses_and_expands_body() {
         reopened.contains(&expanded_marker) && reopened.contains("Goal: audit cache invalidation"),
         "clicking collapsed recap card must expand body again:\n{reopened}"
     );
+
+    click(&mut app, col, row);
+    assert!(!render_to_string(&app, 80, 14).contains("Goal: audit cache invalidation"));
+    app.handle_key(ctrl('o'));
+    assert!(app.expanded());
+    assert!(render_to_string(&app, 80, 14).contains("Goal: audit cache invalidation"));
+
+    click(&mut app, col, row);
+    assert!(!render_to_string(&app, 80, 14).contains("Goal: audit cache invalidation"));
 }
 
 #[test]

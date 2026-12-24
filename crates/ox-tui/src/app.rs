@@ -89,7 +89,7 @@ use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
 use crate::input::history::HistoryStore;
 use crate::input::inspector::InspectorStatus;
-use crate::input::keymap::Keymap;
+use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
@@ -499,6 +499,12 @@ impl App {
     /// Updates the active [`SessionMode`] and queues a session-only mode-switch notice.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         self.session.session_mode = mode;
+        let hint = self
+            .keymap
+            .sequences_for(CommandId::CycleSessionMode)
+            .into_iter()
+            .next()
+            .map_or_else(|| "/mode".to_owned(), |seq| format!("{seq} or /mode"));
         if mode == SessionMode::Yolo {
             self.remove_notice(SESSION_MODE_NOTICE_KEY);
             self.notify_session_only_switch(
@@ -506,7 +512,7 @@ impl App {
                 NoticeSeverity::Warn,
                 "YOLO mode active, all permission checks bypassed",
                 None,
-                Some("Shift+Tab or /mode"),
+                Some(&hint),
             );
         } else {
             self.remove_notice(YOLO_MODE_NOTICE_KEY);
@@ -515,7 +521,7 @@ impl App {
                 NoticeSeverity::Info,
                 format!("Session mode: {}", mode.display_name()),
                 None,
-                Some("Shift+Tab or /mode"),
+                Some(&hint),
             );
         }
         self.sync_live_overlay();
@@ -529,7 +535,7 @@ impl App {
         severity: NoticeSeverity,
         summary: impl fmt::Display,
         persist_setting: Option<(&str, &str)>,
-        action_hint: Option<&'static str>,
+        action_hint: Option<&str>,
     ) {
         let message = match persist_setting {
             Some((config_key, value)) => {
@@ -1329,7 +1335,10 @@ impl App {
                             .any(|item| item.status == InspectorStatus::Pending)
             )
             || self.has_active_single_restarts()
-            || self.side_chat.as_ref().is_some_and(|side| side.streaming)
+            || self
+                .side_chat
+                .as_ref()
+                .is_some_and(SideChatState::is_streaming)
             || (self.diff_pane.visible && self.diff_pane.loading)
     }
 
