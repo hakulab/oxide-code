@@ -1569,7 +1569,7 @@ async fn picker_confirmation_rechecks_for_a_turn_started_by_peer_mail() {
             body: "check this".into(),
             timestamp_ms: 0,
             sender_meta: None,
-            subagent_notification: None,
+            notification: None,
         };
         start_mailbox_turn(&mut app, &[mail], &mut state.active_turn, &mut host);
         let history = app.messages().to_vec();

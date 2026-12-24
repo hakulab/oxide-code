@@ -106,8 +106,6 @@ pub(super) fn render_background_task_strip(
     let selected_idx = focused.then(|| app.selected_task_strip_index()).flatten();
     let selected_item = selected_idx.and_then(|idx| items.get(idx).copied());
     let now = app.task_clock_now();
-    let has_summary_segment = config.tasks.segments.contains(&TaskStripSegment::Summary);
-
     let mut lines = Vec::with_capacity(usize::from(plan.height()));
     let mut row_y = 0usize;
 
@@ -132,20 +130,15 @@ pub(super) fn render_background_task_strip(
         let (mut row_spans, hit_target) = match items[item_idx] {
             TaskStripItem::Task(record_idx) => {
                 let task = &tasks[record_idx];
-                let elapsed_text = format_elapsed_compact(task.elapsed(now));
-                let core_w =
-                    measure_task_row_core_width(task, config, running_glyph, &elapsed_text);
-                let summary = has_summary_segment.then(|| task.live_summary()).flatten();
-                let summary_budget = width.saturating_sub(prefix.width() + core_w);
                 let spans = build_task_row_spans(TaskRowView {
                     task,
                     ctx,
                     config,
                     prefix: &prefix,
                     running_glyph,
-                    elapsed_text: &elapsed_text,
-                    summary: summary.as_deref(),
-                    summary_budget,
+                    now,
+                    row_width: width,
+                    ellipsis_style,
                     ascii,
                 });
                 (spans, HitTarget::TaskChip(record_idx))
@@ -190,39 +183,8 @@ pub(super) fn render_background_task_strip(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn measure_task_row_core_width(
-    task: &BackgroundTaskRecord,
-    config: &TuiConfig,
-    running_glyph: &str,
-    elapsed_text: &str,
-) -> usize {
-    let icon_w = match &task.state {
-        TaskState::Running(_) => running_glyph.width() + 1,
-        TaskState::Waiting => 0,
-        TaskState::Completed => config.glyphs.tool_ok.width() + 1,
-        TaskState::Cancelled | TaskState::Failed(_) => config.glyphs.tool_error.width() + 1,
-    };
-    let mut width = icon_w + crate::sanitize_body_line(&task.name).width();
-    for &segment in &config.tasks.segments {
-        match segment {
-            TaskStripSegment::Model => {
-                if let Some(model) = task.model() {
-                    width += 3 + crate::sanitize_body_line(model).width();
-                }
-            }
-            TaskStripSegment::Elapsed => {
-                width += 1 + elapsed_text.width();
-            }
-            TaskStripSegment::Summary => {}
-        }
-    }
-    match &task.state {
-        TaskState::Waiting => width += " (waiting)".width(),
-        TaskState::Cancelled => width += " (cancelled)".width(),
-        TaskState::Running(_) | TaskState::Completed | TaskState::Failed(_) => {}
-    }
-    width
-}
+const ELAPSED_MIN_GAP: usize = 2;
+const MIN_LEFT_COLS_WITH_ELAPSED: usize = 6;
 
 #[derive(Clone, Copy)]
 struct TaskRowView<'a> {
@@ -231,9 +193,9 @@ struct TaskRowView<'a> {
     config: &'a TuiConfig,
     prefix: &'a str,
     running_glyph: &'a str,
-    elapsed_text: &'a str,
-    summary: Option<&'a str>,
-    summary_budget: usize,
+    now: std::time::Instant,
+    row_width: usize,
+    ellipsis_style: ratatui::style::Style,
     ascii: bool,
 }
 
@@ -243,82 +205,104 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
         ctx,
         config,
         prefix,
-        running_glyph,
-        elapsed_text,
-        summary,
-        summary_budget,
+        row_width,
         ascii,
+        ..
     } = view;
     let ok_glyph = &config.glyphs.tool_ok;
     let error_glyph = &config.glyphs.tool_error;
-    let mut spans = vec![Span::styled(prefix.to_owned(), ctx.theme.chrome.muted)];
+    let sep = config.glyphs.status_separator.as_str();
+    let sep_w = sep.width();
+    let muted = ctx.theme.chrome.muted;
+    let mut spans = vec![Span::styled(prefix.to_owned(), muted)];
 
     let name = crate::sanitize_body_line(&task.name).into_owned();
-    match &task.state {
-        TaskState::Running(_) => {
-            spans.push(Span::styled(
-                format!("{running_glyph} "),
-                ctx.theme.tool.running,
-            ));
-            spans.push(Span::styled(name, ctx.theme.overlay.title));
-        }
-        TaskState::Waiting => {
-            spans.push(Span::styled(name, ctx.theme.chrome.muted));
-        }
-        TaskState::Completed => {
-            spans.push(Span::styled(format!("{ok_glyph} "), ctx.theme.tool.ok));
-            spans.push(Span::styled(name, ctx.theme.chrome.muted));
-        }
-        TaskState::Cancelled => {
-            spans.push(Span::styled(
-                format!("{error_glyph} "),
-                ctx.theme.chrome.muted,
-            ));
-            spans.push(Span::styled(name, ctx.theme.chrome.muted));
-        }
-        TaskState::Failed(_) => {
-            spans.push(Span::styled(
-                format!("{error_glyph} "),
-                ctx.theme.tool.error,
-            ));
-            spans.push(Span::styled(name, ctx.theme.tool.error));
-        }
+    let (icon, icon_style, name_style) = match task.state {
+        TaskState::Running(_) => (
+            view.running_glyph,
+            ctx.theme.tool.running,
+            ctx.theme.overlay.title,
+        ),
+        TaskState::Waiting => ("", muted, muted),
+        TaskState::Completed => (ok_glyph.as_str(), ctx.theme.tool.ok, muted),
+        TaskState::Cancelled => (error_glyph.as_str(), muted, muted),
+        TaskState::Failed(_) => (
+            error_glyph.as_str(),
+            ctx.theme.tool.error,
+            ctx.theme.tool.error,
+        ),
+    };
+    if !icon.is_empty() {
+        spans.push(Span::styled(format!("{icon} "), icon_style));
     }
+    spans.push(Span::styled(name, name_style));
 
+    let model_style = if matches!(task.state, TaskState::Running(_)) {
+        ctx.theme.tool.body
+    } else {
+        muted
+    };
+    let summary_style = match &task.state {
+        TaskState::Running(_) => ctx.theme.overlay.item,
+        TaskState::Failed(_) => ctx.theme.tool.error,
+        TaskState::Waiting | TaskState::Completed | TaskState::Cancelled => muted,
+    };
+
+    let mut summary_index = None;
+    let mut elapsed_text = None;
     for &segment in &config.tasks.segments {
         match segment {
             TaskStripSegment::Model => {
                 if let Some(model) = task.model() {
-                    let model = crate::sanitize_body_line(model);
-                    spans.push(Span::styled(format!(" ({model})"), ctx.theme.chrome.muted));
+                    let model = crate::sanitize_body_line(model).into_owned();
+                    spans.push(Span::styled(sep.to_owned(), muted));
+                    spans.push(Span::styled(model, model_style));
                 }
             }
             TaskStripSegment::Elapsed => {
-                spans.push(Span::styled(
-                    format!(" {elapsed_text}"),
-                    ctx.theme.chrome.muted,
-                ));
+                elapsed_text = Some(format_elapsed_compact(task.elapsed(view.now)));
             }
-            TaskStripSegment::Summary => {
-                if let Some(detail) = summary
-                    && summary_budget >= 4
-                {
-                    let fitted = truncate_to_width(detail, summary_budget - 2, ascii);
-                    spans.push(Span::styled(format!(": {fitted}"), ctx.theme.chrome.muted));
-                }
-            }
+            TaskStripSegment::Summary => summary_index = Some(spans.len()),
         }
     }
 
     match &task.state {
         TaskState::Waiting => {
-            spans.push(Span::styled(" (waiting)", ctx.theme.chrome.muted));
+            spans.push(Span::styled(" (waiting)", muted));
         }
         TaskState::Cancelled => {
-            spans.push(Span::styled(" (cancelled)", ctx.theme.chrome.muted));
+            spans.push(Span::styled(" (cancelled)", muted));
         }
         TaskState::Running(_) | TaskState::Completed | TaskState::Failed(_) => {}
     }
+
+    let reserved = elapsed_text
+        .as_ref()
+        .map_or(0, |text| ELAPSED_MIN_GAP + text.width());
+    let summary_budget =
+        row_width.saturating_sub(spans.iter().map(Span::width).sum::<usize>() + reserved);
+    if let Some(index) = summary_index
+        && summary_budget >= sep_w + 2
+        && let Some(detail) = task.live_summary()
+    {
+        let fitted = truncate_to_width(&detail, summary_budget - sep_w, ascii);
+        spans.insert(index, Span::styled(sep.to_owned(), muted));
+        spans.insert(index + 1, Span::styled(fitted, summary_style));
+    }
+
+    let Some(elapsed) = elapsed_text else {
+        return spans;
+    };
+    if spans.iter().map(Span::width).sum::<usize>() + reserved > row_width {
+        if row_width < prefix.width() + MIN_LEFT_COLS_WITH_ELAPSED + reserved {
+            return spans;
+        }
+        spans = truncate_spans_to_width(spans, row_width - reserved, ascii, view.ellipsis_style);
+    }
+    let gap = row_width - spans.iter().map(Span::width).sum::<usize>() - elapsed.width();
+    spans.push(Span::styled(" ".repeat(gap), muted));
+    spans.push(Span::styled(elapsed, muted));
+
     spans
 }
 

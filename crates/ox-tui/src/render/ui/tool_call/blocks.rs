@@ -45,6 +45,14 @@ struct DiffBlock<'a> {
 }
 
 #[derive(Clone, Copy)]
+struct MarkdownBlock<'a> {
+    title: Option<&'a str>,
+    content: &'a str,
+    truncated: bool,
+    omitted_lines: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
 struct TextBlock<'a> {
     title: Option<&'a str>,
     content: &'a str,
@@ -175,11 +183,14 @@ fn render_display_block(
             omitted_lines,
         } => render_markdown_block(
             out,
-            title.as_deref(),
-            content,
-            *truncated,
-            *omitted_lines,
+            MarkdownBlock {
+                title: title.as_deref(),
+                content,
+                truncated: *truncated,
+                omitted_lines: *omitted_lines,
+            },
             gutter_ctx,
+            inline_bounded,
             max_lines,
         ),
         DisplayBlock::Fields { title, fields } => render_fields_block(
@@ -738,13 +749,17 @@ fn diff_fallback_line_style(line: &str, theme: &Theme) -> Style {
 
 fn render_markdown_block(
     out: &mut Vec<Line<'static>>,
-    title: Option<&str>,
-    content: &str,
-    truncated: bool,
-    omitted_lines: Option<usize>,
+    block: MarkdownBlock<'_>,
     gutter_ctx: &GutterCtx<'_>,
+    inline_bounded: bool,
     max_lines: Option<usize>,
 ) -> usize {
+    let MarkdownBlock {
+        title,
+        content,
+        truncated,
+        omitted_lines,
+    } = block;
     if let Some(t) = title.and_then(sanitize_single_line_text) {
         push_gutter_line(
             out,
@@ -754,6 +769,7 @@ fn render_markdown_block(
     }
 
     let mut skipped = 0usize;
+    let mut rendered_count = 0usize;
     if !content.is_empty() {
         let md_width = u16::try_from(gutter_ctx.body_width).ok().filter(|&w| w > 0);
         let md_opts = MarkdownOptions::new(gutter_ctx.theme)
@@ -762,6 +778,7 @@ fn render_markdown_block(
             .ascii(gutter_ctx.ascii);
         let md_lines = render_markdown(content, &md_opts);
         let total = md_lines.len();
+        rendered_count = total;
         for (pos, md_line) in md_lines.into_iter().enumerate() {
             if let Some(limit) = max_lines
                 && out.len() >= limit
@@ -775,6 +792,8 @@ fn render_markdown_block(
 
     if skipped > 0 {
         skipped.saturating_add(omitted_lines.unwrap_or(0))
+    } else if inline_bounded && truncated && rendered_count > INLINE_MAX_BODY_LINES {
+        omitted_lines.unwrap_or(0)
     } else {
         if truncated {
             push_truncated_notice(out, omitted_lines, gutter_ctx);

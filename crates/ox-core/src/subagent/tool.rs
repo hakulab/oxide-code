@@ -6,13 +6,16 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use indoc::indoc;
-use ox_protocol::display::ToolDisplay;
+use ox_protocol::display::{
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, sanitize_single_line,
+    truncate_display_text,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    AgentSpawner, DefaultModelSummary, PromoteOutcome, SpawnLifecycle, SpawnPersistence, SpawnSpec,
-    TeamHandle, TeamSpawnOptions,
+    AgentSpawner, DefaultModelSummary, PromoteOutcome, SpawnError, SpawnLifecycle,
+    SpawnPersistence, SpawnResult, SpawnSpec, TeamHandle, TeamSpawnOptions,
 };
 #[cfg(doc)]
 use crate::agent::Agent;
@@ -92,6 +95,9 @@ impl InvokeSubagentTool {
             Some(derive_notify_peer(ctx.agent_id.as_deref()))
         };
 
+        let summary = subagent_summary(description.as_deref(), &spec.prompt);
+        let profile = spec.profile.clone();
+
         let options = TeamSpawnOptions {
             name,
             description,
@@ -105,9 +111,20 @@ impl InvokeSubagentTool {
                 } else {
                     "background subagent"
                 };
-                ToolOutput::ok(format!(
-                    "Spawned {kind} `{name}`. It is running in the background."
-                ))
+                let model = team.snapshot(&name).map(|snapshot| snapshot.model);
+                let preview = format_background_preview(
+                    &name,
+                    profile.as_deref(),
+                    model.as_deref(),
+                    persistent,
+                );
+                let display = build_subagent_display(summary, preview, None);
+                attach_display(
+                    ToolOutput::ok(format!(
+                        "Spawned {kind} `{name}`. It is running in the background."
+                    )),
+                    display,
+                )
             }
             Err(err) => ToolOutput::error(err.to_string()),
         }
@@ -125,6 +142,8 @@ impl InvokeSubagentTool {
             .map(str::trim)
             .filter(|desc| !desc.is_empty())
             .map(str::to_owned);
+        let summary = subagent_summary(description.as_deref(), &spec.prompt);
+        let profile = spec.profile.clone();
         let notify_peer = if notify_on_complete == Some(false) {
             None
         } else {
@@ -132,7 +151,7 @@ impl InvokeSubagentTool {
         };
         let options = TeamSpawnOptions {
             name: None,
-            description: description.clone(),
+            description,
             notify_peer: None,
             spawner_override: Some(self.spawner.clone()),
         };
@@ -152,14 +171,11 @@ impl InvokeSubagentTool {
                 let will_notify = notify_peer.is_some();
                 match handle.promote_to_background(notify_peer) {
                     PromoteOutcome::Promoted { name, .. } => {
-                        let mut display = ToolDisplay::default()
-                            .with_preview(format!("moved to background ({name})"));
-                        if let Some(summary) = description
-                            .as_deref()
-                            .and_then(ox_protocol::display::sanitize_single_line)
-                        {
-                            display = display.with_summary(summary);
-                        }
+                        let display = build_subagent_display(
+                            summary,
+                            format_promoted_preview(&name, handle.model()),
+                            None,
+                        );
                         let message = if will_notify {
                             format!(
                                 "Moved subagent `{name}` to background. It will notify you when complete."
@@ -167,20 +183,29 @@ impl InvokeSubagentTool {
                         } else {
                             format!("Moved subagent `{name}` to background.")
                         };
-                        let mut output = ToolOutput::ok(message);
-                        if let Ok(value) = serde_json::to_value(display) {
-                            output = output.with_display(value);
-                        }
-                        return output;
+                        return attach_display(ToolOutput::ok(message), display);
                     }
                     PromoteOutcome::AlreadyFinished => handle.wait().await,
                 }
             }
         };
-        match result {
-            Ok(result) => ToolOutput::ok(result.text),
-            Err(err) => ToolOutput::error(err.to_string()),
-        }
+        foreground_output(result, summary, profile.as_deref())
+    }
+
+    async fn execute_foreground_direct(
+        &self,
+        ctx: &ToolContext,
+        spec: SpawnSpec,
+        description: Option<&str>,
+    ) -> ToolOutput {
+        let summary = subagent_summary(description, &spec.prompt);
+        let profile = spec.profile.clone();
+        let options = RunOptions::default().with_cancel(ctx.cancel.clone());
+        let result = self
+            .spawner
+            .spawn_with_progress(spec, options, ctx.progress.clone())
+            .await;
+        foreground_output(result, summary, profile.as_deref())
     }
 
     fn build_description(&self) -> String {
@@ -325,12 +350,22 @@ impl Tool for InvokeSubagentTool {
             read_only: false,
             backgroundable: false,
             subagent_only: false,
-            display_arg: Some("prompt".to_owned()),
+            display_arg: Some("description".to_owned()),
         }
     }
 
     fn supports_background(&self) -> bool {
         self.team.is_some()
+    }
+
+    fn display_summary(&self, _spec: &ToolSpec, arguments: &Value) -> Option<String> {
+        subagent_summary(
+            arguments.get("description").and_then(Value::as_str),
+            arguments
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
@@ -429,16 +464,119 @@ impl Tool for InvokeSubagentTool {
                 .await);
         }
 
-        let options = RunOptions::default().with_cancel(ctx.cancel.clone());
-        match self
-            .spawner
-            .spawn_with_progress(spec, options, ctx.progress.clone())
-            .await
-        {
-            Ok(result) => Ok(ToolOutput::ok(result.text)),
-            Err(err) => Ok(ToolOutput::error(err.to_string())),
+        Ok(self
+            .execute_foreground_direct(ctx, spec, parsed.description.as_deref())
+            .await)
+    }
+}
+
+fn subagent_summary(description: Option<&str>, prompt: &str) -> Option<String> {
+    description
+        .and_then(sanitize_single_line)
+        .or_else(|| sanitize_single_line(prompt))
+}
+
+fn format_background_preview(
+    name: &str,
+    profile: Option<&str>,
+    model: Option<&str>,
+    persistent: bool,
+) -> String {
+    let mut parts = Vec::with_capacity(4);
+    parts.push(name.to_owned());
+    if let Some(profile) = profile.map(str::trim).filter(|p| !p.is_empty()) {
+        let redundant = name == profile
+            || name
+                .strip_prefix(profile)
+                .is_some_and(|rest| rest.starts_with('-'));
+        if !redundant {
+            parts.push(profile.to_owned());
         }
     }
+    if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        parts.push(model.to_owned());
+    }
+    parts.push(if persistent { "teammate" } else { "background" }.to_owned());
+    parts.join(" · ")
+}
+
+fn build_subagent_display(
+    summary: Option<String>,
+    preview: String,
+    markdown_body: Option<&str>,
+) -> Option<Value> {
+    let mut display = ToolDisplay::default();
+    if !preview.is_empty() {
+        display = display.with_preview(preview);
+    }
+    if let Some(summary) = summary {
+        display = display.with_summary(summary);
+    }
+    if let Some(body) = markdown_body
+        && !body.trim().is_empty()
+    {
+        let (content, truncated, omitted_lines) =
+            truncate_display_text(body, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+        display = display.with_block(DisplayBlock::Markdown {
+            title: None,
+            content,
+            truncated,
+            omitted_lines,
+        });
+    }
+    if display.is_empty() {
+        return None;
+    }
+    serde_json::to_value(display).ok()
+}
+
+fn attach_display(mut output: ToolOutput, display: Option<Value>) -> ToolOutput {
+    if let Some(value) = display {
+        output = output.with_display(value);
+    }
+    output
+}
+
+fn format_promoted_preview(name: &str, model: &str) -> String {
+    let mut parts = Vec::with_capacity(3);
+    parts.push(name.to_owned());
+    let model = model.trim();
+    if !model.is_empty() {
+        parts.push(model.to_owned());
+    }
+    parts.push("moved to background".to_owned());
+    parts.join(" · ")
+}
+
+fn foreground_output(
+    result: Result<SpawnResult, SpawnError>,
+    summary: Option<String>,
+    profile: Option<&str>,
+) -> ToolOutput {
+    let SpawnResult { text, model, .. } = match result {
+        Ok(result) => result,
+        Err(err) => return ToolOutput::error(err.to_string()),
+    };
+    let preview = format_foreground_preview(profile, &model, &text);
+    let display = build_subagent_display(summary, preview, Some(&text));
+    attach_display(ToolOutput::ok(text), display)
+}
+
+fn format_foreground_preview(profile: Option<&str>, model: &str, text: &str) -> String {
+    let mut parts = Vec::with_capacity(3);
+    if let Some(profile) = profile.map(str::trim).filter(|p| !p.is_empty()) {
+        parts.push(profile.to_owned());
+    }
+    let model = model.trim();
+    if !model.is_empty() {
+        parts.push(model.to_owned());
+    }
+    match text.lines().count() {
+        0 => {}
+        1 => parts.push("1 line".to_owned()),
+        n => parts.push(format!("{n} lines")),
+    }
+    parts.join(" · ")
 }
 
 fn format_default_model_target(summary: &DefaultModelSummary) -> String {
@@ -539,7 +677,11 @@ fn intersect_allowed_tools(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
     use std::sync::Arc;
+
+    use indoc::indoc;
+    use ox_protocol::display::{DisplayBlock, ToolDisplay};
 
     use super::{DefaultModelSummary, InvokeSubagentTool, format_default_model_target};
     use crate::catalog::ModelCatalog;
@@ -547,8 +689,10 @@ mod tests {
     use crate::config::{AgentProfile, ProviderWire};
     use crate::subagent::tests::{test_model, test_target};
     use crate::subagent::{AgentSpawner, ConfigModelResolver, ModelResolution, TeamHandle};
-    use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
-    use crate::tools::{Tool as _, ToolRegistry};
+    use crate::test_support::{
+        ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config, text_turn_with_usage,
+    };
+    use crate::tools::{Tool as _, ToolContext, ToolRegistry};
 
     #[test]
     fn invoke_subagent_spec_documents_default_model_routing_and_dynamic_switch() {
@@ -795,5 +939,145 @@ mod tests {
             };
             assert_eq!(format_default_model_target(&summary), expected);
         }
+    }
+
+    #[test]
+    fn invoke_subagent_display_summary_prefers_description_over_prompt() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let tool = InvokeSubagentTool::new(spawner);
+        let spec = tool.spec();
+        assert_eq!(spec.display_arg.as_deref(), Some("description"));
+
+        let with_desc = serde_json::json!({
+            "description": "Audit auth module",
+            "prompt": "Inspect every auth handler in detail",
+        });
+
+        let blank_desc = serde_json::json!({
+            "description": "   ",
+            "prompt": "Inspect every auth handler in detail",
+        });
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(tool));
+        assert_eq!(
+            registry
+                .display_summary(super::INVOKE_SUBAGENT_TOOL_NAME, &with_desc)
+                .as_deref(),
+            Some("Audit auth module")
+        );
+        assert_eq!(
+            registry
+                .display_summary(super::INVOKE_SUBAGENT_TOOL_NAME, &blank_desc)
+                .as_deref(),
+            Some("Inspect every auth handler in detail")
+        );
+    }
+
+    #[tokio::test]
+    async fn invoke_subagent_attaches_structured_display_for_foreground_and_background() {
+        let findings = indoc! {"
+            # Findings
+
+            - Item 1
+            - Item 2"
+        };
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+            text_turn_with_usage(findings, 4, 2),
+            text_turn_with_usage("bg done", 2, 1),
+            text_turn_with_usage("bg 2", 2, 1),
+        ]));
+        let profiles = Arc::new(BTreeMap::from([(
+            "reviewer".to_owned(),
+            AgentProfile {
+                description: Some("Code reviewer".into()),
+                read_only: true,
+                ..AgentProfile::default()
+            },
+        )]));
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+            .with_profiles(profiles);
+
+        let fg_tool = InvokeSubagentTool::new(spawner.clone());
+        let ctx = ToolContext::new(PathBuf::from("/tmp"));
+        let fg_out = fg_tool
+            .execute(
+                &ctx,
+                serde_json::json!({
+                    "prompt": "Review the diff",
+                    "description": "Review diff",
+                    "profile": "reviewer",
+                }),
+            )
+            .await
+            .expect("foreground execute");
+        assert!(!fg_out.is_error);
+        let fg_display: ToolDisplay =
+            serde_json::from_value(fg_out.display.expect("foreground display payload"))
+                .expect("parse foreground ToolDisplay");
+        assert_eq!(fg_display.summary.as_deref(), Some("Review diff"));
+        assert_eq!(
+            fg_display.preview.as_deref(),
+            Some(format!("reviewer · {TEST_MODEL} · 4 lines").as_str())
+        );
+        assert_eq!(
+            fg_display.blocks,
+            vec![DisplayBlock::Markdown {
+                title: None,
+                content: findings.into(),
+                truncated: false,
+                omitted_lines: None,
+            }]
+        );
+
+        let team = Arc::new(TeamHandle::new(spawner.clone()));
+        let bg_tool = InvokeSubagentTool::with_team(spawner, Arc::clone(&team));
+
+        let auto_bg = bg_tool
+            .execute(
+                &ctx,
+                serde_json::json!({
+                    "prompt": "Audit auth",
+                    "profile": "reviewer",
+                    "background": true,
+                }),
+            )
+            .await
+            .expect("auto-named background execute");
+        let auto_display: ToolDisplay =
+            serde_json::from_value(auto_bg.display.expect("auto bg display"))
+                .expect("parse auto bg ToolDisplay");
+        assert_eq!(auto_display.summary.as_deref(), Some("Audit auth"));
+        assert_eq!(
+            auto_display.preview.as_deref(),
+            Some(format!("reviewer-1 · {TEST_MODEL} · background").as_str())
+        );
+        assert_eq!(auto_display.blocks, []);
+
+        let custom_bg = bg_tool
+            .execute(
+                &ctx,
+                serde_json::json!({
+                    "prompt": "Audit auth",
+                    "description": "Security pass",
+                    "profile": "reviewer",
+                    "name": "sec-lead",
+                    "persistent": true,
+                }),
+            )
+            .await
+            .expect("custom-named teammate execute");
+        let custom_display: ToolDisplay =
+            serde_json::from_value(custom_bg.display.expect("custom bg display"))
+                .expect("parse custom bg ToolDisplay");
+        assert_eq!(custom_display.summary.as_deref(), Some("Security pass"));
+        assert_eq!(
+            custom_display.preview.as_deref(),
+            Some(format!("sec-lead · reviewer · {TEST_MODEL} · teammate").as_str())
+        );
+        assert_eq!(custom_display.blocks, []);
+
+        _ = team.shutdown_all().await;
     }
 }

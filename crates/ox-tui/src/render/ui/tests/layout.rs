@@ -583,6 +583,41 @@ fn render_activity_indicator_formats_compact_elapsed_durations() {
 }
 
 #[test]
+fn activity_indicator_reconciles_turn_and_running_tool_elapsed_timers() {
+    let base = Instant::now();
+    let mut app = test_app();
+    app.set_task_clock_override(Some(base));
+    app.submit_user_message("run checks".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": "cargo test" }),
+        summary: None,
+    });
+
+    app.set_elapsed_turn_secs_override(Some(10));
+    let at_zero = render_to_string(&app, 80, 12);
+    assert!(
+        at_zero.contains("Running bash... (10s)"),
+        "expected plain elapsed when tool elapsed < 1s:\n{at_zero}"
+    );
+
+    app.set_task_clock_override(Some(base + Duration::from_secs(3)));
+    let diverged = render_to_string(&app, 80, 12);
+    assert!(
+        diverged.contains("Running bash... (turn 10s)"),
+        "expected `(turn 10s)` when turn and tool elapsed diverge:\n{diverged}"
+    );
+
+    app.set_task_clock_override(Some(base + Duration::from_secs(9)));
+    let aligned = render_to_string(&app, 80, 12);
+    assert!(
+        aligned.contains("Running bash... (10s)"),
+        "expected plain elapsed when turn and tool elapsed are within 1s:\n{aligned}"
+    );
+}
+
+#[test]
 fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_drop() {
     let now = Instant::now();
     let detach = DetachHandle::new();
@@ -811,7 +846,10 @@ fn render_subagent_strip_appears_below_input_only_when_active() {
 
     app.tick_spinner();
     let ticked_screen = render_to_string(&app, 80, 12);
-    assert!(ticked_screen.contains("⣽ reviewer 0s: checking diff"));
+    assert!(
+        ticked_screen.contains("⣽ reviewer · checking diff") && ticked_screen.contains("  0s"),
+        "{ticked_screen}"
+    );
 
     app.apply_team_event(spawn_subagent_event("reviewer", "", TeammateState::Running));
     let compact = render_snapshot(&app, 80, 12);
@@ -850,7 +888,7 @@ fn background_task_strip_respects_segments_config_and_omits_model_for_plugin_tas
             name: "reviewer".into(),
             description: "audit code".into(),
             profile: None,
-            model: "Claude".into(),
+            model: TEST_MODEL.into(),
             lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 0,
@@ -867,11 +905,11 @@ fn background_task_strip_respects_segments_config_and_omits_model_for_plugin_tas
 
     let screen = render_to_string(&app, 90, 12);
     assert!(
-        screen.contains("reviewer (Claude): audit code"),
+        screen.contains(&format!("reviewer · {TEST_MODEL} · audit code")),
         "expected model and summary without elapsed in:\n{screen}"
     );
     assert!(
-        screen.contains("cargo test: running workspace tests"),
+        screen.contains("cargo test · running workspace tests"),
         "expected plugin task without model or elapsed in:\n{screen}"
     );
     assert!(
@@ -885,9 +923,59 @@ fn background_task_strip_respects_segments_config_and_omits_model_for_plugin_tas
     let minimal = render_to_string(&app, 90, 12);
     assert!(minimal.contains("reviewer"));
     assert!(minimal.contains("cargo test"));
-    assert!(!minimal.contains("(Claude)"));
+    assert!(!minimal.contains(&format!("reviewer · {TEST_MODEL}")));
     assert!(!minimal.contains("audit code"));
     assert!(!minimal.contains("running workspace tests"));
+}
+
+#[test]
+fn task_strip_three_tier_contrast_right_aligned_elapsed_and_narrow_degradation() {
+    for &theme_name in Theme::builtin_names() {
+        let theme = Theme::by_name(theme_name).expect("builtin theme");
+        let mut app = test_app().with_theme(theme.clone());
+        app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+            ox_core::subagent::TeammateSnapshot {
+                name: "reviewer".into(),
+                description: "audit code".into(),
+                profile: None,
+                model: TEST_MODEL.into(),
+                lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
+                state: TeammateState::Running,
+                turns: 0,
+                session_id: None,
+            },
+        ));
+
+        let buf = render_buffer(&app, 80, 12);
+        let screen = render_to_string(&app, 80, 12);
+        let (name_col, row) = find_text(&buf, "reviewer");
+        let (model_col, _) = find_text(&buf, TEST_MODEL);
+        let (summary_col, _) = find_text(&buf, "audit code");
+        assert_cell_style(
+            &buf[(name_col, row)],
+            theme.overlay.title,
+            theme_name,
+            "name",
+        );
+        assert_cell_style(&buf[(model_col, row)], theme.tool.body, theme_name, "model");
+        assert_cell_style(
+            &buf[(summary_col, row)],
+            theme.overlay.item,
+            theme_name,
+            "summary",
+        );
+        let row_line = screen.lines().nth(usize::from(row)).expect("task row");
+        assert!(
+            row_line.ends_with("  0s"),
+            "theme {theme_name}: elapsed should be right-aligned with >= 2-space gap: {row_line:?}"
+        );
+
+        let narrow_20 = render_to_string(&app, 20, 12);
+        assert!(
+            narrow_20.contains("review"),
+            "theme {theme_name}: narrow 20-col viewport stays readable:\n{narrow_20}"
+        );
+    }
 }
 
 #[test]
@@ -904,8 +992,8 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     }
 
     let unfocused = render_to_string(&app, 80, 14);
-    assert!(unfocused.contains("  ⣾ worker-1 0s: step 1"), "{unfocused}");
-    assert!(unfocused.contains("  ⣾ worker-2 0s: step 2"), "{unfocused}");
+    assert!(unfocused.contains("  ⣾ worker-1 · step 1"), "{unfocused}");
+    assert!(unfocused.contains("  ⣾ worker-2 · step 2"), "{unfocused}");
     assert!(!unfocused.contains("worker-3"), "{unfocused}");
     assert!(!unfocused.contains("↑ "), "{unfocused}");
     assert!(
@@ -916,7 +1004,7 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     assert!(app.focus_task_strip());
     let focused_top = render_to_string(&app, 80, 14);
     assert!(
-        focused_top.contains("› ⣾ worker-1 0s: step 1"),
+        focused_top.contains("› ⣾ worker-1 · step 1"),
         "expected selected first row in:\n{focused_top}"
     );
     assert!(
@@ -930,11 +1018,11 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     let focused_mid = render_to_string(&app, 80, 14);
     assert!(focused_mid.contains("  ↑ 1 more"), "{focused_mid}");
     assert!(
-        focused_mid.contains("  ⣾ worker-2 0s: step 2"),
+        focused_mid.contains("  ⣾ worker-2 · step 2"),
         "{focused_mid}"
     );
     assert!(
-        focused_mid.contains("› ⣾ worker-3 0s: step 3"),
+        focused_mid.contains("› ⣾ worker-3 · step 3"),
         "{focused_mid}"
     );
     assert!(
@@ -958,7 +1046,7 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     let focused_bottom = render_to_string(&app, 80, 14);
     assert!(focused_bottom.contains("  ↑ 2 more"), "{focused_bottom}");
     assert!(
-        focused_bottom.contains("› ⣾ worker-4 0s: step 4"),
+        focused_bottom.contains("› ⣾ worker-4 · step 4"),
         "{focused_bottom}"
     );
     assert!(!focused_bottom.contains("  ↓ "), "{focused_bottom}");
@@ -1036,13 +1124,13 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
 
     let medium = render_to_string(&app, 80, 16);
     assert!(medium.contains("keep transcript visible"), "{medium}");
-    assert!(medium.contains("› ⣾ worker-9 0s: job 9"), "{medium}");
+    assert!(medium.contains("› ⣾ worker-9 · job 9"), "{medium}");
     assert!(medium.contains("  ↓ 3 more · "), "{medium}");
 
     let short = render_to_string(&app, 80, 10);
     assert!(short.contains("keep transcript visible"), "{short}");
     assert!(short.contains("  ↑ 7 more"), "{short}");
-    assert!(short.contains("› ⣾ worker-9 0s: job 9"), "{short}");
+    assert!(short.contains("› ⣾ worker-9 · job 9"), "{short}");
     assert!(short.contains("  ↓ 3 more · "), "{short}");
 
     let two_row_budget = render_to_string(&app, 80, 8);
@@ -1051,7 +1139,7 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
         "{two_row_budget}"
     );
     assert!(
-        two_row_budget.contains("› ⣾ worker-9 0s: job 9"),
+        two_row_budget.contains("› ⣾ worker-9 · job 9"),
         "{two_row_budget}"
     );
     assert!(two_row_budget.contains("  ↓ 3 more · "), "{two_row_budget}");
@@ -1062,7 +1150,7 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
         "{one_row_budget}"
     );
     assert!(
-        one_row_budget.contains("› ⣾ worker-9 0s: job 9"),
+        one_row_budget.contains("› ⣾ worker-9 · job 9"),
         "{one_row_budget}"
     );
     assert!(!one_row_budget.contains("  ↓ "), "{one_row_budget}");
@@ -1102,7 +1190,7 @@ fn background_task_strip_renders_finished_group_summary_ascii_and_adapted_footer
     let unfocused_buf = render_buffer(&app, 80, 12);
     let unfocused = render_to_string(&app, 80, 12);
     assert!(
-        unfocused.contains("  ⣾ active-1 0s: working now"),
+        unfocused.contains("  ⣾ active-1 · working now") && unfocused.contains("  0s"),
         "{unfocused}"
     );
     assert!(
@@ -2100,7 +2188,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized header cwd expected in:\n{screen}"
     );
     assert!(
-        screen.contains("worker    1 (test-model)"),
+        screen.contains("worker    1 · test-model"),
         "sanitized task row expected in:\n{screen}"
     );
     assert!(

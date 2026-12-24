@@ -3013,31 +3013,46 @@ fn seed_legacy_v2_db_without_display(db_path: &Path) {
 }
 
 #[test]
-fn subagent_notifications_display_roundtrips_through_sqlite() {
+fn background_notifications_display_roundtrips_through_sqlite() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("s-sub", "Subagent session", TEST_MODEL, "/work")
+        .create_session("s-bg", "Background session", TEST_MODEL, "/work")
         .expect("create session");
 
-    let display = crate::message::MessageDisplay::SubagentNotifications {
-        notifications: vec![crate::message::SubagentNotification {
-            agent_name: "worker-1".into(),
-            description: "Check build".into(),
-            status: crate::message::SubagentNotificationStatus::Completed,
-            summary: "Build green".into(),
-            detail: "Build green\nAll 12 tests passed.".into(),
-        }],
+    let display = crate::message::MessageDisplay::BackgroundNotifications {
+        notifications: vec![
+            crate::message::BackgroundNotification::Subagent(
+                crate::message::SubagentNotification {
+                    agent_name: "worker-1".into(),
+                    description: "Check build".into(),
+                    status: crate::message::SubagentNotificationStatus::Completed,
+                    summary: "Build green".into(),
+                    detail: "All checks passed.".into(),
+                },
+            ),
+            crate::message::BackgroundNotification::Task(
+                crate::message::BackgroundTaskNotification {
+                    task_id: "bg-1".into(),
+                    kind: "bash".into(),
+                    label: "cargo test".into(),
+                    status: crate::plugin::TaskFinalState::Failed,
+                    exit_code: Some(101),
+                    duration_ms: Some(4_200),
+                    detail: "2 tests failed\nsee log".into(),
+                    output_path: Some("/tmp/bg-1.log".into()),
+                },
+            ),
+        ],
     };
-    let msg = Message::user("[Message from worker-1]: Background subagent `worker-1` completed")
-        .with_display(display.clone());
-    let reply = Message::assistant("Noted.");
+    let msg = Message::user("Background notifications").with_display(display.clone());
+    let reply = Message::assistant("Investigating.");
 
     store
-        .append_turn_messages("s-sub", &[msg, reply], 0, false)
+        .append_turn_messages("s-bg", &[msg, reply], 0, false)
         .expect("append turn");
 
     let loaded = store
-        .load_hydrated_active_messages("s-sub")
+        .load_hydrated_active_messages("s-bg")
         .expect("load active");
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[0].display_metadata(), Some(&display));

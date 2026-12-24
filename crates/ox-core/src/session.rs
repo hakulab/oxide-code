@@ -881,12 +881,7 @@ impl SessionStore {
                     content: self.hydrate_blocks(content)?,
                 }))
             }
-            Some(MessageDisplay::SubagentNotifications { notifications }) => {
-                Some(Box::new(MessageDisplay::SubagentNotifications {
-                    notifications: notifications.clone(),
-                }))
-            }
-            None => None,
+            _ => message.display.clone(),
         };
         Ok(Message {
             role: message.role,
@@ -1270,11 +1265,7 @@ fn persist_message_display(
         MessageDisplay::UserPrompt { content } => MessageDisplay::UserPrompt {
             content: store_message_blobs(tx, content, now)?,
         },
-        MessageDisplay::SubagentNotifications { notifications } => {
-            MessageDisplay::SubagentNotifications {
-                notifications: notifications.clone(),
-            }
-        }
+        MessageDisplay::BackgroundNotifications { .. } => display.clone(),
     };
     let json = serde_json::to_string(&persisted)?;
     Ok((Some(Box::new(persisted)), Some(json)))
@@ -1344,16 +1335,11 @@ fn message_display_matches(
     incoming: Option<&MessageDisplay>,
 ) -> bool {
     match (persisted, incoming) {
-        (None, None) => true,
         (
             Some(MessageDisplay::UserPrompt { content: lhs }),
             Some(MessageDisplay::UserPrompt { content: rhs }),
         ) => content_block_slices_match(lhs, rhs),
-        (
-            Some(MessageDisplay::SubagentNotifications { notifications: lhs }),
-            Some(MessageDisplay::SubagentNotifications { notifications: rhs }),
-        ) => lhs == rhs,
-        _ => false,
+        _ => persisted == incoming,
     }
 }
 

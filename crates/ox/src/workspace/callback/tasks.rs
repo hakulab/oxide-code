@@ -1,8 +1,10 @@
 //! Background plugin task tracking and notification handling.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID};
+use ox_core::message::{BackgroundNotification, BackgroundTaskNotification};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostLogParams, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskStartedParams,
@@ -17,6 +19,7 @@ pub(super) struct ActivePluginTask {
     label: String,
     output_path: Option<PathBuf>,
     agent_id: String,
+    started_at: Instant,
 }
 
 impl WorkspaceHostCallback {
@@ -143,6 +146,7 @@ impl WorkspaceHostCallback {
             label: params.label.clone(),
             output_path: params.output_path.clone(),
             agent_id,
+            started_at: Instant::now(),
         };
         _ = self
             .write_state()
@@ -202,10 +206,13 @@ fn deliver_task_completion(
     let target = task.map_or(ROOT_PEER_ID, |entry| entry.agent_id.as_str());
     let from = format!("plugin:{plugin_name}");
     let body = format_task_completion(task, params);
-    match mailbox.send(&from, target, &body) {
+    let notification = BackgroundNotification::Task(build_task_notification(task, params));
+    match mailbox.send_background_notification(&from, target, &body, notification.clone()) {
         Ok(_) => {}
         Err(MailboxError::UnknownPeer(_)) if target != ROOT_PEER_ID => {
-            if let Err(err) = mailbox.send(&from, ROOT_PEER_ID, body) {
+            if let Err(err) =
+                mailbox.send_background_notification(&from, ROOT_PEER_ID, body, notification)
+            {
                 tracing::debug!(
                     plugin = plugin_name,
                     task_id = %params.task_id,
@@ -224,6 +231,32 @@ fn deliver_task_completion(
                 "failed to deliver background task completion to mailbox"
             );
         }
+    }
+}
+
+fn build_task_notification(
+    task: Option<&ActivePluginTask>,
+    params: &TaskFinishedParams,
+) -> BackgroundTaskNotification {
+    let detail = params
+        .summary
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let duration_ms =
+        task.map(|entry| u64::try_from(entry.started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+    BackgroundTaskNotification {
+        task_id: params.task_id.clone(),
+        kind: task.map_or_else(|| "task".to_owned(), |entry| entry.kind.clone()),
+        label: task.map_or_else(|| params.task_id.clone(), |entry| entry.label.clone()),
+        status: params.state,
+        exit_code: params.exit_code,
+        duration_ms,
+        detail,
+        output_path: task
+            .and_then(|entry| entry.output_path.as_deref())
+            .map(|path| path.display().to_string()),
     }
 }
 

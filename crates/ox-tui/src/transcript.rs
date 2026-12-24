@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use indoc::{formatdoc, writedoc};
-use ox_core::message::{SubagentNotification, SubagentNotificationStatus};
+use ox_core::message::{BackgroundNotification, SubagentNotificationStatus};
 
 use crate::app::{ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
@@ -129,8 +129,8 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
             </details>
         "}),
 
-        TranscriptEntry::SubagentNotification { notifications } => {
-            format_subagent_notifications(notifications)
+        TranscriptEntry::BackgroundNotification { notifications } => {
+            format_background_notifications(notifications)
         }
 
         TranscriptEntry::Thinking(_)
@@ -242,54 +242,103 @@ fn format_shell_entry(command: &str, output: &str, exit_code: Option<i32>) -> St
     out
 }
 
-fn format_subagent_notifications(notifications: &[SubagentNotification]) -> Option<String> {
+fn format_background_notifications(notifications: &[BackgroundNotification]) -> Option<String> {
     if notifications.is_empty() {
         return None;
     }
     let sections: Vec<String> = notifications
         .iter()
-        .map(|item| {
-            let name = &item.agent_name;
-            let status_label = item.status.as_str();
-            let mut out = formatdoc! {"
-                <details>
-                <summary>Subagent: <code>{name}</code> ({status_label})</summary>
-            "};
-            let body = if item.detail.trim().is_empty() {
-                item.summary.trim()
-            } else {
-                item.detail.trim()
-            };
-            if !body.is_empty() {
-                match item.status {
-                    SubagentNotificationStatus::Completed => {
-                        _ = writedoc!(
-                            out,
-                            "
+        .map(|item| match item {
+            BackgroundNotification::Subagent(subagent) => {
+                let name = escape_summary_text(&subagent.agent_name);
+                let status_label = subagent.status.as_str();
+                let mut out = formatdoc! {"
+                    <details>
+                    <summary>Subagent: <code>{name}</code> ({status_label})</summary>
+                "};
+                let body = if subagent.detail.trim().is_empty() {
+                    subagent.summary.trim()
+                } else {
+                    subagent.detail.trim()
+                };
+                if !body.is_empty() {
+                    match subagent.status {
+                        SubagentNotificationStatus::Completed => {
+                            _ = writedoc!(
+                                out,
+                                "
 
-                            {body}
-                            "
-                        );
-                    }
-                    SubagentNotificationStatus::Failed => {
-                        let fence = safe_fence(body);
-                        _ = writedoc!(
-                            out,
-                            "
+                                {body}
+                                "
+                            );
+                        }
+                        SubagentNotificationStatus::Failed => {
+                            let fence = safe_fence(body);
+                            _ = writedoc!(
+                                out,
+                                "
 
-                            {fence}
-                            {body}
-                            {fence}
-                            "
-                        );
+                                {fence}
+                                {body}
+                                {fence}
+                                "
+                            );
+                        }
                     }
                 }
+                out.push_str("\n</details>\n");
+                out
             }
-            out.push_str("\n</details>\n");
-            out
+            BackgroundNotification::Task(task) => {
+                let label = if task.label.trim().is_empty() {
+                    &task.task_id
+                } else {
+                    &task.label
+                };
+                let label = escape_summary_text(label);
+                let status_label = task.status_label();
+                let mut out = formatdoc! {"
+                    <details>
+                    <summary>Background task: <code>{label}</code> ({status_label})</summary>
+                "};
+                let mut body_parts = Vec::new();
+                let text = task.detail.trim();
+                if !text.is_empty() {
+                    body_parts.push(text.to_owned());
+                }
+                if let Some(path) = task
+                    .output_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                {
+                    body_parts.push(format!("Output log: {path}"));
+                }
+                if !body_parts.is_empty() {
+                    let body = body_parts.join("\n");
+                    let fence = safe_fence(&body);
+                    _ = writedoc!(
+                        out,
+                        "
+
+                        {fence}
+                        {body}
+                        {fence}
+                        "
+                    );
+                }
+                out.push_str("\n</details>\n");
+                out
+            }
         })
         .collect();
     Some(sections.join("\n"))
+}
+
+fn escape_summary_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn safe_fence(content: &str) -> String {
@@ -309,6 +358,8 @@ fn safe_fence(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
+    use ox_core::message::BackgroundTaskNotification;
+    use ox_core::plugin::TaskFinalState;
     use ox_core::test_support::TEST_MODEL;
 
     use super::*;
@@ -534,7 +585,7 @@ mod tests {
         };
         assert_eq!(
             format_transcript_markdown(
-                &[TranscriptEntry::SubagentNotification {
+                &[TranscriptEntry::BackgroundNotification {
                     notifications: Vec::new(),
                 }],
                 &meta,
@@ -542,29 +593,29 @@ mod tests {
             None
         );
 
-        let entries = vec![TranscriptEntry::SubagentNotification {
+        let entries = vec![TranscriptEntry::BackgroundNotification {
             notifications: vec![
-                SubagentNotification {
+                BackgroundNotification::Subagent(ox_core::message::SubagentNotification {
                     agent_name: "researcher-1".into(),
                     description: "Audit".into(),
                     status: SubagentNotificationStatus::Completed,
                     summary: "Found 2 items".into(),
                     detail: "Found **2** items.".into(),
-                },
-                SubagentNotification {
+                }),
+                BackgroundNotification::Subagent(ox_core::message::SubagentNotification {
                     agent_name: "worker-2".into(),
                     description: "Build".into(),
                     status: SubagentNotificationStatus::Failed,
                     summary: "API error 500".into(),
                     detail: r#"{"error":"boom"}"#.into(),
-                },
-                SubagentNotification {
+                }),
+                BackgroundNotification::Subagent(ox_core::message::SubagentNotification {
                     agent_name: "quiet-3".into(),
                     description: "Ping".into(),
                     status: SubagentNotificationStatus::Completed,
                     summary: "Fallback summary".into(),
                     detail: "   ".into(),
-                },
+                }),
             ],
         }];
         let rendered = format_transcript_markdown(&entries, &meta).expect("export markdown");
@@ -597,5 +648,24 @@ mod tests {
             </details>
         "#};
         assert_eq!(rendered, expected);
+    }
+
+    #[test]
+    fn task_export_escapes_shell_commands_in_html_summaries() {
+        let task = BackgroundTaskNotification {
+            task_id: "bg-1".into(),
+            kind: "bash".into(),
+            label: "echo '</summary>' && exit 1".into(),
+            status: TaskFinalState::Failed,
+            exit_code: Some(1),
+            duration_ms: None,
+            detail: "failed".into(),
+            output_path: None,
+        };
+        let exported = format_background_notifications(&[BackgroundNotification::Task(task)])
+            .expect("task export");
+        assert!(
+            exported.contains("<code>echo '&lt;/summary&gt;' &amp;&amp; exit 1</code> (exit 1)")
+        );
     }
 }

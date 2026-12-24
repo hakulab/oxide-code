@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ox_core::agent::SteeringMessage;
 use ox_core::message::ContentBlock;
@@ -281,11 +281,16 @@ impl<'a> ActivityParts<'a> {
         spinner: &'a str,
         label: String,
         elapsed_secs: Option<u64>,
+        tool_secs: Option<u64>,
         detach_hint: Option<String>,
     ) -> Self {
         let elapsed = elapsed_secs.map(|secs| {
             let formatted = format_elapsed_compact(Duration::from_secs(secs));
-            format!(" ({formatted})")
+            if tool_secs.is_some_and(|tool| tool >= 1 && secs.saturating_sub(tool) >= 2) {
+                format!(" (turn {formatted})")
+            } else {
+                format!(" ({formatted})")
+            }
         });
         Self {
             spinner,
@@ -308,10 +313,15 @@ pub(super) fn build_activity_parts<'a>(
     app: &App,
     config: &'a TuiConfig,
 ) -> Option<ActivityParts<'a>> {
+    let mut tool_secs = None;
     let label = match app.status() {
         AppStatus::Idle => return None,
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
-        AppStatus::RunningTool(name) => running_tool_label(name),
+        AppStatus::RunningTool(name) => {
+            tool_secs =
+                running_tool(app.entries(), app.task_clock_now()).and_then(|(_, secs)| secs);
+            running_tool_label(name)
+        }
         AppStatus::Compacting {
             attempt,
             max_attempts,
@@ -339,6 +349,7 @@ pub(super) fn build_activity_parts<'a>(
         spinner,
         label,
         app.elapsed_turn_secs(),
+        tool_secs,
         detach_hint,
     ))
 }
@@ -348,27 +359,37 @@ pub(super) fn build_side_chat_activity_parts<'a>(
     side: &SideChatState,
     config: &'a TuiConfig,
 ) -> ActivityParts<'a> {
-    let label = side
-        .entries
+    let now = app.task_clock_now();
+    let (label, tool_secs) = match running_tool(&side.entries, now) {
+        Some((name, secs)) => (running_tool_label(name), secs),
+        None => ("Thinking...".to_owned(), None),
+    };
+    ActivityParts::new(
+        config.glyphs.spinner_frame(app.spinner_tick()),
+        label,
+        side.elapsed_turn_secs(now),
+        tool_secs,
+        None,
+    )
+}
+
+fn running_tool(entries: &[TranscriptEntry], now: Instant) -> Option<(&str, Option<u64>)> {
+    entries
         .iter()
         .rev()
         .take_while(|entry| !matches!(entry, TranscriptEntry::User(_)))
         .find_map(|entry| match entry {
             TranscriptEntry::ToolCall {
                 name,
+                started_at,
                 status: ToolCallStatus::Running(_),
                 ..
-            } => Some(running_tool_label(name)),
+            } => Some((
+                name.as_str(),
+                started_at.map(|start| now.saturating_duration_since(start).as_secs()),
+            )),
             _ => None,
         })
-        .unwrap_or_else(|| "Thinking...".to_owned());
-    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-    ActivityParts::new(
-        spinner,
-        label,
-        side.elapsed_turn_secs(app.task_clock_now()),
-        None,
-    )
 }
 
 fn running_tool_label(name: &str) -> String {

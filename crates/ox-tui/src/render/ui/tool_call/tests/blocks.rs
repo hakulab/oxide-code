@@ -1,11 +1,15 @@
 use std::time::{Duration, Instant};
 
 use indoc::indoc;
+use ox_core::test_support::TEST_MODEL;
 use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::super::{ToolCallCtx, ToolCallView, digit_width, render_tool_call, sanitize_body_line};
+use super::super::{
+    ToolCallCtx, ToolCallView, clamped_markdown_block, digit_width, render_tool_call,
+    render_tool_call_full, sanitize_body_line,
+};
 use super::{default_call, line_width, render_lines_at};
 use crate::app::ToolCallStatus;
 use crate::strip_ansi_and_controls;
@@ -1132,4 +1136,153 @@ fn expanded_block_headers_sanitize_ansi_and_control_characters() {
             "expected sanitized header {expected_header:?} in {lines:?}"
         );
     }
+}
+
+#[test]
+fn inline_truncated_markdown_block_merges_omission_divider_without_duplicate_ellipsis() {
+    let body = (1..=30)
+        .map(|idx| format!("- Item {idx}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let display = ToolDisplay::default().with_block(DisplayBlock::Markdown {
+        title: None,
+        content: body,
+        truncated: true,
+        omitted_lines: Some(15),
+    });
+    let status = ToolCallStatus::Ok("ok".into());
+    let call = ToolCallView {
+        display: Some(&display),
+        ..default_call("invoke_subagent", "", &status)
+    };
+
+    let lines = render_lines_at(call, 80, true, false, Instant::now());
+    let divider_count = lines
+        .iter()
+        .filter(|line| line.contains("lines omitted") || line.contains("more lines"))
+        .count();
+    let rendered = lines.join("\n");
+    assert_eq!(divider_count, 1, "{rendered}");
+    assert!(rendered.contains("31 lines omitted"), "{rendered}");
+}
+
+#[test]
+fn invoke_subagent_renders_markdown_fallback_and_unclamped_full_viewer() {
+    let theme = Theme::default();
+    let full_markdown = (1..=25)
+        .map(|idx| format!("- Finding **{idx}**"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let status = ToolCallStatus::Ok(full_markdown.clone());
+
+    let fallback_call = default_call("invoke_subagent", r#"{"prompt":"audit"}"#, &status);
+    let inline = render_lines_at(fallback_call, 80, true, false, Instant::now()).join("\n");
+    assert!(inline.contains("Finding 1"), "{inline}");
+    assert!(!inline.contains("**1**"), "{inline}");
+
+    let mut full_out = Vec::new();
+    render_tool_call_full(&mut full_out, fallback_call, &theme, 80, false, 100);
+    let full = full_out
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(full.contains("Finding 25"), "{full}");
+
+    let long_body = format!("{}\n- Last finding", "- Finding\n".repeat(199));
+    let status = ToolCallStatus::Ok(long_body.clone());
+    let truncated_display = ToolDisplay::default()
+        .with_block(clamped_markdown_block(None, &long_body))
+        .clamp();
+    let truncated_call = ToolCallView {
+        display: Some(&truncated_display),
+        status: &status,
+        ..fallback_call
+    };
+    let mut viewer_out = Vec::new();
+    render_tool_call_full(&mut viewer_out, truncated_call, &theme, 80, false, 300);
+    let viewer = viewer_out
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(viewer.contains("Last finding"), "{viewer}");
+
+    let hooked = ToolCallStatus::Ok(format!("{long_body}\n\nHook context"));
+    let call = ToolCallView {
+        status: &hooked,
+        ..truncated_call
+    };
+    let mut out = Vec::new();
+    render_tool_call_full(&mut out, call, &theme, 80, false, 300);
+    assert!(
+        !out.iter()
+            .any(|line| line_text(line).contains("Hook context"))
+    );
+}
+
+#[test]
+fn viewer_preserves_plugin_markdown_when_raw_output_has_a_different_format() {
+    let status = ToolCallStatus::Ok(r#"{"result":"raw data"}"#.into());
+    let display = ToolDisplay::default().with_block(DisplayBlock::Markdown {
+        title: None,
+        content: "Plugin **summary**".into(),
+        truncated: true,
+        omitted_lines: Some(5),
+    });
+    let call = ToolCallView {
+        display: Some(&display),
+        ..default_call("report", "", &status)
+    };
+
+    let mut out = Vec::new();
+    render_tool_call_full(&mut out, call, &Theme::default(), 80, false, 100);
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("Plugin summary"), "{text}");
+    assert!(!text.contains("raw data"), "{text}");
+}
+
+#[test]
+fn preview_badge_normalizes_status_separator_for_ascii_and_empty_expanded_omits_chevron() {
+    let display = ToolDisplay::default()
+        .with_summary("Review diff")
+        .with_preview(format!("reviewer-1 · {TEST_MODEL} · background"));
+    let status = ToolCallStatus::Ok(String::new());
+    let call = ToolCallView {
+        display: Some(&display),
+        ..default_call("invoke_subagent", "", &status)
+    };
+
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii");
+    let cfg =
+        resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new()).expect("resolve ascii");
+    let theme = Theme::default();
+    let mut out = Vec::new();
+    let action = render_tool_call(
+        &mut out,
+        call,
+        ToolCallCtx {
+            render: RenderCtx {
+                width: 80,
+                theme: &theme,
+                expanded: true,
+            },
+            glyphs: &cfg.glyphs,
+            running_glyph: "*",
+            inner_width: 80,
+            ascii: true,
+            now: Instant::now(),
+        },
+    );
+    assert!(action.is_none());
+    assert_eq!(out.len(), 1);
+    let header = line_text(&out[0]);
+    assert!(
+        header.contains(&format!("reviewer-1 | {TEST_MODEL} | background")),
+        "expected ASCII separator in preview badge: {header:?}"
+    );
+    assert!(
+        header.starts_with("   "),
+        "expanded empty-body tool call must replace chevron with blank spacer: {header:?}"
+    );
 }

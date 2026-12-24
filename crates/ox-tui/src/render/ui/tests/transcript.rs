@@ -3,7 +3,11 @@ use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
-use ox_core::message::{Message, MessageDisplay, SubagentNotification, SubagentNotificationStatus};
+use ox_core::message::{
+    BackgroundNotification, BackgroundTaskNotification, Message, MessageDisplay,
+    SubagentNotification, SubagentNotificationStatus,
+};
+use ox_core::plugin::TaskFinalState;
 use ox_core::subagent::TeammateState;
 use ratatui::style::{Color, Modifier};
 
@@ -882,7 +886,7 @@ fn render_custom_tool_running_glyph_stays_static_across_ticks() {
         let screen = render_to_string(&app, 80, 14);
         assert!(screen.contains("▸  * bash"), "screen:\n{screen}");
         assert!(
-            screen.contains("* reviewer 0s: checking diff"),
+            screen.contains("* reviewer · checking diff") && screen.contains("  0s"),
             "screen:\n{screen}"
         );
         app.tick_spinner();
@@ -925,7 +929,8 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
             "expected tool spinner `{expected_tool}` in:\n{screen}"
         );
         assert!(
-            screen.contains(&format!("{expected_tool} reviewer 0s: checking diff")),
+            screen.contains(&format!("{expected_tool} reviewer · checking diff"))
+                && screen.contains("  0s"),
             "expected subagent spinner `{expected_tool}` in:\n{screen}"
         );
         app.tick_spinner();
@@ -1613,8 +1618,8 @@ fn subagent_notification_renders_compact_collapsed_expands_opens_viewer_and_pres
     app.submit_user_message("start".into(), Vec::new());
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("[Message from researcher-1]: Background subagent completed")
-            .with_display(MessageDisplay::SubagentNotifications {
-                notifications: vec![completed.clone()],
+            .with_display(MessageDisplay::BackgroundNotifications {
+                notifications: vec![BackgroundNotification::Subagent(completed.clone())],
             }),
         mode: ox_core::agent::SteeringMode::Queue,
         origin: ox_core::agent::SteeringOrigin::PeerMail,
@@ -1626,8 +1631,8 @@ fn subagent_notification_renders_compact_collapsed_expands_opens_viewer_and_pres
     });
     app.submit_prebuilt_user_message(
         Message::user("[Message from worker-2]: Background subagent failed").with_display(
-            MessageDisplay::SubagentNotifications {
-                notifications: vec![failed.clone()],
+            MessageDisplay::BackgroundNotifications {
+                notifications: vec![BackgroundNotification::Subagent(failed.clone())],
             },
         ),
     );
@@ -1639,8 +1644,8 @@ fn subagent_notification_renders_compact_collapsed_expands_opens_viewer_and_pres
 
     assert!(matches!(
         &app.entries()[1],
-        crate::app::TranscriptEntry::SubagentNotification { notifications }
-            if notifications == std::slice::from_ref(&completed)
+        crate::app::TranscriptEntry::BackgroundNotification { notifications }
+            if notifications == std::slice::from_ref(&BackgroundNotification::Subagent(completed.clone()))
     ));
     assert!(app.entries()[1].is_user_turn_entry());
     assert!(app.entries()[2].is_user_turn_entry());
@@ -1716,8 +1721,12 @@ fn batched_subagent_notifications_render_expand_and_copy_with_headers() {
         detail: "   ".into(),
     };
     let batched_msg =
-        Message::user("batched").with_display(MessageDisplay::SubagentNotifications {
-            notifications: vec![completed.clone(), failed.clone(), blank_detail],
+        Message::user("batched").with_display(MessageDisplay::BackgroundNotifications {
+            notifications: vec![
+                BackgroundNotification::Subagent(completed.clone()),
+                BackgroundNotification::Subagent(failed.clone()),
+                BackgroundNotification::Subagent(blank_detail),
+            ],
         });
     let mut batched_app = test_app().with_messages(vec![batched_msg]);
     let batched_collapsed = render_to_string(&batched_app, 100, 12);
@@ -1772,8 +1781,8 @@ fn subagent_notification_preserves_rewind_alignment_and_prompt_rejected_discard(
     });
     rejected_app.submit_prebuilt_user_message(
         Message::user("[Message from worker-2]: failed").with_display(
-            MessageDisplay::SubagentNotifications {
-                notifications: vec![failed.clone()],
+            MessageDisplay::BackgroundNotifications {
+                notifications: vec![BackgroundNotification::Subagent(failed.clone())],
             },
         ),
     );
@@ -1794,8 +1803,8 @@ fn subagent_notification_preserves_rewind_alignment_and_prompt_rejected_discard(
     app.submit_user_message("start".into(), Vec::new());
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("[Message from researcher-1]: done").with_display(
-            MessageDisplay::SubagentNotifications {
-                notifications: vec![completed.clone()],
+            MessageDisplay::BackgroundNotifications {
+                notifications: vec![BackgroundNotification::Subagent(completed.clone())],
             },
         ),
         mode: ox_core::agent::SteeringMode::Queue,
@@ -1808,8 +1817,8 @@ fn subagent_notification_preserves_rewind_alignment_and_prompt_rejected_discard(
     });
     app.submit_prebuilt_user_message(
         Message::user("[Message from worker-2]: failed").with_display(
-            MessageDisplay::SubagentNotifications {
-                notifications: vec![failed.clone()],
+            MessageDisplay::BackgroundNotifications {
+                notifications: vec![BackgroundNotification::Subagent(failed.clone())],
             },
         ),
     );
@@ -1833,13 +1842,103 @@ fn subagent_notification_preserves_rewind_alignment_and_prompt_rejected_discard(
         app.entries(),
         &[
             crate::app::TranscriptEntry::User("start".into()),
-            crate::app::TranscriptEntry::SubagentNotification {
-                notifications: vec![completed],
+            crate::app::TranscriptEntry::BackgroundNotification {
+                notifications: vec![BackgroundNotification::Subagent(completed)],
             },
-            crate::app::TranscriptEntry::SubagentNotification {
-                notifications: vec![failed],
+            crate::app::TranscriptEntry::BackgroundNotification {
+                notifications: vec![BackgroundNotification::Subagent(failed)],
             },
             crate::app::TranscriptEntry::System("rewound to before turn #4".into()),
         ]
+    );
+}
+
+#[test]
+fn background_task_and_mixed_notifications_render_collapsed_expanded_and_viewer() {
+    let task_ok = BackgroundTaskNotification {
+        task_id: "bg-1".into(),
+        kind: "bash".into(),
+        label: "cargo test".into(),
+        status: TaskFinalState::Completed,
+        exit_code: Some(0),
+        duration_ms: Some(2_400),
+        detail: "42 tests passed".into(),
+        output_path: Some("/tmp/bg-1.log".into()),
+    };
+    let task_err = BackgroundTaskNotification {
+        task_id: "bg-2".into(),
+        kind: "bash".into(),
+        label: "cargo clippy".into(),
+        status: TaskFinalState::Failed,
+        exit_code: Some(101),
+        duration_ms: None,
+        detail: "warning treated as error\nunused variable `x`".into(),
+        output_path: None,
+    };
+    let subagent = SubagentNotification {
+        agent_name: "reviewer-1".into(),
+        description: "Audit".into(),
+        status: SubagentNotificationStatus::Completed,
+        summary: "No issues found".into(),
+        detail: "All good.".into(),
+    };
+
+    let mut app = test_app();
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: Message::user("task done").with_display(MessageDisplay::BackgroundNotifications {
+            notifications: vec![BackgroundNotification::Task(task_ok)],
+        }),
+        mode: ox_core::agent::SteeringMode::Queue,
+        origin: ox_core::agent::SteeringOrigin::PeerMail,
+    });
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: Message::user("mixed done").with_display(
+            MessageDisplay::BackgroundNotifications {
+                notifications: vec![
+                    BackgroundNotification::Subagent(subagent),
+                    BackgroundNotification::Task(task_err),
+                ],
+            },
+        ),
+        mode: ox_core::agent::SteeringMode::Queue,
+        origin: ox_core::agent::SteeringOrigin::PeerMail,
+    });
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: app.messages().to_vec(),
+    });
+
+    let collapsed = render_to_string(&app, 100, 14);
+    assert!(
+        collapsed.contains("bash cargo test")
+            && collapsed.contains("completed")
+            && collapsed.contains("2.4s"),
+        "single task notification should show kind, label, badge, and duration:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("Background reviewer-1, cargo clippy")
+            && collapsed.contains("1 failed, 1 completed"),
+        "mixed batch should show `Background` header and aggregate counts:\n{collapsed}"
+    );
+
+    app.set_expanded(true);
+    let expanded = render_to_string(&app, 100, 20);
+    assert!(
+        expanded.contains("42 tests passed") && expanded.contains("Output log: /tmp/bg-1.log"),
+        "expanded task notification should show detail and output log path:\n{expanded}"
+    );
+    assert!(
+        expanded.contains("cargo clippy (exit 101)") && expanded.contains("unused variable `x`"),
+        "expanded mixed batch should render subheaders and error lines:\n{expanded}"
+    );
+
+    assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 0));
+    let viewer = render_to_string(&app, 100, 16);
+    assert!(
+        viewer.contains("cargo test (completed)")
+            && viewer.contains("42 tests passed")
+            && viewer.contains("Output log: /tmp/bg-1.log"),
+        "entry viewer should show task title, body, and output log:\n{viewer}"
     );
 }
