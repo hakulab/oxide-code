@@ -190,15 +190,15 @@ fn render_side_header(
         if view.wide
             && !side.is_streaming()
             && side.input().is_empty()
-            && let Some(close) = hint(CommandId::Interrupt, "close")
+            && let Some(hide) = hint(CommandId::Interrupt, "hide")
         {
             let hint_width = hints
                 .iter()
                 .map(|hint| hint.width() + separator.width())
                 .sum::<usize>()
-                + close.width();
+                + hide.width();
             if remaining >= hint_width + title_text.width().min(10) + 2 {
-                hints.push(close);
+                hints.push(hide);
             }
         }
     }

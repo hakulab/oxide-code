@@ -274,19 +274,19 @@ fn side_chat_header_shows_bound_shortcuts_for_the_current_focus() {
 
     let wide_idle = render_to_string(&app, 150, 24);
     assert!(
-        wide_idle.contains("Alt+S switch · Esc main · Ctrl+C close"),
-        "wide side chat header must advertise close shortcut:\n{wide_idle}"
+        wide_idle.contains("Alt+S switch · Esc main · Ctrl+C hide"),
+        "wide side chat header must advertise hide shortcut:\n{wide_idle}"
     );
 
     app.unfocus_side_chat();
     let unfocused = render_to_string(&app, 150, 24);
-    assert!(!unfocused.contains("Ctrl+C close"));
+    assert!(!unfocused.contains("Ctrl+C hide"));
     assert!(!unfocused.contains("Esc main"));
     assert!(app.focus_side_chat());
     app.keymap_mut().unbind_command(CommandId::Interrupt);
     let unbound = render_to_string(&app, 150, 24);
     assert!(unbound.contains("Alt+S switch · Esc main"));
-    assert!(!unbound.contains("Ctrl+C close"));
+    assert!(!unbound.contains("Ctrl+C hide"));
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
     let start = Instant::now();
     app.set_task_clock_override(Some(start));
     app.handle_paste("check cache".into());
-    assert!(!render_to_string(&app, 150, 24).contains("Ctrl+C close"));
+    assert!(!render_to_string(&app, 150, 24).contains("Ctrl+C hide"));
     _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
 
     app.set_task_clock_override(Some(start + Duration::from_secs(5)));
@@ -304,7 +304,7 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
     let spinner = format!("{frame} Side chat");
     let wide_busy = render_to_string(&app, 150, 24);
     assert!(!wide_busy.contains(&spinner));
-    assert!(!wide_busy.contains("Ctrl+C close"));
+    assert!(!wide_busy.contains("Ctrl+C hide"));
     assert!(
         wide_busy.contains("Thinking... (5s)"),
         "busy side chat must show activity row with elapsed time:\n{wide_busy}"
