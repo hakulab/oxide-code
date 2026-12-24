@@ -473,6 +473,7 @@ impl App {
             }
         }
     }
+
     fn format_mode_picker_details(&self) -> Vec<String> {
         let status_line = if matches!(self.plugin_load_kind(), Some(PluginLoadKind::Startup)) {
             "Auto: checking permission classifiers (plugins loading...)".to_owned()
@@ -519,9 +520,7 @@ impl App {
                         }
                     });
                 let plugin_name = &manifest.name;
-                return format!(
-                    "Auto: degraded ({plugin_name}: {summary}) — run /doctor for details"
-                );
+                return format!("Auto: degraded ({plugin_name}: {summary}).");
             }
             active_names.push(manifest.name.clone());
         }
@@ -534,39 +533,43 @@ impl App {
     }
 
     fn format_unavailable_classifier_status(&self) -> String {
-        for client in self.plugins() {
-            let manifest = client.manifest();
-            let unavailable =
-                client.is_unavailable() || self.unavailable_plugins().contains(&manifest.name);
-            if unavailable
-                && (manifest_is_permission_classifier(&manifest)
-                    || is_classifier_plugin_name(&manifest.name))
-            {
-                let reason = self
-                    .unavailable_plugin_reason(&manifest.name)
-                    .map(str::to_owned)
-                    .or_else(|| client.unavailable_reason())
-                    .as_deref()
-                    .and_then(first_line_compact)
-                    .unwrap_or_else(|| "unavailable".to_owned());
-                let plugin_name = &manifest.name;
-                return format!(
-                    "Auto unavailable: {plugin_name} failed ({reason}) — run /plugin reload or /doctor"
-                );
-            }
-        }
-
-        if let Some(name) = self
-            .unavailable_plugins()
+        let failed = self
+            .plugins()
             .iter()
-            .find(|name| is_classifier_plugin_name(name))
-        {
-            let reason = self
-                .unavailable_plugin_reason(name)
+            .find_map(|client| {
+                let manifest = client.manifest();
+                let unavailable =
+                    client.is_unavailable() || self.unavailable_plugins().contains(&manifest.name);
+                (unavailable
+                    && (manifest_is_permission_classifier(&manifest)
+                        || is_classifier_plugin_name(&manifest.name)))
+                .then(|| {
+                    let reason = self
+                        .unavailable_plugin_reason(&manifest.name)
+                        .map(str::to_owned)
+                        .or_else(|| client.unavailable_reason());
+                    (manifest.name.clone(), reason)
+                })
+            })
+            .or_else(|| {
+                self.unavailable_plugins()
+                    .iter()
+                    .find(|name| is_classifier_plugin_name(name))
+                    .map(|name| {
+                        (
+                            name.clone(),
+                            self.unavailable_plugin_reason(name).map(str::to_owned),
+                        )
+                    })
+            });
+
+        if let Some((plugin_name, raw_reason)) = failed {
+            let reason = raw_reason
+                .as_deref()
                 .and_then(first_line_compact)
                 .unwrap_or_else(|| "unavailable".to_owned());
             return format!(
-                "Auto unavailable: {name} failed ({reason}) — run /plugin reload or /doctor"
+                "Auto unavailable: {plugin_name} failed ({reason}). Run /plugin reload or /doctor."
             );
         }
 
@@ -584,10 +587,7 @@ fn manifest_is_permission_classifier(manifest: &PluginManifest) -> bool {
 
 fn is_classifier_plugin_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower == "guard"
-        || lower == "ox-plugin-guard"
-        || lower.contains("guard")
-        || lower.contains("classifier")
+    lower.contains("guard") || lower.contains("classifier")
 }
 
 fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay, keymap: &Keymap) -> bool {

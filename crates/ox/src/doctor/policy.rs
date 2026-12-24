@@ -116,6 +116,21 @@ pub(super) struct GuardRuleInventoryEntry {
     pub(super) status: PolicyEntryStatus,
 }
 
+impl GuardRuleInventoryEntry {
+    fn source_error(name: String, source: PolicySource, err: String) -> Self {
+        Self {
+            name,
+            kind: GuardRuleKind::Prompt,
+            event: HookEvent::PermissionRequest,
+            matchers: Vec::new(),
+            session_modes: Vec::new(),
+            effective_decision: err,
+            sources: vec![source],
+            status: PolicyEntryStatus::SourceError,
+        }
+    }
+}
+
 pub(super) fn check_hooks(
     hooks: &[HookConfig],
     plugin_probes: &[PluginProbeResult],
@@ -316,7 +331,7 @@ fn collect_plugin_hooks(
 }
 
 fn insert_hook_entry(
-    dedup: &mut BTreeMap<(u8, HookSource, Vec<String>, u8), HookInventoryEntry>,
+    dedup: &mut BTreeMap<HookKey, HookInventoryEntry>,
     source: HookSource,
     event: HookEvent,
     matchers: Vec<String>,
@@ -427,22 +442,16 @@ pub(super) fn check_guard_policy(
         ));
     }
 
-    let active_count = entries
-        .iter()
-        .filter(|entry| entry.status == PolicyEntryStatus::Active)
-        .count();
-    let unavailable_count = entries
-        .iter()
-        .filter(|entry| entry.status == PolicyEntryStatus::PluginUnavailable)
-        .count();
-    let disabled_count = entries
-        .iter()
-        .filter(|entry| entry.status == PolicyEntryStatus::Disabled)
-        .count();
-    let error_count = entries
-        .iter()
-        .filter(|entry| entry.status == PolicyEntryStatus::SourceError)
-        .count();
+    let (mut active_count, mut unavailable_count, mut disabled_count, mut error_count) =
+        (0, 0, 0, 0);
+    for entry in &entries {
+        match entry.status {
+            PolicyEntryStatus::Active => active_count += 1,
+            PolicyEntryStatus::PluginUnavailable => unavailable_count += 1,
+            PolicyEntryStatus::Disabled => disabled_count += 1,
+            PolicyEntryStatus::SourceError => error_count += 1,
+        }
+    }
 
     let mut details = Vec::new();
     details.extend(plugin_errors.iter().cloned());
@@ -467,7 +476,11 @@ pub(super) fn check_guard_policy(
             format!("{active_count} active guard rule(s), {error_count} source error(s)")
         }
     } else if !plugin_errors.is_empty() {
-        format!("{unavailable_count} guard rule(s) unavailable (guard plugin failed)")
+        if active_count > 0 {
+            format!("{active_count} active, {unavailable_count} unavailable (guard plugin failed)")
+        } else {
+            format!("{unavailable_count} guard rule(s) unavailable (guard plugin failed)")
+        }
     } else if disabled_count > 0 {
         format!("{active_count} active guard rule(s), {disabled_count} disabled")
     } else {
@@ -494,48 +507,33 @@ pub(super) fn collect_guard_plugin_inventory(
     for path in paths.configs {
         match read_guard_config_file(&path) {
             Ok(cfg) => state.apply_override(cfg, PolicySource::ConfigFile(path)),
-            Err(err) => source_error_entries.push(GuardRuleInventoryEntry {
-                name: format!("config `{}`", path.display()),
-                kind: GuardRuleKind::Prompt,
-                event: HookEvent::PermissionRequest,
-                matchers: Vec::new(),
-                session_modes: Vec::new(),
-                effective_decision: err,
-                sources: vec![PolicySource::ConfigFile(path)],
-                status: PolicyEntryStatus::SourceError,
-            }),
+            Err(err) => source_error_entries.push(GuardRuleInventoryEntry::source_error(
+                format!("config `{}`", path.display()),
+                PolicySource::ConfigFile(path),
+                err,
+            )),
         }
     }
 
     if !plugin.config.is_null() && plugin.config != serde_json::json!({}) {
         match parse_guard_config_json(&plugin.config) {
             Ok(cfg) => state.apply_override(cfg, PolicySource::InlineConfig),
-            Err(err) => source_error_entries.push(GuardRuleInventoryEntry {
-                name: format!("inline config `{}`", plugin.name),
-                kind: GuardRuleKind::Prompt,
-                event: HookEvent::PermissionRequest,
-                matchers: Vec::new(),
-                session_modes: Vec::new(),
-                effective_decision: err,
-                sources: vec![PolicySource::InlineConfig],
-                status: PolicyEntryStatus::SourceError,
-            }),
+            Err(err) => source_error_entries.push(GuardRuleInventoryEntry::source_error(
+                format!("inline config `{}`", plugin.name),
+                PolicySource::InlineConfig,
+                err,
+            )),
         }
     }
 
     for path in paths.overlays {
         match read_guard_config_file(&path) {
             Ok(cfg) => state.apply_overlay(cfg, PolicySource::OverlayFile(path)),
-            Err(err) => source_error_entries.push(GuardRuleInventoryEntry {
-                name: format!("overlay `{}`", path.display()),
-                kind: GuardRuleKind::Prompt,
-                event: HookEvent::PermissionRequest,
-                matchers: Vec::new(),
-                session_modes: Vec::new(),
-                effective_decision: err,
-                sources: vec![PolicySource::OverlayFile(path)],
-                status: PolicyEntryStatus::SourceError,
-            }),
+            Err(err) => source_error_entries.push(GuardRuleInventoryEntry::source_error(
+                format!("overlay `{}`", path.display()),
+                PolicySource::OverlayFile(path),
+                err,
+            )),
         }
     }
 
@@ -558,7 +556,7 @@ fn format_guard_entry(entry: &GuardRuleInventoryEntry, workdir: &Path) -> String
         entry
             .session_modes
             .iter()
-            .map(|mode| session_mode_label(*mode))
+            .map(|mode| mode.as_str())
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -755,9 +753,7 @@ impl ComposedFileEdits {
                 self.session_modes.clear();
             } else {
                 for mode in overlay_modes {
-                    if !self.session_modes.contains(&mode) {
-                        self.session_modes.push(mode);
-                    }
+                    push_unique(&mut self.session_modes, mode);
                 }
             }
         }
@@ -1005,11 +1001,15 @@ fn extract_guard_config_paths(command: &[String], workdir: &Path) -> GuardConfig
     let mut result = GuardConfigPaths::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
         let (is_overlay, raw) = if arg == "--config" || arg == "-c" {
             (false, iter.next().map(String::as_str))
         } else if let Some(val) = arg
             .strip_prefix("--config=")
             .or_else(|| arg.strip_prefix("-c="))
+            .or_else(|| arg.strip_prefix("-c").filter(|rest| !rest.is_empty()))
         {
             (false, Some(val))
         } else if arg == "--overlay" || arg == "-o" {
@@ -1017,6 +1017,7 @@ fn extract_guard_config_paths(command: &[String], workdir: &Path) -> GuardConfig
         } else if let Some(val) = arg
             .strip_prefix("--overlay=")
             .or_else(|| arg.strip_prefix("-o="))
+            .or_else(|| arg.strip_prefix("-o").filter(|rest| !rest.is_empty()))
         {
             (true, Some(val))
         } else {
@@ -1111,15 +1112,6 @@ const fn session_mode_rank(mode: SessionMode) -> u8 {
         SessionMode::Plan => 1,
         SessionMode::Manual => 2,
         SessionMode::Yolo => 3,
-    }
-}
-
-const fn session_mode_label(mode: SessionMode) -> &'static str {
-    match mode {
-        SessionMode::Auto => "auto",
-        SessionMode::Plan => "plan",
-        SessionMode::Manual => "manual",
-        SessionMode::Yolo => "yolo",
     }
 }
 

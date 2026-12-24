@@ -247,7 +247,7 @@ Confirmations, pickers, the command palette, and the `/plugin` and `/doctor` ins
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 
-Bare `/plugin` (or clicking a plugin notice) opens the live inspector for active, restarting, and unavailable plugins, child services, and `statusline` health. `/doctor` opens the same read-only inspector with offline environment, configuration, catalog, instruction, skill, plugin, hook, storage, and TLS / proxy checks:
+Bare `/plugin` (or clicking a plugin notice) opens the live inspector for active, restarting, and unavailable plugins, child services, and `statusline` health. `/doctor` opens the same read-only inspector with the offline diagnostics from [`ox doctor`][cli-doctor]:
 
 ![Inline /doctor inspector overlay moving selection and expanding check diagnostics](../../assets/tui/inspector.webp)
 
@@ -260,6 +260,7 @@ See [Inspector Overlay][keybindings-inspector] for navigation, expand / collapse
 - [Commands]: interactive TUI slash commands and input triggers.
 - [Keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
 
+[cli-doctor]: ../core/cli.md#ox-doctor
 [Commands]: commands.md
 [Configuration]: ../core/configuration.md
 [Keybindings]: keybindings.md

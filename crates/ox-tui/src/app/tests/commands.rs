@@ -1236,7 +1236,7 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
     assert_eq!(
         picker_details(&mut failed_guard),
         [
-            "Auto unavailable: guard failed (invalid guard.toml) — run /plugin reload or /doctor",
+            "Auto unavailable: guard failed (invalid guard.toml). Run /plugin reload or /doctor.",
             "Run /doctor to inspect active hooks and guard rules.",
         ]
     );
@@ -1256,19 +1256,12 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
     let mut active_plugin = test_app()
         .with_plugins(vec![guard_client])
         .with_permission_classifier(true);
-    let active_details = picker_details(&mut active_plugin);
     assert_eq!(
-        active_details,
+        picker_details(&mut active_plugin),
         [
             "Auto: ready via ox-plugin-guard",
             "Run /doctor to inspect active hooks and guard rules.",
         ]
-    );
-    assert!(
-        !active_details
-            .iter()
-            .any(|line| line.contains("Active hooks:") || line.contains("Guard rules")),
-        "mode picker should not dump raw hooks or guard rules: {active_details:?}"
     );
 
     let degraded_client = Arc::new(
@@ -1295,7 +1288,7 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
     assert_eq!(
         picker_details(&mut degraded),
         [
-            "Auto: degraded (ox-plugin-guard: circuit breaker open) — run /doctor for details",
+            "Auto: degraded (ox-plugin-guard: circuit breaker open).",
             "Run /doctor to inspect active hooks and guard rules.",
         ]
     );

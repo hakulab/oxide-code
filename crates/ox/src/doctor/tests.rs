@@ -1245,7 +1245,14 @@ fn check_guard_policy_reports_parse_errors_and_failed_plugin_correlation() {
     let dir = TempDir::new().expect("tempdir");
     let bad_toml = dir.path().join("bad.toml");
     let missing_overlay = dir.path().join("missing.toml");
-    std::fs::write(&bad_toml, "[file_edits\nenabled = true\n").expect("write bad.toml");
+    std::fs::write(
+        &bad_toml,
+        indoc! {"
+            [file_edits
+            enabled = true
+        "},
+    )
+    .expect("write bad.toml");
 
     let broken_cfg_plugin = PluginConfig {
         name: "guard".to_owned(),
@@ -1339,31 +1346,244 @@ fn check_guard_policy_reports_parse_errors_and_failed_plugin_correlation() {
 }
 
 #[test]
+fn check_guard_policy_reports_inline_json_parse_error() {
+    let dir = TempDir::new().expect("tempdir");
+    let bad_inline_plugin = PluginConfig {
+        name: "guard".to_owned(),
+        command: vec!["ox-plugin-guard".to_owned()],
+        enabled: Some(true),
+        timeout_ms: Some(0),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: json!({ "unknown_guard_key": true }),
+    };
+    let inline_err_check = check_guard_policy(&[bad_inline_plugin], &[], dir.path());
+    assert_eq!(inline_err_check.status, CheckStatus::Fail);
+    assert!(
+        inline_err_check
+            .details
+            .iter()
+            .any(|d| d.contains("inline config `guard`") && d.contains("invalid guard config JSON")),
+        "{:?}",
+        inline_err_check.details
+    );
+}
+
+#[test]
+fn check_guard_policy_enforces_non_weakening_overlays_opt_in_and_cli_flag_forms() {
+    let dir = TempDir::new().expect("tempdir");
+    let global_cfg = dir.path().join("global.toml");
+    let overlay_a = dir.path().join("overlay-a.toml");
+    let overlay_b = dir.path().join("overlay-b.toml");
+    let ignored_cfg = dir.path().join("ignored.toml");
+
+    std::fs::write(
+        &global_cfg,
+        indoc! {r#"
+            [file_edits]
+            enabled = true
+            session_modes = ["manual", "auto"]
+            ask_paths = ["**/.ox/**"]
+            deny_paths = ["~/.ssh/**"]
+
+            [auto_classifier]
+            enabled = false
+        "#},
+    )
+    .expect("write global.toml");
+    std::fs::write(
+        &overlay_a,
+        indoc! {r#"
+            [file_edits]
+            enabled = false
+            session_modes = ["manual"]
+            ask_paths = []
+            deny_paths = []
+
+            [auto_classifier]
+            enabled = true
+            on_error = "block"
+        "#},
+    )
+    .expect("write overlay-a.toml");
+    std::fs::write(
+        &overlay_b,
+        indoc! {r#"
+            [file_edits]
+            session_modes = []
+            ask_paths = ["**/secrets/**"]
+            deny_paths = ["/etc/**"]
+
+            [auto_classifier]
+            enabled = false
+            on_error = "allow"
+        "#},
+    )
+    .expect("write overlay-b.toml");
+    std::fs::write(&ignored_cfg, "[broken\n").expect("write ignored.toml");
+
+    let plugin = PluginConfig {
+        name: "guard".to_owned(),
+        command: vec![
+            "ox-plugin-guard".to_owned(),
+            format!("-c{}", global_cfg.display()),
+            format!("-o={}", overlay_a.display()),
+            format!("-o{}", overlay_b.display()),
+            "--".to_owned(),
+            "--config".to_owned(),
+            ignored_cfg.to_string_lossy().into_owned(),
+        ],
+        enabled: Some(true),
+        timeout_ms: Some(0),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: serde_json::Value::Null,
+    };
+
+    let entries = collect_guard_plugin_inventory(&plugin, false, dir.path());
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e.status == PolicyEntryStatus::SourceError),
+        "flags after `--` must not be parsed: {entries:?}"
+    );
+    let file_edits = entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::FileEdits)
+        .expect("file-edits");
+    assert_eq!(file_edits.status, PolicyEntryStatus::Active);
+    assert!(
+        file_edits.session_modes.is_empty(),
+        "empty overlay session_modes widens to all modes: {:?}",
+        file_edits.session_modes
+    );
+    assert_eq!(
+        file_edits.effective_decision, "allow 1, ask 2, deny 2",
+        "overlay empty lists must not clear ask_paths or deny_paths"
+    );
+
+    let auto = entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::AutoClassifier)
+        .expect("auto-classifier");
+    assert_eq!(auto.status, PolicyEntryStatus::Active);
+    assert_eq!(
+        auto.effective_decision, "llm-classifier (on_error: block)",
+        "later overlay must not disable or weaken auto_classifier on_error"
+    );
+}
+
+#[test]
+fn check_hooks_recognizes_command_permission_request_classifier() {
+    let dir = TempDir::new().expect("tempdir");
+    let cmd_perm_check = check_hooks(
+        &[HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: Vec::new(),
+            command: vec!["/bin/sh".into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::Allow,
+        }],
+        &[],
+        dir.path(),
+        None,
+    );
+    assert!(
+        cmd_perm_check
+            .details
+            .iter()
+            .any(|d| d == "Auto permission classifier: active (command hook)"),
+        "{:?}",
+        cmd_perm_check.details
+    );
+}
+
+#[test]
 fn doctor_guard_policy_schema_stays_in_sync_with_ox_plugin_guard() {
-    let builtin_toml = toml::to_string(&GuardConfig::builtin_default())
-        .expect("serialize GuardConfig::builtin_default");
+    let builtin_default = GuardConfig::builtin_default();
+    let builtin_toml =
+        toml::to_string(&builtin_default).expect("serialize GuardConfig::builtin_default");
     parse_guard_toml_str(&builtin_toml)
         .expect("policy.rs must parse ox-plugin-guard default.toml schema");
 
+    let builtin_file_edits = builtin_default
+        .file_edits
+        .as_ref()
+        .expect("default.toml defines [file_edits]");
+    let default_plugin = PluginConfig {
+        name: "guard".to_owned(),
+        command: vec!["ox-plugin-guard".to_owned()],
+        enabled: Some(true),
+        timeout_ms: Some(0),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: json!({ "file_edits": { "enabled": true } }),
+    };
+    let entries = collect_guard_plugin_inventory(&default_plugin, false, std::path::Path::new("."));
+    let file_edits_entry = entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::FileEdits)
+        .expect("file-edits entry");
+    let mut expected_modes = builtin_file_edits.effective_session_modes();
+    expected_modes.sort_by_key(|m| match m {
+        SessionMode::Auto => 0,
+        SessionMode::Plan => 1,
+        SessionMode::Manual => 2,
+        SessionMode::Yolo => 3,
+    });
+    assert_eq!(file_edits_entry.session_modes, expected_modes);
+    assert_eq!(
+        file_edits_entry.effective_decision,
+        format!(
+            "allow {}, ask {}, deny {}",
+            builtin_file_edits.effective_allow_paths().len(),
+            builtin_file_edits.effective_ask_paths().len(),
+            builtin_file_edits.effective_deny_paths().len(),
+        )
+    );
+}
+
+#[test]
+fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
     let full_config = GuardConfig {
-        rules: vec![GuardRule {
-            name: Some("block-rm".to_owned()),
-            event: HookEvent::PreToolUse,
-            kind: GuardKind::Agent,
-            matchers: vec!["bash".to_owned()],
-            session_modes: vec![SessionMode::Auto, SessionMode::Manual],
-            mutating_only: true,
-            on_error: GuardErrorPolicy::Block,
-            prompt: "Inspect command.".to_owned(),
-            system: Some("Be strict.".to_owned()),
-            profile: Some("fast".to_owned()),
-            model: None,
-            reasoning_effort: None,
-            max_tokens: Some(512),
-            allowed_tools: Some(vec!["read".to_owned()]),
-            max_turns: Some(3),
-            timeout_ms: Some(10_000),
-        }],
+        rules: vec![
+            GuardRule {
+                name: Some("block-rm".to_owned()),
+                event: HookEvent::PreToolUse,
+                kind: GuardKind::Agent,
+                matchers: vec!["bash".to_owned()],
+                session_modes: vec![SessionMode::Auto, SessionMode::Manual],
+                mutating_only: true,
+                on_error: GuardErrorPolicy::Block,
+                prompt: "Inspect command.".to_owned(),
+                system: Some("Be strict.".to_owned()),
+                profile: Some("fast".to_owned()),
+                model: Some(TEST_MODEL.to_owned()),
+                reasoning_effort: Some(ox_core::client::ReasoningEffort::Low),
+                max_tokens: Some(512),
+                allowed_tools: Some(vec!["read".to_owned()]),
+                max_turns: Some(3),
+                timeout_ms: Some(10_000),
+            },
+            GuardRule {
+                name: Some("prompt-check".to_owned()),
+                event: HookEvent::PostToolUse,
+                kind: GuardKind::Prompt,
+                matchers: Vec::new(),
+                session_modes: Vec::new(),
+                mutating_only: false,
+                on_error: GuardErrorPolicy::Allow,
+                prompt: "Check output.".to_owned(),
+                system: None,
+                profile: None,
+                model: None,
+                reasoning_effort: None,
+                max_tokens: None,
+                allowed_tools: None,
+                max_turns: None,
+                timeout_ms: None,
+            },
+        ],
         file_edits: Some(FileEditsConfig {
             enabled: Some(true),
             session_modes: Some(vec![SessionMode::Manual, SessionMode::Auto]),
@@ -1376,9 +1596,9 @@ fn doctor_guard_policy_schema_stays_in_sync_with_ox_plugin_guard() {
         }),
         auto_classifier: Some(AutoClassifierConfig {
             enabled: true,
-            profile: None,
+            profile: Some("fast".to_owned()),
             model: Some(TEST_MODEL.to_owned()),
-            reasoning_effort: None,
+            reasoning_effort: Some(ox_core::client::ReasoningEffort::Low),
             max_tokens: Some(2048),
             timeout_ms: Some(15_000),
             on_error: Some(GuardErrorPolicy::Ask),

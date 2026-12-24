@@ -319,6 +319,10 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn sync_context_metadata(&self, _app: &mut App) {}
 
+    fn has_permission_classifier(&self) -> bool {
+        false
+    }
+
     fn set_session_mode(&mut self, _mode: SessionMode) {}
 
     fn set_mouse_capture(&mut self, _terminal: &mut Terminal<B>, _enabled: bool) -> Result<()> {
@@ -605,6 +609,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn sync_context_metadata(&self, app: &mut App) {
         sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn has_permission_classifier(&self) -> bool {
+        self.agent.hooks().has_permission_classifier()
     }
 
     fn set_session_mode(&mut self, mode: SessionMode) {

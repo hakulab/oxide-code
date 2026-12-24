@@ -171,6 +171,7 @@ struct TestHost<'a, B: Backend> {
     on_suspend: BoxedTerminalHook<'a, B>,
     on_resume: BoxedTerminalHook<'a, B>,
     on_prompt_wait: BoxedPromptWait<'a>,
+    has_permission_classifier: Box<dyn Fn() -> bool + 'a>,
     on_set_session_mode: BoxedSetSessionMode<'a>,
     on_set_mouse_capture: BoxedSetMouseCapture<'a, B>,
 }
@@ -207,6 +208,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_suspend: Box::new(|_| Ok(())),
             on_resume: Box::new(|_| Ok(())),
             on_prompt_wait: Box::new(|_| {}),
+            has_permission_classifier: Box::new(|| false),
             on_set_session_mode: Box::new(|_| {}),
             on_set_mouse_capture: Box::new(|_, _| Ok(())),
         }
@@ -354,6 +356,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn apply_prepared_plugins(&mut self, prepared: PreparedPlugins) -> PluginReloadOutcome {
         (self.on_apply_prepared_plugins)(prepared)
+    }
+
+    fn has_permission_classifier(&self) -> bool {
+        (self.has_permission_classifier)()
     }
 
     fn apply_prepared_single_plugin(
