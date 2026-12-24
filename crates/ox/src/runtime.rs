@@ -22,7 +22,7 @@ const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
 const MODELS_FILENAME: &str = "models.toml";
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct ModelRuntime {
     pub(crate) config_key: Option<String>,
     pub(crate) provider: ProviderConfig,
@@ -35,7 +35,7 @@ pub(crate) struct ModelRuntime {
     pub(crate) catalog_model: Option<CatalogModel>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub(crate) struct WorkspaceExtensions {
     pub(crate) hooks: Vec<HookConfig>,
     pub(crate) max_stop_blocks: Option<usize>,
@@ -82,7 +82,7 @@ impl WorkspaceExtensions {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub(crate) struct RawTuiConfig {
     pub(crate) source_path: Option<PathBuf>,
     pub(crate) theme: Option<String>,
@@ -92,7 +92,7 @@ pub(crate) struct RawTuiConfig {
     pub(crate) keybindings: toml::Table,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default)]
 pub(crate) struct SubagentRuntimeConfig {
     pub(crate) providers: BTreeMap<String, ProviderConfig>,
     pub(crate) models: BTreeMap<String, ModelConfig>,
@@ -111,7 +111,7 @@ impl SubagentRuntimeConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
     pub(crate) active_profile: Option<AgentProfile>,

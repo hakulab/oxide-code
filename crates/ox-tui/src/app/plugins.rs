@@ -458,8 +458,9 @@ impl App {
                     },
                 );
                 if self.unavailable_plugins.insert(plugin.clone()) {
+                    let prefix = self.command_prefix();
                     self.transcript.push_system_message(format!(
-                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, run `/doctor`, or use `/feedback` to report a bug."
+                        "Plugin `{plugin}` is unavailable ({summary}). Run `{prefix}plugin reload` to restart it, check `ox.log`, run `{prefix}doctor`, or use `{prefix}feedback` to report a bug."
                     ));
                 }
                 self.sync_unavailable_plugins_notice();

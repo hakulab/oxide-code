@@ -55,11 +55,7 @@ async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_read
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
-            .await
-            .expect("prepare should start")
-            .expect("prepare started signal");
-        assert!(!reload_config);
+        assert!(!wait_for_prepare(&mut started_rx).await);
 
         let loading_frame = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
         assert!(loading_frame.contains("Loading plugins..."));
@@ -128,11 +124,7 @@ async fn submit_while_loading_queues_pending_submit_and_auto_dispatches_on_ready
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
-            .await
-            .expect("prepare should start")
-            .expect("prepare started signal");
-        assert!(!reload_config);
+        assert!(!wait_for_prepare(&mut started_rx).await);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "hello plugins");
@@ -229,11 +221,7 @@ async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatchin
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
-            .await
-            .expect("prepare should start")
-            .expect("prepare started signal");
-        assert!(!reload_config);
+        assert!(!wait_for_prepare(&mut started_rx).await);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "cancel me");
@@ -324,11 +312,7 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
         send_text(&event_tx, "/plugin reload");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
 
-        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
-            .await
-            .expect("reload prepare should start")
-            .expect("reload prepare started signal");
-        assert!(reload_config);
+        assert!(wait_for_prepare(&mut started_rx).await);
         _ = wait_for_frame_containing(&mut frames_rx, "Reloading plugins...").await;
 
         send_text(&event_tx, "still responsive");
@@ -404,11 +388,7 @@ async fn prepare_error_clears_loading_notice_surfaces_error_and_dispatches_queue
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
-            .await
-            .expect("prepare should start")
-            .expect("prepare started signal");
-        assert!(!reload_config);
+        assert!(!wait_for_prepare(&mut started_rx).await);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "proceed anyway");
@@ -488,11 +468,7 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
-            .await
-            .expect("prepare should start")
-            .expect("prepare started signal");
-        assert!(!reload_config);
+        assert!(!wait_for_prepare(&mut started_rx).await);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         gate_tx
@@ -1021,6 +997,13 @@ async fn service_restart_refreshes_dynamic_prompt_sections() {
         .expect("refreshed dynamic prompt sections must be forwarded");
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].content, "Refreshed MCP prompt after restart");
+}
+
+async fn wait_for_prepare(started_rx: &mut mpsc::UnboundedReceiver<bool>) -> bool {
+    tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+        .await
+        .expect("prepare should start")
+        .expect("prepare started signal")
 }
 
 struct FakePluginReloader {

@@ -292,12 +292,8 @@ async fn evaluate_permission_inner(
     }
 
     let unsandboxed_reason = unsandboxed_bash.then(|| format_unsandboxed_bash_reason(request));
-    let default_reason = requires_approval
-        .then_some(default_approval_reason(
-            ctx.session_mode,
-            classifier_matched,
-        ))
-        .filter(|reason| !reason.is_empty());
+    let default_reason =
+        default_approval_reason(ctx.session_mode, requires_approval, classifier_matched);
     let effective_reason = unsandboxed_reason
         .as_deref()
         .or(hook_reason.as_deref())
@@ -340,18 +336,20 @@ fn format_unsandboxed_bash_reason(request: &PermissionRequest<'_>) -> String {
     }
 }
 
-const fn default_approval_reason(mode: SessionMode, classifier_matched: bool) -> &'static str {
-    match mode {
-        SessionMode::Manual => "Manual mode requires approval",
-        SessionMode::Auto => {
-            if classifier_matched {
-                "Auto mode classifier did not approve this tool"
-            } else {
-                "Auto mode requires approval (no classifier matched this tool)"
-            }
-        }
-        SessionMode::Plan => "Plan mode requires approval",
-        SessionMode::Yolo => "",
+const fn default_approval_reason(
+    mode: SessionMode,
+    requires_approval: bool,
+    classifier_matched: bool,
+) -> Option<&'static str> {
+    match (requires_approval, mode) {
+        (false, _) | (_, SessionMode::Yolo) => None,
+        (true, SessionMode::Manual) => Some("Manual mode requires approval"),
+        (true, SessionMode::Plan) => Some("Plan mode requires approval"),
+        (true, SessionMode::Auto) => Some(if classifier_matched {
+            "Auto mode classifier did not approve this tool"
+        } else {
+            "Auto mode requires approval (no classifier matched this tool)"
+        }),
     }
 }
 

@@ -1233,7 +1233,7 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
     );
 
     let mut config = TuiConfig::default();
-    config.input.triggers.command = '!';
+    config.input.triggers.command = ':';
     let mut failed_guard = test_app().with_tui_config(config);
     failed_guard.mark_plugin_unavailable_with_reason(
         "guard".to_owned(),
@@ -1242,8 +1242,8 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
     assert_eq!(
         picker_details(&mut failed_guard),
         [
-            "Auto unavailable: guard failed (invalid guard.toml). Run !plugin reload or !doctor.",
-            "Run !doctor to inspect active hooks and guard rules.",
+            "Auto unavailable: guard failed (invalid guard.toml). Run :plugin reload or :doctor.",
+            "Run :doctor to inspect active hooks and guard rules.",
         ]
     );
 

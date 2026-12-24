@@ -1451,6 +1451,38 @@ fn attach_chat_session_resumes_by_flag_and_continues_latest() {
 }
 
 #[tokio::test]
+async fn workspace_plugin_reloader_preserves_session_sandbox() {
+    let dir = TempDir::new().unwrap();
+    let ws = WorkspaceRuntime {
+        workdir: dir.path().to_path_buf(),
+        trust: TrustDecision::Allowed,
+        runtime: test_resolved_runtime(),
+        wire: Arc::new(ScriptedWire::from_turns([])),
+    };
+    let path = dir.path().join("config.toml");
+    let config = indoc! {r#"
+        [sandbox]
+        enabled = false
+
+        [[plugins]]
+        name = "tools"
+        command = ["true"]
+    "#};
+    tokio::fs::write(&path, config).await.unwrap();
+
+    let extensions = ws.reload_extensions(Some(&path), None).await.unwrap();
+    let tools = extensions
+        .plugins
+        .iter()
+        .find(|p| p.name == "tools")
+        .unwrap();
+    assert_eq!(
+        tools.config["sandbox"],
+        serde_json::to_value(ws.runtime.extensions.sandbox.resolve(dir.path())).unwrap()
+    );
+}
+
+#[tokio::test]
 async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
     let dir = TempDir::new().expect("create temp dir");
     let prompt_marker = dir.path().join("prompt-queried");
@@ -1502,6 +1534,7 @@ async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
     let outcome = reloader.apply(&mut agent, reload_prepared);
     assert!(outcome.failed.is_empty(), "failures: {:?}", outcome.failed);
     assert_eq!(outcome.plugins.len(), 2);
+    reloader.apply_service_restart(&mut agent, "plugin-a", None);
     assert!(agent.hooks().has_permission_classifier());
 
     tokio::fs::write(cfg_file.path(), "[invalid").await.unwrap();
@@ -1586,8 +1619,8 @@ async fn update_plugin_config_for_reload(path: &Path) {
     let mut config = tokio::fs::read_to_string(path)
         .await
         .unwrap()
-        .replace("/prompt-a", "/updated-a")
-        .replace("/prompt-b", "/updated-b");
+        .replace("/prompt-a\"", "/updated-a\"")
+        .replace("/prompt-b\"", "/updated-b\"");
     config.push_str(indoc! {r#"
 
         [[hooks]]

@@ -381,8 +381,9 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
                     .join("; ");
                 let noun = crate::pluralize(failed.len(), "plugin", "plugins");
                 app.push_system_message(format!(
-                    "Failed to load {} {noun} ({details}). Run `/plugin reload` to retry.",
-                    failed.len()
+                    "Failed to load {} {noun} ({details}). Run `{}plugin reload` to retry.",
+                    failed.len(),
+                    app.command_prefix()
                 ));
             }
         }

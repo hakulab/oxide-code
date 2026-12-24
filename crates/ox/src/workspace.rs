@@ -98,7 +98,7 @@ pub(crate) struct PreparedWorkspacePlugins {
     pub(crate) config_names: Vec<(String, String)>,
     pub(crate) failed: Vec<(String, String)>,
     pub(crate) plugin_prompt_sections: BTreeMap<String, Vec<PromptSection>>,
-    pub(crate) reloaded_extensions: Option<WorkspaceExtensions>,
+    reloaded_hooks: Option<Vec<ox_core::hooks::HookConfig>>,
 }
 
 pub(crate) struct PreparedSinglePlugin {
@@ -310,7 +310,6 @@ pub(crate) struct ResolveWorkspaceOptions {
     pub(crate) clear_reasoning_effort: bool,
 }
 
-#[derive(Clone)]
 pub(crate) struct WorkspaceRuntime {
     pub(crate) workdir: PathBuf,
     pub(crate) trust: TrustDecision,
@@ -437,6 +436,9 @@ impl WorkspaceRuntime {
         )
         .await?;
         let mut extensions = WorkspaceExtensions::take_from(&mut loaded, path.as_deref())?;
+        extensions
+            .sandbox
+            .clone_from(&self.runtime.extensions.sandbox);
         extensions.resolve_plugins(&self.workdir, self.trust)?;
         Ok(extensions)
     }
@@ -589,7 +591,7 @@ impl WorkspaceRuntime {
             config_names,
             failed,
             plugin_prompt_sections,
-            reloaded_extensions,
+            reloaded_hooks: reloaded_extensions.map(|ext| ext.hooks),
         }
     }
 
@@ -638,6 +640,7 @@ impl WorkspaceRuntime {
             clients,
             failed,
             plugin_prompt_sections,
+            reloaded_hooks,
             ..
         } = prepared;
         let prompt_sections = clients
@@ -650,6 +653,9 @@ impl WorkspaceRuntime {
                     .cloned()
             })
             .collect();
+        if let Some(hooks) = reloaded_hooks {
+            agent.set_hooks(HookRunner::new(hooks));
+        }
         self.rebuild_agent_plugins(agent, &clients, prompt_sections, inputs);
         (clients, failed)
     }
@@ -662,7 +668,7 @@ impl WorkspaceRuntime {
         inputs: PluginApplyInputs<'_>,
     ) {
         let hook_runner =
-            HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.to_vec());
+            HookRunner::new(agent.hooks().command_hooks().to_vec()).with_plugins(clients.to_vec());
 
         let live_wire = Arc::clone(agent.wire());
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());

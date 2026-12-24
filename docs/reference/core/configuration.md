@@ -68,7 +68,7 @@ Merge behavior depends on value kind:
 - **Named maps** (`providers`, `models`, `profiles`): replace whole entries by key.
 - **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
 - **Nested tables** (see [Agent Behavior], [Extensions], and [TUI][tui-section] below): merge recursively by key.
-- **Scalars** (`default_model`, `max_stop_blocks`, `session_mode`, `theme`): take the highest-precedence non-empty value.
+- **Scalars**: take the highest-precedence non-empty value.
 
 ## Package Roots
 
