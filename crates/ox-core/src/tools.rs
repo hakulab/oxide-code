@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
+use indoc::indoc;
+use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay, sanitize_single_line};
 use ox_protocol::plugin::FileChangeSnapshot;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -356,6 +357,17 @@ impl ToolRegistry {
         })
     }
 
+    /// Returns [`ToolSpec`] entries for all available deferred tools matching `read_only`
+    /// filtering in deterministic name order.
+    pub fn deferred_specs_for_mode(&self, read_only: bool) -> Vec<ToolSpec> {
+        self.tools
+            .values()
+            .filter(|tool| tool.is_available())
+            .map(|tool| tool.spec())
+            .filter(|spec| spec.deferred && self.allows_in_mode(spec, read_only))
+            .collect()
+    }
+
     /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
     /// in `active_deferred`, restricting to `read_only` tools when `read_only` is `true`.
     pub fn active_specs_for_mode(
@@ -438,6 +450,62 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
         backgroundable: false,
         subagent_only: false,
         display_arg: Some("names".to_owned()),
+    }
+}
+
+/// Formats a markdown system-prompt section advertising deferred `specs` loadable via
+/// [`LOAD_TOOL_SCHEMAS_NAME`], or `None` when `specs` is empty.
+#[must_use]
+pub fn format_deferred_tools_section(specs: &[ToolSpec]) -> Option<String> {
+    if specs.is_empty() {
+        return None;
+    }
+
+    let mut grouped: BTreeMap<&str, Vec<&ToolSpec>> = BTreeMap::new();
+    let mut ungrouped: Vec<&ToolSpec> = Vec::new();
+    for spec in specs {
+        if let Some((prefix, tool)) = spec.name.split_once("__")
+            && !prefix.is_empty()
+            && !tool.is_empty()
+        {
+            grouped.entry(prefix).or_default().push(spec);
+        } else {
+            ungrouped.push(spec);
+        }
+    }
+
+    let mut content = String::from(indoc! {"
+        ## Deferred Tools
+
+        The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them."
+    });
+
+    if grouped.is_empty() {
+        content.push('\n');
+        append_deferred_tool_entries(&mut content, &ungrouped);
+        return Some(content);
+    }
+
+    for (prefix, group_specs) in grouped {
+        _ = write!(content, "\n\n### {prefix}");
+        append_deferred_tool_entries(&mut content, &group_specs);
+    }
+
+    if !ungrouped.is_empty() {
+        content.push_str("\n\n### other");
+        append_deferred_tool_entries(&mut content, &ungrouped);
+    }
+
+    Some(content)
+}
+
+fn append_deferred_tool_entries(content: &mut String, specs: &[&ToolSpec]) {
+    for spec in specs {
+        let name = &spec.name;
+        match sanitize_single_line(&spec.description) {
+            Some(desc) => _ = write!(content, "\n- `{name}`: {desc}"),
+            None => _ = write!(content, "\n- `{name}`"),
+        }
     }
 }
 
@@ -807,5 +875,133 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn deferred_specs_for_mode_filters_by_mode_and_subagent_visibility() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool::new("eager_read").read_only()));
+        registry.register(Arc::new(StubTool::new("mcp__zeta_write").deferred()));
+        registry.register(Arc::new(
+            StubTool::new("mcp__alpha_read").deferred().read_only(),
+        ));
+        registry.register(Arc::new(
+            StubTool::new("mcp__private_read")
+                .deferred()
+                .read_only()
+                .subagent_only(),
+        ));
+
+        let all_names: Vec<String> = registry
+            .deferred_specs_for_mode(false)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(all_names, vec!["mcp__alpha_read", "mcp__zeta_write"]);
+
+        let read_only_names: Vec<String> = registry
+            .deferred_specs_for_mode(true)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(read_only_names, vec!["mcp__alpha_read"]);
+
+        registry.set_include_subagent_only(true);
+        let subagent_ro_names: Vec<String> = registry
+            .deferred_specs_for_mode(true)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(
+            subagent_ro_names,
+            vec!["mcp__alpha_read", "mcp__private_read"]
+        );
+    }
+
+    #[test]
+    fn format_deferred_tools_section_handles_empty_grouped_ungrouped_mixed_and_multiline() {
+        assert_eq!(format_deferred_tools_section(&[]), None);
+
+        let grouped_specs = vec![
+            StubTool::new("alpha__first")
+                .deferred()
+                .with_description("Line one\n  line two")
+                .spec(),
+            StubTool::new("alpha__second")
+                .deferred()
+                .with_description("   \n\t ")
+                .spec(),
+            StubTool::new("beta__run")
+                .deferred()
+                .with_description("Run beta")
+                .spec(),
+        ];
+        assert_eq!(
+            format_deferred_tools_section(&grouped_specs).as_deref(),
+            Some(indoc! {"
+                ## Deferred Tools
+
+                The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
+
+                ### alpha
+                - `alpha__first`: Line one line two
+                - `alpha__second`
+
+                ### beta
+                - `beta__run`: Run beta"
+            })
+        );
+
+        let ungrouped_specs = vec![
+            StubTool::new("custom_a")
+                .deferred()
+                .with_description("Custom A")
+                .spec(),
+            StubTool::new("__leading")
+                .deferred()
+                .with_description("")
+                .spec(),
+            StubTool::new("trailing__")
+                .deferred()
+                .with_description("Trailing")
+                .spec(),
+        ];
+        assert_eq!(
+            format_deferred_tools_section(&ungrouped_specs).as_deref(),
+            Some(indoc! {"
+                ## Deferred Tools
+
+                The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
+
+                - `custom_a`: Custom A
+                - `__leading`
+                - `trailing__`: Trailing"
+            })
+        );
+
+        let mixed_specs = vec![
+            StubTool::new("docs__search")
+                .deferred()
+                .with_description("Search docs")
+                .spec(),
+            StubTool::new("standalone")
+                .deferred()
+                .with_description("Standalone helper")
+                .spec(),
+        ];
+        assert_eq!(
+            format_deferred_tools_section(&mixed_specs).as_deref(),
+            Some(indoc! {"
+                ## Deferred Tools
+
+                The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
+
+                ### docs
+                - `docs__search`: Search docs
+
+                ### other
+                - `standalone`: Standalone helper"
+            })
+        );
     }
 }

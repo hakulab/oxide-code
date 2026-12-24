@@ -1235,7 +1235,7 @@ fn build_hook_usage(usage: Usage, pricing: Option<ModelPricing>) -> HookUsage {
     }
 }
 
-pub(super) fn append_system_context(system: &mut Option<String>, ctx: &str) {
+pub(crate) fn append_system_context(system: &mut Option<String>, ctx: &str) {
     match system {
         Some(existing) if !existing.is_empty() => {
             existing.push_str("\n\n");

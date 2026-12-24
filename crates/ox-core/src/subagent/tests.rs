@@ -85,7 +85,15 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
 
     let requests = wire.recorded_requests();
     assert_eq!(requests[0].model, TEST_MODEL_ALT);
-    assert_eq!(requests[0].system.as_deref(), Some("be concise"));
+    let system = requests[0]
+        .system
+        .as_deref()
+        .expect("forked system prompt should be present");
+    assert!(system.starts_with("be concise\n\n## Tool Restrictions\n"));
+    assert!(system.contains("`bash`"));
+    assert!(system.contains("`edit`"));
+    assert!(system.contains("`write`"));
+    assert!(!system.contains("`read`"));
     let tool_names: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tool_names, vec!["read"]);
 }
@@ -784,7 +792,15 @@ async fn ephemeral_fork_inherits_system_prompt_without_tools_hooks_or_session_wr
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].tools, Vec::<ToolSpec>::new());
-    assert_eq!(requests[0].system.as_deref(), Some("parent system prompt"));
+    let system = requests[0]
+        .system
+        .as_deref()
+        .expect("ephemeral fork system prompt should be present");
+    assert!(
+        system.starts_with("parent system prompt\n\n## Tool Restrictions\n"),
+        "expected fork restriction notice appended to inherited prompt, got:\n{system}"
+    );
+    assert!(system.contains("No tools are enabled in this forked session."));
     assert_eq!(requests[0].max_output_tokens, Some(4096));
     assert_eq!(requests[0].reasoning_effort, Some(ReasoningEffort::Medium));
     assert_eq!(requests[0].messages.len(), 3);
@@ -799,6 +815,225 @@ async fn ephemeral_fork_inherits_system_prompt_without_tools_hooks_or_session_wr
         1
     );
     assert_eq!(store_guard.load_messages("parent-1").unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn fresh_subagent_receives_filtered_deferred_catalog_and_can_load_schemas() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_load",
+            crate::tools::LOAD_TOOL_SCHEMAS_NAME,
+            json!({ "names": ["docs__private_read"] }),
+        ),
+        tool_call_turn("call_private", "docs__private_read", json!({})),
+        text_turn_with_usage("loaded and ran", 8, 4),
+    ]));
+
+    let mut base_tools = ToolRegistry::new();
+    base_tools.register(Arc::new(StubTool::new("read").read_only()));
+    base_tools.register(Arc::new(
+        StubTool::new("docs__public_read")
+            .with_description("Search public docs")
+            .deferred()
+            .read_only(),
+    ));
+    base_tools.register(Arc::new(
+        StubTool::new("docs__private_read")
+            .with_description("Read internal docs")
+            .deferred()
+            .read_only()
+            .subagent_only(),
+    ));
+    base_tools.register(Arc::new(
+        StubTool::new("docs__mutate")
+            .with_description("Mutate docs")
+            .deferred(),
+    ));
+    base_tools.register(Arc::new(
+        StubTool::new("other__excluded")
+            .with_description("Excluded by allowlist")
+            .deferred()
+            .read_only(),
+    ));
+
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL);
+    let mut spec = SpawnSpec::new("lookup docs", dir.path());
+    spec.system_prompt = Some("Base subagent instructions.".to_owned());
+    spec.read_only = true;
+    spec.allowed_tools = Some(vec![
+        "read".to_owned(),
+        "docs__public_read".to_owned(),
+        "docs__private_read".to_owned(),
+        "docs__mutate".to_owned(),
+    ]);
+
+    let result = spawner.spawn(spec).await.unwrap();
+    assert_eq!(result.text, "loaded and ran");
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 3);
+    let system = requests[0]
+        .system
+        .as_deref()
+        .expect("fresh subagent system prompt");
+    assert!(system.starts_with("Base subagent instructions.\n\n## Deferred Tools\n"));
+    assert!(system.contains("### docs"));
+    assert!(system.contains("- `docs__public_read`: Search public docs"));
+    assert!(system.contains("- `docs__private_read`: Read internal docs"));
+    assert!(!system.contains("docs__mutate"));
+    assert!(!system.contains("other__excluded"));
+
+    let turn0_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(turn0_tools.contains(&crate::tools::LOAD_TOOL_SCHEMAS_NAME));
+    assert!(!turn0_tools.contains(&"docs__private_read"));
+
+    let turn1_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(turn1_tools.contains(&"docs__private_read"));
+}
+
+#[tokio::test]
+async fn fresh_subagent_without_deferred_tools_and_forked_subagent_omit_deferred_catalog() {
+    let dir = tempdir().unwrap();
+
+    let wire_fresh = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "eager only",
+        4,
+        2,
+    )]));
+    let eager_tools = Arc::new(stub_registry(&["read", "write"]));
+    let fresh_spawner = AgentSpawner::new(wire_fresh.clone(), eager_tools, TEST_MODEL);
+    let mut fresh_spec = SpawnSpec::new("simple task", dir.path());
+    fresh_spec.system_prompt = Some("Only eager tools.".to_owned());
+    fresh_spawner.spawn(fresh_spec).await.unwrap();
+    assert_eq!(
+        wire_fresh.recorded_requests()[0].system.as_deref(),
+        Some("Only eager tools.")
+    );
+
+    let wire_fork = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "fork reply",
+        4,
+        2,
+    )]));
+    let mut fork_tools = ToolRegistry::new();
+    fork_tools.register(Arc::new(StubTool::new("read").read_only()));
+    fork_tools.register(Arc::new(
+        StubTool::new("mcp__query")
+            .with_description("Query MCP")
+            .deferred()
+            .read_only(),
+    ));
+    let fork_spawner = AgentSpawner::new(wire_fork.clone(), Arc::new(fork_tools), TEST_MODEL)
+        .with_default_system(Some("Parent prompt with existing catalog.".to_owned()));
+    let mut fork_spec = SpawnSpec::new("follow up", dir.path());
+    fork_spec.context = SpawnContext::Fork(vec![Message::user("prior")]);
+    fork_spawner.spawn(fork_spec).await.unwrap();
+
+    let fork_requests = wire_fork.recorded_requests();
+    let fork_system = fork_requests[0]
+        .system
+        .as_deref()
+        .expect("forked system prompt");
+    assert_eq!(fork_system, "Parent prompt with existing catalog.");
+    assert!(!fork_system.contains("## Deferred Tools"));
+}
+
+#[tokio::test]
+async fn read_only_persistent_fork_receives_tool_restriction_notice_excluding_kept_and_parent_hidden()
+ {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "side chat reply",
+        6,
+        3,
+    )]));
+
+    let mut base_tools = ToolRegistry::new();
+    base_tools.register(Arc::new(StubTool::new("read").read_only()));
+    base_tools.register(Arc::new(StubTool::new("grep").read_only()));
+    base_tools.register(Arc::new(StubTool::new("write")));
+    base_tools.register(Arc::new(StubTool::new("bash")));
+    base_tools.register(Arc::new(
+        StubTool::new("mcp__secret_mutate")
+            .deferred()
+            .subagent_only(),
+    ));
+
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL)
+        .with_default_system(Some("Parent prompt.".to_owned()));
+    let mut spec = SpawnSpec::new("side question", dir.path());
+    spec.context = SpawnContext::Fork(vec![Message::user("prior")]);
+    spec.lifecycle = SpawnLifecycle::Persistent;
+    spec.read_only = true;
+
+    spawner.spawn(spec).await.unwrap();
+
+    let requests = wire.recorded_requests();
+    let system = requests[0]
+        .system
+        .as_deref()
+        .expect("side chat system prompt");
+    assert!(system.starts_with("Parent prompt.\n\n## Tool Restrictions\n"));
+    assert!(system.contains("read-only forked session"));
+    assert!(system.contains("`bash`"));
+    assert!(system.contains("`write`"));
+    assert!(!system.contains("`read`"));
+    assert!(!system.contains("`grep`"));
+    assert!(!system.contains("mcp__secret_mutate"));
+}
+
+#[tokio::test]
+async fn unrestricted_fork_omits_tool_restriction_notice() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "full fork",
+        4,
+        2,
+    )]));
+    let tools = Arc::new(stub_registry(&["read", "write"]));
+    let spawner = AgentSpawner::new(wire.clone(), tools, TEST_MODEL)
+        .with_default_system(Some("Parent prompt.".to_owned()));
+
+    let mut spec = SpawnSpec::new("continue", dir.path());
+    spec.context = SpawnContext::Fork(vec![Message::user("prior")]);
+    spec.lifecycle = SpawnLifecycle::Persistent;
+
+    spawner.spawn(spec).await.unwrap();
+    assert_eq!(
+        wire.recorded_requests()[0].system.as_deref(),
+        Some("Parent prompt.")
+    );
+}
+
+#[test]
+fn fork_tool_restriction_notice_prioritizes_eager_tools_before_deferred_when_truncated() {
+    let mut parent = ToolRegistry::new();
+    parent.register(Arc::new(StubTool::new("read").read_only()));
+    for idx in 0..5 {
+        parent.register(Arc::new(StubTool::new(format!("z_eager_{idx:02}"))));
+    }
+    for idx in 0..20 {
+        parent.register(Arc::new(
+            StubTool::new(format!("a_deferred_{idx:02}")).deferred(),
+        ));
+    }
+
+    let child = filter_tool_registry(&parent, None, true);
+    let notice = format_fork_tool_restriction_notice(&parent, &child, true)
+        .expect("restricted fork should produce notice");
+
+    for idx in 0..5 {
+        assert!(
+            notice.contains(&format!("`z_eager_{idx:02}`")),
+            "eager tool z_eager_{idx:02} must not be crowded out by deferred tools:\n{notice}"
+        );
+    }
+    for idx in 0..15 {
+        assert!(notice.contains(&format!("`a_deferred_{idx:02}`")));
+    }
+    assert!(!notice.contains("`a_deferred_15`"));
+    assert!(notice.contains(", ... (+5 more)"));
 }
 
 #[tokio::test]

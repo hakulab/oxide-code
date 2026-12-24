@@ -7,10 +7,12 @@ pub mod team;
 mod tool;
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
+use indoc::{formatdoc, indoc};
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 
 #[cfg(test)]
@@ -18,6 +20,7 @@ use self::progress::{DEFAULT_PROGRESS_THROTTLE, MAX_PROGRESS_DETAIL_CHARS};
 use self::progress::{SubagentProgressTracker, next_event_with_progress};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, DEFAULT_MAX_STOP_BLOCKS, PermissionHandler, RunOptions,
+    append_system_context,
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
@@ -33,10 +36,10 @@ use crate::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, SessionError, SessionStore, generate_session_id,
 };
 use crate::skills::SkillRegistry;
-use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
+use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry, format_deferred_tools_section};
 
 pub use self::resolver::{
-    ConfigModelResolver, ModelResolution, ModelResolver, ResolvedModelTarget,
+    ConfigModelResolver, DefaultModelSummary, ModelResolution, ModelResolver, ResolvedModelTarget,
 };
 pub(crate) use self::resolver::{log_raw_model_fallback, raw_model_fallback_note};
 pub use self::spec::{
@@ -50,6 +53,7 @@ pub use self::team::{
 pub use self::tool::{INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
+const MAX_FORK_REMOVED_TOOLS: usize = 20;
 
 static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -463,7 +467,7 @@ impl AgentSpawner {
             resolved_provider.as_deref(),
             "subagent",
         );
-        let config = self.build_agent_config(&spec, &target);
+        let mut config = self.build_agent_config(&spec, &target);
 
         let persisted_session_id =
             self.resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)?;
@@ -485,6 +489,12 @@ impl AgentSpawner {
             child_read_only,
             spec.lifecycle == SpawnLifecycle::Persistent,
             max_depth,
+        );
+        self.append_spawn_tool_context(
+            &mut config.system,
+            &spec.context,
+            &child_tools,
+            child_read_only,
         );
         let mut tool_ctx = ToolContext::new(spec.cwd).with_agent_id(agent_id);
         let effective_trust = spec.trusted.or(self.trusted);
@@ -669,6 +679,17 @@ impl AgentSpawner {
             .unwrap_or_default()
     }
 
+    pub(super) fn default_model_summary(&self) -> DefaultModelSummary {
+        self.model_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.default_model_summary())
+            .unwrap_or_else(|| DefaultModelSummary {
+                model_key: None,
+                model: self.default_model.clone(),
+                provider: None,
+            })
+    }
+
     fn resolve_model_target(
         &self,
         profile: Option<&str>,
@@ -787,6 +808,30 @@ impl AgentSpawner {
         config
     }
 
+    fn append_spawn_tool_context(
+        &self,
+        system: &mut Option<String>,
+        context: &SpawnContext,
+        child_tools: &ToolRegistry,
+        child_read_only: bool,
+    ) {
+        match context {
+            SpawnContext::Fresh => {
+                let deferred_specs = child_tools.deferred_specs_for_mode(false);
+                if let Some(catalog) = format_deferred_tools_section(&deferred_specs) {
+                    append_system_context(system, &catalog);
+                }
+            }
+            SpawnContext::Fork(_) => {
+                if let Some(notice) =
+                    format_fork_tool_restriction_notice(&self.tools, child_tools, child_read_only)
+                {
+                    append_system_context(system, &notice);
+                }
+            }
+        }
+    }
+
     fn build_child_registry(
         &self,
         allowed_tools: Option<&[String]>,
@@ -823,6 +868,70 @@ impl AgentSpawner {
         }
 
         Arc::new(child)
+    }
+}
+
+fn format_fork_tool_restriction_notice(
+    parent_tools: &ToolRegistry,
+    child_tools: &ToolRegistry,
+    child_read_only: bool,
+) -> Option<String> {
+    let parent_specs = parent_tools.specs();
+    let child_specs = child_tools.specs();
+    let child_names: HashSet<&str> = child_specs.iter().map(|spec| spec.name.as_str()).collect();
+
+    let mut removed_eager: Vec<&str> = Vec::new();
+    let mut removed_deferred: Vec<&str> = Vec::new();
+    for spec in &parent_specs {
+        if !child_names.contains(spec.name.as_str()) {
+            if spec.deferred {
+                removed_deferred.push(spec.name.as_str());
+            } else {
+                removed_eager.push(spec.name.as_str());
+            }
+        }
+    }
+
+    let total_removed = removed_eager.len() + removed_deferred.len();
+    if total_removed == 0 {
+        return None;
+    }
+
+    if child_names.is_empty() {
+        return Some(
+            indoc! {"
+                ## Tool Restrictions
+
+                No tools are enabled in this forked session. Answer directly from the conversation context without attempting to invoke tools."
+            }
+            .to_owned(),
+        );
+    }
+
+    let listed: Vec<String> = removed_eager
+        .into_iter()
+        .chain(removed_deferred)
+        .take(MAX_FORK_REMOVED_TOOLS)
+        .map(|name| format!("`{name}`"))
+        .collect();
+    let mut unavailable = listed.join(", ");
+    if total_removed > MAX_FORK_REMOVED_TOOLS {
+        let remaining = total_removed - MAX_FORK_REMOVED_TOOLS;
+        _ = write!(unavailable, ", ... (+{remaining} more)");
+    }
+
+    if child_read_only {
+        Some(formatdoc! {"
+            ## Tool Restrictions
+
+            This is a read-only forked session. Tools from the parent conversation that are unavailable here: {unavailable}. Do not attempt to call them or claim they are available."
+        })
+    } else {
+        Some(formatdoc! {"
+            ## Tool Restrictions
+
+            This forked session has a restricted tool set. Tools from the parent conversation that are unavailable here: {unavailable}. Do not attempt to call them or claim they are available."
+        })
     }
 }
 
