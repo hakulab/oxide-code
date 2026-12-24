@@ -418,21 +418,20 @@ pub(super) fn format_session_mode_badge(
     mode: SessionMode,
     ctx: RenderCtx<'_>,
     ascii: bool,
-) -> Option<(String, Style)> {
-    match mode {
-        SessionMode::Auto => None,
-        SessionMode::Plan => Some(("[PLAN]".to_owned(), ctx.theme.overlay.title)),
-        SessionMode::Manual => Some(("[MANUAL]".to_owned(), ctx.theme.tool.running)),
-        SessionMode::Yolo => {
-            let label = if ascii { " ! YOLO " } else { " ⚠ YOLO " };
-            let style = ctx
-                .theme
-                .tool
-                .error
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED);
-            Some((label.to_owned(), style))
-        }
-    }
+) -> (&'static str, Style) {
+    let (label, base_style) = match mode {
+        SessionMode::Auto => (" AUTO ", ctx.theme.chrome.muted),
+        SessionMode::Plan => (" PLAN ", ctx.theme.overlay.title),
+        SessionMode::Manual => (" MANUAL ", ctx.theme.tool.running),
+        SessionMode::Yolo => (
+            if ascii { " ! YOLO " } else { " ⚠ YOLO " },
+            ctx.theme.tool.error,
+        ),
+    };
+    (
+        label,
+        base_style.add_modifier(Modifier::BOLD | Modifier::REVERSED),
+    )
 }
 
 pub(super) fn render_fullscreen_notice_footer(

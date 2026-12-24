@@ -175,7 +175,7 @@ pub(super) fn render_input(
 
     let mode_badge = app
         .visible_session_mode()
-        .and_then(|mode| format_session_mode_badge(mode, ctx, ascii));
+        .map(|mode| format_session_mode_badge(mode, ctx, ascii));
     let content_area =
         render_input_border(cfg.border, border_style, mode_badge, ascii, frame, area);
     hits.push_selectable(content_area);
@@ -202,7 +202,7 @@ pub(super) fn render_input(
 fn render_input_border(
     border: InputBorderStyle,
     border_style: Style,
-    mode_badge: Option<(String, Style)>,
+    mode_badge: Option<(&'static str, Style)>,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,

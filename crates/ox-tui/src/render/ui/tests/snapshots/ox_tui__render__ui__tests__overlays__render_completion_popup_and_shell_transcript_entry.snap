@@ -23,6 +23,6 @@ expression: "render_snapshot(&app, 90, 24)"
   /theme      Preview and switch TUI theme for this session
   /archive    Archive the current session and start a new session
   /unarchive  Unarchive the current session
-──────────────────────────────────────────────────────────────────────────────────[MANUAL]
+────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ /he
 ──────────────────────────────────────────────────────────────────────────────────────────

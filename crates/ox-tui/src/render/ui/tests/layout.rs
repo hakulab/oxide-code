@@ -161,7 +161,7 @@ fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
     let rule_rows: Vec<&&str> = rows
         .iter()
         .filter(|r| {
-            r.trim_end_matches("[MANUAL]").chars().all(|c| c == '─') && r.chars().count() == 80
+            r.trim_end_matches(" MANUAL ").chars().all(|c| c == '─') && r.chars().count() == 80
         })
         .collect();
     assert_eq!(rule_rows.len(), 2, "full-width top/bottom rules");
@@ -513,7 +513,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
     let input_top_rule_y = rows
         .iter()
         .position(|r| {
-            r.trim_end_matches("[MANUAL]").chars().all(|c| c == '─') && r.chars().count() == 80
+            r.trim_end_matches(" MANUAL ").chars().all(|c| c == '─') && r.chars().count() == 80
         })
         .expect("input top border row");
     assert_eq!(activity_y + 1, input_top_rule_y);
@@ -1890,30 +1890,36 @@ fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
 fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_picker() {
     let mut app = test_app().with_permission_classifier(true);
 
+    let assert_solid_badge = |app: &App, badge: &str| {
+        let buf = render_buffer(app, 80, 16);
+        let (row_idx, col) = (0..16u16)
+            .find_map(|y| {
+                let row = row_text(&buf, y);
+                row.find(badge).map(|byte_idx| (y, row[..byte_idx].width()))
+            })
+            .unwrap_or_else(|| panic!("expected {badge:?} badge in default layout"));
+        let cell = &buf[(u16::try_from(col).unwrap_or(0), row_idx)];
+        assert!(
+            cell.modifier.contains(Modifier::BOLD | Modifier::REVERSED),
+            "expected {badge:?} badge to be BOLD | REVERSED, got {:?}",
+            cell.modifier
+        );
+    };
+
+    app.set_session_mode(SessionMode::Auto);
+    assert_solid_badge(&app, " AUTO ");
     let auto_screen = render_to_string(&app, 80, 16);
-    assert!(!auto_screen.contains("[PLAN]"));
+    assert!(!auto_screen.contains(" PLAN "));
     assert!(!auto_screen.contains("YOLO"));
 
     app.set_session_mode(SessionMode::Plan);
-    let plan_screen = render_to_string(&app, 80, 16);
-    assert!(plan_screen.contains("[PLAN]"));
+    assert_solid_badge(&app, " PLAN ");
 
     app.set_session_mode(SessionMode::Manual);
-    let manual_screen = render_to_string(&app, 80, 16);
-    assert!(manual_screen.contains("[MANUAL]"));
+    assert_solid_badge(&app, " MANUAL ");
 
     app.set_session_mode(SessionMode::Yolo);
-    let yolo_buf = render_buffer(&app, 80, 16);
-    let (yolo_row_idx, yolo_col) = (0..16u16)
-        .find_map(|y| {
-            let row = row_text(&yolo_buf, y);
-            row.find("YOLO")
-                .map(|byte_idx| (y, row[..byte_idx].width()))
-        })
-        .expect("YOLO badge in default layout");
-    let yolo_cell = &yolo_buf[(u16::try_from(yolo_col).unwrap_or(0), yolo_row_idx)];
-    assert!(yolo_cell.modifier.contains(Modifier::BOLD));
-    assert!(yolo_cell.modifier.contains(Modifier::REVERSED));
+    assert_solid_badge(&app, " ⚠ YOLO ");
     let yolo_screen = render_to_string(&app, 80, 16);
     assert!(yolo_screen.contains("YOLO mode active"));
 
@@ -2436,38 +2442,68 @@ fn startup_plugin_loading_hides_transient_manual_badge_until_loaded_or_user_sele
 
     let during_startup = render_to_string(&app, 90, 14);
     assert!(
-        !during_startup.contains("[MANUAL]"),
-        "transient startup Manual mode must not render [MANUAL] badge while loading plugins:\n{during_startup}"
+        !during_startup.contains(" MANUAL "),
+        "transient startup Manual mode must not render MANUAL badge while loading plugins:\n{during_startup}"
     );
     assert_eq!(app.visible_session_mode(), None);
 
     _ = app.finish_plugin_load();
     let after_startup = render_to_string(&app, 90, 14);
+    let header_line = after_startup.lines().next().expect("header row");
+    assert!(
+        !header_line.contains(" MANUAL "),
+        "header omits mode badge when composer border is visible:\n{after_startup}"
+    );
     assert_eq!(
-        after_startup.matches("[MANUAL]").count(),
-        2,
-        "after startup finishes in Manual mode, both header and composer should show [MANUAL]:\n{after_startup}"
+        after_startup.matches(" MANUAL ").count(),
+        1,
+        "after startup finishes in Manual mode, composer border should show MANUAL once:\n{after_startup}"
     );
     assert_eq!(app.visible_session_mode(), Some(SessionMode::Manual));
 
-    // Reloading plugins after startup must not hide [MANUAL].
+    // Reloading plugins after startup must not hide MANUAL.
     app.begin_plugin_load(PluginLoadKind::Reload);
     let during_reload = render_to_string(&app, 90, 14);
     assert_eq!(
-        during_reload.matches("[MANUAL]").count(),
-        2,
-        "plugin reload must keep [MANUAL] visible:\n{during_reload}"
+        during_reload.matches(" MANUAL ").count(),
+        1,
+        "plugin reload must keep MANUAL visible on composer border:\n{during_reload}"
     );
     _ = app.finish_plugin_load();
 
-    // User-selected Manual mode during startup must still display [MANUAL].
+    // User-selected Manual mode during startup must still display MANUAL.
     app.begin_plugin_load(PluginLoadKind::Startup);
     app.handle_key(shift(KeyCode::BackTab));
     app.set_session_mode(SessionMode::Manual);
     let user_selected = render_to_string(&app, 90, 14);
     assert!(
-        user_selected.contains("[MANUAL]"),
-        "explicit user mode selection during startup must display [MANUAL]:\n{user_selected}"
+        user_selected.contains(" MANUAL "),
+        "explicit user mode selection during startup must display MANUAL:\n{user_selected}"
+    );
+    _ = app.finish_plugin_load();
+
+    // Borderless composer falls back to showing the mode badge in the header.
+    let mut borderless_cfg = TuiConfig::default();
+    borderless_cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    borderless_cfg.input.border = InputBorderStyle::None;
+    let borderless_app = test_app()
+        .with_tui_config(borderless_cfg)
+        .with_session_mode(SessionMode::Manual);
+    let borderless_screen = render_to_string(&borderless_app, 90, 14);
+    let borderless_header = borderless_screen.lines().next().expect("header row");
+    assert!(
+        borderless_header.contains(" MANUAL "),
+        "header shows mode badge when composer border is None:\n{borderless_screen}"
+    );
+    assert_eq!(
+        borderless_screen.matches(" MANUAL ").count(),
+        1,
+        "borderless composer should render mode badge only in header:\n{borderless_screen}"
     );
 }
 
