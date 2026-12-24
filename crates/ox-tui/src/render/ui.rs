@@ -17,6 +17,7 @@ mod task_preview;
 mod task_strip;
 pub(crate) mod tool_call;
 mod transcript;
+mod welcome;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};

@@ -19,6 +19,7 @@ mod tasks;
 mod theme_picker;
 mod types;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
@@ -37,7 +38,7 @@ use ox_core::permissions::{
 };
 use ox_core::plugin::{PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::prompt::PromptTokenBreakdown;
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionArchiveFilter, SessionStore, SessionSummary};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
 use ratatui::buffer::Buffer;
@@ -116,6 +117,7 @@ pub(crate) const SESSION_ARCHIVE_NOTICE_KEY: &str = "session.archive";
 pub(crate) const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 pub(crate) const BUSY_COMMAND_NOTICE_KEY: &str = "command.busy";
 const COMPACT_QUEUED_NOTICE_KEY: &str = "compact.queued";
+const MAX_RECENT_SESSIONS: usize = 3;
 
 static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);
 
@@ -323,7 +325,105 @@ impl App {
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
         self.session.cwd = Some(cwd.into());
         self.reload_prompt_history();
+        if self.session.session_store.is_some() {
+            self.refresh_recent_sessions();
+        }
         self
+    }
+
+    #[must_use]
+    pub const fn with_sandbox_enabled(mut self, enabled: bool) -> Self {
+        self.session.sandbox_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn sandbox_enabled(&self) -> bool {
+        self.session.sandbox_enabled
+    }
+
+    #[must_use]
+    pub fn with_recent_sessions(mut self, mut sessions: Vec<SessionSummary>) -> Self {
+        sessions.truncate(MAX_RECENT_SESSIONS);
+        self.session.recent_sessions = sessions;
+        self
+    }
+
+    #[must_use]
+    pub fn recent_sessions(&self) -> &[SessionSummary] {
+        &self.session.recent_sessions
+    }
+
+    #[must_use]
+    pub fn with_app_version(mut self, version: impl Into<Cow<'static, str>>) -> Self {
+        self.session.app_version = version.into();
+        self
+    }
+
+    #[must_use]
+    pub fn app_version(&self) -> &str {
+        self.session.app_version.as_ref()
+    }
+
+    #[must_use]
+    pub fn plugin_count(&self) -> usize {
+        self.session
+            .welcome_counts_override
+            .map_or(self.session.plugins.len(), |(plugins, _)| plugins)
+    }
+
+    #[must_use]
+    pub fn skill_count(&self) -> usize {
+        self.session.welcome_counts_override.map_or_else(
+            || self.session.skills.as_deref().map_or(0, SkillRegistry::len),
+            |(_, skills)| skills,
+        )
+    }
+
+    #[doc(hidden)]
+    pub const fn set_welcome_counts_override(&mut self, counts: Option<(usize, usize)>) {
+        self.session.welcome_counts_override = counts;
+    }
+
+    pub fn refresh_recent_sessions(&mut self) {
+        let Some(store) = self.session.session_store.as_ref() else {
+            self.session.recent_sessions.clear();
+            return;
+        };
+        let cwd = self.session.cwd.as_deref();
+        let active_id = self.session.session_id.as_deref();
+        match with_session_store(store, |s| {
+            s.list_sessions_page(
+                cwd,
+                None,
+                MAX_RECENT_SESSIONS + 1,
+                SessionArchiveFilter::Active,
+            )
+        }) {
+            Ok(page) => {
+                self.session.recent_sessions = page
+                    .sessions
+                    .into_iter()
+                    .filter(|record| Some(record.id.as_str()) != active_id)
+                    .take(MAX_RECENT_SESSIONS)
+                    .map(|record| SessionSummary {
+                        id: record.id,
+                        title: record.title,
+                        model: record.model,
+                        working_dir: record.working_dir,
+                        parent_session_id: record.parent_session_id,
+                        created_at: record.created_at,
+                        updated_at: record.updated_at,
+                        archived_at: record.archived_at,
+                        message_count: 0,
+                        compaction_count: 0,
+                    })
+                    .collect();
+            }
+            Err(_) => {
+                self.session.recent_sessions.clear();
+            }
+        }
     }
 
     #[must_use]
@@ -459,6 +559,7 @@ impl App {
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
         self.session.session_store = Some(store);
+        self.refresh_recent_sessions();
         self
     }
 

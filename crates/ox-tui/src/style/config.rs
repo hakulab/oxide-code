@@ -649,9 +649,15 @@ impl TuiRecapConfig {
     }
 }
 
+const fn default_show_welcome() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfig {
+    #[serde(default = "default_show_welcome")]
+    pub show_welcome: bool,
     pub layout: TuiLayoutConfig,
     pub input: TuiInputConfig,
     pub chrome: TuiChromeConfig,

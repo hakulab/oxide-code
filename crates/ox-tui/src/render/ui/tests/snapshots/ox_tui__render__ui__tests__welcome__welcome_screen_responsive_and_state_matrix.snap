@@ -1,0 +1,135 @@
+---
+source: crates/ox-tui/src/render/ui/tests/welcome.rs
+expression: matrix
+---
+=== wide_tall_100x20 ===
+
+  oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
+  2 plugins · 3 skills
+
+  Recent
+  › Fix plugin RPC timeout handling                                    12m ago
+  › Unify overlay search and confirm UI                                 2h ago
+  › Collapse multi-line thinking blocks                                 1d ago
+
+  /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+=== loading_plugins_100x16 ===
+
+  oxide-code v0.3.0 · google/test-model · ○ sandbox off
+  ⣾ Loading plugins… · 2 skills
+
+  /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+
+
+
+
+
+
+
+                                                            ⣾ Loading plugins... · click or /plugin
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+=== unavailable_plugins_100x16 ===
+
+  oxide-code v0.3.0 · test-model · ○ sandbox off
+  1 plugin · 1 skill · 1 unavailable (/doctor · /plugin)
+
+  /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+
+
+
+
+
+
+
+                                                          ✗ 1 plugin unavailable · click or /plugin
+──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+=== medium_compact_64x12 ===
+ oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
+ 2 plugins · 3 skills
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────
+
+=== narrow_fallback_44x12 ===
+Type a prompt below and press Enter to begi…
+
+
+
+
+
+
+
+
+──────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+────────────────────────────────────────────
+
+=== short_fallback_90x6 ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────
+
+=== disabled_90x16 ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────
+
+=== ascii_100x18 ===
+
+  oxide-code v0.3.0 | google/test-model (medium) | sandbox on
+  2 plugins | 3 skills
+
+  Recent
+  > Fix plugin RPC timeout handling                                    12m ago
+  > Unify overlay search and confirm UI                                 2h ago
+  > Collapse multi-line thinking blocks                                 1d ago
+
+  /help commands | /resume sessions | /model model | Shift+Tab mode | !cmd shell
+
+
+
+
+
+-------------------------------------------------------------------------------------------- MANUAL
+> Ask anything... (/help)
+----------------------------------------------------------------------------------------------------

@@ -72,6 +72,7 @@ pub(crate) enum HitTarget {
     TaskPreviewAction(TaskPreviewFooterAction),
     EntryViewerAction(EntryViewerFooterAction),
     TranscriptPane,
+    WelcomeSession(usize),
     SideChatPane,
     DiffPane,
     DiffFileRow(usize),

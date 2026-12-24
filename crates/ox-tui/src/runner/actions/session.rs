@@ -296,6 +296,7 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
         ctx.host.detach_session();
         ctx.app.clear_permission_cache();
         ctx.app.clear_session_id();
+        ctx.app.refresh_recent_sessions();
         update_peer_session_handle(ctx.app, &generate_session_id(), None);
         let prefix = ctx.app.command_prefix();
         ctx.app.push_notice(

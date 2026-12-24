@@ -1,5 +1,7 @@
 # Default TUI layout, input, chrome, and Unicode glyph preset for oxide-code.
 
+show_welcome = true
+
 [layout]
 slots = ["transcript", "input", "statusline"]
 diff_pane = false

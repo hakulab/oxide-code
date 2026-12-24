@@ -44,6 +44,16 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][preset-ascii] and [`nerd.toml`][preset-nerd] for preset overrides.
 
+### `[tui]`
+
+| Field          | Type      | Default | Description                                                                                 |
+| -------------- | --------- | ------- | ------------------------------------------------------------------------------------------- |
+| `show_welcome` | `boolean` | `true`  | Render the ephemeral startup welcome screen in the transcript pane before the first message |
+
+When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen showing the active version, provider and model, reasoning effort, sandbox state, loaded plugins and skills (or plugin loading / unavailable status), up to three clickable recent sessions in the current directory, and high-frequency command and shortcut entry points. It adapts to narrow or short terminals, disappears as soon as the first turn or `/clear-screen` runs, and never mutates conversation history.
+
+![Ephemeral startup welcome screen](../../assets/tui/welcome.webp)
+
 ### `[tui.layout]`
 
 | Field       | Type       | Default                                 | Description                                                                                                    |

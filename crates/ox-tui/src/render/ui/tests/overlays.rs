@@ -360,7 +360,10 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
     ];
 
     let sections = cases.into_iter().map(|case| {
-        let mut cfg = TuiConfig::default();
+        let mut cfg = TuiConfig {
+            show_welcome: false,
+            ..TuiConfig::default()
+        };
         if case.nerd {
             cfg.glyphs.search = "\u{f002}".to_owned();
         }

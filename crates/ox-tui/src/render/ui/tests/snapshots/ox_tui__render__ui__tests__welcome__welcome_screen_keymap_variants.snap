@@ -1,0 +1,39 @@
+---
+source: crates/ox-tui/src/render/ui/tests/welcome.rs
+expression: matrix
+---
+=== rebound_mode_key ===
+
+  oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
+  2 plugins · 3 skills
+
+  Recent
+  › Fix plugin RPC timeout handling                                    12m ago
+  › Unify overlay search and confirm UI                                 2h ago
+  › Collapse multi-line thinking blocks                                 1d ago
+
+  /help commands · /resume sessions · /model model · Alt+P mode · !cmd shell
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
+=== unbound_mode_key ===
+
+  oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
+  2 plugins · 3 skills
+
+  Recent
+  › Fix plugin RPC timeout handling                                    12m ago
+  › Unify overlay search and confirm UI                                 2h ago
+  › Collapse multi-line thinking blocks                                 1d ago
+
+  /help commands · /resume sessions · /model model · !cmd shell
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────

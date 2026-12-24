@@ -799,6 +799,13 @@ impl App {
         }
         self.focus_composer();
         match hit {
+            Some(HitTarget::WelcomeSession(idx)) => {
+                return self
+                    .session
+                    .recent_sessions
+                    .get(idx)
+                    .map(|session| AppAction::SwitchSession(session.id.clone()));
+            }
             Some(HitTarget::CodeBlockCopy(idx)) => {
                 return self.copy_code_block_hit(idx);
             }

@@ -80,7 +80,11 @@ pub(crate) fn type_text(app: &mut App, text: &str) {
 pub(crate) const TEST_WALL_CLOCK_MS: i64 = 1_760_000_000_000;
 
 pub(crate) fn test_app() -> App {
-    let mut app = App::new(TEST_MODEL);
+    let cfg = crate::style::config::TuiConfig {
+        show_welcome: false,
+        ..crate::style::config::TuiConfig::default()
+    };
+    let mut app = App::new(TEST_MODEL).with_tui_config(cfg);
     app.set_task_clock_override(Some(Instant::now()));
     app
 }
