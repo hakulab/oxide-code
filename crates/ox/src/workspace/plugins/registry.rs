@@ -47,7 +47,7 @@ pub(crate) struct SessionToolOverlay {
     pub(crate) capability_router: Option<Arc<ox_acp::CapabilityRouter>>,
 }
 
-pub(crate) fn build_tool_registry(
+pub(in crate::workspace) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
     skills: &Arc<SkillRegistry>,
     active_profile: Option<&AgentProfile>,

@@ -375,7 +375,7 @@ fn is_non_empty_config(value: &Value) -> bool {
     }
 }
 
-pub(crate) fn inject_tools_sandbox_config(
+pub(in crate::workspace) fn inject_tools_sandbox_config(
     plugins: &mut [PluginConfig],
     sandbox: &SandboxConfig,
     workdir: &Path,

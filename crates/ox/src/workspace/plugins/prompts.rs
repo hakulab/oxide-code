@@ -8,7 +8,7 @@ use ox_core::plugin::{PluginClient, PromptSectionsParams};
 use ox_core::prompt::PromptSection;
 use ox_core::trust::TrustDecision;
 
-pub(crate) async fn collect_plugin_prompt_sections(
+pub(in crate::workspace) async fn collect_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
     trust: TrustDecision,

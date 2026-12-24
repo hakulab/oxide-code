@@ -8,12 +8,12 @@ use ox_core::trust::TrustDecision;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::plugin_entry;
-use crate::test_support::write_executable;
-use crate::workspace::plugins::{
+use super::super::{
     PluginDiscoveryContext, inject_tools_sandbox_config, merge_inline_plugin_tables,
     resolve_effective_plugins_with_ctx,
 };
+use super::plugin_entry;
+use crate::test_support::write_executable;
 
 #[test]
 fn merge_inline_plugin_tables_auto_enables_respects_enabled_and_lets_plugins_override() {

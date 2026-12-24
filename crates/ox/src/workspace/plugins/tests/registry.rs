@@ -16,10 +16,10 @@ use ox_core::trust::TrustDecision;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::EmptyWire;
-use crate::workspace::plugins::{
+use super::super::{
     SessionToolOverlay, SubagentWiring, build_tool_registry, build_tool_registry_with_overlay,
 };
+use super::EmptyWire;
 use crate::workspace::prompt::discover_skills;
 
 #[tokio::test]

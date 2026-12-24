@@ -7,8 +7,8 @@ use ox_core::trust::TrustDecision;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use super::super::{collect_plugin_prompt_sections, shutdown_plugins};
 use super::test_callback;
-use crate::workspace::plugins::{collect_plugin_prompt_sections, shutdown_plugins};
 use crate::workspace::prompt::{
     SystemPromptInputs, build_system_prompt_and_refresher, discover_skills,
 };

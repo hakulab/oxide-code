@@ -2,9 +2,9 @@ use ox_core::plugin::PluginConfig;
 use tempfile::TempDir;
 
 use super::super::lifecycle::spawn_plugins;
+use super::super::spawn_plugins_best_effort;
 use super::{plugin_entry, test_callback};
 use crate::test_support::mock_plugin_command;
-use crate::workspace::plugins::spawn_plugins_best_effort;
 
 #[tokio::test]
 async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
