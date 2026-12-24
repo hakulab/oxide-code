@@ -1,4 +1,5 @@
 use std::io;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -7,10 +8,11 @@ use base64::engine::general_purpose::STANDARD;
 use super::run_cli_capture;
 use super::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
-    UnixClipboardEnv, copy_to_clipboard, decode_clipboard_image, detect_multiplexer_from,
-    format_osc52_for, is_remote_session_from, is_ssh_session_from, pick_preferred_image_mime,
-    read_clipboard_with, read_powershell_clipboard_with, read_unix_clipboard_with, run_cli_stdin,
-    write_unix_clipboard_with,
+    UnixClipboardEnv, WSL_CLIPBOARD_READ_SCRIPT, WSL_CLIPBOARD_WRITE_SCRIPT, copy_to_clipboard,
+    decode_clipboard_image, detect_multiplexer_from, format_osc52_for, is_remote_session_from,
+    is_ssh_session_from, pick_preferred_image_mime, read_clipboard_with,
+    read_powershell_clipboard_with, read_unix_clipboard_with, run_cli_capture_with_timeout,
+    run_cli_stdin, run_cli_stdin_with_timeout, write_unix_clipboard_with, write_wsl_clipboard_with,
 };
 
 #[test]
@@ -153,6 +155,15 @@ fn run_cli_stdin_handles_success_failure_and_missing_binary() {
 }
 
 #[test]
+fn run_cli_stdin_times_out_and_kills_stalled_child() {
+    let start = Instant::now();
+    let ok = run_cli_stdin_with_timeout("sleep", &["5"], b"", Duration::from_millis(50));
+
+    assert!(!ok);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
 fn write_unix_clipboard_with_dispatches_wayland_x11_and_wsl_and_falls_back() {
     // Short-circuits on Wayland success without falling back to X11.
     let mut wayland_calls = Vec::new();
@@ -232,6 +243,145 @@ fn write_unix_clipboard_with_dispatches_wayland_x11_and_wsl_and_falls_back() {
         "fail",
         &mut |_, _, _| false,
     ));
+}
+
+#[test]
+fn write_wsl_clipboard_with_dispatches_ascii_and_falls_back_to_powershell() {
+    let mut ascii_calls = Vec::new();
+    let ok = write_wsl_clipboard_with("plain ascii", &mut |prog, args, input| {
+        ascii_calls.push((
+            prog.to_owned(),
+            args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+            input.to_vec(),
+        ));
+        true
+    });
+
+    assert!(ok);
+    assert_eq!(
+        ascii_calls,
+        vec![("clip.exe".into(), vec![], b"plain ascii".to_vec())]
+    );
+
+    let mut fallback_calls = Vec::new();
+    let ok = write_wsl_clipboard_with("plain ascii", &mut |prog, args, input| {
+        fallback_calls.push((
+            prog.to_owned(),
+            args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+            input.to_vec(),
+        ));
+        prog != "clip.exe"
+    });
+
+    assert!(ok);
+    assert_eq!(
+        fallback_calls,
+        vec![
+            ("clip.exe".into(), vec![], b"plain ascii".to_vec()),
+            (
+                "powershell.exe".into(),
+                vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-Command".into(),
+                    WSL_CLIPBOARD_WRITE_SCRIPT.into(),
+                ],
+                b"plain ascii".to_vec(),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn write_wsl_clipboard_with_uses_powershell_for_non_ascii_and_never_falls_back_to_clip_exe() {
+    let expected_args = vec![
+        "-NoProfile".to_owned(),
+        "-NonInteractive".to_owned(),
+        "-Command".to_owned(),
+        WSL_CLIPBOARD_WRITE_SCRIPT.to_owned(),
+    ];
+
+    for (label, text) in [
+        ("cjk", "只修改之前已合入的记录，"),
+        ("emoji", "hello 🚀"),
+        ("ascii_with_nul", "a\0b"),
+    ] {
+        let mut calls = Vec::new();
+        let ok = write_wsl_clipboard_with(text, &mut |prog, args, input| {
+            calls.push((
+                prog.to_owned(),
+                args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+                input.to_vec(),
+            ));
+            true
+        });
+
+        assert!(ok, "{label}: powershell.exe write should succeed");
+        assert_eq!(
+            calls,
+            vec![(
+                "powershell.exe".into(),
+                expected_args.clone(),
+                text.as_bytes().to_vec(),
+            )],
+            "{label}: must skip clip.exe and pass exact UTF-8 bytes to powershell.exe"
+        );
+    }
+
+    let cjk = "只修改之前已合入的记录，";
+    let mut pwsh_calls = Vec::new();
+    let ok = write_wsl_clipboard_with(cjk, &mut |prog, args, input| {
+        pwsh_calls.push((
+            prog.to_owned(),
+            args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+            input.to_vec(),
+        ));
+        prog == "pwsh.exe"
+    });
+
+    assert!(ok);
+    assert_eq!(
+        pwsh_calls,
+        vec![
+            (
+                "powershell.exe".into(),
+                expected_args.clone(),
+                cjk.as_bytes().to_vec(),
+            ),
+            (
+                "pwsh.exe".into(),
+                expected_args.clone(),
+                cjk.as_bytes().to_vec(),
+            ),
+        ]
+    );
+
+    let mut all_fail_calls = Vec::new();
+    let ok = write_wsl_clipboard_with(cjk, &mut |prog, args, input| {
+        all_fail_calls.push((
+            prog.to_owned(),
+            args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+            input.to_vec(),
+        ));
+        false
+    });
+
+    assert!(!ok);
+    assert!(
+        all_fail_calls.iter().all(|(prog, _, _)| prog != "clip.exe"),
+        "non-ASCII failure must never fall back to clip.exe"
+    );
+    assert_eq!(
+        all_fail_calls,
+        vec![
+            (
+                "powershell.exe".into(),
+                expected_args.clone(),
+                cjk.as_bytes().to_vec(),
+            ),
+            ("pwsh.exe".into(), expected_args, cjk.as_bytes().to_vec()),
+        ]
+    );
 }
 
 #[test]
@@ -408,17 +558,61 @@ fn read_unix_clipboard_reads_wsl_powershell_image_and_text() {
 
     let mut wsl_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
         assert_eq!(prog, "powershell.exe");
-        if args.last() == Some(&"Get-Clipboard -Raw") {
-            Ok((true, b"hello wsl\r\n".to_vec()))
+        if args.last() == Some(&WSL_CLIPBOARD_READ_SCRIPT) {
+            Ok((true, "只修改之前已合入的记录， 🚀\r\n".as_bytes().to_vec()))
         } else {
             Ok((true, Vec::new()))
         }
     };
     assert_eq!(
         read_unix_clipboard_with(None, None, None, Some("/run/WSL/1"), &mut wsl_txt)
-            .expect("wsl text"),
-        ClipboardContent::Text("hello wsl".into())
+            .expect("wsl utf8 text"),
+        ClipboardContent::Text("只修改之前已合入的记录， 🚀".into())
     );
+}
+
+#[test]
+fn read_powershell_clipboard_falls_back_from_powershell_exe_to_pwsh_exe() {
+    let mut missing_ps_calls = Vec::new();
+    let mut missing_ps = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        missing_ps_calls.push((
+            prog.to_owned(),
+            args.last().copied().unwrap_or("").to_owned(),
+        ));
+        if prog == "powershell.exe" {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "not found"));
+        }
+        if args.last() == Some(&WSL_CLIPBOARD_READ_SCRIPT) {
+            Ok((true, "中文剪贴板内容".as_bytes().to_vec()))
+        } else {
+            Ok((true, Vec::new()))
+        }
+    };
+
+    let content = read_powershell_clipboard_with(&mut missing_ps)
+        .expect("pwsh fallback should succeed")
+        .expect("clipboard text");
+    assert_eq!(content, ClipboardContent::Text("中文剪贴板内容".into()));
+    assert!(missing_ps_calls.iter().any(|(prog, _)| prog == "pwsh.exe"));
+
+    let mut failing_ps_calls = Vec::new();
+    let mut failing_ps = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        failing_ps_calls.push(prog.to_owned());
+        if prog == "powershell.exe" {
+            return Ok((false, Vec::new()));
+        }
+        if args.last() == Some(&WSL_CLIPBOARD_READ_SCRIPT) {
+            Ok((true, "fallback 🚀".as_bytes().to_vec()))
+        } else {
+            Ok((true, Vec::new()))
+        }
+    };
+
+    let content = read_powershell_clipboard_with(&mut failing_ps)
+        .expect("pwsh fallback after powershell failure should succeed")
+        .expect("clipboard text");
+    assert_eq!(content, ClipboardContent::Text("fallback 🚀".into()));
+    assert!(failing_ps_calls.iter().any(|prog| prog == "pwsh.exe"));
 }
 
 #[test]
@@ -533,6 +727,16 @@ fn read_unix_clipboard_distinguishes_empty_clipboard_from_missing_tool() {
             .expect("x11 plain text fallback"),
         ClipboardContent::Text("plain text".into())
     );
+}
+
+#[test]
+fn run_cli_capture_with_timeout_kills_stalled_child() {
+    let start = Instant::now();
+    let err = run_cli_capture_with_timeout("sleep", &["5"], Duration::from_millis(50))
+        .expect_err("stalled child should time out");
+
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(2));
 }
 
 #[cfg(not(target_os = "macos"))]

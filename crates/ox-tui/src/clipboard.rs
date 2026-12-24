@@ -1,8 +1,12 @@
 //! Clipboard copy (OSC 52 + best-effort local OS write) and SSH-aware local OS clipboard read.
 
 use std::env;
+#[cfg(any(test, not(target_os = "macos")))]
+use std::io::Read as _;
 use std::io::{self, Write};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
@@ -13,12 +17,23 @@ use ox_core::attachments::infer_media_type;
 pub(crate) const OSC52_LARGE_PAYLOAD_BYTES: usize = 75 * 1024;
 
 const SUPPORTED_IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+const CLI_TIMEOUT: Duration = Duration::from_secs(5);
+const CLI_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[cfg(target_os = "macos")]
 const MACOS_IMAGE_SCRIPT: &str = include_str!("clipboard/macos_image.applescript");
 
 #[cfg(any(test, not(target_os = "macos")))]
+const WSL_POWERSHELL_BINS: &[&str] = &["powershell.exe", "pwsh.exe"];
+
+#[cfg(any(test, not(target_os = "macos")))]
 const WSL_CLIPBOARD_IMAGE_SCRIPT: &str = include_str!("clipboard/wsl_clipboard.ps1");
+
+#[cfg(any(test, not(target_os = "macos")))]
+const WSL_CLIPBOARD_READ_SCRIPT: &str = include_str!("clipboard/wsl_read_clipboard.ps1");
+
+#[cfg(any(test, not(target_os = "macos")))]
+const WSL_CLIPBOARD_WRITE_SCRIPT: &str = include_str!("clipboard/wsl_write_clipboard.ps1");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TerminalMultiplexer {
@@ -150,6 +165,15 @@ pub(crate) fn write_local_clipboard(text: &str) {
 // Redirect stdout and stderr to null so `xclip` and `wl-copy` background clipboard holders exit
 // their parent process immediately without hanging on inherited pipes.
 fn run_cli_stdin(program: &str, args: &[&str], input: &[u8]) -> bool {
+    run_cli_stdin_with_timeout(program, args, input, CLI_TIMEOUT)
+}
+
+fn run_cli_stdin_with_timeout(
+    program: &str,
+    args: &[&str],
+    input: &[u8],
+    timeout: Duration,
+) -> bool {
     let Ok(mut child) = Command::new(program)
         .args(args)
         .stdin(Stdio::piped())
@@ -163,7 +187,38 @@ fn run_cli_stdin(program: &str, args: &[&str], input: &[u8]) -> bool {
         .stdin
         .take()
         .is_none_or(|mut stdin| stdin.write_all(input).is_ok());
-    child.wait().is_ok_and(|status| status.success()) && write_ok
+    wait_child_with_timeout(&mut child, timeout)
+        .ok()
+        .flatten()
+        .is_some_and(|status| status.success())
+        && write_ok
+}
+
+fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    _ = child.kill();
+                    _ = child.wait();
+                    return Ok(None);
+                }
+                thread::sleep(
+                    deadline
+                        .saturating_duration_since(now)
+                        .min(CLI_POLL_INTERVAL),
+                );
+            }
+            Err(err) => {
+                _ = child.kill();
+                _ = child.wait();
+                return Err(err);
+            }
+        }
+    }
 }
 
 #[cfg(any(test, not(target_os = "macos")))]
@@ -237,10 +292,33 @@ fn write_unix_clipboard_with(
     if env_cfg.has_x11() && run("xclip", &["-selection", "clipboard"], bytes) {
         return true;
     }
-    if env_cfg.has_wsl() && run("clip.exe", &[], bytes) {
+    if env_cfg.has_wsl() && write_wsl_clipboard_with(text, run) {
         return true;
     }
     false
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn write_wsl_clipboard_with(
+    text: &str,
+    run: &mut impl FnMut(&str, &[&str], &[u8]) -> bool,
+) -> bool {
+    let bytes = text.as_bytes();
+    // `clip.exe` decodes stdin using the Windows ANSI code page (such as CP936 on Chinese
+    // locales), which corrupts non-ASCII UTF-8 bytes into garbled text, and truncates at NUL.
+    if text.is_ascii() && !text.contains('\0') && run("clip.exe", &[], bytes) {
+        return true;
+    }
+
+    let args = [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        WSL_CLIPBOARD_WRITE_SCRIPT,
+    ];
+    WSL_POWERSHELL_BINS
+        .iter()
+        .any(|program| run(program, &args, bytes))
 }
 
 /// Errors in SSH sessions. Otherwise delegates to [`read_local_clipboard`].
@@ -337,8 +415,41 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
 
 #[cfg(not(target_os = "macos"))]
 fn run_cli_capture(program: &str, args: &[&str]) -> io::Result<(bool, Vec<u8>)> {
-    let output = Command::new(program).args(args).output()?;
-    Ok((output.status.success(), output.stdout))
+    run_cli_capture_with_timeout(program, args, CLI_TIMEOUT)
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn run_cli_capture_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> io::Result<(bool, Vec<u8>)> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let Some(status) = wait_child_with_timeout(&mut child, timeout)? else {
+        if let Some(handle) = stdout_handle {
+            _ = handle.join();
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("`{program}` timed out"),
+        ));
+    };
+    let stdout = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok((status.success(), stdout))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -454,55 +565,56 @@ fn read_cli_clipboard(
 fn read_powershell_clipboard_with(
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<Option<ClipboardContent>> {
-    match run(
-        "powershell.exe",
-        &[
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            WSL_CLIPBOARD_IMAGE_SCRIPT,
-        ],
-    ) {
-        Ok((true, stdout)) => {
-            let b64: String = String::from_utf8_lossy(&stdout)
-                .chars()
-                .filter(|c| !c.is_ascii_whitespace())
-                .collect();
-            if !b64.is_empty() {
-                let bytes = STANDARD
-                    .decode(&b64)
-                    .context("invalid base64 image from powershell.exe")?;
-                return Ok(Some(decode_clipboard_image("image/png", bytes)?));
-            }
+    let Some((_, img_ok, img_stdout)) =
+        run_wsl_powershell_capture(WSL_CLIPBOARD_IMAGE_SCRIPT, run)?
+    else {
+        return Ok(None);
+    };
+    if img_ok {
+        let b64: String = String::from_utf8_lossy(&img_stdout)
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect();
+        if !b64.is_empty() {
+            let bytes = STANDARD
+                .decode(&b64)
+                .context("invalid base64 image from powershell")?;
+            return Ok(Some(decode_clipboard_image("image/png", bytes)?));
         }
-        Ok((false, _)) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).context("failed to invoke `powershell.exe`"),
     }
 
-    let (ok, stdout) = match run(
-        "powershell.exe",
-        &[
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-Clipboard -Raw",
-        ],
-    ) {
-        Ok(res) => res,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err).context("failed to invoke `powershell.exe`"),
+    let Some((program, ok, stdout)) = run_wsl_powershell_capture(WSL_CLIPBOARD_READ_SCRIPT, run)?
+    else {
+        return Ok(None);
     };
     if !ok {
-        bail!("`powershell.exe` exited with non-zero status");
+        bail!("`{program}` exited with non-zero status");
     }
     let text = String::from_utf8(stdout)
-        .context("`powershell.exe` clipboard output is not valid UTF-8")?;
+        .with_context(|| format!("`{program}` clipboard output is not valid UTF-8"))?;
     let trimmed = text.trim_end_matches(['\r', '\n']).to_owned();
     if trimmed.is_empty() {
         bail!("clipboard is empty");
     }
     Ok(Some(ClipboardContent::Text(trimmed)))
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn run_wsl_powershell_capture(
+    script: &str,
+    run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
+) -> Result<Option<(&'static str, bool, Vec<u8>)>> {
+    let args = ["-NoProfile", "-NonInteractive", "-Command", script];
+    let mut last_failure: Option<(&'static str, Vec<u8>)> = None;
+    for &program in WSL_POWERSHELL_BINS {
+        match run(program, &args) {
+            Ok((true, stdout)) => return Ok(Some((program, true, stdout))),
+            Ok((false, stdout)) => last_failure = Some((program, stdout)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err).with_context(|| format!("failed to invoke `{program}`")),
+        }
+    }
+    Ok(last_failure.map(|(program, stdout)| (program, false, stdout)))
 }
 
 #[cfg(test)]
