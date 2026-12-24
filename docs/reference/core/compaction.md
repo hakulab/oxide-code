@@ -83,7 +83,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 `ox` owns the `<compaction-summary>` XML sentinel envelope and reconstructs critical session state deterministically alongside the model-generated summary:
 
-- **System prompt**: Compaction refreshes [system prompt sections][System Prompt], `AGENTS.md`, and `always` [skills][Skills] from disk. It reuses the session's cached pinned profile skills and `SessionStart` hook context. These instructions stay outside the compacted message history.
+- **System prompt**: Compaction refreshes [system prompt sections][System Prompt], `AGENTS.md`, and `always` [skills][Skills] from disk. Compaction reloads pinned profile skills the next time the system prompt is built. It reuses the session's cached `SessionStart` hook context. These instructions stay outside the compacted message history.
 
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt by the host and wrapped directly inside `<compaction-summary>`:
 

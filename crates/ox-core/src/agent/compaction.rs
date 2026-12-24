@@ -195,6 +195,7 @@ impl Agent {
             MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
         );
         self.reset_context_fill();
+        lock_unpoisoned(&self.runtime.session_start_state).pinned_skills = None;
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
         Ok(output.outcome)
@@ -341,6 +342,7 @@ impl LoopState {
         );
         let refreshed =
             refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config);
+        lock_unpoisoned(&self.ctx.runtime.session_start_state).pinned_skills = None;
         self.sync_system_and_loaded_skills(refreshed);
         {
             let mut state = lock_unpoisoned(&self.ctx.runtime.auto_compaction_state);
