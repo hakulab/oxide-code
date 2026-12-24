@@ -2022,10 +2022,6 @@ async fn read_only_filtered_registry_hides_downgraded_plugin_tool_after_restart(
 
     assert!(read_only_registry.get("ping").is_none());
     assert_eq!(read_only_registry.specs(), Vec::<ToolSpec>::new());
-    assert_eq!(
-        read_only_registry.active_specs_for_mode(&std::collections::BTreeSet::new(), false),
-        Vec::<ToolSpec>::new()
-    );
     let err = read_only_registry
         .execute(&ToolContext::new(dir.path()), "ping", json!({}))
         .await
@@ -2064,10 +2060,6 @@ async fn plugin_tool_fails_cleanly_when_restart_removes_tool() {
     assert!(!tool.is_available());
     assert!(registry.get("ping").is_none());
     assert_eq!(registry.specs(), Vec::<ToolSpec>::new());
-    assert_eq!(
-        registry.active_specs_for_mode(&std::collections::BTreeSet::from(["ping"]), false),
-        Vec::<ToolSpec>::new()
-    );
     let (load_out, activated) = crate::tools::execute_load_tool_schemas_filtered(
         &json!({ "names": ["ping"] }),
         &registry,

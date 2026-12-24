@@ -200,6 +200,7 @@ fn resolve_complete_target(
         } else {
             None
         },
+        prompt_cache_key: None,
     };
     Ok(ResolvedCompleteTarget {
         wire: target.wire,

@@ -104,6 +104,7 @@ async fn streams_thinking_signature_text_tool_use_and_usage() {
         }],
         max_output_tokens: Some(1024),
         reasoning_effort: Some(ReasoningEffort::High),
+        prompt_cache_key: None,
     };
 
     let mut stream = wire.stream(req).await.expect("stream should open");
@@ -188,6 +189,7 @@ async fn handles_max_tokens_stop_reason_and_v1_base_url() {
         tools: Vec::new(),
         max_output_tokens: Some(64),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let mut stream = wire.stream(req).await.expect("stream should open");
@@ -235,6 +237,7 @@ async fn returns_http_status_error_on_non_success_response() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let Err(err) = wire.stream(req).await else {
@@ -492,6 +495,7 @@ fn replay_request() -> Request {
         }],
         max_output_tokens: None,
         reasoning_effort: Some(ReasoningEffort::Max),
+        prompt_cache_key: None,
     }
 }
 
@@ -612,6 +616,7 @@ fn maps_reasoning_effort_levels() {
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: Some(effort),
+            prompt_cache_key: None,
         };
         let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
         assert_eq!(encoded["thinking"], expected_thinking, "effort={effort:?}");
@@ -656,6 +661,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
@@ -773,6 +779,7 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();

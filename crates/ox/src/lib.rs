@@ -544,6 +544,7 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
         tools: Vec::new(),
         max_output_tokens: runtime.model.max_output_tokens,
         reasoning_effort: runtime.model.reasoning_effort,
+        prompt_cache_key: None,
     };
     run_complete(&*wire, req, std::io::stdout()).await
 }

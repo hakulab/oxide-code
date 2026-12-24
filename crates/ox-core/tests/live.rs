@@ -26,6 +26,7 @@ async fn live_text_completion() {
         tools: Vec::new(),
         max_output_tokens: Some(512),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let stream = target.wire.stream(req).await.expect("stream should open");
@@ -65,6 +66,7 @@ async fn live_tool_call_roundtrip() {
         tools: vec![tool.clone()],
         max_output_tokens: Some(512),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let mut stream = target.wire.stream(turn1).await.expect("turn 1 should open");
@@ -98,6 +100,7 @@ async fn live_tool_call_roundtrip() {
         tools: vec![tool],
         max_output_tokens: Some(512),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let stream = target.wire.stream(turn2).await.expect("turn 2 should open");
@@ -135,6 +138,7 @@ async fn live_multimodal_image_attachment() {
         tools: Vec::new(),
         max_output_tokens: Some(256),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let stream = target.wire.stream(req).await.expect("stream should open");
@@ -159,6 +163,7 @@ async fn live_streaming_cancellation() {
         tools: Vec::new(),
         max_output_tokens: Some(1024),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let mut stream = target.wire.stream(req).await.expect("stream should open");
@@ -197,6 +202,7 @@ async fn live_usage_and_prompt_cache() {
         tools: Vec::new(),
         max_output_tokens: Some(128),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
     let stream1 = target.wire.stream(turn1).await.expect("turn 1 should open");
     let (reply1, usage1) = collect_response_with_usage(stream1, "turn 1").await;
@@ -224,6 +230,7 @@ async fn live_usage_and_prompt_cache() {
         tools: Vec::new(),
         max_output_tokens: Some(128),
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
     let stream2 = target.wire.stream(turn2).await.expect("turn 2 should open");
     let (_reply2, usage2) = collect_response_with_usage(stream2, "turn 2").await;

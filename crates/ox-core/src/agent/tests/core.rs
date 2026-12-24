@@ -417,7 +417,7 @@ async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
     let turn2_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
         turn2_tools,
-        vec!["mcp__echo", crate::tools::LOAD_TOOL_SCHEMAS_NAME]
+        vec![crate::tools::LOAD_TOOL_SCHEMAS_NAME, "mcp__echo"]
     );
 
     assert!(events.iter().any(|e| matches!(

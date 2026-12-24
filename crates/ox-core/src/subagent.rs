@@ -508,6 +508,8 @@ impl AgentSpawner {
             agent = agent
                 .with_session(Arc::clone(store), id.clone())
                 .without_steering_persistence();
+        } else if persisted_session_id.is_none() {
+            agent = agent.with_telemetry_session_id(format!("subagent-{}", generate_session_id()));
         }
         agent.set_attachment_resolver(self.attachment_resolver_for(&target));
         if let Some(handler) = &self.permission_handler {

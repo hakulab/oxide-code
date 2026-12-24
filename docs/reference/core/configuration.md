@@ -191,6 +191,8 @@ env = { RUST_LOG = "info" }
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
+With `wire = "openai"`, `ox` sends the session ID to the Responses API as `prompt_cache_key` on agent turns. Ephemeral sessions and subagents use their own generated keys.
+
 `ox` follows only HTTP 307 and 308 provider redirects that keep the same scheme, host, and port. It truncates oversized HTTP error bodies and rejects oversized SSE events, including events split across multiple `data:` lines.
 
 | Field                 | Type                  | Default  | Description                                                                                                                                 |

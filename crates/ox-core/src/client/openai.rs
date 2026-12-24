@@ -326,6 +326,8 @@ struct ResponsesRequest<'a> {
     reasoning: Option<ResponsesReasoning>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     include: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<&'a str>,
     store: bool,
     stream: bool,
 }
@@ -379,6 +381,7 @@ impl<'a> ResponsesRequest<'a> {
             max_output_tokens: req.max_output_tokens,
             reasoning,
             include,
+            prompt_cache_key: req.prompt_cache_key.as_deref().filter(|k| !k.is_empty()),
             store: false,
             stream: true,
         })

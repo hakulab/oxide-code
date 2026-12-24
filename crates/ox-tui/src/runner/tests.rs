@@ -155,6 +155,7 @@ struct TestHost<'a, B: Backend> {
     persist_side_messages: BoxedPersistSide<'a>,
     on_rewind: BoxedRewind<'a>,
     on_reset_context_fill: BoxedResetContextFill<'a>,
+    on_sync_context_metadata: Box<dyn Fn(&mut App) + 'a>,
     ensure_session: BoxedEnsureSession<'a>,
     detach_session: BoxedDetachSession<'a>,
     open_editor: BoxedEditor<'a, B>,
@@ -194,6 +195,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             persist_side_messages: Box::new(|_, _, _, _| Ok(())),
             on_rewind: Box::new(|_| Ok(())),
             on_reset_context_fill: Box::new(|| {}),
+            on_sync_context_metadata: Box::new(|_| {}),
             ensure_session: Box::new(|_, _, _| Ok(None)),
             detach_session: Box::new(|| {}),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
@@ -268,6 +270,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn on_rewind(&mut self, turn_index: usize) -> Result<(), String> {
         (self.on_rewind)(turn_index)
+    }
+
+    fn sync_context_metadata(&self, app: &mut App) {
+        (self.on_sync_context_metadata)(app);
     }
 
     fn reset_context_fill(&mut self) {

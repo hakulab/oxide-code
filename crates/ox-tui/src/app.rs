@@ -31,13 +31,13 @@ use std::time::{Duration, Instant};
 use ox_core::agent::{DetachHandle, SteeringMessage, SteeringSender};
 use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage};
+use ox_core::context::AgentContextMetadata;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{
     AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode, SessionPermissionCache,
 };
 use ox_core::plugin::{PluginHint, PluginLifecycleEvent, PluginTaskEvent};
-use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionArchiveFilter, SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
@@ -826,43 +826,11 @@ impl App {
         self
     }
 
-    #[must_use]
-    pub const fn with_auto_compact_threshold_pct(mut self, pct: u8) -> Self {
-        self.usage.auto_compact_threshold_pct = Some(pct);
-        self
-    }
-
-    pub fn set_auto_compact_threshold_pct(&mut self, pct: Option<u8>) {
-        self.usage.auto_compact_threshold_pct = pct;
-        self.sync_live_overlay();
-    }
-
-    pub fn set_compaction_threshold_tokens(&mut self, tokens: Option<u64>) {
-        self.usage.compaction_threshold_tokens = tokens;
-        self.sync_live_overlay();
-    }
-
-    pub fn set_context_metadata(
-        &mut self,
-        system_tokens: u64,
-        tool_schema_tokens: u64,
-        tool_count: u64,
-    ) {
-        self.usage.system_tokens = system_tokens;
-        self.usage.instructions_tokens = system_tokens;
-        self.usage.skills_tokens = 0;
-        self.usage.mcp_index_tokens = 0;
-        self.usage.tool_schema_tokens = tool_schema_tokens;
-        self.usage.tool_count = tool_count;
-        self.sync_live_overlay();
-    }
-
-    pub fn set_prompt_breakdown(&mut self, breakdown: PromptTokenBreakdown) {
-        self.usage.system_tokens = breakdown.total_tokens;
-        self.usage.instructions_tokens = breakdown.instructions_tokens;
-        self.usage.skills_tokens = breakdown.skills_tokens;
-        self.usage.mcp_index_tokens = breakdown.mcp_index_tokens;
-        self.sync_live_overlay();
+    pub fn set_context_metadata(&mut self, metadata: AgentContextMetadata) {
+        if self.usage.context_metadata != metadata {
+            self.usage.context_metadata = metadata;
+            self.sync_live_overlay();
+        }
     }
 
     #[must_use]

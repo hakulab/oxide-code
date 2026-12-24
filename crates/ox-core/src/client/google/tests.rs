@@ -60,6 +60,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
         }],
         max_output_tokens: Some(256),
         reasoning_effort: Some(ReasoningEffort::Medium),
+        prompt_cache_key: None,
     };
 
     let mut stream = wire.stream(req).await.unwrap();
@@ -135,6 +136,7 @@ async fn empty_api_key_file_falls_back_to_bearer_auth_command() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let mut stream = wire.stream(req).await.unwrap();
@@ -189,6 +191,7 @@ async fn extra_headers_auth_takes_precedence_over_api_key() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let mut stream = wire.stream(req).await.unwrap();
@@ -437,6 +440,7 @@ fn two_tool_turn_request(prompt: &str, id1: &str, id2: &str) -> Request {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     }
 }
 
@@ -588,6 +592,7 @@ fn tool_result_resolves_originating_tool_name() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: Some(ReasoningEffort::High),
+        prompt_cache_key: None,
     };
 
     let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
@@ -663,6 +668,7 @@ fn serializes_reasoning_block_with_thought_flag_and_signature() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
@@ -718,6 +724,7 @@ fn maps_reasoning_effort_levels() {
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: Some(effort),
+            prompt_cache_key: None,
         };
         let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
         assert_eq!(
@@ -768,6 +775,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();

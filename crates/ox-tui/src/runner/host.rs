@@ -218,6 +218,8 @@ pub(super) trait RunnerHost<B: Backend> {
 
     fn reset_context_fill(&mut self) {}
 
+    fn reset_session_state(&mut self) {}
+
     fn ensure_session(
         &mut self,
         _title: &str,
@@ -437,6 +439,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn reset_context_fill(&mut self) {
         self.agent.reset_context_fill();
+    }
+
+    fn reset_session_state(&mut self) {
+        self.agent.reset_session_state();
     }
 
     fn ensure_session(
@@ -678,14 +684,6 @@ pub(super) fn spawn_prompt_wait_hooks(hooks: &HookRunner, input: HookInput) {
 }
 
 pub(super) fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
-    let meta = compute_agent_context_metadata(agent);
-    app.set_context_metadata(
-        meta.prompt_breakdown.total_tokens,
-        meta.tool_schema_tokens,
-        meta.tool_count,
-    );
-    app.set_prompt_breakdown(meta.prompt_breakdown);
-    app.set_auto_compact_threshold_pct(meta.auto_compact_threshold_pct);
-    app.set_compaction_threshold_tokens(meta.compaction_threshold_tokens);
+    app.set_context_metadata(compute_agent_context_metadata(agent));
     app.set_permission_classifier(agent.hooks().has_permission_classifier());
 }

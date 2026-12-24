@@ -703,6 +703,7 @@ fn sample_request() -> Request {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     }
 }
 

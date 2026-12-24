@@ -395,6 +395,7 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
 ) -> (bool, Vec<PeerMessage>) {
     let Some(event) = maybe_agent else {
         finish_turn(app, active_turn);
+        host.sync_context_metadata(app);
         reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
@@ -417,6 +418,7 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
     let mut pending_mail = Vec::new();
     let mut done_compacted = None;
     let mut reconcile_after_incomplete = false;
+    let mut sync_context = false;
     match &event {
         AgentEvent::ToolCallStart { id, .. } => {
             _ = active_turn.active_tool_calls.insert(id.clone());
@@ -427,6 +429,7 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
             if active_turn.active_tool_calls.is_empty() {
                 active_turn.reset_model_turn();
             }
+            sync_context = true;
         }
 
         AgentEvent::TurnUsage(usage) => {
@@ -443,6 +446,7 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
 
         AgentEvent::Compacted { messages, .. } => {
             active_turn.compacted = true;
+            sync_context = true;
             if !messages.is_empty() && (app.session_store().is_none() || app.session_id().is_some())
             {
                 turn_persistence.reset(messages.len());
@@ -455,45 +459,39 @@ pub(super) fn handle_agent_event<B: Backend, H: RunnerHost<B>>(
         | AgentEvent::SteeringRejected { .. }
         | AgentEvent::Compacting { .. }
         | AgentEvent::CompactionFailed { .. }
-        | AgentEvent::CompactionWarning(_)
-        | AgentEvent::SessionModeChanged(_) => {}
+        | AgentEvent::CompactionWarning(_) => {}
+
+        AgentEvent::SessionModeChanged(_) => sync_context = true,
 
         AgentEvent::Done { .. } => {
             done_compacted = Some(active_turn.compacted);
+            sync_context = true;
             finish_turn(app, active_turn);
             if let Some(mailbox) = app.mailbox() {
                 pending_mail = mailbox.drain_inbox(ROOT_PEER_ID);
             }
         }
 
-        AgentEvent::PromptRejected { .. } | AgentEvent::Error(_) => {
+        AgentEvent::PromptRejected { .. } => {
             reconcile_after_incomplete = true;
+            finish_turn(app, active_turn);
+        }
+
+        AgentEvent::Error(_) => {
+            reconcile_after_incomplete = true;
+            sync_context = true;
             finish_turn(app, active_turn);
         }
     }
     app.apply_agent_event(event);
+    if sync_context {
+        host.sync_context_metadata(app);
+    }
     if reconcile_after_incomplete {
         reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
     }
     if let Some(compacted) = done_compacted {
-        let persist_compacted = turn_persistence.unsaved_compacted().unwrap_or(false) || compacted;
-        if app.session_store().is_some() && app.session_id().is_none() {
-            turn_persistence.mark_unsaved(persist_compacted);
-        } else {
-            match host.persist_turn_messages(
-                app.messages(),
-                turn_persistence.prefix_len(),
-                persist_compacted,
-            ) {
-                Ok(()) => {
-                    turn_persistence.reset(app.messages().len());
-                }
-                Err(err) => {
-                    turn_persistence.mark_unsaved(compacted);
-                    app.push_system_message(format!("failed to persist session: {err}"));
-                }
-            }
-        }
+        persist_completed_turn(app, turn_persistence, host, compacted);
     }
     (immediate, pending_mail)
 }
@@ -537,6 +535,30 @@ pub(super) fn reconcile_persisted_history_after_incomplete_turn(
         Ok(_) => {}
         Err(err) => {
             app.push_system_message(format!("failed to reload session history: {err}"));
+        }
+    }
+}
+
+fn persist_completed_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    turn_persistence: &mut TurnPersistence,
+    host: &mut H,
+    compacted: bool,
+) {
+    let persist_compacted = turn_persistence.unsaved_compacted().unwrap_or(false) || compacted;
+    if app.session_store().is_some() && app.session_id().is_none() {
+        turn_persistence.mark_unsaved(persist_compacted);
+        return;
+    }
+    match host.persist_turn_messages(
+        app.messages(),
+        turn_persistence.prefix_len(),
+        persist_compacted,
+    ) {
+        Ok(()) => turn_persistence.reset(app.messages().len()),
+        Err(err) => {
+            turn_persistence.mark_unsaved(compacted);
+            app.push_system_message(format!("failed to persist session: {err}"));
         }
     }
 }

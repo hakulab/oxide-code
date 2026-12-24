@@ -63,10 +63,10 @@ use self::turns::{
 };
 pub(super) use self::turns::{persist_agent_turn_messages, start_mailbox_turn};
 use super::{
-    ActiveBackgroundOp, ActiveTurn, EditorOutcome, LoopContext, LoopControl, RunnerHost,
-    TurnPersistence, prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
+    EditorOutcome, LoopContext, LoopControl, RunnerHost, prune_injected_peer_mail,
+    reconcile_persisted_history_after_incomplete_turn,
 };
-use crate::app::{App, AppAction, BackgroundTaskRecord, TaskId, TaskKind, with_session_store};
+use crate::app::{AppAction, BackgroundTaskRecord, TaskId, TaskKind, with_session_store};
 use crate::notices::{Notice, NoticeSeverity};
 
 pub(super) const MOUSE_CAPTURE_NOTICE_KEY: &str = "tui.mouse_capture";
@@ -160,21 +160,17 @@ where
         AppAction::RunDoctor { generation } => handle_run_doctor(ctx, generation),
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
-        AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
+        AppAction::SetSessionMode(mode) => {
+            ctx.host.set_session_mode(mode);
+            ctx.host.sync_context_metadata(ctx.app);
+        }
         AppAction::SetMouseCapture(enabled) => handle_set_mouse_capture(ctx, enabled),
         AppAction::DetachRunningTask => {
             if let Some(detach) = &ctx.state.active_turn.detach {
                 _ = detach.request_detach();
             }
         }
-        AppAction::InterruptTurn => {
-            handle_interrupt_turn(
-                ctx.app,
-                &mut ctx.state.turn_persistence,
-                &mut ctx.state.active_turn,
-                &mut ctx.state.active_manual_compact,
-            );
-        }
+        AppAction::InterruptTurn => handle_interrupt_turn(ctx),
         AppAction::Suspend => handle_suspend_action(ctx)?,
         AppAction::Quit => return Ok(Box::pin(handle_quit_action(ctx)).await),
     }
@@ -223,18 +219,14 @@ fn handle_set_mouse_capture<B: Backend, H: RunnerHost<B>>(
         .notify_active_surface(Notice::new(MOUSE_CAPTURE_NOTICE_KEY, severity, msg).queued());
 }
 
-fn handle_interrupt_turn(
-    app: &mut App,
-    turn_persistence: &mut TurnPersistence,
-    active_turn: &mut ActiveTurn,
-    active_manual_compact: &mut ActiveBackgroundOp,
-) {
-    prune_injected_peer_mail(app, active_turn);
-    active_turn.cancel_and_clear();
-    app.set_active_detach(None);
-    active_manual_compact.cancel_and_clear();
-    app.clear_restarting_plugins();
-    reconcile_persisted_history_after_incomplete_turn(app, turn_persistence);
+fn handle_interrupt_turn<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    prune_injected_peer_mail(ctx.app, &mut ctx.state.active_turn);
+    ctx.state.active_turn.cancel_and_clear();
+    ctx.app.set_active_detach(None);
+    ctx.state.active_manual_compact.cancel_and_clear();
+    ctx.app.clear_restarting_plugins();
+    reconcile_persisted_history_after_incomplete_turn(ctx.app, &mut ctx.state.turn_persistence);
+    ctx.host.sync_context_metadata(ctx.app);
 }
 
 fn handle_suspend_action<B, H>(ctx: &mut LoopContext<'_, B, H>) -> Result<()>

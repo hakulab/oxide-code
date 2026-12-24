@@ -34,7 +34,7 @@ on_error = "block"
 
 | Event                      | When It Fires                                                                                                    | Blocking | Context Injection                                               |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------- |
-| `SessionStart`             | Before the first turn of a session run                                                                           | No       | Appended to system instruction                                  |
+| `SessionStart`             | Before each prompt until the session accepts its first prompt                                                    | No       | Appended to system instruction                                  |
 | `UserPromptSubmit`         | Before an initial user prompt or user-originated [mid-turn steering][Steering] message is sent to the model      | Yes      | Appended to that user message                                   |
 | `PreToolUse`               | Before a tool call executes                                                                                      | Yes      | Appended to tool result                                         |
 | `PermissionRequest`        | Before a tool call executes, to decide allow, deny, or ask                                                       | Yes      | Ignored                                                         |
@@ -56,7 +56,9 @@ config:
     wrappingWidth: 190
 ---
 flowchart TD
-  Start(["Run Start → SessionStart"]) --> UPS("UserPromptSubmit")
+  Start(["Run Start"]) --> Cached{"Session already started?"}
+  Cached -->|No| StartHook["SessionStart"] --> UPS("UserPromptSubmit")
+  Cached -->|Yes| UPS
   UPS -->|Block| SE(["SessionEnd → Run Done"])
   UPS -->|Allow| TurnCheck("turns remaining?")
 
@@ -95,7 +97,7 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 Optional and event-specific fields are omitted when absent:
 
 - **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted, see [Project Trust]).
-- **`session_id`**: Active session identifier across lifecycle and tool hooks when a persistent session is attached.
+- **`session_id`**: Active session identifier when available. Ephemeral subagents use a distinct ID for `TurnEnd` so their token usage stays separate. Tool hooks and `SubagentStop` retain the parent session ID.
 - **`session_mode`**: Active session permission posture (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`) when set.
 - **`prompt`**: User prompt text on `UserPromptSubmit`.
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).

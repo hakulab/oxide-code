@@ -13,6 +13,7 @@ use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::render_compaction_summary;
 use ox_core::config::AttachmentsConfig;
+use ox_core::context::AgentContextMetadata;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
@@ -1193,14 +1194,7 @@ pub(super) struct UsageState {
     pub(super) model_pricing: Option<ModelPricing>,
     pub(super) session_cost_micros: Option<i64>,
     pub(super) last_output_tokens_per_sec: Option<f64>,
-    pub(super) auto_compact_threshold_pct: Option<u8>,
-    pub(super) compaction_threshold_tokens: Option<u64>,
-    pub(super) system_tokens: u64,
-    pub(super) instructions_tokens: u64,
-    pub(super) skills_tokens: u64,
-    pub(super) mcp_index_tokens: u64,
-    pub(super) tool_schema_tokens: u64,
-    pub(super) tool_count: u64,
+    pub(super) context_metadata: AgentContextMetadata,
 }
 
 impl UsageState {
