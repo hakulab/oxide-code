@@ -889,6 +889,7 @@ async fn run_agent_loop(
     let initial_session_id = current_run.session_id.clone();
     let mut progress_tracker = progress.map(SubagentProgressTracker::started);
     let mut last_assistant_message: Option<String> = None;
+    let mut total_turns = 0usize;
 
     let mut result_tx = ctx.foreground.as_mut().and_then(|fg| fg.result_tx.take());
     let guard = TeammateTeardownGuard::new(&ctx);
@@ -896,10 +897,8 @@ async fn run_agent_loop(
     let (final_state, oneshot_notification) = loop {
         let (outcome, steering_injected) = drive_turn_stream(
             current_run,
-            &ctx.name,
-            &ctx.cancel,
-            ctx.event_tx.as_ref(),
-            ctx.foreground_bridge(),
+            &ctx,
+            total_turns > 0,
             &mut progress_tracker,
             &cancelled_messages,
         )
@@ -930,6 +929,7 @@ async fn run_agent_loop(
                     let msg = err.to_string();
                     break (TeammateState::Failed(msg.clone()), Some(Err(msg)));
                 }
+                total_turns += turns;
                 add_turns(&ctx.agents, &ctx.name, turns);
                 let text = super::extract_final_assistant_text(&messages).unwrap_or(fallback_text);
                 if !text.is_empty() {
@@ -1068,21 +1068,31 @@ async fn complete_foreground_turn(
 
 async fn drive_turn_stream(
     mut run: SpawnRun,
-    name: &str,
-    cancel: &CancellationToken,
-    event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
-    foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
+    ctx: &AgentTaskContext,
+    prior_turn_completed: bool,
     progress: &mut Option<SubagentProgressTracker>,
     cancelled_messages: &Mutex<Option<Vec<Message>>>,
 ) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
     let mut compacted = false;
     let mut usage = Usage::default();
+    let mut has_completed_turn = prior_turn_completed;
     let mut fallback_text = String::new();
     let mut partial_turn_text = String::new();
 
     while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
-        forward_stream_event(name, &event, event_tx, foreground_bridge, progress);
+        let event = match event {
+            AgentEvent::Error(err) if !ctx.cancel.is_cancelled() => {
+                AgentEvent::Error(ctx.spawner.format_agent_error(
+                    err,
+                    has_completed_turn,
+                    &run.resolution,
+                    run.provider.as_deref(),
+                ))
+            }
+            other => other,
+        };
+        forward_stream_event(ctx, &event, progress);
 
         match event {
             AgentEvent::TextDelta(delta) => {
@@ -1092,10 +1102,15 @@ async fn drive_turn_stream(
 
             AgentEvent::TurnUsage(turn_usage) => {
                 usage += turn_usage;
+                has_completed_turn = true;
                 partial_turn_text.clear();
             }
 
             AgentEvent::ToolCallStart { .. } => partial_turn_text.clear(),
+
+            AgentEvent::ToolResult { .. } => {
+                has_completed_turn = true;
+            }
 
             AgentEvent::SteeringInjected { .. } => steering_injected += 1,
 
@@ -1123,34 +1138,33 @@ async fn drive_turn_stream(
             }
 
             AgentEvent::PromptRejected { reason } => {
-                let outcome = if cancel.is_cancelled() {
-                    while run.stream.next().await.is_some() {}
-                    TurnOutcome::Cancelled {
-                        messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
-                        compacted,
-                    }
-                } else {
-                    TurnOutcome::Failed(format!("Blocked by hook: {reason}"))
-                };
+                let outcome = finish_stream_failure(
+                    &mut run.stream,
+                    &ctx.cancel,
+                    cancelled_messages,
+                    partial_turn_text,
+                    compacted,
+                    format!("Blocked by hook: {reason}"),
+                )
+                .await;
                 return (outcome, steering_injected);
             }
 
             AgentEvent::Error(err) => {
-                let outcome = if cancel.is_cancelled() {
-                    while run.stream.next().await.is_some() {}
-                    TurnOutcome::Cancelled {
-                        messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
-                        compacted,
-                    }
-                } else {
-                    TurnOutcome::Failed(err)
-                };
+                let outcome = finish_stream_failure(
+                    &mut run.stream,
+                    &ctx.cancel,
+                    cancelled_messages,
+                    partial_turn_text,
+                    compacted,
+                    err,
+                )
+                .await;
                 return (outcome, steering_injected);
             }
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolProgress { .. }
-            | AgentEvent::ToolResult { .. }
             | AgentEvent::SteeringRejected { .. }
             | AgentEvent::Compacting { .. }
             | AgentEvent::CompactionFailed { .. }
@@ -1159,7 +1173,7 @@ async fn drive_turn_stream(
         }
     }
 
-    let outcome = if cancel.is_cancelled() {
+    let outcome = if ctx.cancel.is_cancelled() {
         TurnOutcome::Cancelled {
             messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
             compacted,
@@ -1168,6 +1182,25 @@ async fn drive_turn_stream(
         TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
     };
     (outcome, steering_injected)
+}
+
+async fn finish_stream_failure(
+    stream: &mut crate::agent::AgentEventStream,
+    cancel: &CancellationToken,
+    cancelled_messages: &Mutex<Option<Vec<Message>>>,
+    partial_turn_text: String,
+    compacted: bool,
+    err: String,
+) -> TurnOutcome {
+    if cancel.is_cancelled() {
+        while stream.next().await.is_some() {}
+        TurnOutcome::Cancelled {
+            messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
+            compacted,
+        }
+    } else {
+        TurnOutcome::Failed(err)
+    }
 }
 
 fn take_cancelled_messages(
@@ -1184,12 +1217,13 @@ fn take_cancelled_messages(
 }
 
 fn forward_stream_event(
-    name: &str,
+    ctx: &AgentTaskContext,
     event: &AgentEvent,
-    event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
-    foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
     progress: &mut Option<SubagentProgressTracker>,
 ) {
+    let name = &ctx.name;
+    let event_tx = ctx.event_tx.as_ref();
+    let foreground_bridge = ctx.foreground_bridge();
     let still_foreground = if let Some(bridge) = foreground_bridge {
         let mut guard = lock_unpoisoned(bridge);
         match &mut guard.mode {

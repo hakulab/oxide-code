@@ -10,6 +10,33 @@ use crate::catalog::{CatalogModel, ModelCatalog, ModelPricing};
 use crate::client::{ReasoningEffort, Wire, build_wire};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
 
+const MAX_MATCHING_CONFIGURED_KEYS: usize = 5;
+
+/// Provenance describing how a [`ResolvedModelTarget`] was selected.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum ModelResolution {
+    /// Inherited the parent session's active wire and model.
+    #[default]
+    Inherited,
+    /// Resolved a configured `[models.<key>]` alias and its provider.
+    ConfiguredKey {
+        /// Configured key in `[models]`.
+        key: String,
+        /// Configured provider alias in `[providers]`.
+        provider_alias: String,
+    },
+    /// Treated an unrecognized model argument as a raw wire model identifier on the current
+    /// session's provider wire.
+    RawFallback {
+        /// Raw model argument requested by the caller or profile.
+        requested: String,
+        /// Configured provider alias active on the current session, if known.
+        session_provider_alias: Option<String>,
+        /// Bounded configured `(model_key, provider_alias)` pairs matching `requested`.
+        matching_configured_keys: Vec<(String, String)>,
+    },
+}
+
 /// Resolved streaming wire and model parameters for a spawned subagent.
 #[derive(Clone)]
 pub struct ResolvedModelTarget {
@@ -31,6 +58,8 @@ pub struct ResolvedModelTarget {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional catalog model metadata used to refresh attachment resolution.
     pub catalog_model: Option<CatalogModel>,
+    /// How this target was selected.
+    pub resolution: ModelResolution,
 }
 
 impl ResolvedModelTarget {
@@ -53,11 +82,17 @@ pub trait ModelResolver: Send + Sync {
         model: Option<&str>,
         reasoning_effort: Option<ReasoningEffort>,
     ) -> Result<ResolvedModelTarget, SpawnError>;
+
+    /// Returns configured `(model_key, provider_alias)` pairs in deterministic order.
+    fn configured_model_keys(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 struct DefaultTargetState {
     target: ResolvedModelTarget,
     model_key: Option<String>,
+    provider_alias: Option<String>,
 }
 
 /// Configuration-backed [`ModelResolver`] supporting cross-provider profiles and wire caching.
@@ -85,10 +120,11 @@ impl ConfigModelResolver {
     ) -> Self {
         Self {
             parent_wire,
-            parent_provider,
+            parent_provider: parent_provider.clone(),
             default_target: RwLock::new(DefaultTargetState {
                 target: default_target,
                 model_key: None,
+                provider_alias: parent_provider,
             }),
             providers,
             models,
@@ -101,7 +137,16 @@ impl ConfigModelResolver {
     /// Associates the initial inherited default target with its `[models.<key>]` config key.
     #[must_use]
     pub fn with_default_model_key(self, model_key: Option<String>) -> Self {
-        write_unpoisoned(&self.default_target).model_key = model_key;
+        let mut guard = write_unpoisoned(&self.default_target);
+        if let Some(alias) = model_key
+            .as_deref()
+            .and_then(|key| self.models.get(key))
+            .map(|cfg| cfg.provider.clone())
+        {
+            guard.provider_alias = Some(alias);
+        }
+        guard.model_key = model_key;
+        drop(guard);
         self
     }
 
@@ -116,7 +161,33 @@ impl ConfigModelResolver {
         target: ResolvedModelTarget,
         model_key: Option<String>,
     ) {
-        *write_unpoisoned(&self.default_target) = DefaultTargetState { target, model_key };
+        let mut guard = write_unpoisoned(&self.default_target);
+        let provider_alias = match &target.resolution {
+            ModelResolution::ConfiguredKey { provider_alias, .. } => Some(provider_alias.clone()),
+            ModelResolution::RawFallback {
+                session_provider_alias,
+                ..
+            } => session_provider_alias.clone(),
+            ModelResolution::Inherited => model_key
+                .as_deref()
+                .and_then(|key| self.models.get(key))
+                .map(|cfg| cfg.provider.clone())
+                .or_else(|| {
+                    Arc::ptr_eq(&target.wire, &guard.target.wire)
+                        .then(|| guard.provider_alias.clone())
+                        .flatten()
+                })
+                .or_else(|| {
+                    Arc::ptr_eq(&target.wire, &self.parent_wire)
+                        .then(|| self.parent_provider.clone())
+                        .flatten()
+                }),
+        };
+        *guard = DefaultTargetState {
+            target,
+            model_key,
+            provider_alias,
+        };
     }
 
     /// Returns the model catalog used for metadata lookup and reasoning effort clamping.
@@ -170,6 +241,7 @@ impl ConfigModelResolver {
                 entry.clamp_reasoning_effort(requested)
             });
         }
+        target.resolution = ModelResolution::Inherited;
         target
     }
 
@@ -197,6 +269,7 @@ impl ConfigModelResolver {
                 .ok_or_else(|| SpawnError::UnknownProvider {
                     model: model_key.to_owned(),
                     provider: model_cfg.provider.clone(),
+                    available_providers: self.providers.keys().cloned().collect(),
                 })?;
 
         let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
@@ -228,6 +301,10 @@ impl ConfigModelResolver {
             max_output_tokens,
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
+            resolution: ModelResolution::ConfiguredKey {
+                key: model_key.to_owned(),
+                provider_alias: model_cfg.provider.clone(),
+            },
         })
     }
 
@@ -259,13 +336,21 @@ impl ConfigModelResolver {
         reasoning_effort: Option<ReasoningEffort>,
     ) -> ResolvedModelTarget {
         let catalog_entry = self.catalog.get(wire_model);
-        let (wire, provider) = {
+        let (wire, provider, session_provider_alias) = {
             let guard = read_unpoisoned(&self.default_target);
             (
                 Arc::clone(&guard.target.wire),
                 guard.target.provider.clone(),
+                guard.provider_alias.clone(),
             )
         };
+        let matching_configured_keys: Vec<(String, String)> = self
+            .models
+            .iter()
+            .filter(|(_, cfg)| cfg.model == wire_model)
+            .take(MAX_MATCHING_CONFIGURED_KEYS)
+            .map(|(key, cfg)| (key.clone(), cfg.provider.clone()))
+            .collect();
         ResolvedModelTarget {
             wire,
             model: wire_model.to_owned(),
@@ -278,6 +363,11 @@ impl ConfigModelResolver {
                 .catalog
                 .clamp_reasoning_effort(wire_model, reasoning_effort),
             catalog_model: catalog_entry.cloned(),
+            resolution: ModelResolution::RawFallback {
+                requested: wire_model.to_owned(),
+                session_provider_alias,
+                matching_configured_keys,
+            },
         }
     }
 }
@@ -307,6 +397,13 @@ impl ModelResolver for ConfigModelResolver {
             (_, Some(model_name)) => self.resolve_model_or_raw(model_name, reasoning_effort),
         }
     }
+
+    fn configured_model_keys(&self) -> Vec<(String, String)> {
+        self.models
+            .iter()
+            .map(|(key, cfg)| (key.clone(), cfg.provider.clone()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -316,7 +413,7 @@ mod tests {
 
     use indoc::indoc;
 
-    use super::{ConfigModelResolver, ModelResolver as _, ResolvedModelTarget};
+    use super::{ConfigModelResolver, ModelResolution, ModelResolver as _, ResolvedModelTarget};
     use crate::catalog::{ModelCatalog, ModelPricing};
     use crate::client::{ReasoningEffort, Wire};
     use crate::config::{ModelConfig, ProviderWire};
@@ -336,6 +433,7 @@ mod tests {
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
+            resolution: ModelResolution::Inherited,
         };
         let resolver = ConfigModelResolver::new(
             initial_wire,
@@ -357,6 +455,7 @@ mod tests {
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
+            resolution: ModelResolution::Inherited,
         };
         resolver.set_default_target(switched_target);
 
@@ -387,6 +486,7 @@ mod tests {
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
+            resolution: ModelResolution::Inherited,
         };
         let providers = BTreeMap::from([(
             "primary".to_owned(),
@@ -467,6 +567,7 @@ mod tests {
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
+            resolution: ModelResolution::Inherited,
         };
         let providers = BTreeMap::from([(
             "relay".to_owned(),
@@ -546,6 +647,7 @@ mod tests {
             max_output_tokens: Some(32_768),
             reasoning_effort: Some(ReasoningEffort::Low),
             catalog_model: None,
+            resolution: ModelResolution::Inherited,
         };
         let models = BTreeMap::from([(
             "corp".to_owned(),
@@ -574,5 +676,194 @@ mod tests {
             .resolve(None, None, Some(ReasoningEffort::Xhigh))
             .expect("inherited target should resolve");
         assert_eq!(inherited.reasoning_effort, Some(ReasoningEffort::Medium));
+        assert_eq!(inherited.resolution, ModelResolution::Inherited);
+    }
+
+    #[test]
+    fn resolve_tracks_provenance_matching_keys_and_configured_model_keys() {
+        let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let providers = BTreeMap::from([
+            (
+                "primary".to_owned(),
+                test_provider_config(ProviderWire::OpenAi),
+            ),
+            (
+                "secondary".to_owned(),
+                test_provider_config(ProviderWire::Anthropic),
+            ),
+        ]);
+        let models = BTreeMap::from([
+            ("a-match".to_owned(), test_model("secondary", "shared-wire")),
+            ("b-match".to_owned(), test_model("primary", "shared-wire")),
+            ("c-match".to_owned(), test_model("secondary", "shared-wire")),
+            ("d-match".to_owned(), test_model("primary", "shared-wire")),
+            ("e-match".to_owned(), test_model("secondary", "shared-wire")),
+            ("f-match".to_owned(), test_model("primary", "shared-wire")),
+            ("main".to_owned(), test_model("primary", TEST_MODEL)),
+            ("alt".to_owned(), test_model("secondary", TEST_MODEL_ALT)),
+        ]);
+        let resolver = ConfigModelResolver::new(
+            Arc::clone(&initial_wire),
+            Some("primary".to_owned()),
+            test_target(
+                &initial_wire,
+                TEST_MODEL,
+                "openai",
+                ModelResolution::Inherited,
+            ),
+            providers,
+            models,
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        );
+
+        let inherited = resolver
+            .resolve(None, None, None)
+            .expect("inherited resolves");
+        assert_eq!(inherited.resolution, ModelResolution::Inherited);
+
+        let configured = resolver
+            .resolve(None, Some("main"), None)
+            .expect("configured resolves");
+        assert_eq!(
+            configured.resolution,
+            ModelResolution::ConfiguredKey {
+                key: "main".to_owned(),
+                provider_alias: "primary".to_owned(),
+            }
+        );
+
+        let raw = resolver
+            .resolve(None, Some("shared-wire"), None)
+            .expect("raw fallback resolves");
+        assert_eq!(
+            raw.resolution,
+            ModelResolution::RawFallback {
+                requested: "shared-wire".to_owned(),
+                session_provider_alias: Some("primary".to_owned()),
+                matching_configured_keys: vec![
+                    ("a-match".to_owned(), "secondary".to_owned()),
+                    ("b-match".to_owned(), "primary".to_owned()),
+                    ("c-match".to_owned(), "secondary".to_owned()),
+                    ("d-match".to_owned(), "primary".to_owned()),
+                    ("e-match".to_owned(), "secondary".to_owned()),
+                ],
+            }
+        );
+
+        assert_eq!(
+            resolver.configured_model_keys(),
+            vec![
+                ("a-match".to_owned(), "secondary".to_owned()),
+                ("alt".to_owned(), "secondary".to_owned()),
+                ("b-match".to_owned(), "primary".to_owned()),
+                ("c-match".to_owned(), "secondary".to_owned()),
+                ("d-match".to_owned(), "primary".to_owned()),
+                ("e-match".to_owned(), "secondary".to_owned()),
+                ("f-match".to_owned(), "primary".to_owned()),
+                ("main".to_owned(), "primary".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn set_default_target_with_key_updates_and_preserves_session_provider_alias() {
+        let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let resolver = ConfigModelResolver::new(
+            Arc::clone(&initial_wire),
+            Some("primary".to_owned()),
+            test_target(
+                &initial_wire,
+                TEST_MODEL,
+                "openai",
+                ModelResolution::Inherited,
+            ),
+            BTreeMap::new(),
+            BTreeMap::from([("alt".to_owned(), test_model("secondary", TEST_MODEL_ALT))]),
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        );
+
+        let switched_target = test_target(
+            &switched_wire,
+            TEST_MODEL_ALT,
+            "anthropic",
+            ModelResolution::ConfiguredKey {
+                key: "alt".to_owned(),
+                provider_alias: "secondary".to_owned(),
+            },
+        );
+        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
+
+        let inherited_after = resolver
+            .resolve(None, None, None)
+            .expect("inherited resolves");
+        assert_eq!(inherited_after.resolution, ModelResolution::Inherited);
+
+        let raw_after = resolver
+            .resolve(None, Some("unlisted-wire"), None)
+            .expect("raw resolves");
+        assert!(Arc::ptr_eq(&raw_after.wire, &switched_wire));
+        assert_eq!(
+            raw_after.resolution,
+            ModelResolution::RawFallback {
+                requested: "unlisted-wire".to_owned(),
+                session_provider_alias: Some("secondary".to_owned()),
+                matching_configured_keys: Vec::new(),
+            }
+        );
+
+        // Updating the default target on the same switched wire with Inherited resolution
+        // preserves the current session provider alias.
+        resolver.set_default_target(test_target(
+            &switched_wire,
+            "switched-raw-2",
+            "anthropic",
+            ModelResolution::Inherited,
+        ));
+        let raw_preserved = resolver
+            .resolve(None, Some("unlisted-wire"), None)
+            .expect("raw resolves after same-wire inherited update");
+        assert_eq!(
+            raw_preserved.resolution,
+            ModelResolution::RawFallback {
+                requested: "unlisted-wire".to_owned(),
+                session_provider_alias: Some("secondary".to_owned()),
+                matching_configured_keys: Vec::new(),
+            }
+        );
+    }
+
+    fn test_model(provider: &str, wire_model: &str) -> ModelConfig {
+        ModelConfig {
+            provider: provider.to_owned(),
+            model: wire_model.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        }
+    }
+
+    fn test_target(
+        wire: &Arc<dyn Wire>,
+        model: &str,
+        provider: &str,
+        resolution: ModelResolution,
+    ) -> ResolvedModelTarget {
+        ResolvedModelTarget {
+            wire: Arc::clone(wire),
+            model: model.to_owned(),
+            provider: Some(provider.to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            catalog_model: None,
+            resolution,
+        }
     }
 }

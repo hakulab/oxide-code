@@ -1617,6 +1617,7 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
         catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
     };
     agent.apply_model_target(&target_b, Some(&model_b));
 
@@ -1654,11 +1655,7 @@ async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model
         )
         .await
         .expect("subagent tool execution should return output");
-    assert!(
-        !output.is_error,
-        "subagent invocation failed: {}",
-        output.content
-    );
+    assert!(!output.is_error, "subagent failed: {}", output.content);
     assert_eq!(output.content, "subagent-on-wire-b");
     assert_eq!(wire_a.recorded_requests().len(), 0);
     let requests_b = wire_b.recorded_requests();
@@ -1797,6 +1794,7 @@ async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire(
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
         catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
     };
     agent.apply_model_target(&target_b, None);
 
@@ -2419,6 +2417,7 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
         catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
     };
     config_resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
 

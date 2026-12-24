@@ -6,6 +6,7 @@ use thiserror::Error;
 
 #[cfg(doc)]
 use super::AgentSpawner;
+use super::ModelResolution;
 #[cfg(doc)]
 use crate::agent::Agent;
 use crate::agent::{AgentEventStream, AgentStopReason};
@@ -171,12 +172,14 @@ pub enum SpawnError {
     UnknownProfile(String),
 
     /// Configured model entry referenced a provider missing from `[providers]`.
-    #[error("model `{model}` references unknown provider `{provider}`")]
+    #[error("{}", format_unknown_provider(model, provider, available_providers))]
     UnknownProvider {
         /// Model key in `[models]`.
         model: String,
         /// Missing provider key.
         provider: String,
+        /// Sorted configured provider keys available in `[providers]`.
+        available_providers: Vec<String>,
     },
 
     /// Building a provider wire client failed.
@@ -229,6 +232,10 @@ pub struct SpawnRun {
     pub session_id: Option<String>,
     /// Resolved human-friendly model display name (falling back to wire model identifier).
     pub model: String,
+    /// Optional resolved provider wire name reported by the target.
+    pub provider: Option<String>,
+    /// How the target model was resolved for this run.
+    pub resolution: ModelResolution,
 }
 
 /// Persisted session fork returned by [`AgentSpawner::fork_session`].
@@ -238,4 +245,15 @@ pub struct ForkedSession {
     pub record: SessionRecord,
     /// Hydrated active conversation history of the forked session.
     pub messages: Vec<Message>,
+}
+
+fn format_unknown_provider(model: &str, provider: &str, available_providers: &[String]) -> String {
+    if available_providers.is_empty() {
+        format!("model `{model}` references unknown provider `{provider}`")
+    } else {
+        let available = available_providers.join(", ");
+        format!(
+            "model `{model}` references unknown provider `{provider}` (configured providers: {available})"
+        )
+    }
 }

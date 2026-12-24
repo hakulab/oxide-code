@@ -35,7 +35,9 @@ use crate::session::{
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 
-pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+pub use self::resolver::{
+    ConfigModelResolver, ModelResolution, ModelResolver, ResolvedModelTarget,
+};
 pub use self::spec::{
     DEFAULT_MAX_DEPTH, ForkedSession, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence,
     SpawnResult, SpawnRun, SpawnSpec,
@@ -47,6 +49,7 @@ pub use self::team::{
 pub use self::tool::{INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
+const MAX_ERROR_AVAILABLE_KEYS: usize = 8;
 
 static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -326,12 +329,15 @@ impl AgentSpawner {
         let SpawnRun {
             mut stream,
             session_id,
+            provider,
+            resolution,
             ..
         } = self.spawn_stream(spec, options)?;
 
         let mut progress = progress.map(SubagentProgressTracker::started);
 
         let mut usage = Usage::default();
+        let mut has_completed_turn = false;
         let mut fallback_text = String::new();
         let mut compacted = false;
         let mut outcome = Err(SpawnError::UnexpectedEnd);
@@ -344,7 +350,14 @@ impl AgentSpawner {
             match event {
                 AgentEvent::TextDelta(delta) => fallback_text.push_str(&delta),
 
-                AgentEvent::TurnUsage(turn_usage) => usage += turn_usage,
+                AgentEvent::TurnUsage(turn_usage) => {
+                    usage += turn_usage;
+                    has_completed_turn = true;
+                }
+
+                AgentEvent::ToolResult { .. } => {
+                    has_completed_turn = true;
+                }
 
                 AgentEvent::Compacted { .. } => compacted = true,
 
@@ -381,14 +394,19 @@ impl AgentSpawner {
                 }
 
                 AgentEvent::Error(err) => {
-                    outcome = Err(SpawnError::AgentError(err));
+                    let formatted = self.format_agent_error(
+                        err,
+                        has_completed_turn,
+                        &resolution,
+                        provider.as_deref(),
+                    );
+                    outcome = Err(SpawnError::AgentError(formatted));
                     break;
                 }
 
                 AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
                 | AgentEvent::ToolProgress { .. }
-                | AgentEvent::ToolResult { .. }
                 | AgentEvent::SteeringInjected { .. }
                 | AgentEvent::SteeringRejected { .. }
                 | AgentEvent::Compacting { .. }
@@ -399,20 +417,11 @@ impl AgentSpawner {
         }
 
         if fire_hooks {
-            let last_assistant_message = outcome
-                .as_ref()
-                .ok()
-                .filter(|result| !result.text.is_empty())
-                .map(|result| result.text.clone());
-            let hook_session_id = session_id
-                .as_deref()
-                .or(spec_session_id.as_deref())
-                .or(self.session_id.as_deref());
-            self.run_subagent_stop_hook(
+            self.finish_subagent_stop_hook(
                 &subagent_cwd,
                 effective_trust,
-                hook_session_id,
-                last_assistant_message,
+                session_id.as_deref().or(spec_session_id.as_deref()),
+                &outcome,
             )
             .await;
         }
@@ -447,6 +456,9 @@ impl AgentSpawner {
         )?;
 
         let resolved_model_display = target.display_model().to_owned();
+        let resolved_provider = target.provider.clone();
+        let resolved_resolution = target.resolution.clone();
+        log_raw_model_fallback(&resolved_resolution, resolved_provider.as_deref());
         let config = self.build_agent_config(&spec, &target);
 
         let persisted_session_id =
@@ -521,6 +533,8 @@ impl AgentSpawner {
             stream,
             session_id: persisted_session_id,
             model: resolved_model_display,
+            provider: resolved_provider,
+            resolution: resolved_resolution,
         })
     }
 
@@ -590,6 +604,23 @@ impl AgentSpawner {
         )
     }
 
+    async fn finish_subagent_stop_hook(
+        &self,
+        cwd: &Path,
+        trusted: Option<bool>,
+        session_id: Option<&str>,
+        outcome: &Result<SpawnResult, SpawnError>,
+    ) {
+        let last_assistant_message = outcome
+            .as_ref()
+            .ok()
+            .filter(|result| !result.text.is_empty())
+            .map(|result| result.text.clone());
+        let hook_session_id = session_id.or(self.session_id.as_deref());
+        self.run_subagent_stop_hook(cwd, trusted, hook_session_id, last_assistant_message)
+            .await;
+    }
+
     async fn run_subagent_stop_hook(
         &self,
         cwd: &Path,
@@ -609,6 +640,38 @@ impl AgentSpawner {
                     .with_last_assistant_message(last_assistant_message),
             )
             .await;
+    }
+
+    pub(super) fn format_agent_error(
+        &self,
+        err: String,
+        has_completed_turn: bool,
+        resolution: &ModelResolution,
+        provider_wire: Option<&str>,
+    ) -> String {
+        if has_completed_turn {
+            return err;
+        }
+        let ModelResolution::RawFallback {
+            matching_configured_keys,
+            ..
+        } = resolution
+        else {
+            return err;
+        };
+        let available_keys = if matching_configured_keys.is_empty() {
+            self.configured_model_keys()
+        } else {
+            Vec::new()
+        };
+        format_subagent_agent_error(&err, resolution, provider_wire, &available_keys)
+    }
+
+    pub(super) fn configured_model_keys(&self) -> Vec<(String, String)> {
+        self.model_resolver
+            .as_ref()
+            .map(|resolver| resolver.configured_model_keys())
+            .unwrap_or_default()
     }
 
     fn resolve_model_target(
@@ -635,6 +698,14 @@ impl AgentSpawner {
             resolved_effort = reasoning_effort.or(agent_profile.reasoning_effort);
         }
 
+        let resolution = resolved_model.map_or(ModelResolution::Inherited, |requested| {
+            ModelResolution::RawFallback {
+                requested: requested.to_owned(),
+                session_provider_alias: None,
+                matching_configured_keys: Vec::new(),
+            }
+        });
+
         Ok(ResolvedModelTarget {
             wire: Arc::clone(&self.wire),
             model: resolved_model.map_or_else(|| self.default_model.clone(), str::to_owned),
@@ -645,6 +716,7 @@ impl AgentSpawner {
             max_output_tokens: self.default_max_output_tokens,
             reasoning_effort: resolved_effort.or(self.default_reasoning_effort),
             catalog_model: None,
+            resolution,
         })
     }
 
@@ -765,6 +837,83 @@ impl AgentSpawner {
 
         Arc::new(child)
     }
+}
+
+fn log_raw_model_fallback(resolution: &ModelResolution, provider_wire: Option<&str>) {
+    if let ModelResolution::RawFallback {
+        requested,
+        session_provider_alias,
+        matching_configured_keys,
+    } = resolution
+        && !matching_configured_keys.is_empty()
+    {
+        let matching_keys = matching_configured_keys
+            .iter()
+            .map(|(key, provider)| format!("{key} ({provider})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::debug!(
+            requested = %requested,
+            session_provider = ?session_provider_alias,
+            provider_wire = ?provider_wire,
+            matching_keys = %matching_keys,
+            "subagent requested raw wire model ID matching configured model key"
+        );
+    }
+}
+
+fn format_subagent_agent_error(
+    err: &str,
+    resolution: &ModelResolution,
+    provider_wire: Option<&str>,
+    available_keys: &[(String, String)],
+) -> String {
+    let ModelResolution::RawFallback {
+        requested,
+        session_provider_alias,
+        matching_configured_keys,
+    } = resolution
+    else {
+        return err.to_owned();
+    };
+
+    let target_provider = match (session_provider_alias.as_deref(), provider_wire) {
+        (Some(alias), Some(wire)) => format!("provider `{alias}` (wire: {wire})"),
+        (Some(alias), None) => format!("provider `{alias}`"),
+        (None, Some(wire)) => format!("the current session's provider (wire: {wire})"),
+        (None, None) => "the current session's provider".to_owned(),
+    };
+
+    let mut sentences = vec![format!(
+        "Note: `{requested}` is not a configured `[models.<key>]` alias, so it was sent as a raw wire model ID to {target_provider}."
+    )];
+
+    if !matching_configured_keys.is_empty() {
+        let formatted =
+            format_model_key_list(matching_configured_keys, matching_configured_keys.len());
+        sentences.push(format!(
+            "Configured model keys for this wire ID: {formatted}. Pass one of those keys to route to its configured provider."
+        ));
+    } else if !available_keys.is_empty() {
+        let formatted = format_model_key_list(available_keys, MAX_ERROR_AVAILABLE_KEYS);
+        sentences.push(format!("Available configured model keys: {formatted}."));
+    }
+
+    let note = sentences.join(" ");
+    format!("{err}\n{note}")
+}
+
+fn format_model_key_list(keys: &[(String, String)], limit: usize) -> String {
+    let mut parts: Vec<String> = keys
+        .iter()
+        .take(limit)
+        .map(|(key, provider)| format!("`{key}` (provider: {provider})"))
+        .collect();
+    if keys.len() > limit {
+        let remaining = keys.len() - limit;
+        parts.push(format!("... ({remaining} more)"));
+    }
+    parts.join(", ")
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {

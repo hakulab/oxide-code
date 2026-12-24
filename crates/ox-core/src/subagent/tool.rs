@@ -1,6 +1,7 @@
 //! Built-in `invoke_subagent` tool implementation and argument schema.
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -23,6 +24,8 @@ use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 
 /// Tool name registered by [`InvokeSubagentTool`].
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
+
+const MAX_SPEC_MODEL_KEYS: usize = 20;
 
 /// Built-in tool that delegates a self-contained task to a spawned [`Agent`].
 pub struct InvokeSubagentTool {
@@ -177,28 +180,8 @@ impl InvokeSubagentTool {
             Err(err) => ToolOutput::error(err.to_string()),
         }
     }
-}
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InvokeSubagentArgs {
-    prompt: String,
-    description: Option<String>,
-    profile: Option<String>,
-    model: Option<String>,
-    reasoning_effort: Option<ReasoningEffort>,
-    system_prompt: Option<String>,
-    allowed_tools: Option<Vec<String>>,
-    max_turns: Option<usize>,
-    background: Option<bool>,
-    persistent: Option<bool>,
-    name: Option<String>,
-    notify_on_complete: Option<bool>,
-}
-
-#[async_trait]
-impl Tool for InvokeSubagentTool {
-    fn spec(&self) -> ToolSpec {
+    fn build_description(&self) -> String {
         let mut description =
             "Delegate a self-contained task to a fresh subagent and return its final response."
                 .to_owned();
@@ -223,6 +206,43 @@ impl Tool for InvokeSubagentTool {
             }
         }
 
+        let model_keys = self.spawner.configured_model_keys();
+        if !model_keys.is_empty() {
+            description.push_str("\n\nAvailable model keys:");
+            for (key, provider) in model_keys.iter().take(MAX_SPEC_MODEL_KEYS) {
+                _ = write!(description, "\n- {key} (provider: {provider})");
+            }
+            if model_keys.len() > MAX_SPEC_MODEL_KEYS {
+                let remaining = model_keys.len() - MAX_SPEC_MODEL_KEYS;
+                _ = write!(description, "\n- ... ({remaining} more)");
+            }
+        }
+        description
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvokeSubagentArgs {
+    prompt: String,
+    description: Option<String>,
+    profile: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<ReasoningEffort>,
+    system_prompt: Option<String>,
+    allowed_tools: Option<Vec<String>>,
+    max_turns: Option<usize>,
+    background: Option<bool>,
+    persistent: Option<bool>,
+    name: Option<String>,
+    notify_on_complete: Option<bool>,
+}
+
+#[async_trait]
+impl Tool for InvokeSubagentTool {
+    fn spec(&self) -> ToolSpec {
+        let description = self.build_description();
+
         ToolSpec {
             name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
             description,
@@ -243,7 +263,7 @@ impl Tool for InvokeSubagentTool {
                     },
                     "model": {
                         "type": "string",
-                        "description": "Optional model key or wire model identifier override for the subagent."
+                        "description": "Optional model override preserving the profile's other defaults and constraints. Pass a configured `[models.<key>]` alias to select both that model and its configured provider, or a raw wire model identifier to stay on the current session's provider and wire."
                     },
                     "reasoning_effort": {
                         "type": "string",
@@ -443,5 +463,82 @@ fn intersect_allowed_tools(
         }
         (Some(profile_list), None) => Some(profile_list.to_vec()),
         (None, call_list) => call_list,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::InvokeSubagentTool;
+    use crate::catalog::ModelCatalog;
+    use crate::client::Wire;
+    use crate::config::{ModelConfig, ProviderWire};
+    use crate::subagent::{
+        AgentSpawner, ConfigModelResolver, ModelResolution, ResolvedModelTarget,
+    };
+    use crate::test_support::{ScriptedWire, TEST_MODEL, test_provider_config};
+    use crate::tools::{Tool as _, ToolRegistry};
+
+    #[test]
+    fn invoke_subagent_spec_clarifies_model_and_lists_available_model_keys() {
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: TEST_MODEL.to_owned(),
+            provider: Some("openai".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            catalog_model: None,
+            resolution: ModelResolution::Inherited,
+        };
+        let providers = BTreeMap::from([(
+            "primary".to_owned(),
+            test_provider_config(ProviderWire::OpenAi),
+        )]);
+        let mut models = BTreeMap::new();
+        for idx in 0..22 {
+            models.insert(
+                format!("model-{idx:02}"),
+                ModelConfig {
+                    provider: "primary".to_owned(),
+                    model: format!("wire-model-{idx:02}"),
+                    extends: None,
+                    context_window: None,
+                    max_output_tokens: None,
+                    reasoning_effort: None,
+                    pricing: None,
+                },
+            );
+        }
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&wire),
+            Some("primary".to_owned()),
+            default_target,
+            providers,
+            models,
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        ));
+        let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+            .with_model_resolver(resolver);
+        let spec = InvokeSubagentTool::new(spawner).spec();
+
+        let model_desc = spec.input_schema["properties"]["model"]["description"]
+            .as_str()
+            .expect("model property description");
+        assert!(model_desc.contains("[models.<key>]"));
+        assert!(model_desc.contains("raw wire model identifier"));
+        assert!(model_desc.contains("current session's provider"));
+
+        assert!(spec.description.contains("Available model keys:"));
+        assert!(spec.description.contains("- model-00 (provider: primary)"));
+        assert!(spec.description.contains("- model-19 (provider: primary)"));
+        assert!(!spec.description.contains("- model-20 (provider: primary)"));
+        assert!(spec.description.contains("- ... (2 more)"));
     }
 }

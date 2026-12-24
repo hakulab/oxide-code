@@ -1297,6 +1297,7 @@ async fn switch_model_and_compact_pass_active_model_to_system_refresher() {
         max_output_tokens: None,
         reasoning_effort: None,
         catalog_model: None,
+        resolution: crate::subagent::ModelResolution::Inherited,
     };
     agent.apply_model_target(&target, None);
 

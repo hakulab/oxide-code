@@ -799,6 +799,7 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
             max_output_tokens: None,
             reasoning_effort: None,
             catalog_model: None,
+            resolution: crate::subagent::ModelResolution::Inherited,
         },
         BTreeMap::new(),
         BTreeMap::new(),

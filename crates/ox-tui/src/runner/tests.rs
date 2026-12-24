@@ -185,6 +185,8 @@ impl<B: Backend> Default for TestHost<'_, B> {
                     stream: Box::pin(stream::empty()),
                     session_id,
                     model: ox_core::test_support::TEST_MODEL.to_owned(),
+                    provider: None,
+                    resolution: ox_core::subagent::ModelResolution::Inherited,
                 })
             }),
             persist_turn_messages: Box::new(|_, _, _| Ok(())),

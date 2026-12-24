@@ -312,6 +312,7 @@ mod tests {
             max_output_tokens: Some(32_768),
             reasoning_effort: Some(ReasoningEffort::High),
             catalog_model: None,
+            resolution: ox_core::subagent::ModelResolution::Inherited,
         };
         let resolver = ConfigModelResolver::new(
             Arc::clone(&wire_dyn),

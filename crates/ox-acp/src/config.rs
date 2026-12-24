@@ -796,6 +796,7 @@ mod tests {
             max_output_tokens: Some(16_384),
             reasoning_effort: None,
             catalog_model: None,
+            resolution: ox_core::subagent::ModelResolution::Inherited,
         };
         Arc::new(ConfigModelResolver::new(
             wire,

@@ -319,6 +319,7 @@ impl AcpSessionFactory {
             max_output_tokens,
             reasoning_effort,
             catalog_model,
+            resolution: ox_core::subagent::ModelResolution::Inherited,
         }
     }
 
