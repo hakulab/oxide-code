@@ -30,7 +30,7 @@ nix run 'github:hakulab/oxide-code#ox-plugin-mcp'
 The flake exports core and plugin packages per system:
 
 - `packages.<system>.default`: `ox` wrapped with all shipped official plugins on its `PATH` and the bundled official resource package under `share/ox/packages/default`.
-- `packages.<system>.ox`: Minimal `ox` core binary without bundled plugins or resources.
+- `packages.<system>.ox`: Minimal `ox` core binary without bundled plugins or resources. On Linux, it is wrapped with `bubblewrap` (`bwrap`) appended to `PATH` for OS-level sandboxing, which `default`, `overlays.default`, and `homeManagerModules.default` inherit.
 - `packages.<system>.ox-resources`: [Bundled official resource package][Bundled Resource Packages] installed under `share/ox/packages/default`.
 - `packages.<system>.<plugin>`: Individual official plugin binaries. See [Official Plugins] for package names and descriptions.
 

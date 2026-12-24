@@ -15,6 +15,8 @@ let
       pname,
       description,
       buildInputs ? [ ],
+      nativeBuildInputs ? [ ],
+      postFixup ? "",
     }:
     rustPlatform.buildRustPackage {
       inherit
@@ -22,13 +24,15 @@ let
         version
         src
         buildInputs
+        postFixup
         ;
       cargoLock.lockFile = ../Cargo.lock;
       cargoBuildFlags = [
         "-p"
         pname
       ];
-      nativeBuildInputs = pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ];
+      nativeBuildInputs =
+        pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ] ++ nativeBuildInputs;
       # Tests run in CI via cargo test.
       doCheck = false;
       meta = {
@@ -53,6 +57,12 @@ let
       pkgs.aws-lc
       pkgs.sqlite
     ];
+    nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+      pkgs.makeBinaryWrapper
+    ];
+    postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      wrapProgram $out/bin/ox --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}
+    '';
   };
 
   workspacePlugins = pkgs.lib.filterAttrs (_: plugin: !plugin.external) plugins;
