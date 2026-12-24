@@ -571,7 +571,7 @@ mod tests {
             "anthropic",
             ModelResolution::Inherited,
         );
-        resolver.set_default_target(switched_target);
+        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
 
         let raw = resolver
             .resolve(None, Some("raw-custom-model"), None)
