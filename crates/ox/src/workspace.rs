@@ -888,6 +888,7 @@ mod tests {
                 max_output_tokens: None,
                 reasoning_effort: None,
                 catalog_model: None,
+                resolution: ox_core::subagent::ModelResolution::Inherited,
             })
         }
     }

@@ -889,6 +889,7 @@ async fn run_agent_loop(
     let initial_session_id = current_run.session_id.clone();
     let mut progress_tracker = progress.map(SubagentProgressTracker::started);
     let mut last_assistant_message: Option<String> = None;
+    let mut total_turns = 0usize;
 
     let mut result_tx = ctx.foreground.as_mut().and_then(|fg| fg.result_tx.take());
     let guard = TeammateTeardownGuard::new(&ctx);
@@ -897,6 +898,8 @@ async fn run_agent_loop(
         let (outcome, steering_injected) = drive_turn_stream(
             current_run,
             &ctx.name,
+            &ctx.spawner,
+            total_turns,
             &ctx.cancel,
             ctx.event_tx.as_ref(),
             ctx.foreground_bridge(),
@@ -930,6 +933,7 @@ async fn run_agent_loop(
                     let msg = err.to_string();
                     break (TeammateState::Failed(msg.clone()), Some(Err(msg)));
                 }
+                total_turns += turns;
                 add_turns(&ctx.agents, &ctx.name, turns);
                 let text = super::extract_final_assistant_text(&messages).unwrap_or(fallback_text);
                 if !text.is_empty() {
@@ -1066,9 +1070,15 @@ async fn complete_foreground_turn(
     guard.finish_foreground();
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal stream driver forwards loop state without allocating a wrapper struct"
+)]
 async fn drive_turn_stream(
     mut run: SpawnRun,
     name: &str,
+    spawner: &AgentSpawner,
+    prior_turns: usize,
     cancel: &CancellationToken,
     event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
     foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
@@ -1078,10 +1088,23 @@ async fn drive_turn_stream(
     let mut steering_injected = 0usize;
     let mut compacted = false;
     let mut usage = Usage::default();
+    let mut turns_completed = prior_turns;
     let mut fallback_text = String::new();
     let mut partial_turn_text = String::new();
 
     while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
+        let event = match event {
+            AgentEvent::Error(err) if !cancel.is_cancelled() && turns_completed == 0 => {
+                let available_keys = spawner.configured_model_keys();
+                AgentEvent::Error(super::format_subagent_agent_error(
+                    &err,
+                    &run.resolution,
+                    run.provider.as_deref(),
+                    &available_keys,
+                ))
+            }
+            other => other,
+        };
         forward_stream_event(name, &event, event_tx, foreground_bridge, progress);
 
         match event {
@@ -1092,10 +1115,15 @@ async fn drive_turn_stream(
 
             AgentEvent::TurnUsage(turn_usage) => {
                 usage += turn_usage;
+                turns_completed += 1;
                 partial_turn_text.clear();
             }
 
             AgentEvent::ToolCallStart { .. } => partial_turn_text.clear(),
+
+            AgentEvent::ToolResult { .. } => {
+                turns_completed = turns_completed.max(1);
+            }
 
             AgentEvent::SteeringInjected { .. } => steering_injected += 1,
 
@@ -1150,7 +1178,6 @@ async fn drive_turn_stream(
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::ToolProgress { .. }
-            | AgentEvent::ToolResult { .. }
             | AgentEvent::SteeringRejected { .. }
             | AgentEvent::Compacting { .. }
             | AgentEvent::CompactionFailed { .. }

@@ -150,6 +150,7 @@ impl ResolvedRuntime {
             max_output_tokens: cfg.max_output_tokens,
             reasoning_effort: cfg.reasoning_effort,
             catalog_model,
+            resolution: ox_core::subagent::ModelResolution::Inherited,
         };
         Arc::new(ConfigModelResolver::new(
             live_wire,
@@ -177,6 +178,7 @@ impl ResolvedRuntime {
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: default_reasoning_effort,
             catalog_model: self.model.catalog_model.clone(),
+            resolution: ox_core::subagent::ModelResolution::Inherited,
         };
         self.build_config_model_resolver_with_profiles(
             parent_wire,

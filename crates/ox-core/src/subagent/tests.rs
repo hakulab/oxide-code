@@ -308,14 +308,27 @@ fn config_model_resolver_handles_model_precedence_raw_ids_and_errors() {
         resolver.resolve(Some("nope"), None, None).err(),
         Some(SpawnError::UnknownProfile("nope".to_owned()))
     );
+    let unknown_provider_err = resolver
+        .resolve(None, Some("missing-provider-model"), None)
+        .err()
+        .expect("unknown provider should fail");
     assert_eq!(
-        resolver
-            .resolve(None, Some("missing-provider-model"), None)
-            .err(),
-        Some(SpawnError::UnknownProvider {
+        unknown_provider_err,
+        SpawnError::UnknownProvider {
             model: "missing-provider-model".to_owned(),
             provider: "ghost".to_owned(),
-        })
+            available_providers: vec![
+                "anthropic".to_owned(),
+                "broken".to_owned(),
+                "openai".to_owned(),
+            ],
+        }
+    );
+    assert!(
+        unknown_provider_err
+            .to_string()
+            .contains("configured providers: anthropic, broken, openai"),
+        "expected configured provider list in error, got: {unknown_provider_err}"
     );
     assert!(matches!(
         resolver.resolve(None, Some("broken-wire-model"), None),
@@ -804,7 +817,7 @@ async fn spawn_stream_honors_external_cancellation() {
     let SpawnRun {
         mut stream,
         session_id,
-        model: _,
+        ..
     } = spawner
         .spawn_stream(
             SpawnSpec::new("cancelled task", dir.path()),
@@ -2103,6 +2116,7 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
         max_output_tokens: Some(4_096),
         reasoning_effort: None,
         catalog_model: Some(text_only_model),
+        resolution: ModelResolution::Inherited,
     });
     let mut switched_text_spec = SpawnSpec::new("describe", dir.path());
     switched_text_spec.context = SpawnContext::Fork(forked_history.clone());
@@ -2127,6 +2141,7 @@ async fn inherited_forked_subagent_refreshes_attachment_resolver_after_default_t
         max_output_tokens: None,
         reasoning_effort: None,
         catalog_model: None,
+        resolution: ModelResolution::Inherited,
     });
     let mut switched_uncataloged_spec = SpawnSpec::new("describe", dir.path());
     switched_uncataloged_spec.context = SpawnContext::Fork(forked_history);
@@ -2822,6 +2837,7 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
         max_output_tokens: Some(8192),
         reasoning_effort: Some(ReasoningEffort::Low),
         catalog_model: None,
+        resolution: ModelResolution::Inherited,
     };
 
     ConfigModelResolver::new(
@@ -3043,6 +3059,7 @@ fn vision_and_text_only_spawner(
         max_output_tokens: Some(8_192),
         reasoning_effort: None,
         catalog_model: Some(vision_model.clone()),
+        resolution: ModelResolution::Inherited,
     };
     let config_resolver = Arc::new(ConfigModelResolver::new(
         Arc::clone(&wire) as Arc<dyn Wire>,
@@ -3128,6 +3145,10 @@ impl ModelResolver for MapResolver {
                 max_output_tokens: Some(2048),
                 reasoning_effort,
                 catalog_model: None,
+                resolution: ModelResolution::ConfiguredKey {
+                    key: "fast".to_owned(),
+                    provider_alias: "fast-provider".to_owned(),
+                },
             }),
             (_, Some(explicit)) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.parent_wire),
@@ -3139,6 +3160,11 @@ impl ModelResolver for MapResolver {
                 max_output_tokens: None,
                 reasoning_effort,
                 catalog_model: None,
+                resolution: ModelResolution::RawFallback {
+                    requested: explicit.to_owned(),
+                    session_provider_alias: None,
+                    matching_configured_keys: Vec::new(),
+                },
             }),
             (Some(unknown), None) => Err(SpawnError::UnknownProfile(unknown.to_owned())),
             (None, None) => Ok(ResolvedModelTarget {
@@ -3151,6 +3177,7 @@ impl ModelResolver for MapResolver {
                 max_output_tokens: None,
                 reasoning_effort,
                 catalog_model: None,
+                resolution: ModelResolution::Inherited,
             }),
         }
     }
@@ -3226,4 +3253,295 @@ impl Wire for GatedDetachWire {
         });
         Ok(Box::pin(s))
     }
+}
+
+#[tokio::test]
+async fn raw_fallback_first_turn_error_appends_redacted_diagnostic_and_hint() {
+    let dir = tempdir().unwrap();
+    let parent_wire = Arc::new(ScriptedWire::from_turns([error_turn(
+        ClientError::HttpStatus {
+            status: 404,
+            body: "model not found".to_owned(),
+        },
+    )]));
+    let mut primary_provider = test_provider_config(ProviderWire::OpenAi);
+    primary_provider.base_url = Some("https://secret-relay.internal/v1".to_owned());
+    primary_provider.api_key = Some("sk-secret-primary-token".to_owned());
+    let mut alt_provider = test_provider_config(ProviderWire::Anthropic);
+    alt_provider.base_url = Some("https://secret-alt.internal/v1".to_owned());
+    alt_provider.api_key = Some("sk-secret-alt-token".to_owned());
+
+    let providers = BTreeMap::from([
+        ("primary".to_owned(), primary_provider),
+        ("alt-relay".to_owned(), alt_provider),
+    ]);
+    let models = BTreeMap::from([
+        (
+            "alt-alias".to_owned(),
+            ModelConfig {
+                provider: "alt-relay".to_owned(),
+                model: TEST_MODEL_ALT.to_owned(),
+                extends: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                pricing: None,
+            },
+        ),
+        (
+            "main".to_owned(),
+            ModelConfig {
+                provider: "primary".to_owned(),
+                model: TEST_MODEL.to_owned(),
+                extends: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                pricing: None,
+            },
+        ),
+    ]);
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ModelResolution::Inherited,
+    };
+    let resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        Some("primary".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        ModelCatalog::default(),
+    ));
+    let spawner = AgentSpawner::new(
+        Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        TEST_MODEL,
+    )
+    .with_model_resolver(resolver);
+
+    let mut spec = SpawnSpec::new("diagnose raw fallback", dir.path());
+    spec.model = Some(TEST_MODEL_ALT.to_owned());
+    let err = spawner
+        .spawn(spec)
+        .await
+        .expect_err("first-turn error on raw fallback should fail");
+    let msg = err.to_string();
+
+    assert!(msg.contains("model not found"), "got: {msg}");
+    assert!(
+        msg.contains(&format!(
+            "`{TEST_MODEL_ALT}` is not a configured `[models.<key>]` alias"
+        )),
+        "got: {msg}"
+    );
+    assert!(
+        msg.contains("provider `primary` (wire: openai)"),
+        "got: {msg}"
+    );
+    assert!(
+        msg.contains("`alt-alias` (provider: alt-relay)"),
+        "expected matching configured key hint, got: {msg}"
+    );
+    assert!(!msg.contains("secret-relay.internal"), "leaked URL: {msg}");
+    assert!(!msg.contains("secret-alt.internal"), "leaked URL: {msg}");
+    assert!(
+        !msg.contains("sk-secret-primary-token"),
+        "leaked key: {msg}"
+    );
+    assert!(!msg.contains("sk-secret-alt-token"), "leaked key: {msg}");
+}
+
+#[tokio::test]
+async fn raw_fallback_second_turn_error_omits_fallback_note_and_preserves_profile_constraints() {
+    let dir = tempdir().unwrap();
+    let parent_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({})),
+        error_turn(ClientError::StreamParse(
+            "transient network drop".to_owned(),
+        )),
+    ]));
+    let providers = BTreeMap::from([(
+        "primary".to_owned(),
+        test_provider_config(ProviderWire::OpenAi),
+    )]);
+    let models = BTreeMap::from([(
+        "alt-alias".to_owned(),
+        ModelConfig {
+            provider: "primary".to_owned(),
+            model: TEST_MODEL_ALT.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    )]);
+    let profiles = BTreeMap::from([(
+        "reader".to_owned(),
+        AgentProfile {
+            description: Some("Read-only reader".to_owned()),
+            model: Some("alt-alias".to_owned()),
+            tools: Some(vec!["read".to_owned(), "write".to_owned()]),
+            read_only: true,
+            ..AgentProfile::default()
+        },
+    )]);
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ModelResolution::Inherited,
+    };
+    let resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        Some("primary".to_owned()),
+        default_target,
+        providers,
+        models,
+        profiles.clone(),
+        ModelCatalog::default(),
+    ));
+    let mut tools = stub_registry(&["write"]);
+    tools.register(Arc::new(StubTool::new("read").read_only()));
+    let spawner = AgentSpawner::new(
+        Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        Arc::new(tools),
+        TEST_MODEL,
+    )
+    .with_model_resolver(resolver)
+    .with_profiles(Arc::new(profiles));
+
+    let tool = InvokeSubagentTool::new(spawner);
+    let output = tool
+        .execute(
+            &ToolContext::new(dir.path().to_path_buf()),
+            json!({
+                "prompt": "read file then fail on second turn",
+                "profile": "reader",
+                "model": TEST_MODEL_ALT,
+            }),
+        )
+        .await
+        .expect("tool execute returns recoverable error output");
+    assert!(output.is_error);
+    assert!(
+        output.content.contains("transient network drop"),
+        "got: {}",
+        output.content
+    );
+    assert!(
+        !output.content.contains("is not a configured"),
+        "second-turn error should not append fallback note: {}",
+        output.content
+    );
+
+    let requests = parent_wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].model, TEST_MODEL_ALT);
+    let tool_names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec!["read"],
+        "profile read_only constraint must remain intact on raw model override"
+    );
+}
+
+#[tokio::test]
+async fn raw_fallback_succeeding_on_parent_wire_and_team_first_turn_error() {
+    let dir = tempdir().unwrap();
+    let parent_wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("raw ok", 5, 3),
+        error_turn(ClientError::HttpStatus {
+            status: 404,
+            body: "unknown raw model".to_owned(),
+        }),
+    ]));
+    let providers = BTreeMap::from([(
+        "primary".to_owned(),
+        test_provider_config(ProviderWire::OpenAi),
+    )]);
+    let models = BTreeMap::from([(
+        "main".to_owned(),
+        ModelConfig {
+            provider: "primary".to_owned(),
+            model: TEST_MODEL.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        },
+    )]);
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ModelResolution::Inherited,
+    };
+    let resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        Some("primary".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        ModelCatalog::default(),
+    ));
+    let spawner = AgentSpawner::new(
+        Arc::clone(&parent_wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        TEST_MODEL,
+    )
+    .with_model_resolver(resolver);
+
+    let mut ok_spec = SpawnSpec::new("succeed on parent wire", dir.path());
+    ok_spec.model = Some("raw-valid-on-parent".to_owned());
+    let result = spawner
+        .spawn(ok_spec)
+        .await
+        .expect("raw model supported by parent wire should succeed");
+    assert_eq!(result.text, "raw ok");
+
+    let team = Arc::new(TeamHandle::new(spawner));
+    let mut err_spec = SpawnSpec::new("fail via team", dir.path());
+    err_spec.model = Some("raw-missing-model".to_owned());
+    let mut handle = team
+        .spawn_foreground(TeamSpawnOptions::default(), err_spec, None)
+        .expect("foreground team spawn starts");
+    let team_err = handle
+        .wait()
+        .await
+        .expect_err("team first-turn error on raw fallback should fail");
+    let team_msg = team_err.to_string();
+    assert!(team_msg.contains("unknown raw model"), "got: {team_msg}");
+    assert!(
+        team_msg.contains("Available configured model keys: `main` (provider: primary)."),
+        "expected available keys fallback in team error, got: {team_msg}"
+    );
 }

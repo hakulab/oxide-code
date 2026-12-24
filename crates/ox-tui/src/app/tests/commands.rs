@@ -865,6 +865,7 @@ fn effort_cycling_uses_extends_base_model_supported_efforts() {
         max_output_tokens: Some(32_768),
         reasoning_effort: Some(ReasoningEffort::Low),
         catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
     };
     let resolver = Arc::new(
         ConfigModelResolver::new(
@@ -1661,6 +1662,7 @@ fn test_model_resolver() -> Arc<ConfigModelResolver> {
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
         catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
     };
 
     Arc::new(ConfigModelResolver::new(

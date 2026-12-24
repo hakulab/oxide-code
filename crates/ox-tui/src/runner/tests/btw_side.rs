@@ -259,6 +259,8 @@ async fn side_chat_streams_concurrently_while_main_is_busy_and_persists_turns() 
                         stream: unbounded_agent_stream(rx, Some(eof)),
                         session_id,
                         model: ox_core::test_support::TEST_MODEL.to_owned(),
+                        provider: None,
+                        resolution: ox_core::subagent::ModelResolution::Inherited,
                     })
                 }),
                 persist_side_messages: Box::new(move |sid, messages, prefix_len, _compacted| {
@@ -445,6 +447,8 @@ async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides()
                         stream: unbounded_agent_stream(rx, None),
                         session_id,
                         model: ox_core::test_support::TEST_MODEL.to_owned(),
+                        provider: None,
+                        resolution: ox_core::subagent::ModelResolution::Inherited,
                     })
                 }),
                 ..TestHost::default()
@@ -551,6 +555,8 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
                         stream: unbounded_agent_stream(rx, Some(eof)),
                         session_id,
                         model: ox_core::test_support::TEST_MODEL.to_owned(),
+                        provider: None,
+                        resolution: ox_core::subagent::ModelResolution::Inherited,
                     })
                 }),
                 persist_side_messages: Box::new(move |_, _, _, _| {

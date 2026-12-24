@@ -484,6 +484,7 @@ pub(super) fn make_two_provider_model_resolver(wire: Arc<dyn Wire>) -> Arc<Confi
         reasoning_effort: None,
         pricing: None,
         catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
     };
     Arc::new(ConfigModelResolver::new(
         wire,
@@ -897,6 +898,7 @@ pub(super) fn make_test_model_resolver(wire: Arc<dyn Wire>) -> Arc<ConfigModelRe
         max_output_tokens: Some(16_384),
         reasoning_effort: None,
         catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
     };
 
     Arc::new(ConfigModelResolver::new(
