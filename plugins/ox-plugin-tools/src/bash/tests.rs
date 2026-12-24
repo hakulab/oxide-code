@@ -1,4 +1,6 @@
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use indoc::indoc;
 use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
@@ -6,9 +8,14 @@ use serde_json::json;
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
 
+use super::capture::{AbortReadersGuard, SpillFile};
+use super::output::{build_tool_output, format_bounded_output};
 use super::*;
 use crate::test_support::{
     bash_fixture_dir, display_field, format_snapshot_matrix, format_tool_output,
+};
+use crate::{
+    DisplayBlock, MAX_OUTPUT_BYTES, SandboxRuntime, TRUNCATION_NOTICE, ToolContext, ToolError,
 };
 
 #[tokio::test]
