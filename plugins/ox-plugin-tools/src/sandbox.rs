@@ -1,5 +1,6 @@
 //! Sandbox policy enforcement for built-in file tools and `bash` subprocesses.
 
+use std::env;
 use std::io::ErrorKind;
 #[cfg(target_os = "macos")]
 use std::path::Component;
@@ -12,6 +13,20 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use crate::ToolError;
+
+const MAX_HINT_WRITABLE_ROOTS: usize = 6;
+
+const SANDBOX_ERROR_PATTERNS: &[&str] = &[
+    "permission denied",
+    "operation not permitted",
+    "read-only file system",
+    "(os error 13)",
+    "(os error 1)",
+    "(os error 30)",
+    "eacces",
+    "eperm",
+    "erofs",
+];
 
 /// Typed configuration payload delivered to `ox-plugin-tools` in `initialize.params.config`.
 #[derive(Debug, Default, Deserialize)]
@@ -139,12 +154,68 @@ impl SandboxRuntime {
             })
     }
 
+    /// Returns a home-redacted diagnostic hint when a failed sandboxed `bash` command reports a
+    /// permission or read-only filesystem error.
+    pub(crate) fn bash_failure_hint(&self, stdout: &str, stderr: &str) -> Option<String> {
+        let home = env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        self.bash_failure_hint_with_home(stdout, stderr, home.as_deref())
+    }
+
+    fn bash_failure_hint_with_home(
+        &self,
+        stdout: &str,
+        stderr: &str,
+        home: Option<&Path>,
+    ) -> Option<String> {
+        if !looks_like_sandbox_denial(stderr) && !looks_like_sandbox_denial(stdout) {
+            return None;
+        }
+        let canonical_home = home.map(|dir| {
+            ox_sys::fs::canonicalize_best_effort(dir).unwrap_or_else(|| dir.to_path_buf())
+        });
+        let backend = ox_sys::sandbox::active_backend_label(self.spec.linux_backend);
+        let roots =
+            format_hint_writable_roots(&self.spec.writable_roots, canonical_home.as_deref());
+        Some(format!(
+            "Command ran inside the {backend} sandbox (writable roots: {roots}). If this failed due to sandbox write restrictions, add a narrow directory to [sandbox].writable_paths in config.toml, or retry once with sandbox: false and a reason."
+        ))
+    }
+
     fn is_canonical_read_denied(&self, canonical: &Path) -> bool {
         self.spec
             .deny_read_paths
             .iter()
             .any(|denied| path_starts_with(canonical, denied))
     }
+}
+
+fn looks_like_sandbox_denial(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    SANDBOX_ERROR_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+}
+
+fn format_hint_writable_roots(roots: &[PathBuf], home: Option<&Path>) -> String {
+    if roots.is_empty() {
+        return "(none)".to_owned();
+    }
+    let mut formatted: Vec<String> = roots
+        .iter()
+        .take(MAX_HINT_WRITABLE_ROOTS)
+        .map(|root| ox_sys::fs::collapse_tilde(root, home).display().to_string())
+        .collect();
+    if let Some(remaining) = roots.len().checked_sub(MAX_HINT_WRITABLE_ROOTS)
+        && remaining > 0
+    {
+        formatted.push(format!("+{remaining} more"));
+    }
+    formatted.join(", ")
 }
 
 fn path_starts_with(path: &Path, prefix: &Path) -> bool {
@@ -346,6 +417,109 @@ mod tests {
             .expect("build sandboxed bash command");
         let program = cmd.as_std().get_program().to_string_lossy();
         assert_ne!(program, "sh", "sandboxed command must wrap sh");
+    }
+
+    #[test]
+    fn bash_failure_hint_matches_sandbox_error_patterns_and_ignores_other_failures() {
+        let dir = tempdir().expect("tempdir");
+        let runtime = SandboxRuntime::new(sample_spec(dir.path()), None);
+
+        let matching_cases = [
+            (
+                "stderr permission denied",
+                "",
+                "open failed: Permission Denied",
+            ),
+            (
+                "stderr operation not permitted",
+                "",
+                "Operation not permitted",
+            ),
+            ("stderr read-only fs", "", "Read-only file system"),
+            ("stderr os error 13", "", "Error: (os error 13)"),
+            ("stderr os error 1", "", "Error: (os error 1)"),
+            ("stderr os error 30", "", "Error: (os error 30)"),
+            ("stdout eacces", "EACCES: cannot write", ""),
+            ("stdout eperm", "syscall failed with EPERM", ""),
+            ("stdout erofs", "EROFS while creating file", ""),
+        ];
+
+        for (label, stdout, stderr) in matching_cases {
+            let hint = runtime
+                .bash_failure_hint_with_home(stdout, stderr, None)
+                .unwrap_or_else(|| panic!("expected hint for case `{label}`"));
+            assert!(
+                hint.contains("[sandbox].writable_paths"),
+                "case `{label}` missing config guidance: {hint}"
+            );
+            assert!(
+                hint.contains("sandbox: false"),
+                "case `{label}` missing one-off override guidance: {hint}"
+            );
+        }
+
+        let non_matching_cases = [
+            ("empty output", "", ""),
+            ("os error 10", "", "Error: (os error 10)"),
+            ("os error 130", "", "Error: (os error 130)"),
+            ("command not found", "", "sh: foo: command not found"),
+            ("normal test failure", "assertion failed", "exit code 1"),
+        ];
+
+        for (label, stdout, stderr) in non_matching_cases {
+            assert_eq!(
+                runtime.bash_failure_hint_with_home(stdout, stderr, None),
+                None,
+                "case `{label}` should not trigger sandbox hint"
+            );
+        }
+    }
+
+    #[test]
+    fn bash_failure_hint_redacts_home_and_caps_writable_roots() {
+        let dir = tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let work = home.join("src/app");
+        fs::create_dir_all(&work).expect("create work");
+        let canonical_home = fs::canonicalize(&home).expect("canonical home");
+        let canonical_work = fs::canonicalize(&work).expect("canonical work");
+
+        let spec = SandboxSpec {
+            workdir: canonical_work.clone(),
+            writable_roots: vec![
+                canonical_work,
+                canonical_home.join(".local/share/agent-memory"),
+                canonical_home.join(".cache"),
+                std::path::PathBuf::from("/tmp"),
+                std::path::PathBuf::from("/var/tmp/r1"),
+                std::path::PathBuf::from("/var/tmp/r2"),
+                std::path::PathBuf::from("/var/tmp/r3"),
+                std::path::PathBuf::from("/var/tmp/r4"),
+            ],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        };
+        let runtime = SandboxRuntime::new(spec, None);
+
+        let hint = runtime
+            .bash_failure_hint_with_home("", "Operation not permitted", Some(&home))
+            .expect("sandbox hint");
+
+        assert!(
+            hint.contains("~/src/app, ~/.local/share/agent-memory, ~/.cache, /tmp, /var/tmp/r1, /var/tmp/r2, +2 more"),
+            "unexpected writable roots formatting: {hint}"
+        );
+        assert!(
+            !hint.contains(&canonical_home.display().to_string()),
+            "home path must be redacted to ~: {hint}"
+        );
+        assert!(
+            !hint.contains("/var/tmp/r3"),
+            "roots past cap must be elided: {hint}"
+        );
     }
 
     fn sample_spec(root: &std::path::Path) -> SandboxSpec {

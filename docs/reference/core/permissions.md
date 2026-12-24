@@ -108,12 +108,13 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 
 ## Sandbox Control-Surface Invariants
 
-When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and escalates past `PermissionRequest` `allow` hooks to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active.
+When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and escalates past `PermissionRequest` `allow` hooks to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active. When a sandboxed `bash` command exits non-zero with a permission or read-only filesystem error, `ox` appends a home-redacted diagnostic hint listing the active sandbox backend, writable roots, and recovery options (`[sandbox].writable_paths` or one-off `sandbox: false`).
 
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 
 - **Read-only / outside writable workspace**: [`config.toml`][Configuration], hook scripts, plugin binaries, [`$XDG_STATE_HOME/ox/trusted.toml`][Project Trust], and [`$XDG_STATE_HOME/ox/stats.db`][Stats Plugin] must not be writable by untrusted tools executed inside the sandbox.
-- **No self-escalation via plugins**: Tool calls initiated by plugins pass through the same unified gate, and spawned subagents inherit the parent session's interactive approval channel.
+- **Narrow user-declared write paths or dedicated boundaries**: Keep `[sandbox].writable_paths` scoped to specific directories (such as `$XDG_DATA_HOME/agent-memory`) when a workflow needs direct filesystem writes outside `workdir`. Use dedicated external `[[plugins]]` or `[mcp]` servers when persistent host state should remain isolated behind a typed tool boundary.
+- **No self-escalation via plugins or package roots**: Tool calls initiated by plugins pass through the same unified gate, spawned subagents inherit the parent session's interactive approval channel, and plugins or package roots cannot self-declare `[sandbox]` paths or settings.
 
 [Commands]: ../tui/commands.md#session-modes
 [Configuration]: configuration.md

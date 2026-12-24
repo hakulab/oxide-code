@@ -1,6 +1,7 @@
 //! OS-level sandbox configuration (`[sandbox]` in `config.toml`).
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -8,6 +9,7 @@ use std::sync::OnceLock;
 pub use ox_protocol::sandbox::LinuxSandboxBackend;
 use ox_protocol::sandbox::SandboxSpec;
 use ox_sys::fs::{canonicalize_best_effort, expand_tilde};
+use ox_sys::xdg::{cache_home_from, config_home_from, data_home_from, state_home_from};
 use serde::{Deserialize, Serialize};
 
 const BUILTIN_SANDBOX_TOML: &str = include_str!("../../config/sandbox.toml");
@@ -75,7 +77,8 @@ pub struct SandboxConfig {
     /// Linux sandbox backend selection mode (see [`LinuxSandboxBackend`]).
     #[serde(default = "default_linux_backend")]
     pub linux_backend: LinuxSandboxBackend,
-    /// Additional writable paths (absolute, `~/`-prefixed, or relative to `workdir`).
+    /// Additional writable paths (absolute, `~/`-prefixed, `$XDG_*_HOME`-prefixed, or relative to
+    /// `workdir`).
     #[serde(default = "default_writable_paths")]
     pub writable_paths: Vec<PathBuf>,
     /// Subpaths kept read-only even when nested inside a writable root.
@@ -145,14 +148,19 @@ impl SandboxConfig {
             }
         }
 
-        for path in resolve_unique_paths(&self.writable_paths, &canonical_workdir, home.as_deref())
-        {
+        for path in resolve_unique_paths(
+            &self.writable_paths,
+            &canonical_workdir,
+            &env_lookup,
+            home.as_deref(),
+        ) {
             push_unique_path(&mut writable_roots, &mut seen_writable, path);
         }
 
         let mut read_only_subpaths = resolve_unique_paths(
             &self.protected_subpaths,
             &canonical_workdir,
+            &env_lookup,
             home.as_deref(),
         );
         let mut seen_ro: BTreeSet<PathBuf> = read_only_subpaths.iter().cloned().collect();
@@ -165,8 +173,12 @@ impl SandboxConfig {
             }
         }
 
-        let deny_read_paths =
-            resolve_unique_paths(&self.deny_read_paths, &canonical_workdir, home.as_deref());
+        let deny_read_paths = resolve_unique_paths(
+            &self.deny_read_paths,
+            &canonical_workdir,
+            &env_lookup,
+            home.as_deref(),
+        );
 
         SandboxSpec {
             workdir: canonical_workdir,
@@ -241,17 +253,20 @@ fn collect_tool_cache_paths(
     env_lookup: &impl Fn(&str) -> Option<String>,
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
-    const DIRECT_ENV_OR_HOME: &[(&str, &str)] =
-        &[("XDG_CACHE_HOME", ".cache"), ("NPM_CONFIG_CACHE", ".npm")];
-
     let mut paths = Vec::new();
 
-    for &(env_key, home_rel) in DIRECT_ENV_OR_HOME {
-        if let Some(env_dir) = env_var_path(env_lookup, env_key) {
-            paths.push(env_dir);
-        } else if let Some(home_dir) = home {
-            paths.push(home_dir.join(home_rel));
-        }
+    let xdg_cache = env_var_path(env_lookup, "XDG_CACHE_HOME");
+    if let Some(cache_dir) = cache_home_from(
+        xdg_cache.as_deref().map(Path::as_os_str),
+        home.map(Path::as_os_str),
+    ) {
+        paths.push(cache_dir);
+    }
+
+    if let Some(npm_cache) = env_var_path(env_lookup, "NPM_CONFIG_CACHE") {
+        paths.push(npm_cache);
+    } else if let Some(home_dir) = home {
+        paths.push(home_dir.join(".npm"));
     }
 
     let cargo_home =
@@ -280,26 +295,76 @@ fn collect_tool_cache_paths(
 fn resolve_unique_paths(
     raw_paths: &[PathBuf],
     workdir: &Path,
+    env_lookup: &impl Fn(&str) -> Option<String>,
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut resolved = Vec::new();
     let mut seen = BTreeSet::new();
     for raw in raw_paths {
-        if let Some(path) = resolve_config_path(raw, workdir, home) {
+        if let Some(path) = resolve_config_path(raw, workdir, env_lookup, home) {
             push_unique_path(&mut resolved, &mut seen, path);
         }
     }
     resolved
 }
 
-fn resolve_config_path(raw: &Path, workdir: &Path, home: Option<&Path>) -> Option<PathBuf> {
-    let expanded = expand_tilde(raw, home)?;
+fn resolve_config_path(
+    raw: &Path,
+    workdir: &Path,
+    env_lookup: &impl Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    let expanded = expand_sandbox_path(raw, env_lookup, home)?;
     let joined = if expanded.is_absolute() {
         expanded
     } else {
         workdir.join(expanded)
     };
     Some(best_effort_canonicalize(&joined))
+}
+
+type XdgHomeResolver = fn(Option<&OsStr>, Option<&OsStr>) -> Option<PathBuf>;
+
+const XDG_PREFIXES: &[(&str, &str, XdgHomeResolver)] = &[
+    ("$XDG_DATA_HOME", "XDG_DATA_HOME", data_home_from),
+    ("$XDG_STATE_HOME", "XDG_STATE_HOME", state_home_from),
+    ("$XDG_CACHE_HOME", "XDG_CACHE_HOME", cache_home_from),
+    ("$XDG_CONFIG_HOME", "XDG_CONFIG_HOME", config_home_from),
+];
+
+fn expand_sandbox_path(
+    raw: &Path,
+    env_lookup: &impl Fn(&str) -> Option<String>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(raw_str) = raw.to_str() {
+        for &(prefix, env_key, resolver) in XDG_PREFIXES {
+            if raw_str == prefix {
+                let xdg = env_var_path(env_lookup, env_key);
+                return resolver(
+                    xdg.as_deref().map(Path::as_os_str),
+                    home.map(Path::as_os_str),
+                );
+            }
+            if let Some(rest) = raw_str
+                .strip_prefix(prefix)
+                .and_then(|s| s.strip_prefix('/'))
+            {
+                let xdg = env_var_path(env_lookup, env_key);
+                let base = resolver(
+                    xdg.as_deref().map(Path::as_os_str),
+                    home.map(Path::as_os_str),
+                )?;
+                let trimmed = rest.trim_start_matches('/');
+                return Some(if trimmed.is_empty() {
+                    base
+                } else {
+                    base.join(trimmed)
+                });
+            }
+        }
+    }
+    expand_tilde(raw, home)
 }
 
 struct GitWorktreePaths {
@@ -642,6 +707,167 @@ mod tests {
 
         let spec = SandboxConfig::default().resolve_with_env(&workdir, |_| None);
         assert_eq!(spec.deny_read_paths, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn resolve_with_env_expands_explicit_xdg_prefixes() {
+        let dir = TempDir::new().expect("tempdir");
+        let home = dir.path().join("home");
+        let workdir = dir.path().join("workspace");
+        let xdg_data = dir.path().join("custom-data");
+        let xdg_state = dir.path().join("custom-state");
+        let xdg_cache = dir.path().join("custom-cache");
+        let xdg_config = dir.path().join("custom-config");
+        for path in [
+            &home,
+            &workdir,
+            &xdg_data,
+            &xdg_state,
+            &xdg_cache,
+            &xdg_config,
+        ] {
+            fs::create_dir_all(path).expect("create test dir");
+        }
+
+        let canonical_workdir = fs::canonicalize(&workdir).expect("canonical workdir");
+        let canonical_data = fs::canonicalize(&xdg_data).expect("canonical xdg data");
+        let canonical_state = fs::canonicalize(&xdg_state).expect("canonical xdg state");
+        let canonical_cache = fs::canonicalize(&xdg_cache).expect("canonical xdg cache");
+        let canonical_config = fs::canonicalize(&xdg_config).expect("canonical xdg config");
+
+        let cfg = SandboxConfig {
+            writable_paths: vec![
+                PathBuf::from("$XDG_DATA_HOME/agent-memory"),
+                PathBuf::from("$XDG_STATE_HOME///ox/runs"),
+                PathBuf::from("$XDG_CACHE_HOME"),
+                PathBuf::from("$XDG_CONFIG_HOME/"),
+                PathBuf::from("$XDG_DATA_HOME_EXTRA/literal"),
+            ],
+            protected_subpaths: vec![PathBuf::from("$XDG_STATE_HOME/ox/trusted.toml")],
+            deny_read_paths: vec![PathBuf::from("$XDG_CONFIG_HOME/gh")],
+            ..SandboxConfig::default()
+        };
+        let env = BTreeMap::from([
+            ("HOME", home.display().to_string()),
+            ("XDG_DATA_HOME", xdg_data.display().to_string()),
+            ("XDG_STATE_HOME", xdg_state.display().to_string()),
+            ("XDG_CACHE_HOME", xdg_cache.display().to_string()),
+            ("XDG_CONFIG_HOME", xdg_config.display().to_string()),
+        ]);
+
+        let spec = cfg.resolve_with_env(&workdir, |k| env.get(k).cloned());
+
+        assert!(
+            spec.writable_roots
+                .contains(&canonical_data.join("agent-memory"))
+        );
+        assert!(
+            spec.writable_roots
+                .contains(&canonical_state.join("ox/runs"))
+        );
+        assert!(spec.writable_roots.contains(&canonical_cache));
+        assert!(spec.writable_roots.contains(&canonical_config));
+        assert!(
+            spec.writable_roots
+                .contains(&canonical_workdir.join("$XDG_DATA_HOME_EXTRA/literal"))
+        );
+        assert!(
+            spec.read_only_subpaths
+                .contains(&canonical_state.join("ox/trusted.toml"))
+        );
+        assert!(spec.deny_read_paths.contains(&canonical_config.join("gh")));
+    }
+
+    #[test]
+    fn resolve_with_env_falls_back_to_home_for_relative_xdg_and_skips_when_home_unset() {
+        let dir = TempDir::new().expect("tempdir");
+        let home = dir.path().join("home");
+        let workdir = dir.path().join("workspace");
+        let xdg_data = dir.path().join("custom-data");
+        fs::create_dir_all(home.join(".cache")).expect("create home cache");
+        fs::create_dir_all(&workdir).expect("create workdir");
+        fs::create_dir_all(&xdg_data).expect("create xdg data");
+
+        let canonical_home = fs::canonicalize(&home).expect("canonical home");
+        let canonical_workdir = fs::canonicalize(&workdir).expect("canonical workdir");
+        let canonical_data = fs::canonicalize(&xdg_data).expect("canonical xdg data");
+
+        let cfg = SandboxConfig {
+            writable_paths: vec![
+                PathBuf::from("$XDG_DATA_HOME/agent-memory"),
+                PathBuf::from("$XDG_STATE_HOME/ox/runs"),
+                PathBuf::from("$XDG_CACHE_HOME"),
+                PathBuf::from("$XDG_CONFIG_HOME"),
+            ],
+            protected_subpaths: vec![PathBuf::from("$XDG_STATE_HOME/ox/trusted.toml")],
+            deny_read_paths: vec![PathBuf::from("$XDG_CONFIG_HOME/gh")],
+            ..SandboxConfig::default()
+        };
+
+        let relative_env = BTreeMap::from([
+            ("HOME", home.display().to_string()),
+            ("XDG_DATA_HOME", "relative/data".to_owned()),
+            ("XDG_STATE_HOME", "relative/state".to_owned()),
+            ("XDG_CACHE_HOME", "relative/cache".to_owned()),
+            ("XDG_CONFIG_HOME", String::new()),
+        ]);
+        let fallback_spec = cfg.resolve_with_env(&workdir, |k| relative_env.get(k).cloned());
+
+        assert!(
+            fallback_spec
+                .writable_roots
+                .contains(&canonical_home.join(".local/share/agent-memory"))
+        );
+        assert!(
+            fallback_spec
+                .writable_roots
+                .contains(&canonical_home.join(".local/state/ox/runs"))
+        );
+        assert!(
+            fallback_spec
+                .writable_roots
+                .contains(&canonical_home.join(".cache"))
+        );
+        assert!(
+            fallback_spec
+                .writable_roots
+                .contains(&canonical_home.join(".config"))
+        );
+        assert!(
+            !fallback_spec
+                .writable_roots
+                .contains(&canonical_workdir.join("relative/cache"))
+        );
+        assert!(
+            fallback_spec
+                .read_only_subpaths
+                .contains(&canonical_home.join(".local/state/ox/trusted.toml"))
+        );
+        assert!(
+            fallback_spec
+                .deny_read_paths
+                .contains(&canonical_home.join(".config/gh"))
+        );
+
+        let unset_home_env = BTreeMap::from([
+            ("XDG_DATA_HOME", xdg_data.display().to_string()),
+            ("XDG_STATE_HOME", "relative/state".to_owned()),
+        ]);
+        let unset_home_spec = cfg.resolve_with_env(&workdir, |k| unset_home_env.get(k).cloned());
+
+        assert!(
+            unset_home_spec
+                .writable_roots
+                .contains(&canonical_data.join("agent-memory"))
+        );
+        assert!(
+            !unset_home_spec
+                .writable_roots
+                .iter()
+                .any(|p| p.to_string_lossy().contains("$XDG_STATE_HOME"))
+        );
+        assert_eq!(unset_home_spec.read_only_subpaths, Vec::<PathBuf>::new());
+        assert_eq!(unset_home_spec.deny_read_paths, Vec::<PathBuf>::new());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::fs;
 
 use indoc::indoc;
+use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use serde_json::json;
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
@@ -129,11 +130,45 @@ fn format_bounded_output_allocates_budget_and_appends_footers() {
 
     for (name, stdout, stderr, stderr_truncated, term, spill, max_bytes, expected) in cases {
         assert_eq!(
-            format_bounded_output(stdout, stderr, stderr_truncated, term, spill, max_bytes),
+            format_bounded_output(
+                stdout,
+                stderr,
+                stderr_truncated,
+                term,
+                spill,
+                None,
+                max_bytes,
+            ),
             expected,
             "case `{name}`"
         );
     }
+}
+
+#[test]
+fn format_bounded_output_preserves_sandbox_hint_after_status_under_truncation() {
+    let actual = format_bounded_output(
+        "12345678901234567890",
+        "err",
+        false,
+        Termination::Exited(1),
+        Some("[spill]"),
+        Some("[sandbox: hint]"),
+        70,
+    );
+    assert_eq!(
+        actual,
+        indoc! {"
+            stdout:
+            123456789
+            ... [output truncated]
+            stderr:
+            err
+            [spill]
+            [exit status: 1]
+            [sandbox: hint]"
+        }
+    );
 }
 
 #[tokio::test]
@@ -251,6 +286,7 @@ fn cancelled_bash_drops_spill_files_instead_of_leaking() {
         stdout_capture,
         StreamCapture::default(),
         Termination::Cancelled,
+        None,
     );
     assert!(output.is_error);
     assert!(!spill_path.exists(), "cancelled spill file must be deleted");
@@ -548,6 +584,108 @@ async fn bash_default_timeout_hard_kills_when_background_slots_exhausted() {
         "expected hard timeout fallback, got: {}",
         timed_out.content
     );
+}
+
+#[test]
+fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_errors() {
+    let runtime = SandboxRuntime::new(
+        SandboxSpec {
+            workdir: PathBuf::from("/workspace"),
+            writable_roots: vec![PathBuf::from("/workspace"), PathBuf::from("/tmp")],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        },
+        None,
+    );
+
+    let failed = build_tool_output(
+        "touch /outside/file",
+        StreamCapture::default(),
+        StreamCapture {
+            bytes: b"touch: /outside/file: Operation not permitted\n".to_vec(),
+            truncated: false,
+            spill: None,
+        },
+        Termination::Exited(1),
+        Some(&runtime),
+    );
+    assert!(failed.is_error);
+    assert!(
+        failed.content.contains("[sandbox: Command ran inside the "),
+        "expected sandbox footer in content: {}",
+        failed.content
+    );
+    assert!(
+        failed.content.contains("[sandbox].writable_paths"),
+        "expected writable_paths guidance in content: {}",
+        failed.content
+    );
+    let sandbox_field = display_field(&failed, "sandbox");
+    assert!(sandbox_field.contains("[sandbox].writable_paths"));
+    assert!(sandbox_field.contains("sandbox: false"));
+
+    let truncated = build_tool_output(
+        "noisy-write",
+        StreamCapture {
+            bytes: vec![b'a'; MAX_OUTPUT_BYTES + 128],
+            truncated: true,
+            spill: None,
+        },
+        StreamCapture {
+            bytes: b"Permission denied\n".to_vec(),
+            truncated: false,
+            spill: None,
+        },
+        Termination::Exited(1),
+        Some(&runtime),
+    );
+    assert!(
+        truncated
+            .content
+            .ends_with(&format!("[sandbox: {sandbox_field}]")),
+        "sandbox hint must survive MAX_OUTPUT_BYTES truncation: {}",
+        truncated.content
+    );
+
+    let unsandboxed = build_tool_output(
+        "touch /outside/file",
+        StreamCapture::default(),
+        StreamCapture {
+            bytes: b"Permission denied\n".to_vec(),
+            truncated: false,
+            spill: None,
+        },
+        Termination::Exited(1),
+        None,
+    );
+    assert!(!unsandboxed.content.contains("[sandbox:"));
+    assert!(
+        !unsandboxed
+            .display
+            .as_ref()
+            .expect("display")
+            .blocks
+            .iter()
+            .any(|block| matches!(block, DisplayBlock::Fields { .. })),
+        "unsandboxed failure must not add sandbox display field"
+    );
+
+    let succeeded = build_tool_output(
+        "echo Permission denied",
+        StreamCapture {
+            bytes: b"Permission denied\n".to_vec(),
+            truncated: false,
+            spill: None,
+        },
+        StreamCapture::default(),
+        Termination::Exited(0),
+        Some(&runtime),
+    );
+    assert!(!succeeded.is_error);
+    assert!(!succeeded.content.contains("[sandbox:"));
 }
 
 async fn wait_for_marker(path: &Path) {

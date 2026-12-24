@@ -351,6 +351,20 @@ pub fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
+/// Replaces a leading `home` directory prefix on `path` with `~`.
+///
+/// Returns `path` unchanged when `home` is `None`, empty, or not a path-component prefix of `path`.
+pub fn collapse_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
+    let Some(home_dir) = home.filter(|dir| !dir.as_os_str().is_empty()) else {
+        return path.to_path_buf();
+    };
+    match path.strip_prefix(home_dir) {
+        Ok(rel) if rel.as_os_str().is_empty() => PathBuf::from("~"),
+        Ok(rel) => Path::new("~").join(rel),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -364,9 +378,9 @@ mod tests {
 
     use super::{
         atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
-        canonicalize_best_effort, ensure_private_dir, ensure_private_parent_dir, expand_tilde,
-        list_files_with_extension, open_private_lock_file, open_regular_nonblocking, read_optional,
-        set_private_file_mode,
+        canonicalize_best_effort, collapse_tilde, ensure_private_dir, ensure_private_parent_dir,
+        expand_tilde, list_files_with_extension, open_private_lock_file, open_regular_nonblocking,
+        read_optional, set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -768,6 +782,35 @@ mod tests {
             let actual = expand_tilde(Path::new(input), home_opt);
             let expected = expected.map(PathBuf::from);
             assert_eq!(actual, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn collapse_tilde_replaces_home_prefix_and_leaves_unrelated_paths_unchanged() {
+        let home = Path::new("/home/u");
+        let empty = Path::new("");
+        let cases = [
+            ("exact home", "/home/u", Some(home), "~"),
+            (
+                "nested path",
+                "/home/u/.local/share/app",
+                Some(home),
+                "~/.local/share/app",
+            ),
+            (
+                "shared string prefix different user",
+                "/home/user2/notes",
+                Some(home),
+                "/home/user2/notes",
+            ),
+            ("outside home", "/var/tmp", Some(home), "/var/tmp"),
+            ("missing home", "/home/u/notes", None, "/home/u/notes"),
+            ("empty home", "/home/u/notes", Some(empty), "/home/u/notes"),
+        ];
+
+        for (label, input, home_opt, expected) in cases {
+            let actual = collapse_tilde(Path::new(input), home_opt);
+            assert_eq!(actual, PathBuf::from(expected), "case `{label}`");
         }
     }
 }

@@ -62,6 +62,20 @@ pub fn state_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Path
     resolve_dir(xdg, home, &[".local", "state"])
 }
 
+/// Returns the XDG cache directory (`$XDG_CACHE_HOME` when absolute, or `$HOME/.cache`).
+pub fn cache_home() -> Option<PathBuf> {
+    cache_home_from(
+        env::var_os("XDG_CACHE_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+    )
+}
+
+/// Resolves the XDG cache directory from explicit `XDG_CACHE_HOME` and `HOME` values, ignoring
+/// empty or relative `XDG_CACHE_HOME` values.
+pub fn cache_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    resolve_dir(xdg, home, &[".cache"])
+}
+
 /// Returns the XDG runtime directory (`$XDG_RUNTIME_DIR`), if set to an absolute path.
 pub fn runtime_dir() -> Option<PathBuf> {
     runtime_dir_from(env::var_os("XDG_RUNTIME_DIR").as_deref())
@@ -97,14 +111,15 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        config_home_from, data_dirs_from, data_home_from, runtime_dir_from, state_home_from,
+        cache_home_from, config_home_from, data_dirs_from, data_home_from, runtime_dir_from,
+        state_home_from,
     };
 
     #[test]
     fn xdg_home_helpers_prefer_absolute_xdg_then_home_and_ignore_empty_or_relative() {
         type Resolver = fn(Option<&OsStr>, Option<&OsStr>) -> Option<PathBuf>;
 
-        let helpers: [(&str, Resolver, &str, &str); 3] = [
+        let helpers: [(&str, Resolver, &str, &str); 4] = [
             ("config", config_home_from, "/xdg/config", "/home/u/.config"),
             ("data", data_home_from, "/xdg/data", "/home/u/.local/share"),
             (
@@ -113,6 +128,7 @@ mod tests {
                 "/xdg/state",
                 "/home/u/.local/state",
             ),
+            ("cache", cache_home_from, "/xdg/cache", "/home/u/.cache"),
         ];
 
         for (label, resolver, xdg_dir, fallback_dir) in helpers {
