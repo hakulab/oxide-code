@@ -90,7 +90,7 @@ Each live ACP session runs on its own background worker task, and outbound frame
 
 `session/new`, `session/load`, `session/resume`, and `session/fork` return both `modes` (`currentModeId` and `availableModes`) and `configOptions` reflecting the active session state:
 
-- `mode` (`category = "mode"`): switches the active session mode (`auto`, `plan`, `manual`, `yolo`). Availability matches TUI `/mode` and [Permissions]: `auto` is advertised and accepted only when a permission classifier plugin or `PermissionRequest` hook is active, and requesting `auto` without one returns `-32602` (`Invalid params`).
+- `mode` (`category = "mode"`): switches the active session mode (`auto`, `plan`, `manual`, `yolo`). Availability matches TUI `/mode` and [Permissions]: `auto` is advertised and accepted only when a permission classifier plugin or `PermissionRequest` command hook is active, and requesting `auto` without one returns `-32602` (`Invalid params`).
 - `model` (`category = "model"`): lists configured [`[models.<key>]`][Configuration] entries (plus the active model when running with an explicit model override) and switches the active model for subsequent turns and plugin requests.
 - `thought_level` (`category = "thought_level"`): lists `"default"` followed by the active model's catalog-supported [reasoning effort][Models] levels. When the active model does not support reasoning effort, `thought_level` is omitted from `configOptions` and updates to it return `-32602`.
 

@@ -13,10 +13,12 @@ use anyhow::{Result, bail};
 use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::client::{Wire, build_wire};
+use ox_core::config::default_bundled_package_dirs;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
+use ox_core::permissions::{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode};
 use ox_core::plugin::{
-    PluginClient, PluginHint, PluginLifecycleEvent, PluginManager, PluginTaskEvent,
+    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginManager, PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
@@ -44,7 +46,9 @@ use self::plugins::{
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
-use crate::runtime::{ResolvedRuntime, resolve_provider, resolve_workdir};
+use crate::runtime::{
+    ResolvedRuntime, WorkspaceExtensions, load_workspace_config, resolve_provider, resolve_workdir,
+};
 
 pub(crate) struct WorkspacePlugins {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
@@ -94,12 +98,56 @@ pub(crate) struct PreparedWorkspacePlugins {
     pub(crate) config_names: Vec<(String, String)>,
     pub(crate) failed: Vec<(String, String)>,
     pub(crate) plugin_prompt_sections: BTreeMap<String, Vec<PromptSection>>,
+    reloaded_hooks: Option<Vec<ox_core::hooks::HookConfig>>,
 }
 
 pub(crate) struct PreparedSinglePlugin {
     pub(crate) config_name: String,
     pub(crate) client: Result<Arc<PluginClient>, String>,
     pub(crate) prompt_sections: Vec<PromptSection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InitialSessionMode {
+    Default(SessionMode),
+    Selected(SessionMode),
+    PendingAuto,
+    AutoUnavailable,
+}
+
+impl InitialSessionMode {
+    pub(crate) fn mode(self) -> SessionMode {
+        match self {
+            Self::Default(mode) | Self::Selected(mode) => mode,
+            Self::PendingAuto | Self::AutoUnavailable => SessionMode::Manual,
+        }
+    }
+
+    pub(crate) fn noninteractive_mode(self) -> SessionMode {
+        if self == Self::AutoUnavailable {
+            tracing::warn!("{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE}");
+        }
+        self.mode()
+    }
+}
+
+/// `None` means that plugins are still loading and may provide a classifier.
+pub(crate) fn resolve_initial_session_mode(
+    cli_mode: Option<SessionMode>,
+    config_mode: Option<SessionMode>,
+    has_classifier: Option<bool>,
+) -> Result<InitialSessionMode> {
+    match (cli_mode.or(config_mode), has_classifier) {
+        (Some(SessionMode::Auto), None) => Ok(InitialSessionMode::PendingAuto),
+        (Some(SessionMode::Auto), Some(false)) if cli_mode.is_some() => {
+            bail!("{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE}")
+        }
+        (Some(SessionMode::Auto), Some(false)) => Ok(InitialSessionMode::AutoUnavailable),
+        (Some(mode), _) => Ok(InitialSessionMode::Selected(mode)),
+        (None, available) => Ok(InitialSessionMode::Default(
+            SessionMode::default_for_classifier(available.unwrap_or(false)),
+        )),
+    }
 }
 
 pub(crate) struct AcpSessionPluginRefresherInputs {
@@ -269,6 +317,14 @@ pub(crate) struct WorkspaceRuntime {
     pub(crate) wire: Arc<dyn Wire>,
 }
 
+impl WorkspaceExtensions {
+    fn resolve_plugins(&mut self, workdir: &Path, trust: TrustDecision) -> Result<()> {
+        self.plugins = resolve_effective_plugins(&self.plugins, workdir, trust);
+        let ox_bin = std::env::current_exe().ok();
+        inject_tools_sandbox_config(&mut self.plugins, &self.sandbox, workdir, ox_bin.as_deref())
+    }
+}
+
 impl WorkspaceRuntime {
     pub(crate) async fn resolve(
         workspace: &WorkspaceArgs,
@@ -284,15 +340,7 @@ impl WorkspaceRuntime {
         }
         lookup.default_config_path = default_config_path;
         let mut runtime = resolve_provider(lookup).await?;
-        runtime.extensions.plugins =
-            resolve_effective_plugins(&runtime.extensions.plugins, &workdir, trust);
-        let ox_bin = std::env::current_exe().ok();
-        inject_tools_sandbox_config(
-            &mut runtime.extensions.plugins,
-            &runtime.extensions.sandbox,
-            &workdir,
-            ox_bin.as_deref(),
-        )?;
+        runtime.extensions.resolve_plugins(&workdir, trust)?;
         let wire = build_wire(runtime.model.provider.clone())?;
         Ok(Self {
             workdir,
@@ -376,36 +424,66 @@ impl WorkspaceRuntime {
         }
     }
 
+    pub(crate) async fn reload_extensions(
+        &self,
+        config_path: Option<&Path>,
+        default_config_path: Option<&Path>,
+    ) -> Result<WorkspaceExtensions> {
+        let (mut loaded, path) = load_workspace_config(
+            config_path.map(Path::to_path_buf),
+            default_config_path.map(Path::to_path_buf),
+            default_bundled_package_dirs(),
+        )
+        .await?;
+        let mut extensions = WorkspaceExtensions::take_from(&mut loaded, path.as_deref())?;
+        extensions
+            .sandbox
+            .clone_from(&self.runtime.extensions.sandbox);
+        extensions.resolve_plugins(&self.workdir, self.trust)?;
+        Ok(extensions)
+    }
+
     pub(crate) async fn assemble_agent(
         &self,
         mut inputs: AssembleAgentInputs,
+        requested_mode: Option<SessionMode>,
     ) -> Result<AssembledAgent> {
         let channels = std::mem::take(&mut inputs.channels);
         let plugins = self
             .start_plugins(channels, inputs.model_resolver.clone())
             .await?;
-        Ok(self.assemble_agent_with_plugins(inputs, plugins))
+        let resolved = match resolve_initial_session_mode(
+            requested_mode,
+            self.runtime.extensions.session_mode,
+            Some(plugins.hook_runner.has_permission_classifier()),
+        ) {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                shutdown_plugins(&plugins.clients).await;
+                return Err(err);
+            }
+        };
+        Ok(self.assemble_agent_with_plugins(inputs, plugins, resolved.noninteractive_mode()))
     }
 
     pub(crate) fn assemble_agent_without_plugins(
         &self,
         mut inputs: AssembleAgentInputs,
+        mode: SessionMode,
     ) -> AssembledAgent {
         let channels = std::mem::take(&mut inputs.channels);
         let plugins = self.empty_plugins(channels, inputs.model_resolver.clone());
-        self.assemble_agent_with_plugins(inputs, plugins)
+        self.assemble_agent_with_plugins(inputs, plugins, mode)
     }
 
     fn assemble_agent_with_plugins(
         &self,
         mut inputs: AssembleAgentInputs,
         plugins: WorkspacePlugins,
+        mode: SessionMode,
     ) -> AssembledAgent {
-        let default_mode = ox_core::permissions::SessionMode::default_for_classifier(
-            plugins.hook_runner.has_permission_classifier(),
-        );
-        inputs.agent_cfg.session_mode = default_mode;
-        *write_unpoisoned(&plugins.host_callback.session_mode_handle()) = default_mode;
+        inputs.agent_cfg.session_mode = mode;
+        *write_unpoisoned(&plugins.host_callback.session_mode_handle()) = mode;
 
         if let Some(handler) = &inputs.permission_handler {
             plugins
@@ -484,13 +562,15 @@ impl WorkspaceRuntime {
         &self,
         host_callback: Arc<WorkspaceHostCallback>,
         lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
+        reloaded_extensions: Option<WorkspaceExtensions>,
     ) -> PreparedWorkspacePlugins {
-        let (spawned, failed) = spawn_plugins_best_effort(
-            &self.runtime.extensions.plugins,
-            host_callback,
-            lifecycle_tx,
-        )
-        .await;
+        let plugin_configs = reloaded_extensions
+            .as_ref()
+            .map_or(self.runtime.extensions.plugins.as_slice(), |ext| {
+                ext.plugins.as_slice()
+            });
+        let (spawned, failed) =
+            spawn_plugins_best_effort(plugin_configs, host_callback, lifecycle_tx).await;
         let mut clients = Vec::with_capacity(spawned.len());
         let mut config_names = Vec::with_capacity(spawned.len());
         let mut plugin_prompt_sections = BTreeMap::new();
@@ -511,6 +591,7 @@ impl WorkspaceRuntime {
             config_names,
             failed,
             plugin_prompt_sections,
+            reloaded_hooks: reloaded_extensions.map(|ext| ext.hooks),
         }
     }
 
@@ -520,12 +601,9 @@ impl WorkspaceRuntime {
         config_name_override: Option<&str>,
         host_callback: Arc<WorkspaceHostCallback>,
         lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
+        plugins: &[PluginConfig],
     ) -> Result<PreparedSinglePlugin> {
-        let Some(plugin_cfg) = find_plugin_config(
-            &self.runtime.extensions.plugins,
-            target,
-            config_name_override,
-        ) else {
+        let Some(plugin_cfg) = find_plugin_config(plugins, target, config_name_override) else {
             bail!("plugin `{target}` is not configured");
         };
         let config_name = plugin_cfg.name.clone();
@@ -562,6 +640,7 @@ impl WorkspaceRuntime {
             clients,
             failed,
             plugin_prompt_sections,
+            reloaded_hooks,
             ..
         } = prepared;
         let prompt_sections = clients
@@ -574,6 +653,9 @@ impl WorkspaceRuntime {
                     .cloned()
             })
             .collect();
+        if let Some(hooks) = reloaded_hooks {
+            agent.set_hooks(HookRunner::new(hooks));
+        }
         self.rebuild_agent_plugins(agent, &clients, prompt_sections, inputs);
         (clients, failed)
     }
@@ -586,7 +668,7 @@ impl WorkspaceRuntime {
         inputs: PluginApplyInputs<'_>,
     ) {
         let hook_runner =
-            HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.to_vec());
+            HookRunner::new(agent.hooks().command_hooks().to_vec()).with_plugins(clients.to_vec());
 
         let live_wire = Arc::clone(agent.wire());
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());

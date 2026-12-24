@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use async_trait::async_trait;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
+use ox_core::hooks::HookEvent;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
+use ox_core::permissions::SessionMode as PermissionSessionMode;
 use ox_core::plugin::{
     PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
 };
@@ -30,9 +32,10 @@ use crate::doctor::DoctorArgs;
 use crate::runtime::{ModelRuntime, resolve_default_config_path};
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, PluginApplyInputs, PluginChannels, PreparedSinglePlugin,
-    PreparedWorkspacePlugins, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime,
-    discover_skills, shutdown_plugins, start_peer_session_handle,
+    AssembleAgentInputs, InitialSessionMode, PluginApplyInputs, PluginChannels,
+    PreparedSinglePlugin, PreparedWorkspacePlugins, ResolveWorkspaceOptions, WorkspaceHostCallback,
+    WorkspaceRuntime, discover_skills, resolve_initial_session_mode, shutdown_plugins,
+    start_peer_session_handle,
 };
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
@@ -59,9 +62,13 @@ pub(super) async fn build_chat_agent(
     default_config_path: Option<PathBuf>,
     interactive: bool,
 ) -> Result<(Agent, App, ActivePlugins)> {
+    let config_path = chat.workspace.provider.config.clone();
+    let cli_mode = chat.workspace.mode;
     let session_mode = chat.session.to_mode()?;
     let (mut ws, skills, doctor_args) =
-        resolve_chat_workspace(&chat, default_config_path, interactive).await?;
+        resolve_chat_workspace(&chat, default_config_path.clone(), interactive).await?;
+    let has_plugins = has_enabled_plugins(&ws);
+    let startup_mode = resolve_chat_startup_session_mode(&ws, cli_mode, has_plugins)?;
     let hint_store = HintStore::open_default();
     let history_store = HistoryStore::open_default();
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
@@ -79,18 +86,20 @@ pub(super) async fn build_chat_agent(
         .runtime
         .build_config_model_resolver(Arc::clone(&ws.wire), agent_cfg.reasoning_effort);
     let shared_model_resolver: Arc<dyn ModelResolver> = config_model_resolver.clone();
-    let assembled = ws.assemble_agent_without_plugins(AssembleAgentInputs {
-        agent_cfg,
-        skills: Arc::clone(&skills),
-        channels: plugin_channels,
-        model_resolver: Some(Arc::clone(&shared_model_resolver)),
-        permission_handler: Some(Arc::clone(&permission_handler)),
-        mailbox: Some(Arc::clone(&mailbox)),
-        session_store: session_store.clone(),
-        team_event_tx: Some(team_event_tx),
-    });
+    let assembled = ws.assemble_agent_without_plugins(
+        AssembleAgentInputs {
+            agent_cfg,
+            skills: Arc::clone(&skills),
+            channels: plugin_channels,
+            model_resolver: Some(Arc::clone(&shared_model_resolver)),
+            permission_handler: Some(Arc::clone(&permission_handler)),
+            mailbox: Some(Arc::clone(&mailbox)),
+            session_store: session_store.clone(),
+            team_event_tx: Some(team_event_tx),
+        },
+        startup_mode.mode(),
+    );
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
-    let has_plugins = has_enabled_plugins(&ws);
     if assembled.team.is_none() {
         receivers.team_event = None;
     }
@@ -114,7 +123,7 @@ pub(super) async fn build_chat_agent(
             mailbox_notify,
         );
         attach_chat_session(
-            app,
+            startup_mode.apply_to_app(app),
             assembled.agent,
             session_store.clone(),
             session_mode.as_ref(),
@@ -132,7 +141,9 @@ pub(super) async fn build_chat_agent(
     let app = finalize_chat_app(app, &mailbox, &ws, session_title)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
-            ws: Arc::new(ws),
+            ws,
+            config_path,
+            default_config_path,
             host_callback: assembled.host_callback,
             skills,
             explicit_system,
@@ -172,6 +183,31 @@ async fn resolve_chat_workspace(
     );
     let doctor_args = build_chat_doctor_args(chat, &ws);
     Ok((ws, skills, doctor_args))
+}
+
+fn resolve_chat_startup_session_mode(
+    ws: &WorkspaceRuntime,
+    cli_mode: Option<PermissionSessionMode>,
+    has_plugins: bool,
+) -> Result<InitialSessionMode> {
+    let extensions = &ws.runtime.extensions;
+    let command_classifier = extensions
+        .hooks
+        .iter()
+        .any(|hook| hook.event == HookEvent::PermissionRequest);
+    let available = (command_classifier || !has_plugins).then_some(command_classifier);
+    resolve_initial_session_mode(cli_mode, extensions.session_mode, available)
+}
+
+impl InitialSessionMode {
+    fn apply_to_app(self, app: App) -> App {
+        match self {
+            Self::Default(_) => app,
+            Self::Selected(_) => app.with_user_selected_session_mode(),
+            Self::PendingAuto => app.with_pending_auto_mode(),
+            Self::AutoUnavailable => app.with_auto_mode_unavailable_notice(),
+        }
+    }
 }
 
 fn configure_chat_app_runtime(
@@ -396,7 +432,9 @@ pub(super) fn attach_chat_session(
 }
 
 struct WorkspacePluginReloader {
-    ws: Arc<WorkspaceRuntime>,
+    ws: WorkspaceRuntime,
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
     host_callback: Arc<WorkspaceHostCallback>,
     skills: Arc<SkillRegistry>,
     explicit_system: Option<String>,
@@ -442,10 +480,26 @@ impl WorkspacePluginReloader {
 
 #[async_trait]
 impl PluginReloader for WorkspacePluginReloader {
-    async fn prepare(&self) -> Result<PreparedPlugins> {
+    async fn prepare(&self, reload_config: bool) -> Result<PreparedPlugins> {
+        let reloaded_extensions = if reload_config {
+            Some(
+                self.ws
+                    .reload_extensions(
+                        self.config_path.as_deref(),
+                        self.default_config_path.as_deref(),
+                    )
+                    .await?,
+            )
+        } else {
+            None
+        };
         let prepared = self
             .ws
-            .prepare_plugins(Arc::clone(&self.host_callback), self.lifecycle_tx.as_ref())
+            .prepare_plugins(
+                Arc::clone(&self.host_callback),
+                self.lifecycle_tx.as_ref(),
+                reloaded_extensions,
+            )
             .await;
         Ok(PreparedPlugins::new(prepared))
     }
@@ -483,6 +537,13 @@ impl PluginReloader for WorkspacePluginReloader {
     }
 
     async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {
+        let reloaded_extensions = self
+            .ws
+            .reload_extensions(
+                self.config_path.as_deref(),
+                self.default_config_path.as_deref(),
+            )
+            .await?;
         let config_override = lock_unpoisoned(&self.manifest_to_config).get(name).cloned();
         let prepared = self
             .ws
@@ -491,6 +552,7 @@ impl PluginReloader for WorkspacePluginReloader {
                 config_override.as_deref(),
                 Arc::clone(&self.host_callback),
                 self.lifecycle_tx.as_ref(),
+                &reloaded_extensions.plugins,
             )
             .await?;
         Ok(PreparedPlugins::new(prepared))

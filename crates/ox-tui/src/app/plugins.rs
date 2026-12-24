@@ -271,6 +271,12 @@ impl App {
         self.sync_plugin_inspector();
     }
 
+    pub(crate) fn fail_single_plugin_prepare(&mut self, target: &str, reason: &str) {
+        _ = self.reloading_plugins.remove(target);
+        self.sync_plugin_inspector();
+        self.push_system_message(format!("failed to reload plugin `{target}`: {reason}"));
+    }
+
     pub(crate) fn begin_service_restart(&mut self, plugin: String, service: String) {
         _ = self.restarting_services.insert((plugin, service));
         self.sync_plugin_inspector();
@@ -452,8 +458,9 @@ impl App {
                     },
                 );
                 if self.unavailable_plugins.insert(plugin.clone()) {
+                    let prefix = self.command_prefix();
                     self.transcript.push_system_message(format!(
-                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, run `/doctor`, or use `/feedback` to report a bug."
+                        "Plugin `{plugin}` is unavailable ({summary}). Run `{prefix}plugin reload` to restart it, check `ox.log`, run `{prefix}doctor`, or use `{prefix}feedback` to report a bug."
                     ));
                 }
                 self.sync_unavailable_plugins_notice();

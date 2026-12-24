@@ -35,6 +35,7 @@ Agent-loop commands (`acp`, `chat`, and `run`) accept these flags:
 | --------------------- | ----------------------------------------------------------------------------------------------------- |
 | `-C`, `--cwd <path>`  | Working directory for tools and workspace resources (defaults to current)                             |
 | `--max-turns <count>` | Maximum number of model turns per prompt (`≥ 1`, defaults to profile `max_turns` or unlimited)        |
+| `--mode <mode>`       | Initial [session mode][Permissions], overriding `session_mode`                                        |
 | `--trust`             | Trust the working directory for this invocation to load project-local resources (see [Project Trust]) |
 
 ### Session Flags
@@ -67,6 +68,8 @@ Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 o
 | `--daemon`        | Bridge stdio to the local `ox daemon` Unix socket (auto-starting if needed)          |
 | `--no-daemon`     | Run a standalone in-process ACP server even when `[daemon].enabled = true`           |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
+
+The daemon bridge forwards ACP requests unchanged. To set an initial mode, use `ox acp --no-daemon --mode <mode>` or let the ACP client send `session/set_mode` after it opens a daemon session.
 
 ### `ox attach`
 
@@ -201,6 +204,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
 [Official Plugins]: ../plugins/index.md
+[Permissions]: permissions.md
 [Plugin Protocol conformance harness]: ../plugins/protocol.md#conformance-test-harness-ox-plugin-test
 [Profiles]: configuration.md#profiles
 [Project Trust]: trust.md

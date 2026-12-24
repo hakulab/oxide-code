@@ -1232,7 +1232,9 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
         ]
     );
 
-    let mut failed_guard = test_app();
+    let mut config = TuiConfig::default();
+    config.input.triggers.command = ':';
+    let mut failed_guard = test_app().with_tui_config(config);
     failed_guard.mark_plugin_unavailable_with_reason(
         "guard".to_owned(),
         "invalid guard.toml\nline 4: syntax error",
@@ -1240,8 +1242,8 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
     assert_eq!(
         picker_details(&mut failed_guard),
         [
-            "Auto unavailable: guard failed (invalid guard.toml). Run /plugin reload or /doctor.",
-            "Run /doctor to inspect active hooks and guard rules.",
+            "Auto unavailable: guard failed (invalid guard.toml). Run :plugin reload or :doctor.",
+            "Run :doctor to inspect active hooks and guard rules.",
         ]
     );
 
@@ -1293,6 +1295,41 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
         picker_details(&mut degraded),
         [
             "Auto: degraded (ox-plugin-guard: circuit breaker open).",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn mode_picker_ignores_permission_request_plugin_without_classifier_capability() {
+    let perm_hook_only_client = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            capabilities: PluginCapabilities {
+                permission_classifier: false,
+                ..PluginCapabilities::default()
+            },
+            hooks: vec![ox_protocol::plugin::PluginHookSubscription {
+                event: ox_core::hooks::HookEvent::PermissionRequest,
+                matchers: vec!["bash".to_owned()],
+                on_error: ox_core::hooks::HookErrorPolicy::Allow,
+            }],
+            ..PluginManifest::new("rule-hook-plugin", "0.3.0")
+        })
+        .connect()
+        .await
+        .expect("connect non-classifier permission hook plugin"),
+    );
+    let mut app = test_app()
+        .with_plugins(vec![perm_hook_only_client])
+        .with_permission_classifier(false);
+    app.open_mode_picker();
+    let Some(Overlay::Select { details, .. }) = app.overlay() else {
+        panic!("expected mode select overlay");
+    };
+    assert_eq!(
+        details.as_slice(),
+        [
+            "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)",
             "Run /doctor to inspect active hooks and guard rules.",
         ]
     );

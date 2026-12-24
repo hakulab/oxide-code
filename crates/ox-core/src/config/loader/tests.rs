@@ -221,6 +221,7 @@ fn merge_preserves_non_empty_scalars_across_layers() {
         root.join("config.toml"),
         indoc! {r#"
             default_model = "primary"
+            session_mode = "plan"
             theme = "catppuccin-mocha"
         "#},
     )
@@ -230,12 +231,19 @@ fn merge_preserves_non_empty_scalars_across_layers() {
         root.join("config.d/10-override.toml"),
         indoc! {r#"
             default_model = "   "
+            session_mode = "manual"
             theme = ""
         "#},
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(root).unwrap();
+    fs::write(root.join("config.d/20-empty.toml"), r#"session_mode = """#).unwrap();
+
+    let loaded = Config::load_from_dir_with_bundled(root, &[]).unwrap();
+    assert_eq!(
+        loaded.config.session_mode,
+        Some(crate::permissions::SessionMode::Manual)
+    );
     assert_eq!(loaded.config.default_model.as_deref(), Some("primary"));
     assert_eq!(loaded.config.theme.as_deref(), Some("catppuccin-mocha"));
 }
@@ -600,6 +608,7 @@ fn package_root_rejects_scalar_overrides() {
                 enabled = true
             "},
         ),
+        ("session_mode", "config.toml", r#"session_mode = "yolo""#),
         ("theme", "config.d/01-bad.toml", r#"theme = "hijack""#),
     ];
 

@@ -234,6 +234,13 @@ impl TopScrollState {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ModeSelection {
+    Default,
+    PendingAuto,
+    Selected,
+}
+
 #[derive(Debug)]
 pub(super) struct SessionMeta {
     pub(super) model: String,
@@ -251,7 +258,7 @@ pub(super) struct SessionMeta {
     pub(super) skills: Option<Arc<SkillRegistry>>,
     pub(super) session_mode: SessionMode,
     pub(super) has_permission_classifier: bool,
-    pub(super) user_selected_session_mode: bool,
+    pub(super) mode_selection: ModeSelection,
     pub(super) sandbox_enabled: bool,
     pub(super) recent_sessions: Vec<SessionRecord>,
     pub(super) app_version: Cow<'static, str>,
@@ -276,7 +283,7 @@ impl SessionMeta {
             skills: None,
             session_mode: SessionMode::default(),
             has_permission_classifier: false,
-            user_selected_session_mode: false,
+            mode_selection: ModeSelection::Default,
             sandbox_enabled: false,
             recent_sessions: Vec::new(),
             app_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),

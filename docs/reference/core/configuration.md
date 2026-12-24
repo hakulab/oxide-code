@@ -68,7 +68,7 @@ Merge behavior depends on value kind:
 - **Named maps** (`providers`, `models`, `profiles`): replace whole entries by key.
 - **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
 - **Nested tables** (see [Agent Behavior], [Extensions], and [TUI][tui-section] below): merge recursively by key.
-- **Scalars** (`default_model`, `max_stop_blocks`, `theme`): take the highest-precedence non-empty value.
+- **Scalars**: take the highest-precedence non-empty value.
 
 ## Package Roots
 
@@ -120,7 +120,7 @@ Package roots follow these rules:
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across bundled packages, explicit `package_roots`, and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
-- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, `acp`, or `daemon` (setting any of these returns a configuration error).
+- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `max_stop_blocks`, `session_mode`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, `acp`, or `daemon` (setting any of these returns a configuration error).
 
 ## Example
 
@@ -181,6 +181,7 @@ env = { RUST_LOG = "info" }
 | ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `default_model`   | `string`  | None    | Key in `[models]` used when neither `--model` nor the selected profile specifies a model                                            |
 | `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
+| `session_mode`    | `string`  | None    | Default [session mode][Permissions], overridden by `--mode`                                                                         |
 | `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
 | `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
 
@@ -417,6 +418,7 @@ Optional settings for the local session host daemon (`ox daemon`, cannot be set 
 [Models]: models.md
 [models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md
+[Permissions]: permissions.md
 [Plugin Protocol]: ../plugins/protocol.md#configuration
 [Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags

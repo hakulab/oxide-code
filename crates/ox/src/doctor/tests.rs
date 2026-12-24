@@ -1090,9 +1090,38 @@ fn check_hooks_deduplicates_subscriptions_and_reports_source_on_error_and_classi
         no_classifier
             .details
             .iter()
-            .any(|d| d.starts_with("Auto permission classifier: unavailable")),
+            .any(|d| d == "Auto permission classifier: unavailable (no PermissionRequest command hook or permission_classifier plugin active)"),
         "{:?}",
         no_classifier.details
+    );
+}
+
+#[test]
+fn check_hooks_ignores_permission_request_plugin_without_classifier_capability() {
+    let dir = TempDir::new().expect("tempdir");
+    let non_classifier_perm_plugin = check_hooks(
+        &[],
+        &[PluginProbeResult {
+            config_name: "audit".to_owned(),
+            manifest_name: Some("audit-plugin".to_owned()),
+            permission_classifier: false,
+            hooks: vec![PluginHookSubscription {
+                event: HookEvent::PermissionRequest,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Allow,
+            }],
+            status: PluginProbeStatus::Ready,
+        }],
+        dir.path(),
+        None,
+    );
+    assert!(
+        non_classifier_perm_plugin
+            .details
+            .iter()
+            .any(|d| d == "Auto permission classifier: unavailable (no PermissionRequest command hook or permission_classifier plugin active)"),
+        "{:?}",
+        non_classifier_perm_plugin.details
     );
 }
 

@@ -9,7 +9,7 @@ Every tool call in `oxide-code`, whether issued by the main agent, a spawned [su
 
 ## Session Modes
 
-The session mode controls tool access and approval. Only you can change it ([`Shift+Tab`][Keybindings] or [`/mode`][Commands] `[auto|plan|manual|yolo]`).
+The session mode controls tool access and approval. Set the initial mode with `--mode <auto|plan|manual|yolo>` on the CLI or `session_mode` in `config.toml` (CLI overrides config), and switch it interactively with [`Shift+Tab`][Keybindings] or [`/mode`][Commands] `[auto|plan|manual|yolo]`. Only you can change it.
 
 | Mode     | Tool access                            | Approval behavior                                                                                                                    |
 | -------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -18,9 +18,13 @@ The session mode controls tool access and approval. Only you can change it ([`Sh
 | `Plan`   | Read-only tools and teammate messaging | Injects planning guidance and requires confirmation when the root agent calls `exit_plan_mode`                                       |
 | `YOLO`   | All registered tools                   | Bypasses `PermissionRequest` checks while still running `PreToolUse` safety hooks, with a high-contrast warning badge and TUI notice |
 
-An active permission classifier plugin (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`) or a `PermissionRequest` hook unlocks `Auto` mode.
+An active plugin declaring `capabilities.permission_classifier = true` (such as `ox-plugin-guard` with `[file_edits]` or `[auto_classifier]`) or a `PermissionRequest` command hook unlocks `Auto` mode. Subscribing to `PermissionRequest` from a plugin without `permission_classifier = true` does not unlock `Auto` mode.
 
-When no permission classifier plugin or `PermissionRequest` hook is active, `ox` defaults to `Manual`, hides `Auto` from `/mode` and `Shift+Tab` (cycling `Manual → Plan → YOLO → Manual`), and shows a setup hint if you run `/mode auto`.
+Without a classifier, `ox` defaults to `Manual`, hides `Auto` from the mode picker and `Shift+Tab`, and shows a setup hint on `/mode auto`.
+
+- `--mode auto` fails immediately if startup can determine that no classifier is available.
+- `session_mode = "auto"` falls back to `Manual` with a warning.
+- While the TUI loads plugins, either request can start in `Manual` and switch to `Auto` once a classifier loads. If none loads, the TUI warns and stays in `Manual`. A mode you select during startup takes precedence.
 
 In `Plan` mode, agents can use read-only tools and teammates can still send messages. Only the root agent can call `exit_plan_mode` to request a mode change. The request bypasses `PermissionRequest` hooks and requires interactive confirmation (failing closed in headless runs). Approval switches the session to `Auto` (when a classifier is active) or `Manual` otherwise.
 

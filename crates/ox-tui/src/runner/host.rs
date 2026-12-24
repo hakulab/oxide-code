@@ -93,13 +93,13 @@ impl Default for SinglePluginReloadOutcome {
 /// and `apply` swaps the prepared plugins onto [`Agent`] synchronously.
 #[async_trait]
 pub trait PluginReloader: Send + Sync {
-    async fn prepare(&self) -> Result<PreparedPlugins>;
+    async fn prepare(&self, reload_config: bool) -> Result<PreparedPlugins>;
 
     fn apply(&self, agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome;
 
     /// Discovers, spawns, and queries a single plugin matching `name` off the TUI event loop.
     async fn prepare_one(&self, _name: &str) -> Result<PreparedPlugins> {
-        self.prepare().await
+        self.prepare(true).await
     }
 
     /// Synchronously swaps a single prepared plugin onto `agent`.

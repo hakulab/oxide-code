@@ -19,7 +19,7 @@ use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
 /// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
 /// permission classifier.
-pub const AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE: &str = "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest hook";
+pub const AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE: &str = "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest command hook";
 
 /// Runtime inputs for [`evaluate_tool_permission`] and [`evaluate_permission_request`].
 pub struct PermissionGateContext<'a> {
@@ -238,14 +238,15 @@ async fn evaluate_permission_inner(
 
     let unsandboxed_bash = is_unsandboxed_bash(request);
 
-    let hook_outcome = if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
-        let perm_input = build_permission_hook_input(ctx, request);
-        ctx.hooks
-            .evaluate_permission_cancellable(&perm_input, ctx.cancel)
-            .await
-    } else {
-        None
-    };
+    let (hook_outcome, classifier_matched) =
+        if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
+            let perm_input = build_permission_hook_input(ctx, request);
+            ctx.hooks
+                .evaluate_permission_cancellable(&perm_input, ctx.cancel)
+                .await
+        } else {
+            (None, false)
+        };
 
     if ctx.cancel.is_some_and(CancellationToken::is_cancelled) {
         return PermissionCheckOutcome {
@@ -290,29 +291,14 @@ async fn evaluate_permission_inner(
         };
     }
 
-    let unsandboxed_reason = unsandboxed_bash.then(|| {
-        let detail = request
-            .arguments
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        match detail {
-            Some(detail) => format!("Unsandboxed bash execution requested: {detail}"),
-            None => "Unsandboxed bash execution requested".to_owned(),
-        }
-    });
-    let default_reason = requires_approval.then_some(match ctx.session_mode {
-        SessionMode::Manual => "Manual mode requires approval",
-        SessionMode::Auto => "Auto mode classifier did not approve this tool",
-        SessionMode::Plan => "Plan mode requires approval",
-        SessionMode::Yolo => "",
-    });
+    let unsandboxed_reason = unsandboxed_bash.then(|| format_unsandboxed_bash_reason(request));
+    let default_reason =
+        default_approval_reason(ctx.session_mode, requires_approval, classifier_matched);
     let effective_reason = unsandboxed_reason
         .as_deref()
         .or(hook_reason.as_deref())
         .or(request.reason)
-        .or(default_reason.filter(|reason| !reason.is_empty()));
+        .or(default_reason);
     match ctx.handler {
         Some(handler) => {
             let effective_request = PermissionRequest {
@@ -335,6 +321,36 @@ async fn evaluate_permission_inner(
 
 fn is_unsandboxed_bash(request: &PermissionRequest<'_>) -> bool {
     request.tool_name == "bash" && request.arguments.get("sandbox") == Some(&Value::Bool(false))
+}
+
+fn format_unsandboxed_bash_reason(request: &PermissionRequest<'_>) -> String {
+    let detail = request
+        .arguments
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match detail {
+        Some(detail) => format!("Unsandboxed bash execution requested: {detail}"),
+        None => "Unsandboxed bash execution requested".to_owned(),
+    }
+}
+
+const fn default_approval_reason(
+    mode: SessionMode,
+    requires_approval: bool,
+    classifier_matched: bool,
+) -> Option<&'static str> {
+    match (requires_approval, mode) {
+        (false, _) | (_, SessionMode::Yolo) => None,
+        (true, SessionMode::Manual) => Some("Manual mode requires approval"),
+        (true, SessionMode::Plan) => Some("Plan mode requires approval"),
+        (true, SessionMode::Auto) => Some(if classifier_matched {
+            "Auto mode classifier did not approve this tool"
+        } else {
+            "Auto mode requires approval (no classifier matched this tool)"
+        }),
+    }
 }
 
 fn build_permission_hook_input(
@@ -434,6 +450,39 @@ mod tests {
         assert_eq!(auto_fail_closed.decision, PermissionDecision::Ask);
         assert_eq!(
             auto_fail_closed.reason.as_deref(),
+            Some("Auto mode requires approval (no classifier matched this tool)")
+        );
+
+        let other_tool_hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["write".to_owned()],
+            command: hook_response(r#"{"decision":"allow"}"#),
+            timeout_ms: Some(2_000),
+            on_error: HookErrorPolicy::Allow,
+        }]);
+        let unmatched_ctx = gate_ctx(dir.path(), SessionMode::Auto, &other_tool_hooks, None);
+        let unmatched = evaluate_tool_permission(&unmatched_ctx, &req).await;
+        assert_eq!(unmatched.decision, PermissionDecision::Ask);
+        assert_eq!(
+            unmatched.reason.as_deref(),
+            Some("Auto mode requires approval (no classifier matched this tool)")
+        );
+
+        let matching_ask_no_reason = HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["bash".to_owned()],
+            command: hook_response(
+                r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"ask"}}"#,
+            ),
+            timeout_ms: Some(2_000),
+            on_error: HookErrorPolicy::Allow,
+        }]);
+        let matching_ask_ctx =
+            gate_ctx(dir.path(), SessionMode::Auto, &matching_ask_no_reason, None);
+        let matching_ask = evaluate_tool_permission(&matching_ask_ctx, &req).await;
+        assert_eq!(matching_ask.decision, PermissionDecision::Ask);
+        assert_eq!(
+            matching_ask.reason.as_deref(),
             Some("Auto mode classifier did not approve this tool")
         );
 

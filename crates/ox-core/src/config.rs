@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::hooks::HookConfig;
+use crate::permissions::SessionMode;
 use crate::plugin::PluginConfig;
 
 pub use compaction::{
@@ -196,6 +197,8 @@ pub struct Config {
     /// Optional maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks
     /// allowed in a single agent run.
     pub max_stop_blocks: Option<usize>,
+    /// Default [`SessionMode`] unless overridden by the CLI.
+    pub session_mode: Option<SessionMode>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
     pub theme: Option<String>,
     /// Opaque layered TUI configuration table (`[tui]` in `config.toml`), decoded by the TUI

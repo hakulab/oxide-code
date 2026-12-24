@@ -236,7 +236,7 @@ fn resolve_session_mode(
 }
 
 /// Shared workspace flags for chat TUI, ACP server, and headless runs.
-#[derive(Debug, Args)]
+#[derive(Debug, Default, Args)]
 pub(crate) struct WorkspaceArgs {
     /// Provider and model flags.
     #[command(flatten)]
@@ -250,6 +250,9 @@ pub(crate) struct WorkspaceArgs {
     /// Trust the working directory to load project-local workspace configuration and extensions.
     #[arg(long)]
     pub(crate) trust: bool,
+    /// Start the session in auto, plan, manual, or yolo mode.
+    #[arg(long, value_name = "MODE")]
+    pub(crate) mode: Option<ox_core::permissions::SessionMode>,
 }
 
 /// Agent Client Protocol (ACP) stdio server flags.
@@ -1420,6 +1423,46 @@ mod tests {
         assert!(
             Cli::try_parse_from(["ox", "acp", "--daemon", "--no-daemon"]).is_err(),
             "acp --daemon and --no-daemon must conflict"
+        );
+    }
+
+    #[test]
+    fn cli_parses_mode_flag_across_workspace_commands() {
+        let root_auto =
+            Cli::try_parse_from(["ox", "--mode", "auto"]).expect("parse ox --mode auto");
+        assert!(root_auto.command.is_none());
+        assert_eq!(
+            root_auto.chat.workspace.mode,
+            Some(ox_core::permissions::SessionMode::Auto)
+        );
+
+        let chat_plan = Cli::try_parse_from(["ox", "chat", "--mode", "plan"])
+            .expect("parse ox chat --mode plan");
+        assert!(matches!(
+            chat_plan.command,
+            Some(Command::Chat(ref chat))
+                if chat.workspace.mode == Some(ox_core::permissions::SessionMode::Plan)
+        ));
+
+        let run_yolo = Cli::try_parse_from(["ox", "run", "--mode", "yolo", "-p", "hi"])
+            .expect("parse ox run --mode yolo");
+        assert!(matches!(
+            run_yolo.command,
+            Some(Command::Run(ref run))
+                if run.workspace.mode == Some(ox_core::permissions::SessionMode::Yolo)
+        ));
+
+        let acp_manual = Cli::try_parse_from(["ox", "acp", "--mode", "manual"])
+            .expect("parse ox acp --mode manual");
+        assert!(matches!(
+            acp_manual.command,
+            Some(Command::Acp(ref acp))
+                if acp.workspace.mode == Some(ox_core::permissions::SessionMode::Manual)
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "--mode", "invalid"]).is_err(),
+            "invalid --mode value must be rejected"
         );
     }
 }

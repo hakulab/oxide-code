@@ -239,23 +239,20 @@ impl HookRunner {
     }
 
     /// Returns `true` when any active plugin advertises `PluginCapabilities::permission_classifier`
-    /// or any command or active plugin hook subscribes to [`HookEvent::PermissionRequest`].
+    /// or any command hook subscribes to [`HookEvent::PermissionRequest`].
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
         self.hooks
             .iter()
             .any(|hook| hook.event == HookEvent::PermissionRequest)
-            || self.plugins.iter().any(|plugin| {
-                if plugin.is_unavailable() {
-                    return false;
-                }
-                let manifest = plugin.manifest();
-                manifest.capabilities.permission_classifier
-                    || manifest
-                        .hooks
-                        .iter()
-                        .any(|sub| sub.event == HookEvent::PermissionRequest)
-            })
+            || self
+                .plugins
+                .iter()
+                .any(|plugin| Self::is_classifier(plugin))
+    }
+
+    fn is_classifier(plugin: &PluginClient) -> bool {
+        !plugin.is_unavailable() && plugin.manifest().capabilities.permission_classifier
     }
 
     /// Runs all hooks matching `input` in order (command hooks first, then plugin hooks).
@@ -270,7 +267,7 @@ impl HookRunner {
             .dispatch_matching_hooks(
                 Cow::Borrowed(input),
                 None,
-                |current_input, executed, on_error| {
+                |current_input, executed, on_error, _| {
                     let (decision, intervened, error) =
                         run_log_outcome(current_input.event, &executed, on_error);
                     let short_circuit = acc.apply(current_input, executed, on_error);
@@ -304,31 +301,40 @@ impl HookRunner {
     ///
     /// Returns `None` when no matching hook renders a decision.
     pub async fn evaluate_permission(&self, input: &HookInput) -> Option<PermissionHookOutcome> {
-        self.evaluate_permission_cancellable(input, None).await
+        self.evaluate_permission_cancellable(input, None).await.0
     }
 
     /// Evaluates matching [`HookEvent::PermissionRequest`] hooks with optional cancellation.
     ///
+    /// The flag records whether a classifier ran, even if it returned no decision.
     /// When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and aborts
     /// cleanly without logging a warning.
-    pub async fn evaluate_permission_cancellable(
+    pub(crate) async fn evaluate_permission_cancellable(
         &self,
         input: &HookInput,
         cancel: Option<&CancellationToken>,
-    ) -> Option<PermissionHookOutcome> {
-        self.dispatch_matching_hooks(Cow::Borrowed(input), cancel, |_, executed, on_error| {
-            let error = executed.as_ref().err().cloned();
-            let short_circuit = extract_permission_outcome(executed, on_error);
-            let (decision, intervened) =
-                permission_log_outcome(short_circuit.as_ref(), error.is_some());
-            HookDispatchOutcome {
-                decision,
-                intervened,
-                error,
-                short_circuit,
-            }
-        })
-        .await
+    ) -> (Option<PermissionHookOutcome>, bool) {
+        let mut matched = false;
+        let outcome = self
+            .dispatch_matching_hooks(
+                Cow::Borrowed(input),
+                cancel,
+                |_, executed, on_error, plugin| {
+                    matched |= plugin.is_none_or(Self::is_classifier);
+                    let error = executed.as_ref().err().cloned();
+                    let short_circuit = extract_permission_outcome(executed, on_error);
+                    let (decision, intervened) =
+                        permission_log_outcome(short_circuit.as_ref(), error.is_some());
+                    HookDispatchOutcome {
+                        decision,
+                        intervened,
+                        error,
+                        short_circuit,
+                    }
+                },
+            )
+            .await;
+        (outcome, matched)
     }
 
     async fn dispatch_matching_hooks<T>(
@@ -339,6 +345,7 @@ impl HookRunner {
             &mut Cow<'_, HookInput>,
             Result<ExecutedHook, String>,
             HookErrorPolicy,
+            Option<&PluginClient>,
         ) -> HookDispatchOutcome<T>,
     ) -> Option<T> {
         for hook in &self.hooks {
@@ -366,7 +373,7 @@ impl HookRunner {
             let duration_ms = elapsed_millis(started);
             let exit_code = log_exit_code(&raw);
             let executed = raw.map_err(|err| err.to_string());
-            let outcome = on_executed(&mut input, executed, hook.on_error);
+            let outcome = on_executed(&mut input, executed, hook.on_error, None);
             log_hook_execution(
                 input.as_ref(),
                 &HookLogMeta {
@@ -413,7 +420,7 @@ impl HookRunner {
                     Err(err) => Err(err.to_string()),
                 };
                 let duration_ms = elapsed_millis(started);
-                let outcome = on_executed(&mut input, executed, sub.on_error);
+                let outcome = on_executed(&mut input, executed, sub.on_error, Some(plugin));
                 log_hook_execution(
                     input.as_ref(),
                     &HookLogMeta {

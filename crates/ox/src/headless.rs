@@ -84,6 +84,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
             prompt: args.prompt,
             attachments,
             session,
+            requested_mode: args.workspace.mode,
         },
         std::io::stdout(),
         std::io::stderr(),
@@ -117,6 +118,7 @@ struct HeadlessRunInput<'a> {
     prompt: String,
     attachments: Vec<ContentBlock>,
     session: SessionArg<'a>,
+    requested_mode: Option<ox_core::permissions::SessionMode>,
 }
 
 async fn run_agent_with_io(
@@ -131,6 +133,7 @@ async fn run_agent_with_io(
         prompt,
         attachments,
         session,
+        requested_mode,
     } = input;
     let model_name = agent_cfg.model.clone();
     let session_ctx = SessionContext {
@@ -155,16 +158,19 @@ async fn run_agent_with_io(
     _ = mailbox.register(ROOT_PEER_ID, steering_tx);
     let (team_event_tx, mut team_event_rx) = mpsc::unbounded_channel();
     let assembled = ws
-        .assemble_agent(AssembleAgentInputs {
-            agent_cfg,
-            skills,
-            channels: PluginChannels::default(),
-            model_resolver: None,
-            permission_handler: None,
-            mailbox: Some(Arc::clone(&mailbox)),
-            session_store: session.map(|(store, _)| Arc::clone(store)),
-            team_event_tx: Some(team_event_tx),
-        })
+        .assemble_agent(
+            AssembleAgentInputs {
+                agent_cfg,
+                skills,
+                channels: PluginChannels::default(),
+                model_resolver: None,
+                permission_handler: None,
+                mailbox: Some(Arc::clone(&mailbox)),
+                session_store: session.map(|(store, _)| Arc::clone(store)),
+                team_event_tx: Some(team_event_tx),
+            },
+            requested_mode,
+        )
         .await?;
     let mut agent = assembled.agent;
     let plugin_clients = assembled.plugins;
@@ -712,6 +718,7 @@ mod tests {
                 prompt: "initial prompt".into(),
                 attachments: Vec::new(),
                 session: Some((&store, &SessionMode::New)),
+                requested_mode: None,
             },
             &mut stdout,
             &mut stderr,
@@ -766,6 +773,7 @@ mod tests {
                 prompt: "follow up".into(),
                 attachments: Vec::new(),
                 session: Some((&store, &resume_mode)),
+                requested_mode: None,
             },
             &mut stdout,
             &mut stderr,
@@ -834,6 +842,7 @@ mod tests {
                     prompt: "branch prompt".into(),
                     attachments: Vec::new(),
                     session: Some((&store, &mode)),
+                    requested_mode: None,
                 },
                 &mut stdout,
                 &mut stderr,
@@ -1342,23 +1351,9 @@ mod tests {
             });
 
         let run_handle = tokio::spawn(async move {
-            let mut stdout = Vec::new();
-            let mut stderr = Vec::new();
-            run_agent_with_io(
-                &ws,
-                AgentConfig::new(TEST_MODEL),
-                Arc::new(SkillRegistry::new()),
-                HeadlessRunInput {
-                    prompt: "spawn background".into(),
-                    attachments: Vec::new(),
-                    session: None,
-                },
-                &mut stdout,
-                &mut stderr,
-            )
-            .await
-            .expect("agent run should succeed");
-            String::from_utf8(stdout).expect("utf8 stdout")
+            let (stdout, _stderr) =
+                run_with_captured_io(&ws, "spawn background", Vec::new(), None).await;
+            stdout
         });
 
         bg_started.notified().await;
@@ -1490,6 +1485,7 @@ mod tests {
                 prompt: prompt.into(),
                 attachments,
                 session,
+                requested_mode: None,
             },
             &mut stdout,
             &mut stderr,
@@ -1500,6 +1496,37 @@ mod tests {
             String::from_utf8(stdout).expect("utf8 stdout"),
             String::from_utf8(stderr).expect("utf8 stderr"),
         )
+    }
+
+    #[tokio::test]
+    async fn headless_run_rejects_auto_mode_without_permission_classifier() {
+        let dir = TempDir::new().expect("temp dir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::new(vec![]));
+        let ws = test_workspace_with_wire(wire, dir.path());
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let err = run_agent_with_io(
+            &ws,
+            AgentConfig::new(TEST_MODEL),
+            Arc::new(SkillRegistry::new()),
+            HeadlessRunInput {
+                prompt: "hello".into(),
+                attachments: Vec::new(),
+                session: None,
+                requested_mode: Some(ox_core::permissions::SessionMode::Auto),
+            },
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect_err("--mode auto without classifier must fail fast");
+
+        assert!(
+            err.to_string()
+                .contains(ox_core::permissions::AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE),
+            "unexpected error: {err:#}"
+        );
     }
 
     fn test_workspace(wire: &Arc<ScriptedWire>, workdir: &Path) -> WorkspaceRuntime {
