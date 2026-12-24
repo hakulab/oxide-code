@@ -380,7 +380,14 @@ impl BackgroundTaskRecord {
                 transcript_entry_bytes(only)
             })
         {
-            total_bytes = new_bytes;
+            // The metadata alone may exceed the budget even after trimming the body.
+            if new_bytes > MAX_TASK_PREVIEW_BYTES {
+                _ = self.entries.remove(0);
+                self.evicted_entries = self.evicted_entries.saturating_add(1);
+                total_bytes = 0;
+            } else {
+                total_bytes = new_bytes;
+            }
         }
 
         self.preview_bytes = total_bytes;

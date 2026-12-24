@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID};
+use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID, peer_name_from_agent_id};
 use ox_core::message::{BackgroundNotification, BackgroundTaskNotification};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostLogParams, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
@@ -18,7 +18,7 @@ pub(super) struct ActivePluginTask {
     kind: String,
     label: String,
     output_path: Option<PathBuf>,
-    agent_id: String,
+    peer: String,
     started_at: Instant,
 }
 
@@ -139,13 +139,14 @@ impl WorkspaceHostCallback {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty())
-            .unwrap_or(ROOT_PEER_ID)
-            .to_owned();
+            .unwrap_or(ROOT_PEER_ID);
         let entry = ActivePluginTask {
             kind: params.kind.clone(),
             label: params.label.clone(),
             output_path: params.output_path.clone(),
-            agent_id,
+            peer: peer_name_from_agent_id(agent_id)
+                .unwrap_or(agent_id)
+                .to_owned(),
             started_at: Instant::now(),
         };
         _ = self
@@ -203,7 +204,7 @@ fn deliver_task_completion(
     task: Option<&ActivePluginTask>,
     params: &TaskFinishedParams,
 ) {
-    let target = task.map_or(ROOT_PEER_ID, |entry| entry.agent_id.as_str());
+    let target = task.map_or(ROOT_PEER_ID, |entry| entry.peer.as_str());
     let from = format!("plugin:{plugin_name}");
     let body = format_task_completion(task, params);
     let notification = BackgroundNotification::Task(build_task_notification(task, params));

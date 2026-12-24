@@ -1941,4 +1941,12 @@ fn background_task_and_mixed_notifications_render_collapsed_expanded_and_viewer(
             && viewer.contains("Output log: /tmp/bg-1.log"),
         "entry viewer should show task title, body, and output log:\n{viewer}"
     );
+    let copied = match app.fullscreen() {
+        Some(crate::app::FullscreenMode::EntryViewer(state)) => state.copy_text(),
+        _ => None,
+    };
+    assert_eq!(
+        copied.as_deref(),
+        Some("42 tests passed\nOutput log: /tmp/bg-1.log")
+    );
 }

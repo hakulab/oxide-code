@@ -31,6 +31,15 @@ pub const SESSION_PEER_PREFIX: &str = "session:";
 /// Peer identifier used by the root agent within a process mailbox.
 pub const ROOT_PEER_ID: &str = "root";
 
+/// Returns the registered mailbox name embedded in a teammate or subagent ID.
+#[must_use]
+pub fn peer_name_from_agent_id(agent_id: &str) -> Option<&str> {
+    agent_id
+        .strip_prefix("teammate:")
+        .or_else(|| agent_id.strip_prefix("subagent:"))
+        .filter(|name| !name.is_empty())
+}
+
 /// Message exchanged between two registered peers in an [`AgentMailbox`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerMessage {

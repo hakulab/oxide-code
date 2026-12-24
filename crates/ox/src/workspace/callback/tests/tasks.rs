@@ -30,7 +30,7 @@ async fn workspace_host_callback_tracks_plugin_tasks_and_delivers_completions() 
         label: "cargo test".into(),
         description: Some("Run tests".into()),
         output_path: Some("/tmp/bg-1.log".into()),
-        agent_id: Some("worker-1".into()),
+        agent_id: Some("teammate:worker-1".into()),
     };
     let output = TaskOutputParams {
         task_id: "bg-1".into(),
@@ -135,7 +135,7 @@ async fn workspace_host_callback_falls_back_to_root_when_originating_agent_unreg
                 "task_id": "bg-orphan",
                 "kind": "bash",
                 "label": "long build",
-                "agent_id": "worker-1",
+                "agent_id": "subagent:worker-1",
             }),
         )
         .await;
@@ -191,6 +191,7 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
                 "task_id": "t-2",
                 "kind": "build",
                 "label": "cargo watch",
+                "agent_id": "subagent:worker-1",
             }),
         )
         .await;
@@ -240,10 +241,10 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
         } if msg == "plugin reloaded"
     ));
 
-    let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
-    assert_eq!(root_inbox.len(), 1);
-    assert!(root_inbox[0].body.contains("t-2"));
-    assert!(root_inbox[0].body.contains("plugin reloaded"));
+    let worker_inbox = mailbox.drain_inbox("worker-1");
+    assert_eq!(worker_inbox.len(), 1);
+    assert!(worker_inbox[0].body.contains("t-2"));
+    assert!(worker_inbox[0].body.contains("plugin reloaded"));
 
     builder_scoped.handle_disconnect().await;
     assert!(task_rx.try_recv().is_err());

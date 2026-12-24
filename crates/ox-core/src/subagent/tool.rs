@@ -19,10 +19,10 @@ use super::{
 };
 #[cfg(doc)]
 use crate::agent::Agent;
-use crate::agent::{ROOT_AGENT_ID, RunOptions};
+use crate::agent::RunOptions;
 use crate::client::ReasoningEffort;
 use crate::config::AgentProfile;
-use crate::mailbox::ROOT_PEER_ID;
+use crate::mailbox::{ROOT_PEER_ID, peer_name_from_agent_id};
 use crate::message::ToolSpec;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 
@@ -633,16 +633,11 @@ fn format_profile_tools(tools: &[String]) -> String {
 }
 
 fn derive_notify_peer(agent_id: Option<&str>) -> String {
-    let Some(raw) = agent_id.map(str::trim).filter(|id| !id.is_empty()) else {
-        return ROOT_PEER_ID.to_owned();
-    };
-    if raw == ROOT_AGENT_ID {
-        return ROOT_PEER_ID.to_owned();
-    }
-    raw.strip_prefix("teammate:")
-        .or_else(|| raw.strip_prefix("subagent:"))
-        .filter(|stripped| !stripped.is_empty())
-        .map_or_else(|| ROOT_PEER_ID.to_owned(), str::to_owned)
+    agent_id
+        .map(str::trim)
+        .and_then(peer_name_from_agent_id)
+        .unwrap_or(ROOT_PEER_ID)
+        .to_owned()
 }
 
 fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {
