@@ -1,8 +1,6 @@
 #![cfg(feature = "server")]
 
-//! Hermetic integration tests for `ox-daemon` (`DaemonServer`, `DaemonClient`, multi-client
-//! attach/detach, replay, permission arbitration, capability fallback, stale socket recovery,
-//! and idle-shutdown predicate).
+//! Hermetic integration tests for `ox-daemon`.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};

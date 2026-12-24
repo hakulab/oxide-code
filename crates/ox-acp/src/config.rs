@@ -50,8 +50,10 @@ impl AcpConfig {
 }
 
 const CONFIG_ID_MODE: &str = "mode";
-pub(crate) const CONFIG_ID_MODEL: &str = "model";
-pub(crate) const CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
+/// ACP `session/set_config_option` identifier for selecting the active model.
+pub const CONFIG_ID_MODEL: &str = "model";
+/// ACP `session/set_config_option` identifier for selecting the reasoning effort level.
+pub const CONFIG_ID_THOUGHT_LEVEL: &str = "thought_level";
 pub(crate) const THOUGHT_LEVEL_DEFAULT: &str = "default";
 
 /// ACP `SessionModeState` advertised in `session/new` and `session/load`.

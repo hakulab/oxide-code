@@ -24,10 +24,10 @@ pub const DAEMON_SHUTDOWN_METHOD: &str = "daemon/shutdown";
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DaemonAttachMode {
-    /// Interactive client receiving updates and permission/elicitation prompts.
+    /// Interactive client receiving updates and permission or elicitation prompts.
     #[default]
     Interactive,
-    /// Read-only observer receiving updates without permission/elicitation prompts.
+    /// Read-only observer receiving updates without permission or elicitation prompts.
     Observer,
 }
 

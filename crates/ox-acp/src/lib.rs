@@ -43,7 +43,7 @@ use tokio::sync::mpsc;
 
 pub use capability_router::CapabilityRouter;
 pub use client_router::{AttachMode, DetachedPermissionPolicy, SessionActivityState};
-pub use config::AcpConfig;
+pub use config::{AcpConfig, CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL};
 pub use event_bus::{
     ClientId, DEFAULT_EVENT_RING_MAX_BYTES, DEFAULT_EVENT_RING_MAX_FRAMES, ReplayMode,
     SessionEventBus,

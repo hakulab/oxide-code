@@ -10,7 +10,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use async_trait::async_trait;
 use clap::{Args, Subcommand};
 use ox_acp::{
-    AcpConfig, AcpSession, AcpSessionRequest, SessionFactory, SessionHost, SessionHostConfig,
+    AcpConfig, AcpSession, AcpSessionRequest, CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL,
+    SessionFactory, SessionHost, SessionHostConfig,
 };
 use ox_core::agent::CancellationToken;
 use ox_core::attachments::load_attachment_from_path;
@@ -434,7 +435,7 @@ async fn apply_daemon_run_config_options(
                 "session/set_config_option",
                 json!({
                     "sessionId": session_id,
-                    "configId": "model",
+                    "configId": CONFIG_ID_MODEL,
                     "value": model,
                 }),
             )
@@ -446,7 +447,7 @@ async fn apply_daemon_run_config_options(
                 "session/set_config_option",
                 json!({
                     "sessionId": session_id,
-                    "configId": "reasoning_effort",
+                    "configId": CONFIG_ID_THOUGHT_LEVEL,
                     "value": serde_json::to_value(effort)?,
                 }),
             )

@@ -68,7 +68,7 @@ pub trait SessionFactory: Send + Sync {
 pub enum ExtraMethodOutcome {
     /// Method was handled by the extension handler.
     Handled,
-    /// Method is not owned by this handler; fall through to `method_not_found`.
+    /// Method is not owned by this handler. Fall through to `method_not_found`.
     NotFound,
     /// Method requested closing this client connection cleanly (optional response ID).
     CloseConnection(Option<Value>),
@@ -135,12 +135,12 @@ pub struct SessionHostConfig {
     pub proxy_client_capabilities: bool,
     /// Optional SQLite session store enabling persisted sessions and snapshot replay.
     pub session_store: Option<Arc<Mutex<SessionStore>>>,
-    /// Policy when zero interactive clients are attached and a permission/elicitation arrives.
+    /// Policy when zero interactive clients are attached and a permission or elicitation arrives.
     pub detached_permission_policy: DetachedPermissionPolicy,
     /// When `true`, include `params._meta.seq` on every `session/update` notification.
     pub emit_seq_meta: bool,
-    /// When `true` (standalone `serve_stdio`), shut down all sessions on connection EOF/shutdown
-    /// and use blocking single-client delivery.
+    /// When `true` (standalone `serve_stdio`), shut down all sessions on connection EOF or
+    /// shutdown and use blocking single-client delivery.
     pub single_connection_mode: bool,
 }
 
@@ -339,7 +339,7 @@ impl SessionHost {
     }
 
     /// Shuts down all live sessions. When `force` is `true`, active worker tasks are aborted
-    /// immediately after signalling shutdown; otherwise workers drain gracefully.
+    /// immediately after signalling shutdown. Otherwise workers drain gracefully.
     pub async fn shutdown_all_with_force(&self, force: bool) {
         let mut handles: Vec<JoinHandle<()>> = Vec::new();
         {

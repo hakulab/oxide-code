@@ -72,7 +72,7 @@ impl Default for DetachedPermissionPolicy {
     }
 }
 
-/// Current execution/waiting activity of a hosted session.
+/// Current execution or waiting activity of a hosted session.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionActivityState {
