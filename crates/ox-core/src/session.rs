@@ -752,7 +752,6 @@ impl SessionStore {
         session_id: &str,
         message: &Message,
     ) -> Result<StoredMessage, SessionError> {
-        let role = role_to_str(message.role);
         let now = now_millis();
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
@@ -767,50 +766,26 @@ impl SessionStore {
             });
         }
 
-        let persisted_content = store_message_blobs(&tx, &message.content, now)?;
-        let content_json = serde_json::to_string(&persisted_content)?;
-        let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
-        let (persisted_display, display_json) =
-            persist_message_display(&tx, message.display.as_deref(), now)?;
-
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
             params![session_id],
             |row| row.get(0),
         )?;
 
-        tx.execute(
-            indoc! {"
-                INSERT INTO messages (
-                    session_id, seq, role, content, loaded_skills, display, created_at
-                )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            "},
-            params![
-                session_id,
-                seq,
-                role,
-                content_json,
-                loaded_skills_json,
-                display_json,
-                now
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
-        link_message_snapshots(&tx, session_id, seq, message)?;
+        let inserted = insert_message_row(&tx, session_id, seq, message, now)?;
 
         tx.commit()?;
 
         Ok(StoredMessage {
-            id,
+            id: inserted.id,
             session_id: session_id.to_owned(),
             seq,
             message: Message {
                 role: message.role,
-                content: persisted_content,
+                content: inserted.content,
                 loaded_skills: message.loaded_skills.clone(),
                 compaction: message.compaction.clone(),
-                display: persisted_display,
+                display: inserted.display,
             },
             created_at: now,
         })
@@ -876,30 +851,7 @@ impl SessionStore {
             )?;
 
             for (seq, message) in (start_seq..).zip(new_messages) {
-                let role = role_to_str(message.role);
-                let persisted_content = store_message_blobs(&tx, &message.content, now)?;
-                let content_json = serde_json::to_string(&persisted_content)?;
-                let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
-                let (_, display_json) =
-                    persist_message_display(&tx, message.display.as_deref(), now)?;
-                tx.execute(
-                    indoc! {"
-                        INSERT INTO messages (
-                            session_id, seq, role, content, loaded_skills, display, created_at
-                        )
-                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                    "},
-                    params![
-                        session_id,
-                        seq,
-                        role,
-                        content_json,
-                        loaded_skills_json,
-                        display_json,
-                        now
-                    ],
-                )?;
-                link_message_snapshots(&tx, session_id, seq, message)?;
+                _ = insert_message_row(&tx, session_id, seq, message, now)?;
             }
         }
 
@@ -1259,6 +1211,51 @@ const fn display_column_expr(has_message_display: bool) -> &'static str {
     } else {
         "NULL"
     }
+}
+
+struct InsertedMessageRow {
+    id: i64,
+    content: Vec<ContentBlock>,
+    display: Option<Box<MessageDisplay>>,
+}
+
+fn insert_message_row(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    seq: i64,
+    message: &Message,
+    now: i64,
+) -> Result<InsertedMessageRow, SessionError> {
+    let role = role_to_str(message.role);
+    let persisted_content = store_message_blobs(tx, &message.content, now)?;
+    let content_json = serde_json::to_string(&persisted_content)?;
+    let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
+    let (persisted_display, display_json) =
+        persist_message_display(tx, message.display.as_deref(), now)?;
+    tx.execute(
+        indoc! {"
+            INSERT INTO messages (
+                session_id, seq, role, content, loaded_skills, display, created_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "},
+        params![
+            session_id,
+            seq,
+            role,
+            content_json,
+            loaded_skills_json,
+            display_json,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    link_message_snapshots(tx, session_id, seq, message)?;
+    Ok(InsertedMessageRow {
+        id,
+        content: persisted_content,
+        display: persisted_display,
+    })
 }
 
 fn persist_message_display(

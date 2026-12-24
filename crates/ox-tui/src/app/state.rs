@@ -682,11 +682,12 @@ impl TranscriptState {
     }
 
     pub(super) fn discard_last_user_prompt(&mut self) {
-        let Some(entry_pos) = self
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry, TranscriptEntry::User(_)))
-        else {
+        let Some(entry_pos) = self.entries.iter().rposition(|entry| {
+            matches!(
+                entry,
+                TranscriptEntry::User(_) | TranscriptEntry::SubagentNotification { .. }
+            )
+        }) else {
             return;
         };
         let trailing_injected_shells = self.entries[entry_pos + 1..]

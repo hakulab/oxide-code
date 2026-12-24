@@ -1873,9 +1873,43 @@ fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
         Some("please $review this")
     );
     assert_eq!(app.input(), "please $review this");
+}
 
-    // PendingSubmit preserves raw `$review` across merge and Esc cancel.
-    app.set_input(String::new());
+#[test]
+fn inline_skill_pending_submit_preserves_raw_shorthand_across_merges_and_cancel() {
+    let temp = TempDir::new().expect("tempdir");
+    crate::test_support::write_test_skill(
+        temp.path(),
+        "review",
+        indoc! {"
+            ---
+            name: review
+            description: Review changes
+            ---
+
+            Review body.
+        "},
+    );
+    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let mut app = test_app().with_skills(&skills);
+
+    // None + Some merge preserves raw `$review` in display_content.
+    app.begin_manual_compaction();
+    type_text(&mut app, "plain first");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut app, "then $review second");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let drained = app
+        .finish_manual_compaction()
+        .expect("merged pending submit");
+    assert_eq!(
+        drained.display_content,
+        Some(vec![ContentBlock::Text {
+            text: "plain first\n\nthen $review second".into(),
+        }])
+    );
+
+    // Some + None merge and Esc cancel restore raw `$review` into the composer.
     app.begin_manual_compaction();
     type_text(&mut app, "queued $review one");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);

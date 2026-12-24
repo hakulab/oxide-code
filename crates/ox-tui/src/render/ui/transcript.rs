@@ -30,7 +30,7 @@ use crate::render::transcript_cache::{
 };
 use crate::render::wrapping::{WrapOptions, truncate_spans_to_width, wrap_line, wrap_owned_line};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
-use crate::style::theme::RenderCtx;
+use crate::style::theme::{RenderCtx, Theme};
 
 const SHELL_COLLAPSED_LINES: usize = 3;
 const THINKING_PREVIEW_MAX_COLS: usize = 60;
@@ -766,6 +766,17 @@ fn render_entry_markdown(
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) -> RenderedMarkdown {
+    render_entry_markdown_with_offset(text, width, entry_idx, 0, cache, ctx)
+}
+
+fn render_entry_markdown_with_offset(
+    text: &str,
+    width: Option<u16>,
+    entry_idx: usize,
+    block_idx_offset: usize,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) -> RenderedMarkdown {
     let md_opts = MarkdownOptions::new(ctx.render.theme)
         .width(width)
         .ascii(ctx.ascii)
@@ -774,11 +785,12 @@ fn render_entry_markdown(
     if let Some(copied) = ctx.copied_block
         && copied.surface == ctx.surface
         && copied.entry_idx == entry_idx
+        && let Some(local_block_idx) = copied.block_idx.checked_sub(block_idx_offset)
         && let Some(label) = ctx.copied_label
     {
         apply_copied_feedback(
             &mut rendered,
-            copied.block_idx,
+            local_block_idx,
             label,
             ctx.render.theme.tool.ok,
         );
@@ -1181,10 +1193,7 @@ fn render_subagent_notification_entry(
             };
             let target = (!raw_target.trim().is_empty())
                 .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
-            let badge = match single.status {
-                SubagentNotificationStatus::Completed => "completed".to_owned(),
-                SubagentNotificationStatus::Failed => "failed".to_owned(),
-            };
+            let badge = single.status.as_str().to_owned();
             (name, target, badge)
         }
         many => {
@@ -1267,6 +1276,7 @@ fn render_expanded_subagent_notifications(
     let theme = ctx.render.theme;
     let mut body_lines = Vec::new();
     let mut body_code_hits = Vec::new();
+    let mut code_block_offset = 0usize;
     let is_batched = notifications.len() > 1;
 
     for (idx, item) in notifications.iter().enumerate() {
@@ -1274,35 +1284,25 @@ fn render_expanded_subagent_notifications(
             body_lines.push(Line::from(gutter_ctx.gutter.clone()));
         }
         if is_batched {
-            let status_label = match item.status {
-                SubagentNotificationStatus::Completed => "completed",
-                SubagentNotificationStatus::Failed => "failed",
-            };
-            let style = match item.status {
-                SubagentNotificationStatus::Completed => theme.tool.ok,
-                SubagentNotificationStatus::Failed => theme.tool.error,
-            };
-            let clean_name = super::tool_call::sanitize_body_line(&item.agent_name);
             super::tool_call::push_gutter_line(
                 &mut body_lines,
-                Line::from(Span::styled(
-                    format!("{clean_name} ({status_label})"),
-                    style,
-                )),
+                subagent_notification_subheader(item, theme),
                 &gutter_ctx,
             );
         }
 
-        push_subagent_notification_body(
-            &mut body_lines,
-            &mut body_code_hits,
-            item,
-            is_batched,
-            entry_idx,
-            cache,
-            &gutter_ctx,
-            ctx,
-        );
+        let mut item_cache = MarkdownCache::new();
+        let active_cache = if is_batched {
+            &mut item_cache
+        } else {
+            &mut *cache
+        };
+        let mut sink = SubagentBodySink {
+            lines: &mut body_lines,
+            code_hits: &mut body_code_hits,
+            code_block_offset: &mut code_block_offset,
+        };
+        push_subagent_notification_body(item, entry_idx, active_cache, &gutter_ctx, ctx, &mut sink);
     }
 
     let prefix_width = gutter_ctx.gutter.content.width();
@@ -1324,19 +1324,35 @@ fn render_expanded_subagent_notifications(
     action
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders a single notification body inside the transcript expansion context"
-)]
-fn push_subagent_notification_body(
-    body_lines: &mut Vec<Line<'static>>,
-    body_code_hits: &mut Vec<RawCodeBlockHit>,
+pub(super) fn subagent_notification_subheader(
     item: &SubagentNotification,
-    is_batched: bool,
+    theme: &Theme,
+) -> Line<'static> {
+    let status_label = item.status.as_str();
+    let style = match item.status {
+        SubagentNotificationStatus::Completed => theme.tool.ok,
+        SubagentNotificationStatus::Failed => theme.tool.error,
+    };
+    let clean_name = super::tool_call::sanitize_body_line(&item.agent_name);
+    Line::from(Span::styled(
+        format!("{clean_name} ({status_label})"),
+        style,
+    ))
+}
+
+struct SubagentBodySink<'a> {
+    lines: &'a mut Vec<Line<'static>>,
+    code_hits: &'a mut Vec<RawCodeBlockHit>,
+    code_block_offset: &'a mut usize,
+}
+
+fn push_subagent_notification_body(
+    item: &SubagentNotification,
     entry_idx: usize,
     cache: &mut MarkdownCache,
     gutter_ctx: &super::tool_call::GutterCtx<'_>,
     ctx: TranscriptCtx<'_>,
+    sink: &mut SubagentBodySink<'_>,
 ) {
     let theme = ctx.render.theme;
     let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
@@ -1345,32 +1361,36 @@ fn push_subagent_notification_body(
             let trimmed = item.detail.trim();
             if trimmed.is_empty() {
                 super::tool_call::push_gutter_line(
-                    body_lines,
+                    sink.lines,
                     Line::from(Span::styled("(no text output)", theme.chrome.muted)),
                     gutter_ctx,
                 );
             } else {
-                let mut item_cache = MarkdownCache::new();
-                let active_cache = if is_batched {
-                    &mut item_cache
-                } else {
-                    &mut *cache
-                };
-                let rendered = render_entry_markdown(
+                let offset = *sink.code_block_offset;
+                let rendered = render_entry_markdown_with_offset(
                     trimmed,
                     (body_width > 0).then_some(body_width),
                     entry_idx,
-                    active_cache,
+                    offset,
+                    cache,
                     ctx,
                 );
-                push_gutter_markdown_lines(
-                    body_lines,
+                let block_count = rendered
+                    .copy_anchors
+                    .iter()
+                    .map(|anchor| anchor.block_idx + 1)
+                    .max()
+                    .unwrap_or(0);
+                push_gutter_markdown_lines_with_offset(
+                    sink.lines,
                     rendered,
                     gutter_ctx,
                     ctx.surface,
                     entry_idx,
-                    body_code_hits,
+                    offset,
+                    sink.code_hits,
                 );
+                *sink.code_block_offset += block_count;
             }
         }
         SubagentNotificationStatus::Failed => {
@@ -1381,7 +1401,7 @@ fn push_subagent_notification_body(
             };
             if text.trim().is_empty() {
                 super::tool_call::push_gutter_line(
-                    body_lines,
+                    sink.lines,
                     Line::from(Span::styled("(no error detail)", theme.chrome.muted)),
                     gutter_ctx,
                 );
@@ -1389,7 +1409,7 @@ fn push_subagent_notification_body(
                 for raw_line in text.lines() {
                     let clean = super::tool_call::sanitize_body_line(raw_line);
                     super::tool_call::push_gutter_line(
-                        body_lines,
+                        sink.lines,
                         Line::from(Span::styled(clean.into_owned(), theme.tool.error)),
                         gutter_ctx,
                     );
@@ -1462,6 +1482,20 @@ fn push_gutter_markdown_lines(
     entry_idx: usize,
     code_hits: &mut Vec<RawCodeBlockHit>,
 ) {
+    push_gutter_markdown_lines_with_offset(
+        out, rendered, gutter_ctx, surface, entry_idx, 0, code_hits,
+    );
+}
+
+fn push_gutter_markdown_lines_with_offset(
+    out: &mut Vec<Line<'static>>,
+    rendered: RenderedMarkdown,
+    gutter_ctx: &super::tool_call::GutterCtx<'_>,
+    surface: CodeBlockSurface,
+    entry_idx: usize,
+    block_idx_offset: usize,
+    code_hits: &mut Vec<RawCodeBlockHit>,
+) {
     let gutter_w = gutter_ctx.gutter.content.width();
     let mut anchor_idx = 0usize;
     for (idx, line) in rendered.lines.into_iter().enumerate() {
@@ -1477,7 +1511,7 @@ fn push_gutter_markdown_lines(
                 id: CodeBlockId {
                     surface,
                     entry_idx,
-                    block_idx: anchor.block_idx,
+                    block_idx: block_idx_offset + anchor.block_idx,
                 },
                 code: anchor.code.clone(),
             });

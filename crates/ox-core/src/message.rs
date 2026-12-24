@@ -101,6 +101,17 @@ pub enum SubagentNotificationStatus {
     Failed,
 }
 
+impl SubagentNotificationStatus {
+    /// Returns the lowercase status label (`"completed"` or `"failed"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// Structured display metadata for a background subagent completion or failure notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubagentNotification {
@@ -133,6 +144,28 @@ pub enum MessageDisplay {
     },
 }
 
+impl MessageDisplay {
+    /// Returns the raw user prompt blocks when this display metadata is
+    /// [`Self::UserPrompt`].
+    #[must_use]
+    pub fn as_user_prompt(&self) -> Option<&[ContentBlock]> {
+        match self {
+            Self::UserPrompt { content } => Some(content),
+            Self::SubagentNotifications { .. } => None,
+        }
+    }
+
+    /// Consumes this display metadata and returns the raw user prompt blocks when it is
+    /// [`Self::UserPrompt`].
+    #[must_use]
+    pub fn into_user_prompt(self) -> Option<Vec<ContentBlock>> {
+        match self {
+            Self::UserPrompt { content } => Some(content),
+            Self::SubagentNotifications { .. } => None,
+        }
+    }
+}
+
 /// A single conversation turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -147,8 +180,7 @@ pub struct Message {
     /// serialized onto provider wires).
     #[serde(skip)]
     pub compaction: Option<Box<CompactionMetadata>>,
-    /// Host-tracked display metadata for rendering this message (never serialized onto provider
-    /// wires).
+    /// Host-tracked display metadata for rendering this message (omitted from provider wires).
     #[serde(skip)]
     pub display: Option<Box<MessageDisplay>>,
 }
@@ -203,20 +235,19 @@ impl Message {
     /// to [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is present.
     #[must_use]
     pub fn display_content(&self) -> &[ContentBlock] {
-        match self.display.as_deref() {
-            Some(MessageDisplay::UserPrompt { content }) => content,
-            Some(MessageDisplay::SubagentNotifications { .. }) | None => &self.content,
-        }
+        self.display
+            .as_deref()
+            .and_then(MessageDisplay::as_user_prompt)
+            .unwrap_or(&self.content)
     }
 
     /// Consumes this message and returns its user-facing content blocks, falling back to
     /// [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is present.
     #[must_use]
     pub fn into_display_content(self) -> Vec<ContentBlock> {
-        match self.display.map(|display| *display) {
-            Some(MessageDisplay::UserPrompt { content }) => content,
-            Some(MessageDisplay::SubagentNotifications { .. }) | None => self.content,
-        }
+        self.display
+            .and_then(|display| display.into_user_prompt())
+            .unwrap_or(self.content)
     }
 
     /// Creates a user message containing a single text block.

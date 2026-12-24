@@ -16,7 +16,7 @@ use super::tool_call::{
     GutterCtx, ToolCallView, push_gutter_line, render_tool_call_full, sanitize_body_line,
     tool_call_title_target,
 };
-use super::transcript::format_archive_pointer_hint;
+use super::transcript::{format_archive_pointer_hint, subagent_notification_subheader};
 use crate::app::{
     App, CachedEntryViewerLines, EntryViewerCacheKey, EntryViewerState, ToolCallStatus,
     TranscriptEntry,
@@ -275,21 +275,9 @@ fn push_subagent_notification_viewer_lines(
             out.push(Line::default());
         }
         if is_batched {
-            let status_label = match item.status {
-                SubagentNotificationStatus::Completed => "completed",
-                SubagentNotificationStatus::Failed => "failed",
-            };
-            let style = match item.status {
-                SubagentNotificationStatus::Completed => theme.tool.ok,
-                SubagentNotificationStatus::Failed => theme.tool.error,
-            };
-            let clean_name = sanitize_body_line(&item.agent_name);
             push_gutter_line(
                 out,
-                Line::from(Span::styled(
-                    format!("{clean_name} ({status_label})"),
-                    style,
-                )),
+                subagent_notification_subheader(item, theme),
                 &gutter_ctx,
             );
         }
@@ -442,10 +430,7 @@ fn format_entry_title(entry: &TranscriptEntry, config: &TuiConfig) -> String {
             match notifications.as_slice() {
                 [single] => {
                     let clean_name = sanitize_body_line(&single.agent_name);
-                    let status = match single.status {
-                        SubagentNotificationStatus::Completed => "completed",
-                        SubagentNotificationStatus::Failed => "failed",
-                    };
+                    let status = single.status.as_str();
                     format!("{icon} {clean_name} ({status})")
                 }
                 many => {

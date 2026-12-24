@@ -29,15 +29,16 @@ Indexes on `sessions` back recency-ordered session listing, active / archived fi
 
 ### `messages`
 
-| Column          | Type         | Description                                                                          |
-| --------------- | ------------ | ------------------------------------------------------------------------------------ |
-| `id`            | `INTEGER PK` | Auto-incrementing row identifier                                                     |
-| `session_id`    | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)                         |
-| `seq`           | `INTEGER`    | Zero-based sequence number within the session                                        |
-| `role`          | `TEXT`       | `"user"` or `"assistant"`                                                            |
-| `content`       | `TEXT`       | JSON-encoded array of message content blocks                                         |
-| `loaded_skills` | `TEXT`       | JSON-encoded array of host-tracked loaded [skill][Skills] names (defaults to `'[]'`) |
-| `created_at`    | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                       |
+| Column          | Type         | Description                                                                                   |
+| --------------- | ------------ | --------------------------------------------------------------------------------------------- |
+| `id`            | `INTEGER PK` | Auto-incrementing row identifier                                                              |
+| `session_id`    | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`)                                  |
+| `seq`           | `INTEGER`    | Zero-based sequence number within the session                                                 |
+| `role`          | `TEXT`       | `"user"` or `"assistant"`                                                                     |
+| `content`       | `TEXT`       | JSON-encoded array of message content blocks                                                  |
+| `loaded_skills` | `TEXT`       | JSON-encoded array of host-tracked loaded [skill][Skills] names (defaults to `'[]'`)          |
+| `display`       | `TEXT`       | Optional JSON-encoded host-tracked display metadata (`UserPrompt` or `SubagentNotifications`) |
+| `created_at`    | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds                                                |
 
 `UNIQUE (session_id, seq)` enforces a single ordered message per sequence slot within each session.
 

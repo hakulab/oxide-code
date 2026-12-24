@@ -1202,15 +1202,13 @@ impl App {
         self.activity.clear_typing();
         let mut resolved = self.composer.take_submission();
         self.record_prompt_history(&resolved.history_text, resolved.has_leading_space);
-        let raw_content = resolved.content.clone();
-        let loaded_skills = match self.session.skills.as_deref() {
+        let (loaded_skills, display_content) = match self.session.skills.as_deref() {
             Some(skills) => {
                 let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
                 router.expand_inline_skills_in_blocks(&mut resolved.content, skills)
             }
-            None => Vec::new(),
+            None => (Vec::new(), None),
         };
-        let display_content = (!loaded_skills.is_empty()).then_some(raw_content);
         ComposerSubmission {
             content: resolved.content,
             loaded_skills,

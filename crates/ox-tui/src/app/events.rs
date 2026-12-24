@@ -31,15 +31,7 @@ struct ToolResultUpdate {
 
 impl App {
     pub fn submit_user_blocks(&mut self, content: Vec<ContentBlock>) -> Vec<Message> {
-        self.submit_user_blocks_with_skills(content, Vec::new())
-    }
-
-    pub fn submit_user_blocks_with_skills(
-        &mut self,
-        content: Vec<ContentBlock>,
-        loaded_skills: Vec<String>,
-    ) -> Vec<Message> {
-        self.submit_user_blocks_with_display(content, loaded_skills, None)
+        self.submit_user_blocks_with_display(content, Vec::new(), None)
     }
 
     pub fn submit_user_blocks_with_display(
@@ -703,6 +695,13 @@ pub(super) fn user_message_to_transcript_entry(message: &Message) -> TranscriptE
     TranscriptEntry::User(message_text(message))
 }
 
+pub(super) fn non_empty_user_message_to_transcript_entry(
+    message: &Message,
+) -> Option<TranscriptEntry> {
+    let entry = user_message_to_transcript_entry(message);
+    (!matches!(&entry, TranscriptEntry::User(text) if text.is_empty())).then_some(entry)
+}
+
 pub(super) fn messages_to_transcript_entries(
     messages: &[Message],
     has_leading_compaction_summary: bool,
@@ -715,18 +714,8 @@ pub(super) fn messages_to_transcript_entries(
         }
         match msg.role {
             Role::User => {
-                if let Some(MessageDisplay::SubagentNotifications { notifications }) =
-                    msg.display_metadata()
-                    && !notifications.is_empty()
-                {
-                    entries.push(TranscriptEntry::SubagentNotification {
-                        notifications: notifications.clone(),
-                    });
-                    continue;
-                }
-                let text = message_text(msg);
-                if !text.is_empty() {
-                    entries.push(TranscriptEntry::User(text));
+                if let Some(entry) = non_empty_user_message_to_transcript_entry(msg) {
+                    entries.push(entry);
                 }
             }
             Role::Assistant => {

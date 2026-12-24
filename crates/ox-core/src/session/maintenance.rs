@@ -6,7 +6,7 @@ use indoc::indoc;
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use super::{SessionError, SessionStore};
-use crate::message::{AttachmentSource, ContentBlock};
+use crate::message::{AttachmentSource, ContentBlock, MessageDisplay};
 use crate::sqlite::{now_millis, sqlite_file_sizes};
 
 /// Retention criteria and safety guards for [`SessionStore::prune_sessions`].
@@ -157,7 +157,7 @@ impl SessionStore {
         candidates.reverse();
 
         let candidate_ids: HashSet<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
-        let orphan_blobs = find_orphan_blobs(&tx, &candidate_ids)?;
+        let orphan_blobs = find_orphan_blobs(&tx, &candidate_ids, self.has_message_display)?;
 
         if !policy.dry_run {
             {
@@ -196,7 +196,7 @@ impl SessionStore {
     pub fn gc_orphan_blobs(&self) -> Result<BlobGcReport, SessionError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let empty: HashSet<&str> = HashSet::new();
-        let orphan_blobs = find_orphan_blobs(&tx, &empty)?;
+        let orphan_blobs = find_orphan_blobs(&tx, &empty, self.has_message_display)?;
 
         {
             let mut delete_blob = tx.prepare("DELETE FROM blobs WHERE sha256 = ?1")?;
@@ -280,6 +280,7 @@ fn load_scoped_sessions(
 fn find_orphan_blobs(
     tx: &Transaction<'_>,
     pruned_session_ids: &HashSet<&str>,
+    has_message_display: bool,
 ) -> Result<Vec<(String, u64)>, SessionError> {
     let blobs: Vec<(String, u64)> = {
         let mut stmt = tx.prepare("SELECT sha256, size_bytes FROM blobs ORDER BY sha256 ASC")?;
@@ -311,14 +312,26 @@ fn find_orphan_blobs(
                 continue;
             }
             let blocks: Vec<ContentBlock> = serde_json::from_str(&content_json)?;
-            for block in blocks {
-                if let ContentBlock::Attachment {
-                    source: AttachmentSource::BlobRef { sha256, .. },
-                    ..
-                } = block
-                {
-                    referenced.insert(sha256);
-                }
+            collect_blob_refs(&blocks, &mut referenced);
+        }
+    }
+    if has_message_display {
+        let mut stmt = tx.prepare(indoc! {"
+            SELECT session_id, display
+            FROM messages
+            WHERE display IS NOT NULL AND instr(display, '\"blob_ref\"') > 0
+        "})?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (session_id, display_json) = row?;
+            if pruned_session_ids.contains(session_id.as_str()) {
+                continue;
+            }
+            let display: MessageDisplay = serde_json::from_str(&display_json)?;
+            if let Some(blocks) = display.as_user_prompt() {
+                collect_blob_refs(blocks, &mut referenced);
             }
         }
     }
@@ -344,4 +357,16 @@ fn find_orphan_blobs(
         .into_iter()
         .filter(|(sha256, _)| !referenced.contains(sha256))
         .collect())
+}
+
+fn collect_blob_refs(blocks: &[ContentBlock], referenced: &mut HashSet<String>) {
+    for block in blocks {
+        if let ContentBlock::Attachment {
+            source: AttachmentSource::BlobRef { sha256, .. },
+            ..
+        } = block
+        {
+            referenced.insert(sha256.clone());
+        }
+    }
 }

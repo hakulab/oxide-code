@@ -47,8 +47,7 @@ pub struct PeerMessage {
     /// Sender session metadata attached to cross-process peer messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_meta: Option<PeerSenderMeta>,
-    /// Structured display metadata attached to background subagent completion/failure
-    /// notifications.
+    /// Structured display metadata for background subagent completion or failure notifications.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagent_notification: Option<SubagentNotification>,
 }

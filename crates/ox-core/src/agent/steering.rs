@@ -101,24 +101,22 @@ impl SteeringMessage {
     }
 
     /// Returns the user-facing content blocks for rendering or recalling this steering message,
-    /// falling back to [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is
-    /// present.
+    /// falling back to [`Self::content`] without a [`MessageDisplay::UserPrompt`] override.
     #[must_use]
     pub fn display_content(&self) -> &[ContentBlock] {
-        match self.display.as_deref() {
-            Some(MessageDisplay::UserPrompt { content }) => content,
-            Some(MessageDisplay::SubagentNotifications { .. }) | None => &self.content,
-        }
+        self.display
+            .as_deref()
+            .and_then(MessageDisplay::as_user_prompt)
+            .unwrap_or(&self.content)
     }
 
     /// Consumes this steering message and returns its user-facing content blocks, falling back to
-    /// [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is present.
+    /// [`Self::content`] without a [`MessageDisplay::UserPrompt`] override.
     #[must_use]
     pub fn into_display_content(self) -> Vec<ContentBlock> {
-        match self.display.map(|display| *display) {
-            Some(MessageDisplay::UserPrompt { content }) => content,
-            Some(MessageDisplay::SubagentNotifications { .. }) | None => self.content,
-        }
+        self.display
+            .and_then(|display| display.into_user_prompt())
+            .unwrap_or(self.content)
     }
 
     /// Returns `true` when the message contains neither non-whitespace text nor attachments.

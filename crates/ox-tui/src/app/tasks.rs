@@ -14,7 +14,7 @@ use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateSta
 
 use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls,
-    user_message_to_transcript_entry,
+    non_empty_user_message_to_transcript_entry,
 };
 use super::{
     App, AppAction, ExpandState, FocusTarget, FullscreenMode, LocalNotice, NormalFocus,
@@ -228,8 +228,7 @@ impl BackgroundTaskRecord {
                 | AgentEvent::SessionModeChanged(_),
             ) => {}
             Err(AgentEvent::SteeringInjected { message, .. }) => {
-                let entry = user_message_to_transcript_entry(&message);
-                if !matches!(&entry, TranscriptEntry::User(text) if text.is_empty()) {
+                if let Some(entry) = non_empty_user_message_to_transcript_entry(&message) {
                     self.entries.push(entry);
                 }
             }
