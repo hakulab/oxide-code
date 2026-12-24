@@ -1236,6 +1236,12 @@ impl App {
                 self.composer.reset_history_browsing();
                 self.activity.record_typing(now);
             }
+            CommandId::ClearInput => {
+                if !self.composer.is_empty() {
+                    self.composer.clear_all();
+                    self.activity.record_typing(now);
+                }
+            }
             CommandId::HistoryPrev => {
                 if self.composer.is_empty() && self.recall_pending_steering() {
                     return;
@@ -1910,6 +1916,13 @@ pub(super) fn apply_text_input_command(input: &mut TextInput, command: CommandId
         }
         CommandId::KillToLineEnd => {
             input.kill_to_line_end();
+            true
+        }
+        CommandId::ClearInput => {
+            if input.is_empty() {
+                return false;
+            }
+            input.clear();
             true
         }
         CommandId::KillWordLeft => {
