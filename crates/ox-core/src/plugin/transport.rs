@@ -525,6 +525,7 @@ async fn run_reader<R>(
     let mut buf = Vec::new();
     let in_flight_callbacks: InFlightCallbacks = Arc::new(StdMutex::new(HashMap::new()));
     let disconnect_token = CancellationToken::new();
+    let _disconnect_guard = disconnect_token.clone().drop_guard();
     let mut next_callback_gen: u64 = 0;
 
     loop {
@@ -709,9 +710,7 @@ fn enqueue_bytes(
 }
 
 fn send_cancel_notification(writer_tx: &StdMutex<Option<mpsc::UnboundedSender<Vec<u8>>>>, id: u64) {
-    let params = serde_json::to_value(CancelRequestParams { id: json!(id) })
-        .unwrap_or_else(|_| json!({ "id": id }));
-    let notification = ox_jsonrpc::Notification::new(CANCEL_REQUEST_METHOD, params);
+    let notification = ox_jsonrpc::Notification::cancel_request(id);
     if let Ok(bytes) = frame_message(&notification) {
         _ = enqueue_bytes(writer_tx, bytes);
     }
@@ -837,7 +836,7 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use ox_jsonrpc::{CANCEL_REQUEST_METHOD, Notification, REQUEST_CANCELLED, Request, Response};
+    use ox_jsonrpc::{Notification, REQUEST_CANCELLED, Request, Response};
     use serde_json::{Value, json};
     use tokio::io::{AsyncWriteExt as _, BufReader};
     use tokio::sync::Notify;
@@ -1331,7 +1330,7 @@ mod tests {
                 _params: Value,
                 cancel: CancellationToken,
             ) -> Result<Value, RpcError> {
-                self.started.notify_waiters();
+                self.started.notify_one();
                 cancel.cancelled().await;
                 self.cancelled.store(true, Ordering::SeqCst);
                 Err(RpcError::request_cancelled("callback cancelled"))
@@ -1360,12 +1359,9 @@ mod tests {
 
         started.notified().await;
 
-        ox_jsonrpc::write_message(
-            &mut plugin_write,
-            &Notification::new(CANCEL_REQUEST_METHOD, json!({ "id": "guard-1" })),
-        )
-        .await
-        .expect("write $/cancelRequest");
+        ox_jsonrpc::write_message(&mut plugin_write, &Notification::cancel_request("guard-1"))
+            .await
+            .expect("write $/cancelRequest");
 
         let reply_line = tokio::time::timeout(
             Duration::from_secs(2),
@@ -1382,5 +1378,62 @@ mod tests {
             Some(REQUEST_CANCELLED)
         );
         assert!(cancelled.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn dropping_transport_cancels_in_flight_host_callback() {
+        struct BlockingCallback {
+            started: Arc<Notify>,
+            cancelled: Arc<Notify>,
+        }
+
+        #[async_trait]
+        impl HostCallback for BlockingCallback {
+            async fn handle_request(
+                &self,
+                method: &str,
+                _params: Value,
+            ) -> Result<Value, RpcError> {
+                Err(RpcError::method_not_found(method))
+            }
+
+            async fn handle_request_cancellable(
+                &self,
+                _method: &str,
+                _params: Value,
+                cancel: CancellationToken,
+            ) -> Result<Value, RpcError> {
+                self.started.notify_one();
+                cancel.cancelled().await;
+                self.cancelled.notify_one();
+                Err(RpcError::request_cancelled("transport dropped"))
+            }
+        }
+
+        let started = Arc::new(Notify::new());
+        let cancelled = Arc::new(Notify::new());
+        let callback = Arc::new(BlockingCallback {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+        });
+
+        let (host_io, plugin_io) = tokio::io::duplex(4096);
+        let (host_read, host_write) = tokio::io::split(host_io);
+        let (_plugin_read, mut plugin_write) = tokio::io::split(plugin_io);
+        let transport = PluginTransport::from_io(host_read, host_write, callback);
+
+        ox_jsonrpc::write_message(
+            &mut plugin_write,
+            &Request::new("guard-drop", "host/complete", json!({ "prompt": "hi" })),
+        )
+        .await
+        .expect("write callback request");
+
+        started.notified().await;
+        drop(transport);
+
+        tokio::time::timeout(Duration::from_secs(2), cancelled.notified())
+            .await
+            .expect("dropping transport should cancel in-flight callback");
     }
 }

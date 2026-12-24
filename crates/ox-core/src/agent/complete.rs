@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
@@ -163,19 +163,24 @@ fn resolve_complete_target(
         return Err(HostCompleteError::InvalidParams(format!(
             "unknown profile `{profile}`"
         )));
+    } else if let Some(target) = resolver.and_then(|res| res.resolve(None, None, None).ok()) {
+        (
+            target.wire,
+            target.model,
+            target
+                .provider
+                .or_else(|| default_provider.map(str::to_owned)),
+            params.max_tokens,
+            params.reasoning_effort,
+        )
     } else {
-        let provider = default_provider.map(str::to_owned).or_else(|| {
-            resolver
-                .and_then(|res| res.resolve(None, None, None).ok())
-                .and_then(|target| target.provider)
-        });
         (
             default_wire,
             params
                 .model
                 .clone()
                 .unwrap_or_else(|| default_model.to_owned()),
-            provider,
+            default_provider.map(str::to_owned),
             params.max_tokens,
             params.reasoning_effort,
         )
@@ -205,7 +210,7 @@ async fn execute_complete_request(
         return Err(HostCompleteError::Cancelled);
     }
 
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let model = target.req.model.clone();
     let provider = target
         .provider
@@ -218,28 +223,14 @@ async fn execute_complete_request(
 
     let outcome = {
         let run = execute_complete_stream(target.wire, target.req, &mut stage, &model, provider);
+        let timeout = sleep_or_pending(budget_ms.map(Duration::from_millis));
         tokio::pin!(run);
-
-        match budget_ms {
-            Some(ms) => {
-                let timed = tokio::time::timeout(Duration::from_millis(ms), &mut run);
-                tokio::pin!(timed);
-                tokio::select! {
-                    biased;
-                    () = cancelled_or_pending(cancel.as_ref()) => CompleteSelectOutcome::Cancelled,
-                    res = &mut timed => match res {
-                        Ok(inner) => CompleteSelectOutcome::Finished(inner),
-                        Err(_) => CompleteSelectOutcome::TimedOut,
-                    },
-                }
-            }
-            None => {
-                tokio::select! {
-                    biased;
-                    () = cancelled_or_pending(cancel.as_ref()) => CompleteSelectOutcome::Cancelled,
-                    res = &mut run => CompleteSelectOutcome::Finished(res),
-                }
-            }
+        tokio::pin!(timeout);
+        tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel.as_ref()) => CompleteSelectOutcome::Cancelled,
+            res = &mut run => CompleteSelectOutcome::Finished(res),
+            () = &mut timeout => CompleteSelectOutcome::TimedOut,
         }
     };
 
@@ -301,6 +292,13 @@ async fn execute_complete_stream(
         content,
         stop_reason,
     })
+}
+
+async fn sleep_or_pending(duration: Option<Duration>) {
+    match duration {
+        Some(delay) => tokio::time::sleep(delay).await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]
@@ -492,13 +490,11 @@ mod tests {
     struct DropFlagStream {
         first_event: Option<Result<ResponseEvent, ClientError>>,
         dropped: Arc<AtomicBool>,
-        drop_notify: Arc<Notify>,
     }
 
     impl Drop for DropFlagStream {
         fn drop(&mut self) {
             self.dropped.store(true, Ordering::SeqCst);
-            self.drop_notify.notify_waiters();
         }
     }
 
@@ -517,25 +513,22 @@ mod tests {
     struct HangingWire {
         mode: HangingMode,
         dropped: Arc<AtomicBool>,
-        drop_notify: Arc<Notify>,
         started: Arc<Notify>,
     }
 
     #[async_trait]
     impl Wire for HangingWire {
         async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
-            self.started.notify_waiters();
+            self.started.notify_one();
             match self.mode {
                 HangingMode::Connect => std::future::pending().await,
                 HangingMode::FirstToken => Ok(Box::pin(DropFlagStream {
                     first_event: None,
                     dropped: Arc::clone(&self.dropped),
-                    drop_notify: Arc::clone(&self.drop_notify),
                 })),
                 HangingMode::Streaming => Ok(Box::pin(DropFlagStream {
                     first_event: Some(Ok(ResponseEvent::TextDelta("partial".into()))),
                     dropped: Arc::clone(&self.dropped),
-                    drop_notify: Arc::clone(&self.drop_notify),
                 })),
             }
         }
@@ -568,7 +561,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn run_host_complete_reports_timeout_stage_and_drops_stream() {
         for (mode, expected_stage, expect_stream_drop) in [
             (HangingMode::Connect, "stage=connect", false),
@@ -579,7 +572,6 @@ mod tests {
             let wire: Arc<dyn Wire> = Arc::new(HangingWire {
                 mode,
                 dropped: Arc::clone(&dropped),
-                drop_notify: Arc::new(Notify::new()),
                 started: Arc::new(Notify::new()),
             });
             let resolver = FixedProviderResolver {
@@ -625,12 +617,10 @@ mod tests {
     #[tokio::test]
     async fn run_host_complete_cancellable_aborts_and_drops_in_flight_stream() {
         let dropped = Arc::new(AtomicBool::new(false));
-        let drop_notify = Arc::new(Notify::new());
         let started = Arc::new(Notify::new());
         let wire: Arc<dyn Wire> = Arc::new(HangingWire {
             mode: HangingMode::FirstToken,
             dropped: Arc::clone(&dropped),
-            drop_notify: Arc::clone(&drop_notify),
             started: Arc::clone(&started),
         });
         let cancel = CancellationToken::new();

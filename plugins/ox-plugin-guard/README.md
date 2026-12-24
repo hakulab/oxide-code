@@ -33,7 +33,7 @@ On `PermissionRequest` rules, evaluators return a three-way permission verdict (
 }
 ```
 
-When a rule fails with an error, timeout, or malformed verdict, `ox-plugin-guard` logs a warning and applies `on_error`: `"block"` rejects the event, `"ask"` falls back to interactive confirmation (valid on `PermissionRequest` rules), and `"allow"` continues.
+When a rule fails with an error, timeout, or malformed verdict, `ox-plugin-guard` logs a warning and applies `on_error`: `"block"` rejects the event, `"ask"` falls back to interactive confirmation (valid on `PermissionRequest` rules), and `"allow"` continues. Consecutive failures per `(rule, session)` trip a circuit breaker that short-circuits subsequent evaluations during its cooldown before probing again and resetting on success or config reload (see [`src/circuit.rs`](src/circuit.rs) for defaults).
 
 ## Configuration
 

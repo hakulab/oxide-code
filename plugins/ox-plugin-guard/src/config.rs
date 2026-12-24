@@ -23,6 +23,9 @@ pub const DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS: u32 = 4_096;
 /// Default timeout in milliseconds for the `[auto_classifier]` preset.
 pub const DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS: u64 = 15_000;
 
+/// Canonical rule name assigned to the expanded `[auto_classifier]` preset rule.
+pub(crate) const AUTO_CLASSIFIER_RULE_NAME: &str = "auto-classifier";
+
 const DEFAULT_GUARD_TOML: &str = include_str!("../default.toml");
 
 static BUILTIN_DEFAULT_CONFIG: LazyLock<GuardConfig> = LazyLock::new(|| {
@@ -366,7 +369,7 @@ impl AutoClassifierConfig {
             return None;
         }
         Some(GuardRule {
-            name: Some("auto-classifier".to_owned()),
+            name: Some(AUTO_CLASSIFIER_RULE_NAME.to_owned()),
             event: HookEvent::PermissionRequest,
             kind: GuardKind::Prompt,
             matchers: Vec::new(),

@@ -227,16 +227,9 @@ impl WorkspaceHostCallback {
                     state.model_resolver.clone(),
                 )
             };
-        let (default_wire, default_model) = match state_resolver
-            .as_deref()
-            .and_then(|resolver| resolver.resolve(None, None, None).ok())
-        {
-            Some(target) => (target.wire, target.model),
-            None => (state_wire, state_model),
-        };
         let result = ox_core::agent::run_host_complete_cancellable(
-            default_wire,
-            &default_model,
+            state_wire,
+            &state_model,
             &complete,
             state_resolver.as_deref(),
             cancel,
@@ -387,21 +380,6 @@ impl WorkspaceHostCallback {
     }
 }
 
-fn build_invoke_tool_context(
-    workdir: PathBuf,
-    trusted: Option<bool>,
-    session_id: Option<String>,
-) -> ToolContext {
-    let mut ctx = ToolContext::new(workdir);
-    if let Some(trusted) = trusted {
-        ctx = ctx.with_trusted(trusted);
-    }
-    if let Some(sid) = session_id {
-        ctx = ctx.with_session_id(sid);
-    }
-    ctx
-}
-
 fn resolve_invoke_tool_read_only(name: &str, tools: Option<&ToolRegistry>) -> Option<bool> {
     if name == INVOKE_SUBAGENT_TOOL_NAME {
         Some(false)
@@ -419,6 +397,21 @@ fn invoke_tool_error_json(content: String) -> Result<Value, RpcError> {
     };
     serde_json::to_value(result)
         .map_err(|err| RpcError::internal_error(format!("failed to serialize tool result: {err}")))
+}
+
+fn build_invoke_tool_context(
+    workdir: PathBuf,
+    trusted: Option<bool>,
+    session_id: Option<String>,
+) -> ToolContext {
+    let mut ctx = ToolContext::new(workdir);
+    if let Some(trusted) = trusted {
+        ctx = ctx.with_trusted(trusted);
+    }
+    if let Some(sid) = session_id {
+        ctx = ctx.with_session_id(sid);
+    }
+    ctx
 }
 
 async fn cleanup_invoke_tool_snapshots(file_changes: Vec<ox_core::plugin::FileChangeSnapshot>) {

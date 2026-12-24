@@ -466,7 +466,11 @@ mod tests {
 
     #[test]
     fn redact_diagnostic_text_strips_secrets_and_ansi_across_single_line() {
-        let raw = "\x1b[31mRPC failed\x1b[0m\nAuthorization: Bearer top_secret_xyz\nurl=https://user:pass123@api.example.com key=sk-liveFAKEKEY1234567890";
+        let raw = indoc! {"
+            \x1b[31mRPC failed\x1b[0m
+            Authorization: Bearer top_secret_xyz
+            url=https://user:pass123@api.example.com key=sk-liveFAKEKEY1234567890"
+        };
         let redacted = redact_diagnostic_text(raw);
         assert!(!redacted.contains('\n'), "expected single line: {redacted}");
         assert!(!redacted.contains('\x1b'), "ANSI leaked: {redacted}");

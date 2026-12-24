@@ -181,6 +181,14 @@ impl Notification {
             params: Some(params),
         }
     }
+
+    /// Constructs a `$/cancelRequest` notification targeting `id`.
+    pub fn cancel_request(id: impl Into<Value>) -> Self {
+        Self::new(
+            CANCEL_REQUEST_METHOD,
+            serde_json::json!({ "id": id.into() }),
+        )
+    }
 }
 
 /// JSON-RPC 2.0 response message.
@@ -507,6 +515,27 @@ where
     fn enqueue_line(&mut self, line: String) {
         self.queued.push_back(line);
     }
+
+    fn take_queued_cancel(&mut self, watch_id: &Value) -> bool {
+        if let Some(pos) = self.queued.iter().position(|line| {
+            serde_json::from_str::<Value>(line).is_ok_and(|raw| is_cancel_for(&raw, watch_id))
+        }) {
+            _ = self.queued.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(feature = "tokio")]
+fn is_cancel_for(raw: &Value, watch_id: &Value) -> bool {
+    raw.get("id").is_none()
+        && raw.get("method").and_then(Value::as_str) == Some(CANCEL_REQUEST_METHOD)
+        && serde_json::from_value::<CancelRequestParams>(
+            raw.get("params").cloned().unwrap_or(Value::Null),
+        )
+        .is_ok_and(|cancel| cancel.id == *watch_id)
 }
 
 /// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`].
@@ -544,10 +573,10 @@ where
 /// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`],
 /// watching incoming frames for a `$/cancelRequest` notification targeting `watch_cancel_id`.
 ///
-/// When `$/cancelRequest` matches `watch_cancel_id`, sends a `$/cancelRequest` notification for
-/// the outbound peer request `id` and returns [`RpcError::request_cancelled`]. Other interleaved
-/// requests and notifications are queued on `reader` for subsequent [`LineReader::read_line`]
-/// calls.
+/// When `$/cancelRequest` matches `watch_cancel_id` (including one already queued on `reader`),
+/// sends a `$/cancelRequest` notification for the outbound request `id` if it was sent and
+/// returns [`RpcError::request_cancelled`]. Other interleaved requests and notifications remain
+/// queued on `reader` for subsequent [`LineReader::read_line`] reads.
 #[cfg(feature = "tokio")]
 pub async fn call_peer_cancellable<R, W, P, T>(
     reader: &mut LineReader<R>,
@@ -589,6 +618,12 @@ where
     P: Serialize + ?Sized,
     T: DeserializeOwned,
 {
+    if let Some(watch_id) = watch_cancel_id
+        && reader.take_queued_cancel(watch_id)
+    {
+        return Err(RpcError::request_cancelled(format!("`{method}` cancelled")));
+    }
+
     let params_val = serde_json::to_value(params).map_err(|err| {
         RpcError::internal_error(format!("failed to serialize `{method}` params: {err}"))
     })?;
@@ -613,18 +648,10 @@ where
         };
         if raw.get("method").is_some() {
             if let Some(watch_id) = watch_cancel_id
-                && raw.get("id").is_none()
-                && raw.get("method").and_then(Value::as_str) == Some(CANCEL_REQUEST_METHOD)
-                && let Ok(cancel) = serde_json::from_value::<CancelRequestParams>(
-                    raw.get("params").cloned().unwrap_or(Value::Null),
-                )
-                && cancel.id == *watch_id
+                && is_cancel_for(&raw, watch_id)
             {
-                if let Ok(cancel_params) = serde_json::to_value(CancelRequestParams { id: req_id })
-                {
-                    let notification = Notification::new(CANCEL_REQUEST_METHOD, cancel_params);
-                    _ = write_message(writer, &notification).await;
-                }
+                let notification = Notification::cancel_request(req_id);
+                _ = write_message(writer, &notification).await;
                 return Err(RpcError::request_cancelled(format!("`{method}` cancelled")));
             }
             reader.enqueue_line(line);
@@ -925,12 +952,13 @@ mod async_tests {
 
     use indoc::indoc;
     use serde::{Deserialize, Serialize};
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tokio::io::{AsyncWriteExt as _, BufReader};
 
     use super::{
-        INTERNAL_ERROR, INVALID_PARAMS, LineReader, Request, Response, call_peer, read_line,
-        read_line_into, read_line_into_capped, send_request, write_message,
+        CANCEL_REQUEST_METHOD, INTERNAL_ERROR, INVALID_PARAMS, LineReader, REQUEST_CANCELLED,
+        Request, Response, call_peer, call_peer_cancellable, read_line, read_line_into,
+        read_line_into_capped, send_request, write_message,
     };
 
     #[tokio::test]
@@ -1264,5 +1292,74 @@ mod async_tests {
                 err.message
             );
         }
+    }
+
+    #[tokio::test]
+    async fn call_peer_cancellable_handles_live_cancel_queued_cancel_and_interleaved_frames() {
+        let wire_input = indoc! {r#"
+            {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":42}}
+        "#};
+        let mut reader = LineReader::new(wire_input.as_bytes());
+        let mut writer = Vec::new();
+        let err = call_peer_cancellable::<_, _, _, PeerReply>(
+            &mut reader,
+            &mut writer,
+            "cb-1",
+            "host/complete",
+            &json!({ "prompt": "hi" }),
+            &json!(42),
+        )
+        .await
+        .expect_err("matching cancel should abort call_peer_cancellable");
+        assert_eq!(err.code, REQUEST_CANCELLED);
+        let written = String::from_utf8(writer).expect("valid utf-8");
+        let lines: Vec<Value> = written
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], "cb-1");
+        assert_eq!(lines[1]["method"], CANCEL_REQUEST_METHOD);
+        assert_eq!(lines[1]["params"]["id"], "cb-1");
+
+        let mixed_input = indoc! {r#"
+            {"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":99}}
+            {"jsonrpc":"2.0","id":7,"method":"ping","params":{}}
+            {"jsonrpc":"2.0","id":"cb-2","result":{"content":"ok"}}
+        "#};
+        let mut reader = LineReader::new(mixed_input.as_bytes());
+        let mut writer = Vec::new();
+        let reply: PeerReply = call_peer_cancellable(
+            &mut reader,
+            &mut writer,
+            "cb-2",
+            "host/complete",
+            &json!({}),
+            &json!(42),
+        )
+        .await
+        .expect("non-matching cancel should not abort call");
+        assert_eq!(reply.content, "ok");
+
+        let mut writer2 = Vec::new();
+        let queued_err = call_peer_cancellable::<_, _, _, PeerReply>(
+            &mut reader,
+            &mut writer2,
+            "cb-3",
+            "host/complete",
+            &json!({}),
+            &json!(99),
+        )
+        .await
+        .expect_err("already-queued cancel should abort immediately");
+        assert_eq!(queued_err.code, REQUEST_CANCELLED);
+        assert!(
+            writer2.is_empty(),
+            "queued cancel should not send outbound request"
+        );
+        assert_eq!(
+            reader.read_line().await.expect("read queued ping"),
+            Some(r#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{}}"#.to_owned())
+        );
     }
 }

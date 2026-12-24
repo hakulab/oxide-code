@@ -303,7 +303,7 @@ When a caller cancels an in-flight request (on user interrupt, dropped future, o
 }
 ```
 
-Plugins should abort any in-flight work associated with `id` when practical. A plugin that honors cancellation may reply with JSON-RPC error code `-32800` (`RequestCancelled`) or omit a response for that `id`. The host keeps the connection open after cancellation or timeout and discards any late response matching the cancelled `id`.
+Plugins should abort any in-flight work associated with `id` when practical. A plugin that honors cancellation may reply with JSON-RPC error code `-32800` (`RequestCancelled`) or omit a response for that `id`. The host keeps the connection open after cancellation or timeout and discards any late response matching the cancelled `id`. Plugins may also send `$/cancelRequest` for in-flight `host/*` callback IDs, and the host cancels the matching callback token (as well as any remaining callbacks if the plugin disconnects).
 
 ## Wire Compatibility and Schema Diff Gate
 

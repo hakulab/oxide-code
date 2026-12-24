@@ -1,12 +1,11 @@
 //! NDJSON-RPC 2.0 stdio server loop and `hook/invoke` dispatch for `ox-plugin-guard`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, CancelRequestParams, DispatchAction, LineReader, Notification,
-    REQUEST_CANCELLED, Response, RpcError, call_peer_cancellable, parse_optional_params,
-    serve_ndjson, write_message,
+    DispatchAction, LineReader, Notification, REQUEST_CANCELLED, Response, RpcError,
+    call_peer_cancellable, parse_optional_params, serve_ndjson, write_message,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookEvent, HookSpecificOutput,
@@ -17,11 +16,12 @@ use ox_protocol::plugin::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::Instant;
 
 use crate::circuit::{CircuitCheck, CircuitKey, CircuitTrip, RuleCircuitBreaker};
 use crate::config::{
-    CompiledGuardConfig, DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardErrorPolicy, GuardKind,
-    GuardRule,
+    AUTO_CLASSIFIER_RULE_NAME, CompiledGuardConfig, DEFAULT_AGENT_MAX_TURNS, GuardConfig,
+    GuardErrorPolicy, GuardKind, GuardRule,
 };
 use crate::diagnostic::redact_diagnostic_text;
 use crate::render::{DEFAULT_PERMISSION_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, render_template};
@@ -230,7 +230,7 @@ where
         {
             let remaining_s = remaining.as_millis().div_ceil(1_000).max(1);
             let reason =
-                format_circuit_open_reason(rule.event, &label, remaining_s, failures, &last_reason);
+                format_circuit_open_reason(rule, &label, remaining_s, failures, &last_reason);
             emit_host_log(writer, HostLogLevel::Debug, &reason).await;
             if let Some(result) = apply_error_policy(rule.on_error, reason) {
                 return Ok(result);
@@ -295,67 +295,18 @@ where
     })
 }
 
-async fn handle_rule_failure<W>(
-    rule: &GuardRule,
-    label: &str,
-    circuit_key: &CircuitKey,
-    err: &anyhow::Error,
-    circuit_breaker: &mut RuleCircuitBreaker,
-    writer: &mut W,
-) -> Option<PluginHookResult>
-where
-    W: AsyncWrite + Unpin,
-{
-    let raw_detail = format!("{err:#}");
-    let redacted_detail = redact_diagnostic_text(&raw_detail);
-    let detail = if redacted_detail.is_empty() {
-        "unknown error".to_owned()
-    } else {
-        redacted_detail
-    };
-
-    let trip = circuit_breaker.record_failure(circuit_key, detail.clone(), Instant::now());
-    let log_message = match trip {
-        CircuitTrip::Tripped { failures, cooldown } => {
-            let cooldown_s = cooldown.as_secs();
-            format!(
-                "guard rule `{label}` failed ({failures} consecutive failures; pausing for {cooldown_s}s): {detail}"
-            )
-        }
-        CircuitTrip::Counted { .. } => {
-            format!("guard rule `{label}` failed: {detail}")
-        }
-    };
-    emit_host_log(writer, HostLogLevel::Warn, &log_message).await;
-
-    let fallback_reason = format_failure_reason(rule.event, label, &detail);
-    apply_error_policy(rule.on_error, fallback_reason)
-}
-
-fn format_failure_reason(event: HookEvent, label: &str, redacted_detail: &str) -> String {
-    if event == HookEvent::PermissionRequest {
-        format!("Auto-classifier failed ({redacted_detail}); manual confirmation required")
-    } else {
-        format!("guard rule `{label}` failed: {redacted_detail}")
-    }
-}
-
 fn format_circuit_open_reason(
-    event: HookEvent,
+    rule: &GuardRule,
     label: &str,
     remaining_s: u128,
     failures: u32,
     last_reason: &str,
 ) -> String {
-    if event == HookEvent::PermissionRequest {
-        format!(
-            "Auto-classifier paused for {remaining_s}s after {failures} consecutive failures (last: {last_reason}); manual confirmation required"
-        )
-    } else {
-        format!(
-            "guard rule `{label}` paused for {remaining_s}s after {failures} consecutive failures (last: {last_reason})"
-        )
-    }
+    let subject = format_rule_subject(rule, label);
+    let suffix = format_error_policy_suffix(rule.on_error);
+    format!(
+        "{subject} paused for {remaining_s}s after {failures} consecutive failures (last: {last_reason}){suffix}"
+    )
 }
 
 fn apply_error_policy(policy: GuardErrorPolicy, message: String) -> Option<PluginHookResult> {
@@ -390,6 +341,28 @@ enum RuleOutcome {
 struct RawGuardOutput {
     content: String,
     stop_reason: Option<String>,
+}
+
+struct HostCallRequest<'a> {
+    hook_request_id: &'a Value,
+    callback_wire_id: &'a str,
+    rule: &'a GuardRule,
+    prompt: String,
+    system: String,
+    session_id: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+enum HostCallOutcome {
+    Ok(RawGuardOutput),
+    Cancelled,
+    TimedOut(u64),
+    Failed(anyhow::Error),
+}
+
+enum HostRpcError {
+    Cancelled,
+    Failed(anyhow::Error),
 }
 
 async fn evaluate_rule<R, W>(
@@ -432,17 +405,16 @@ where
     };
 
     let raw_result = {
-        let call = execute_host_call(
+        let request = HostCallRequest {
             hook_request_id,
-            &callback_wire_id,
+            callback_wire_id: &callback_wire_id,
             rule,
             prompt,
             system,
             session_id,
-            rule_timeout_ms,
-            lines,
-            writer,
-        );
+            timeout_ms: rule_timeout_ms,
+        };
+        let call = execute_host_call(request, lines, writer);
         match outer_timeout_ms {
             Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), call).await {
                 Ok(result) => result,
@@ -476,25 +448,8 @@ where
     }
 }
 
-enum HostCallOutcome {
-    Ok(RawGuardOutput),
-    Cancelled,
-    TimedOut(u64),
-    Failed(anyhow::Error),
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "borrows split reader/writer and request metadata for cancel-safe host RPC"
-)]
 async fn execute_host_call<R, W>(
-    hook_request_id: &Value,
-    callback_wire_id: &str,
-    rule: &GuardRule,
-    prompt: String,
-    system: String,
-    session_id: Option<String>,
-    timeout_ms: Option<u64>,
+    request: HostCallRequest<'_>,
     lines: &mut LineReader<R>,
     writer: &mut W,
 ) -> HostCallOutcome
@@ -502,65 +457,63 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    match rule.kind {
+    match request.rule.kind {
         GuardKind::Prompt => {
             let params = HostCompleteParams {
-                prompt,
-                system: Some(system),
-                profile: rule.profile.clone(),
-                model: rule.model.clone(),
-                reasoning_effort: rule.reasoning_effort,
-                max_tokens: rule.max_tokens,
-                session_id,
-                timeout_ms,
+                prompt: request.prompt,
+                system: Some(request.system),
+                profile: request.rule.profile.clone(),
+                model: request.rule.model.clone(),
+                reasoning_effort: request.rule.reasoning_effort,
+                max_tokens: request.rule.max_tokens,
+                session_id: request.session_id,
+                timeout_ms: request.timeout_ms,
             };
-            match request_host(
+            match request_host::<_, _, _, HostCompleteResult>(
                 lines,
                 writer,
-                callback_wire_id,
+                request.callback_wire_id,
                 HOST_METHOD_COMPLETE,
                 &params,
-                hook_request_id,
+                request.hook_request_id,
             )
             .await
             {
-                Ok(result) => {
-                    let result: HostCompleteResult = result;
-                    HostCallOutcome::Ok(RawGuardOutput {
-                        content: result.content,
-                        stop_reason: result.stop_reason,
-                    })
-                }
+                Ok(result) => HostCallOutcome::Ok(RawGuardOutput {
+                    content: result.content,
+                    stop_reason: result.stop_reason,
+                }),
                 Err(HostRpcError::Cancelled) => HostCallOutcome::Cancelled,
                 Err(HostRpcError::Failed(err)) => HostCallOutcome::Failed(err),
             }
         }
 
         GuardKind::Agent => {
-            let arguments = match build_subagent_arguments(rule, prompt, system) {
-                Ok(args) => args,
-                Err(err) => return HostCallOutcome::Failed(err),
-            };
+            let arguments =
+                match build_subagent_arguments(request.rule, request.prompt, request.system) {
+                    Ok(args) => args,
+                    Err(err) => return HostCallOutcome::Failed(err),
+                };
             let params = HostInvokeToolParams {
                 name: INVOKE_SUBAGENT_TOOL.to_owned(),
                 arguments,
-                session_id,
+                session_id: request.session_id,
             };
             match request_host::<_, _, _, HostInvokeToolResult>(
                 lines,
                 writer,
-                callback_wire_id,
+                request.callback_wire_id,
                 HOST_METHOD_INVOKE_TOOL,
                 &params,
-                hook_request_id,
+                request.hook_request_id,
             )
             .await
             {
                 Ok(result) => {
                     if result.is_error {
+                        let detail = result.content.trim();
                         return HostCallOutcome::Failed(anyhow!(
-                            "subagent tool returned error: {}",
-                            result.content.trim()
+                            "subagent tool returned error: {detail}"
                         ));
                     }
                     HostCallOutcome::Ok(RawGuardOutput {
@@ -573,11 +526,6 @@ where
             }
         }
     }
-}
-
-enum HostRpcError {
-    Cancelled,
-    Failed(anyhow::Error),
 }
 
 fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) -> Result<Value> {
@@ -638,8 +586,9 @@ where
         if err.code == REQUEST_CANCELLED {
             HostRpcError::Cancelled
         } else {
+            let code = err.code;
             let redacted = redact_diagnostic_text(&err.message);
-            HostRpcError::Failed(anyhow!("`{method}` RPC error ({}): {redacted}", err.code))
+            HostRpcError::Failed(anyhow!("`{method}` RPC error ({code}): {redacted}"))
         }
     })
 }
@@ -648,11 +597,65 @@ async fn send_cancel_callback<W>(writer: &mut W, callback_wire_id: &str)
 where
     W: AsyncWrite + Unpin,
 {
-    if let Ok(params) = serde_json::to_value(CancelRequestParams {
-        id: Value::String(callback_wire_id.to_owned()),
-    }) {
-        let notification = Notification::new(CANCEL_REQUEST_METHOD, params);
-        _ = write_message(writer, &notification).await;
+    let notification = Notification::cancel_request(callback_wire_id);
+    _ = write_message(writer, &notification).await;
+}
+
+async fn handle_rule_failure<W>(
+    rule: &GuardRule,
+    label: &str,
+    circuit_key: &CircuitKey,
+    err: &anyhow::Error,
+    circuit_breaker: &mut RuleCircuitBreaker,
+    writer: &mut W,
+) -> Option<PluginHookResult>
+where
+    W: AsyncWrite + Unpin,
+{
+    let raw_detail = format!("{err:#}");
+    let redacted_detail = redact_diagnostic_text(&raw_detail);
+    let detail = if redacted_detail.is_empty() {
+        "unknown error".to_owned()
+    } else {
+        redacted_detail
+    };
+
+    let trip = circuit_breaker.record_failure(circuit_key, detail.clone(), Instant::now());
+    let log_message = match trip {
+        CircuitTrip::Tripped { failures, cooldown } => {
+            let cooldown_s = cooldown.as_secs();
+            format!(
+                "guard rule `{label}` failed ({failures} consecutive failures, pausing for {cooldown_s}s): {detail}"
+            )
+        }
+        CircuitTrip::Counted { .. } => {
+            format!("guard rule `{label}` failed: {detail}")
+        }
+    };
+    emit_host_log(writer, HostLogLevel::Warn, &log_message).await;
+
+    let fallback_reason = format_failure_reason(rule, label, &detail);
+    apply_error_policy(rule.on_error, fallback_reason)
+}
+
+fn format_failure_reason(rule: &GuardRule, label: &str, redacted_detail: &str) -> String {
+    let subject = format_rule_subject(rule, label);
+    let suffix = format_error_policy_suffix(rule.on_error);
+    format!("{subject} failed ({redacted_detail}){suffix}")
+}
+
+fn format_rule_subject(rule: &GuardRule, label: &str) -> String {
+    if rule.name.as_deref() == Some(AUTO_CLASSIFIER_RULE_NAME) {
+        "Auto-classifier".to_owned()
+    } else {
+        format!("guard rule `{label}`")
+    }
+}
+
+const fn format_error_policy_suffix(policy: GuardErrorPolicy) -> &'static str {
+    match policy {
+        GuardErrorPolicy::Ask => ", manual confirmation required",
+        GuardErrorPolicy::Block | GuardErrorPolicy::Allow => "",
     }
 }
 
