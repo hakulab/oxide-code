@@ -35,7 +35,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
    │ exit status 101
 
 
- ✦ Tip  Press Ctrl+O to expand or collapse tool output · Esc dismiss
+
 ────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────

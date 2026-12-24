@@ -15,14 +15,19 @@ use ox_core::client::StopReason;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
+use ratatui::layout::Rect;
 
 use super::super::{
-    AppAction, AppStatus, DETACH_CONFIRM_WINDOW, FullscreenMode, QUIT_CONFIRM_WINDOW,
+    App, AppAction, AppStatus, DETACH_CONFIRM_WINDOW, FullscreenMode, QUIT_CONFIRM_WINDOW,
     ToolCallStatus, TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
+use crate::hints::{
+    HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT, HINT_ID_SHELL_PREFIX, HINT_ID_TOOL_ERROR,
+};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::render::hit_map::HitTarget;
 use crate::style::config::{TuiConfig, resolve_tui_config};
 
 #[test]
@@ -1063,6 +1068,216 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
 
     app.handle_paste("pasted text".into());
     assert!(app.active_hint().is_none());
+}
+
+#[test]
+fn shell_and_expand_actions_retire_matching_builtin_hints() {
+    let mut shell_app = test_app_no_hint_cooldown();
+    shell_app.submit_user_message("turn one".into(), Vec::new());
+    shell_app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("turn one")],
+    });
+    assert_eq!(
+        shell_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_SHELL_PREFIX)
+    );
+    type_text(&mut shell_app, "!");
+    assert_eq!(shell_app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        shell_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_SHELL_PREFIX)
+    );
+    type_text(&mut shell_app, "echo hi");
+    assert_eq!(
+        shell_app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::RunShell {
+            command: "echo hi".to_owned(),
+            inject: true,
+        })
+    );
+    assert!(shell_app.active_hint().is_none());
+    shell_app.evaluate_hints();
+    assert!(shell_app.active_hint().is_none());
+
+    let mut expand_app = test_app_no_hint_cooldown();
+    expand_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    expand_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_1".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    expand_app.evaluate_hints();
+    assert_eq!(
+        expand_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_COLLAPSED_TOOLS)
+    );
+    assert_eq!(expand_app.handle_key(ctrl('o')), None);
+    assert!(expand_app.active_hint().is_none());
+    assert_eq!(expand_app.handle_key(ctrl('o')), None);
+    expand_app.evaluate_hints();
+    assert!(expand_app.active_hint().is_none());
+
+    let mut click_expand_app = test_app_no_hint_cooldown();
+    click_expand_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_2".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    click_expand_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_2".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    click_expand_app.evaluate_hints();
+    assert_eq!(
+        click_expand_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_COLLAPSED_TOOLS)
+    );
+    {
+        let mut hits = click_expand_app.hit_map().borrow_mut();
+        hits.clear();
+        hits.push(Rect::new(0, 0, 10, 1), HitTarget::TranscriptToggleEntry(0));
+    }
+    let down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 2,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    let up = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        ..down
+    };
+    assert_eq!(click_expand_app.handle_mouse(down), None);
+    assert_eq!(click_expand_app.handle_mouse(up), None);
+    assert!(click_expand_app.active_hint().is_none());
+    assert_eq!(click_expand_app.handle_mouse(down), None);
+    assert_eq!(click_expand_app.handle_mouse(up), None);
+    click_expand_app.evaluate_hints();
+    assert!(click_expand_app.active_hint().is_none());
+}
+
+#[test]
+fn rewind_actions_retire_tool_error_hint() {
+    let mut slash_rewind_app = test_app_no_hint_cooldown();
+    let messages = slash_rewind_app.submit_user_message("turn one".into(), Vec::new());
+    slash_rewind_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_err".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    slash_rewind_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_err".into(),
+        name: "bash".into(),
+        content: "boom".into(),
+        is_error: true,
+        display: None,
+    });
+    slash_rewind_app.set_expanded(true);
+    slash_rewind_app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages,
+    });
+    assert_eq!(
+        slash_rewind_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_TOOL_ERROR)
+    );
+    type_text(&mut slash_rewind_app, "/rewind");
+    assert_eq!(slash_rewind_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        slash_rewind_app.fullscreen(),
+        Some(FullscreenMode::Rewind(_))
+    ));
+    assert!(slash_rewind_app.active_hint().is_none());
+    slash_rewind_app.evaluate_hints();
+    assert_eq!(
+        slash_rewind_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_SHELL_PREFIX)
+    );
+
+    let mut esc_rewind_app = test_app_no_hint_cooldown();
+    let messages = esc_rewind_app.submit_user_message("turn one".into(), Vec::new());
+    esc_rewind_app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages,
+    });
+    let now = Instant::now();
+    assert_eq!(esc_rewind_app.handle_key_at(key(KeyCode::Esc), now), None);
+    assert_eq!(
+        esc_rewind_app.handle_key_at(key(KeyCode::Esc), now + Duration::from_millis(50)),
+        None
+    );
+    assert!(matches!(
+        esc_rewind_app.fullscreen(),
+        Some(FullscreenMode::Rewind(_))
+    ));
+    assert_eq!(
+        esc_rewind_app.handle_key_at(key(KeyCode::Esc), now + Duration::from_millis(100)),
+        None
+    );
+    esc_rewind_app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_err".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    esc_rewind_app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "call_err".into(),
+        name: "bash".into(),
+        content: "boom".into(),
+        is_error: true,
+        display: None,
+    });
+    esc_rewind_app.set_expanded(true);
+    esc_rewind_app.evaluate_hints();
+    assert!(esc_rewind_app.active_hint().is_none());
+}
+
+#[test]
+fn editor_action_retires_long_input_hint() {
+    let mut editor_app = test_app_no_hint_cooldown();
+    let long_paste = "x".repeat(editor_app.tui_config().input.paste.fold_chars + 10);
+    editor_app.handle_paste(long_paste);
+    assert!(editor_app.active_hint().is_none());
+    let long_inline = "y".repeat(editor_app.tui_config().input.paste.fold_chars + 10);
+    editor_app.set_input(long_inline);
+    editor_app.evaluate_hints();
+    assert_eq!(
+        editor_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_LONG_INPUT)
+    );
+    editor_app.submit_user_message("busy".into(), Vec::new());
+    assert_eq!(editor_app.handle_key(ctrl('g')), None);
+    assert_eq!(
+        editor_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_LONG_INPUT)
+    );
+    editor_app.interrupt_active_turn();
+    assert_eq!(
+        editor_app.handle_key(ctrl('g')),
+        Some(AppAction::OpenEditor)
+    );
+    assert!(editor_app.active_hint().is_none());
+    editor_app.evaluate_hints();
+    assert_eq!(
+        editor_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_SHELL_PREFIX)
+    );
 }
 
 #[test]
@@ -2562,4 +2777,11 @@ fn clear_input_while_busy_clears_buffer_without_interrupting_turn() {
     assert_eq!(app.input(), "");
     assert!(app.is_busy());
     assert_eq!(app.quit_confirm_hint(), None);
+}
+
+fn test_app_no_hint_cooldown() -> App {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.cooldown_secs = 0;
+    cfg.hints.min_interval_secs = 0;
+    test_app().with_tui_config(cfg)
 }

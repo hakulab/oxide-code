@@ -11,6 +11,7 @@ use super::{
     App, AppAction, BUSY_COMMAND_NOTICE_KEY, ExpandState, FullscreenMode, OverlayKind, RewindMode,
     RewindState, with_session_store,
 };
+use crate::hints::HINT_ID_TOOL_ERROR;
 use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 
@@ -149,6 +150,7 @@ impl App {
         per_turn_file_counts.truncate(turn_count);
         cumulative_file_counts.truncate(turn_count);
 
+        self.mark_hint_feature_used(HINT_ID_TOOL_ERROR);
         self.clear_overlay();
         self.last_click = None;
         self.composer.clear_trigger();

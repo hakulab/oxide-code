@@ -2,8 +2,8 @@ use ox_core::plugin::PluginHint;
 use tempfile::TempDir;
 
 use super::{
-    HintContext, HintEngine, HintSpec, HintStore, HintTrigger, PLUGIN_HINT_MAX_CHARS,
-    sanitize_plugin_hint_text,
+    HINT_ID_COLLAPSED_TOOLS, HintContext, HintEngine, HintSpec, HintStore, HintTrigger,
+    PLUGIN_HINT_MAX_CHARS, sanitize_plugin_hint_text,
 };
 use crate::style::config::TuiHintsConfig;
 
@@ -87,11 +87,17 @@ fn cooldown_max_shows_and_persistence_round_trip() {
         id: "tip.one".to_owned(),
         text: "Tip one".to_owned(),
         priority: 5,
-        trigger: HintTrigger::Always,
+        trigger: HintTrigger::OnCollapsedTools,
     });
 
+    let collapsed_at = |now_ms| HintContext {
+        has_collapsed_tools: true,
+        now_ms,
+        ..HintContext::default()
+    };
+
     let shown = engine
-        .evaluate(&ctx_at(100_000), Some(&mut store))
+        .evaluate(&collapsed_at(100_000), Some(&mut store))
         .expect("first show should succeed");
     assert_eq!(shown.id, "tip.one");
     assert!(path.exists(), "first write should persist tui-hints.json");
@@ -102,18 +108,18 @@ fn cooldown_max_shows_and_persistence_round_trip() {
         id: "tip.one".to_owned(),
         text: "Tip one".to_owned(),
         priority: 5,
-        trigger: HintTrigger::Always,
+        trigger: HintTrigger::OnCollapsedTools,
     });
     reloaded.load_from_store(&reopened_store);
 
     assert!(
         reloaded
-            .evaluate(&ctx_at(130_000), Some(&mut reopened_store))
+            .evaluate(&collapsed_at(130_000), Some(&mut reopened_store))
             .is_none()
     );
 
     let second = reloaded
-        .evaluate(&ctx_at(160_000), Some(&mut reopened_store))
+        .evaluate(&collapsed_at(160_000), Some(&mut reopened_store))
         .expect("second show should succeed after cooldown");
     assert_eq!(second.id, "tip.one");
 
@@ -300,7 +306,7 @@ fn plugin_hint_guardrails_validate_namespace_and_clamp_priority() {
             None,
         )
         .expect("builtin collapsed_tools should beat clamped plugin hint");
-    assert_eq!(builtin.id, "builtin.collapsed_tools");
+    assert_eq!(builtin.id, HINT_ID_COLLAPSED_TOOLS);
 
     assert!(engine.dismiss_active(None));
     let plugin = engine
@@ -364,6 +370,202 @@ fn plugin_hint_respects_enabled_max_shows_cooldown_and_single_slot() {
         .push_plugin_hint("git", &make_plugin_hint("second", "Second tip again", 20))
         .expect("re-push second");
     assert!(engine.evaluate(&ctx_at(100_000), None).is_none());
+}
+
+#[test]
+fn non_contextual_triggers_are_capped_at_one_show_and_respect_zero_limit() {
+    let cfg = TuiHintsConfig {
+        enabled: true,
+        max_shows_per_hint: 3,
+        cooldown_secs: 0,
+        min_interval_secs: 0,
+    };
+    let mut store = HintStore::in_memory();
+
+    for (id, trigger) in [
+        ("tip.always", HintTrigger::Always),
+        ("tip.after_turn", HintTrigger::AfterTurnCount(1)),
+    ] {
+        assert!(!trigger.is_contextual());
+        let mut engine = HintEngine::with_empty_catalog(cfg);
+        engine.register(HintSpec {
+            id: id.to_owned(),
+            text: "General tip".to_owned(),
+            priority: 5,
+            trigger,
+        });
+        let ctx = HintContext {
+            turn_count: 1,
+            now_ms: 10_000,
+            ..HintContext::default()
+        };
+        let first = engine
+            .evaluate(&ctx, Some(&mut store))
+            .expect("first show should succeed");
+        assert_eq!(first.id, id);
+
+        let mut reloaded = HintEngine::with_empty_catalog(cfg);
+        reloaded.register(HintSpec {
+            id: id.to_owned(),
+            text: "General tip".to_owned(),
+            priority: 5,
+            trigger,
+        });
+        reloaded.load_from_store(&store);
+        assert!(
+            reloaded
+                .evaluate(
+                    &HintContext {
+                        turn_count: 2,
+                        now_ms: 100_000,
+                        ..HintContext::default()
+                    },
+                    Some(&mut store),
+                )
+                .is_none(),
+            "non-contextual trigger {id} must not recur after its first show"
+        );
+    }
+
+    let zero_cfg = TuiHintsConfig {
+        max_shows_per_hint: 0,
+        ..cfg
+    };
+    let mut zero_engine = HintEngine::with_empty_catalog(zero_cfg);
+    zero_engine.register(HintSpec {
+        id: "tip.zero".to_owned(),
+        text: "Never shown".to_owned(),
+        priority: 5,
+        trigger: HintTrigger::AfterTurnCount(1),
+    });
+    assert!(
+        zero_engine
+            .evaluate(
+                &HintContext {
+                    turn_count: 2,
+                    now_ms: 10_000,
+                    ..HintContext::default()
+                },
+                None,
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn mark_demonstrated_retires_dismisses_persists_and_loads_legacy_json() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("tui-hints.json");
+    let legacy_json = r#"{"tip.legacy":{"shown_count":1,"last_shown_ms":1000,"dismissed":false}}"#;
+    std::fs::write(&path, legacy_json).expect("write legacy hints json");
+
+    let mut store = HintStore::open(&path);
+    let legacy_records = store.load();
+    let legacy = legacy_records
+        .get("tip.legacy")
+        .expect("legacy record should deserialize");
+    assert_eq!(legacy.shown_count, 1);
+    assert!(!legacy.dismissed);
+    assert!(!legacy.demonstrated);
+
+    let cfg = TuiHintsConfig {
+        enabled: true,
+        max_shows_per_hint: 3,
+        cooldown_secs: 0,
+        min_interval_secs: 0,
+    };
+    let mut engine = HintEngine::with_empty_catalog(cfg);
+    engine.register(HintSpec {
+        id: "tip.legacy".to_owned(),
+        text: "Legacy contextual tip".to_owned(),
+        priority: 10,
+        trigger: HintTrigger::OnCollapsedTools,
+    });
+    engine.load_from_store(&store);
+
+    let ctx = HintContext {
+        has_collapsed_tools: true,
+        now_ms: 50_000,
+        ..HintContext::default()
+    };
+    let active = engine
+        .evaluate(&ctx, Some(&mut store))
+        .expect("legacy contextual hint should still activate");
+    assert_eq!(active.id, "tip.legacy");
+
+    assert!(engine.mark_demonstrated("tip.other", Some(&mut store)));
+    assert_eq!(
+        engine.active().map(|hint| hint.id.as_str()),
+        Some("tip.legacy")
+    );
+
+    assert!(engine.mark_demonstrated("tip.legacy", Some(&mut store)));
+    assert!(engine.active().is_none());
+    assert!(!engine.mark_demonstrated("tip.legacy", Some(&mut store)));
+
+    let mut reloaded = HintEngine::with_empty_catalog(cfg);
+    reloaded.register(HintSpec {
+        id: "tip.legacy".to_owned(),
+        text: "Legacy contextual tip".to_owned(),
+        priority: 10,
+        trigger: HintTrigger::OnCollapsedTools,
+    });
+    reloaded.load_from_store(&store);
+    assert!(reloaded.evaluate(&ctx, Some(&mut store)).is_none());
+
+    let persisted = HintStore::open(&path).load();
+    assert!(
+        persisted
+            .get("tip.legacy")
+            .is_some_and(|record| record.demonstrated)
+    );
+}
+
+#[test]
+fn equal_priority_prefers_contextual_trigger_over_non_contextual() {
+    let cfg = TuiHintsConfig {
+        enabled: true,
+        max_shows_per_hint: 2,
+        cooldown_secs: 0,
+        min_interval_secs: 0,
+    };
+    let ctx = HintContext {
+        turn_count: 2,
+        has_tool_error: true,
+        now_ms: 10_000,
+        ..HintContext::default()
+    };
+
+    for contextual_first in [false, true] {
+        let mut engine = HintEngine::with_empty_catalog(cfg);
+        let general = HintSpec {
+            id: "tip.general".to_owned(),
+            text: "General".to_owned(),
+            priority: 15,
+            trigger: HintTrigger::AfterTurnCount(1),
+        };
+        let contextual = HintSpec {
+            id: "tip.contextual".to_owned(),
+            text: "Contextual".to_owned(),
+            priority: 15,
+            trigger: HintTrigger::OnToolError,
+        };
+        if contextual_first {
+            engine.register(contextual);
+            engine.register(general);
+        } else {
+            engine.register(general);
+            engine.register(contextual);
+        }
+
+        let selected = engine
+            .evaluate(&ctx, None)
+            .expect("contextual hint should win equal-priority tie");
+        assert_eq!(
+            selected.id, "tip.contextual",
+            "contextual_first={contextual_first}"
+        );
+    }
 }
 
 fn make_plugin_hint(id: &str, text: &str, priority: i32) -> PluginHint {

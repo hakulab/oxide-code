@@ -167,14 +167,14 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`), including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
 
-Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, or queued submission or compaction handles it (including while the agent is busy). Display counts and dismissals persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
+Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, or queued submission or compaction handles it (including while the agent is busy). Built-in tips also retire automatically once you use the underlying feature. Display counts, dismissals, and demonstrated-feature retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
 
-| Field                | Type      | Default | Description                                                |
-| -------------------- | --------- | ------- | ---------------------------------------------------------- |
-| `enabled`            | `boolean` | `true`  | Enable or disable contextual hints                         |
-| `max_shows_per_hint` | `integer` | `3`     | Maximum number of times each hint is shown before retiring |
-| `cooldown_secs`      | `integer` | `86400` | Per-hint cooldown in seconds before showing the same hint  |
-| `min_interval_secs`  | `integer` | `300`   | Minimum interval in seconds between showing any two hints  |
+| Field                | Type      | Default | Description                                                                                                    |
+| -------------------- | --------- | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `enabled`            | `boolean` | `true`  | Enable or disable contextual hints                                                                             |
+| `max_shows_per_hint` | `integer` | `3`     | Maximum number of times each contextual hint is shown before retiring (non-contextual hints show at most once) |
+| `cooldown_secs`      | `integer` | `86400` | Per-hint cooldown in seconds before showing the same hint                                                      |
+| `min_interval_secs`  | `integer` | `300`   | Minimum interval in seconds between showing any two hints                                                      |
 
 ### `[tui.tasks]`
 
