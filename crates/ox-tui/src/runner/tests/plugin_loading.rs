@@ -774,6 +774,36 @@ fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_re
         *recorded.lock().expect("lock recorded"),
         vec![SessionMode::Manual]
     );
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut host = make_host(Arc::clone(&recorded));
+    let mut app = App::new(TEST_MODEL)
+        .with_permission_classifier(false)
+        .with_requested_session_mode(SessionMode::Auto);
+    reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Startup);
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        Vec::<SessionMode>::new()
+    );
+    assert!(
+        app.notices().iter().any(|notice| notice
+            .message
+            .contains("Auto mode requires a permission classifier")),
+        "expected warning notice when requested Auto mode has no classifier after startup load"
+    );
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut host = make_host(Arc::clone(&recorded));
+    let mut app = App::new(TEST_MODEL)
+        .with_permission_classifier(true)
+        .with_requested_session_mode(SessionMode::Auto);
+    reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Startup);
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![SessionMode::Auto]
+    );
 }
 
 #[test]
@@ -1002,7 +1032,7 @@ impl FakePluginReloader {
 
 #[async_trait]
 impl PluginReloader for FakePluginReloader {
-    async fn prepare(&self) -> Result<PreparedPlugins> {
+    async fn prepare(&self, _reload_config: bool) -> Result<PreparedPlugins> {
         _ = self.started_tx.send(());
         let rx = self
             .gates
@@ -1094,7 +1124,7 @@ struct FallbackReloader {
 
 #[async_trait]
 impl PluginReloader for FallbackReloader {
-    async fn prepare(&self) -> Result<PreparedPlugins> {
+    async fn prepare(&self, _reload_config: bool) -> Result<PreparedPlugins> {
         Ok(PreparedPlugins::new(()))
     }
 

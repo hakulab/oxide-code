@@ -8,6 +8,7 @@ use ox_core::client::{ReasoningEffort, ResponseEvent, StopReason, Wire};
 use ox_core::config::{ProviderConfig, ProviderWire};
 use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::message::Message;
+use ox_core::permissions::{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode as PermMode};
 use ox_core::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostCompleteResult,
     HostInvokeToolResult,
@@ -91,6 +92,7 @@ async fn acp_session_factory_gates_project_overrides_on_cwd_trust() {
             explicit_config: None,
             explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
             cli_reasoning_effort: None,
+            cli_mode: None,
             max_turns: None,
             trust_flag,
         };
@@ -165,6 +167,7 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: false,
     };
@@ -289,6 +292,7 @@ async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: true,
     };
@@ -362,6 +366,7 @@ async fn acp_session_factory_persists_sessions_loadable_by_chat_resume() {
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: false,
     };
@@ -448,6 +453,7 @@ async fn acp_session_factory_isolates_session_mode_across_sessions_and_prompts()
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: true,
     };
@@ -551,6 +557,7 @@ async fn acp_set_config_option_updates_host_callback_live_model_and_mode_handles
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: true,
     };
@@ -785,8 +792,7 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
                     ..ProviderArgs::default()
                 },
                 cwd: None,
-                max_turns: None,
-                trust: false,
+                ..WorkspaceArgs::default()
             },
             session: ephemeral_session_args(),
         },
@@ -846,6 +852,7 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
                 cwd: Some(project_dir.path().to_path_buf()),
                 max_turns: None,
                 trust: true,
+                mode: None,
             },
             session: ephemeral_session_args(),
         },
@@ -930,6 +937,7 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
                     cwd: None,
                     max_turns: None,
                     trust: false,
+                    mode: None,
                 },
                 session: ephemeral_session_args(),
             },
@@ -953,8 +961,7 @@ async fn build_chat_agent_rejects_missing_model() {
             workspace: WorkspaceArgs {
                 provider: ProviderArgs::default(),
                 cwd: None,
-                max_turns: None,
-                trust: false,
+                ..WorkspaceArgs::default()
             },
             session: ephemeral_session_args(),
         },
@@ -965,6 +972,67 @@ async fn build_chat_agent_rejects_missing_model() {
     .err()
     .expect("missing model should fail");
     assert!(err.to_string().contains("pass --model"));
+}
+
+#[tokio::test]
+async fn build_chat_agent_resolves_cli_and_config_session_mode_precedence() {
+    let dir = TempDir::new().expect("temp dir");
+    let cfg_path = dir.path().join("config.toml");
+
+    let base_toml = formatdoc! {r#"
+        default_model = "fast"
+
+        [providers.google]
+        wire = "google"
+        api_key = "test-key"
+
+        [models.fast]
+        provider = "google"
+        model = "{TEST_MODEL}"
+
+        {DISABLE_OFFICIAL_PLUGINS_TOML}
+    "#};
+    let args = |mode| ChatArgs {
+        workspace: WorkspaceArgs {
+            provider: ProviderArgs {
+                config: Some(cfg_path.clone()),
+                ..ProviderArgs::default()
+            },
+            cwd: Some(dir.path().to_path_buf()),
+            mode,
+            ..WorkspaceArgs::default()
+        },
+        session: ephemeral_session_args(),
+    };
+    std::fs::write(&cfg_path, &base_toml).expect("write config");
+    let Err(err) = build_chat_agent(args(Some(PermMode::Auto)), None, false).await else {
+        panic!("--mode auto must fail without a classifier");
+    };
+    assert!(
+        err.to_string()
+            .contains(AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE)
+    );
+
+    for (config, cli, expected) in [
+        ("plan", None, PermMode::Plan),
+        ("plan", Some(PermMode::Manual), PermMode::Manual),
+        ("auto", None, PermMode::Manual),
+    ] {
+        let toml = format!("session_mode = \"{config}\"\n{base_toml}");
+        std::fs::write(&cfg_path, toml).expect("write config");
+        let (agent, app, _) = build_chat_agent(args(cli), None, false)
+            .await
+            .expect("build chat");
+        assert_eq!(agent.session_mode(), expected);
+        assert_eq!(app.session_mode(), expected);
+        assert_eq!(app.user_selected_session_mode(), config != "auto");
+        assert_eq!(
+            app.notices().iter().any(|notice| notice
+                .message
+                .contains(AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE)),
+            config == "auto"
+        );
+    }
 }
 
 #[tokio::test]
@@ -984,6 +1052,7 @@ async fn build_chat_agent_defers_plugin_startup_until_reloader_prepare_and_apply
                 cwd: Some(dir.path().to_path_buf()),
                 max_turns: None,
                 trust: false,
+                mode: None,
             },
             session: ephemeral_session_args(),
         },
@@ -1006,7 +1075,7 @@ async fn build_chat_agent_defers_plugin_startup_until_reloader_prepare_and_apply
     let reloader = app
         .take_plugin_reloader()
         .expect("chat app should attach WorkspacePluginReloader");
-    let prepared = reloader.prepare().await.expect("prepare plugins");
+    let prepared = reloader.prepare(false).await.expect("prepare plugins");
     assert!(
         prompt_marker.exists(),
         "prepare() should spawn plugins and query prompt/sections"
@@ -1043,6 +1112,7 @@ async fn build_chat_agent_skips_plugin_spawn_when_session_attach_fails() {
                 cwd: Some(dir.path().to_path_buf()),
                 max_turns: None,
                 trust: false,
+                mode: None,
             },
             session: ChatSessionArgs {
                 session: Some("missing-session".to_owned()),
@@ -1394,6 +1464,7 @@ async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
                 cwd: Some(dir.path().to_path_buf()),
                 max_turns: None,
                 trust: false,
+                mode: None,
             },
             session: ephemeral_session_args(),
         },
@@ -1408,17 +1479,39 @@ async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
         .expect("chat app should attach WorkspacePluginReloader");
     assert!(!shutdown_marker.exists());
 
-    let initial_prepared = reloader.prepare().await.expect("prepare initial plugins");
+    let initial_prepared = reloader
+        .prepare(false)
+        .await
+        .expect("prepare initial plugins");
     let initial = reloader.apply(&mut agent, initial_prepared);
     assert!(initial.failed.is_empty(), "failures: {:?}", initial.failed);
     assert_eq!(initial.plugins.len(), 1);
     assert!(!shutdown_marker.exists());
 
-    let reload_prepared = reloader.prepare().await.expect("prepare reloaded plugins");
+    assert!(!agent.hooks().has_permission_classifier());
+    _ = write_two_plugin_chat_config(dir.path(), cfg_file.path()).await;
+    let mut config = tokio::fs::read_to_string(cfg_file.path()).await.unwrap();
+    config.push_str(indoc! {r#"
+
+        [[hooks]]
+        event = "PermissionRequest"
+        command = ["true"]
+    "#});
+    tokio::fs::write(cfg_file.path(), config).await.unwrap();
+
+    let reload_prepared = reloader
+        .prepare(true)
+        .await
+        .expect("prepare reloaded plugins");
     let outcome = reloader.apply(&mut agent, reload_prepared);
     assert!(outcome.failed.is_empty(), "failures: {:?}", outcome.failed);
-    assert_eq!(outcome.plugins.len(), 1);
-    assert_eq!(outcome.plugins[0].manifest().name, "chat-plugin");
+    assert_eq!(outcome.plugins.len(), 2);
+    assert!(agent.hooks().has_permission_classifier());
+
+    tokio::fs::write(cfg_file.path(), "[invalid").await.unwrap();
+    assert!(reloader.prepare(true).await.is_err());
+    assert!(reloader.prepare_one("plugin-a").await.is_err());
+    assert!(agent.hooks().has_permission_classifier());
 
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
     while !shutdown_marker.exists() && tokio::time::Instant::now() < deadline {
@@ -1430,8 +1523,10 @@ async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
     );
 
     let latest = active_plugins.lock().expect("lock active plugins").clone();
-    assert_eq!(latest.len(), 1);
-    assert_eq!(latest[0].manifest().name, "chat-plugin");
+    assert_eq!(latest.len(), 2);
+    for (live, reloaded) in latest.iter().zip(&outcome.plugins) {
+        assert!(Arc::ptr_eq(live, reloaded));
+    }
     shutdown_plugins(&latest).await;
 }
 
@@ -1480,6 +1575,7 @@ async fn write_two_plugin_chat_config(
             cwd: Some(dir.to_path_buf()),
             trust: true,
             max_turns: None,
+            mode: None,
             provider: ProviderArgs {
                 config: Some(cfg_path.to_path_buf()),
                 ..Default::default()
@@ -1501,7 +1597,7 @@ async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_targe
         .expect("build_chat_agent");
     let reloader = app.take_plugin_reloader().expect("plugin reloader");
 
-    let prepared_all = reloader.prepare().await.expect("prepare all");
+    let prepared_all = reloader.prepare(false).await.expect("prepare all");
     let initial = reloader.apply(&mut agent, prepared_all);
     assert_eq!(initial.plugins.len(), 2);
     assert_eq!(initial.failed, Vec::<(String, String)>::new());
@@ -2010,6 +2106,7 @@ async fn build_chat_agent_attaches_model_resolver_and_keeps_config_toml_read_onl
             cwd: Some(dir.path().to_path_buf()),
             max_turns: None,
             trust: false,
+            mode: None,
         },
         session: ephemeral_session_args(),
     };
@@ -2175,6 +2272,7 @@ async fn acp_session_factory_doctor_ignores_directory_source_path() {
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: false,
     };
@@ -2245,16 +2343,19 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
     let shared_resolver: Arc<dyn ox_core::subagent::ModelResolver> = config_resolver.clone();
     let skills = Arc::new(ox_core::skills::SkillRegistry::new());
     let agent_cfg = ws.runtime.agent_config(None, None);
-    let mut assembled = ws.assemble_agent_without_plugins(crate::workspace::AssembleAgentInputs {
-        agent_cfg,
-        skills: Arc::clone(&skills),
-        channels: crate::workspace::PluginChannels::default(),
-        model_resolver: Some(Arc::clone(&shared_resolver)),
-        permission_handler: None,
-        mailbox: None,
-        session_store: None,
-        team_event_tx: None,
-    });
+    let mut assembled = ws.assemble_agent_without_plugins(
+        crate::workspace::AssembleAgentInputs {
+            agent_cfg,
+            skills: Arc::clone(&skills),
+            channels: crate::workspace::PluginChannels::default(),
+            model_resolver: Some(Arc::clone(&shared_resolver)),
+            permission_handler: None,
+            mailbox: None,
+            session_store: None,
+            team_event_tx: None,
+        },
+        None,
+    );
 
     let switched_target = ox_core::subagent::ResolvedModelTarget {
         wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
@@ -2359,6 +2460,7 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: false,
     };
@@ -2483,6 +2585,7 @@ fn build_startup_catalog_factory(startup_dir: &Path, wire: Arc<dyn Wire>) -> Acp
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
+        cli_mode: None,
         max_turns: None,
         trust_flag: true,
     }

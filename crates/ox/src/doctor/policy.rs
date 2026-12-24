@@ -146,7 +146,7 @@ pub(super) fn check_hooks(
 
     if classifier_sources.is_empty() {
         details.push(
-            "Auto permission classifier: unavailable (no PermissionRequest hook or classifier plugin active)"
+            "Auto permission classifier: unavailable (no PermissionRequest command hook or permission_classifier plugin active)"
                 .to_owned(),
         );
     } else {
@@ -293,11 +293,7 @@ fn collect_plugin_hooks(
             .as_deref()
             .unwrap_or(&probe.config_name)
             .to_owned();
-        let has_perm_hook = probe
-            .hooks
-            .iter()
-            .any(|sub| sub.event == HookEvent::PermissionRequest);
-        if probe.permission_classifier || has_perm_hook {
+        if probe.permission_classifier {
             classifier_sources.push(format!("plugin:{plugin_name}"));
         }
 

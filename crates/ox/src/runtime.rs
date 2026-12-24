@@ -22,7 +22,7 @@ const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
 const MODELS_FILENAME: &str = "models.toml";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ModelRuntime {
     pub(crate) config_key: Option<String>,
     pub(crate) provider: ProviderConfig,
@@ -35,10 +35,11 @@ pub(crate) struct ModelRuntime {
     pub(crate) catalog_model: Option<CatalogModel>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct WorkspaceExtensions {
     pub(crate) hooks: Vec<HookConfig>,
     pub(crate) max_stop_blocks: Option<usize>,
+    pub(crate) session_mode: Option<SessionMode>,
     pub(crate) plugins: Vec<PluginConfig>,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
@@ -49,7 +50,38 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) instruction_files: Vec<PathBuf>,
 }
 
-#[derive(Debug, Default)]
+impl WorkspaceExtensions {
+    pub(crate) fn take_from(loaded: &mut LoadedConfig, path: Option<&Path>) -> Result<Self> {
+        let package_skill_dirs = loaded.package_skill_dirs();
+        let prompt_dirs = loaded.prompt_dirs();
+        let instruction_files = loaded.instruction_files();
+        let cfg = &mut loaded.config;
+        let plugins =
+            crate::workspace::merge_inline_plugin_tables(&cfg.plugins, &cfg.mcp, &cfg.guard)
+                .with_context(|| match path {
+                    Some(path) => {
+                        format!("invalid inline plugin configuration in {}", path.display())
+                    }
+                    None => "invalid inline plugin configuration in bundled packages".to_owned(),
+                })?;
+
+        Ok(Self {
+            hooks: std::mem::take(&mut cfg.hooks),
+            max_stop_blocks: cfg.max_stop_blocks,
+            session_mode: cfg.session_mode,
+            plugins,
+            attachments: std::mem::take(&mut cfg.attachments),
+            compaction: std::mem::take(&mut cfg.compaction),
+            sandbox: std::mem::take(&mut cfg.sandbox),
+            user_skills_dir: loaded.skills_dir.take(),
+            package_skill_dirs,
+            prompt_dirs,
+            instruction_files,
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone)]
 pub(crate) struct RawTuiConfig {
     pub(crate) source_path: Option<PathBuf>,
     pub(crate) theme: Option<String>,
@@ -59,7 +91,7 @@ pub(crate) struct RawTuiConfig {
     pub(crate) keybindings: toml::Table,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct SubagentRuntimeConfig {
     pub(crate) providers: BTreeMap<String, ProviderConfig>,
     pub(crate) models: BTreeMap<String, ModelConfig>,
@@ -78,7 +110,7 @@ impl SubagentRuntimeConfig {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
     pub(crate) active_profile: Option<AgentProfile>,
@@ -270,32 +302,18 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         .take()
         .unwrap_or_else(default_bundled_package_dirs);
 
-    let mut fallback_loaded = if let Some(source) =
-        resolve_config_source(lookup.config_path.take(), lookup.default_config_path.take())
-    {
-        let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
-        let path = source.path().to_path_buf();
-        let loaded = tokio::task::spawn_blocking(move || source.load_with_bundled(&bundled_dirs))
-            .await
-            .context("config loader task panicked")?
-            .with_context(|| format!("failed to read config {}", path.display()))?;
-
-        if !is_empty_dir_fallback(is_dir_fallback, &loaded) {
-            return resolve_runtime_from_config(loaded, &path, lookup, catalog);
-        }
-        loaded
-    } else {
-        tokio::task::spawn_blocking(move || Config::load_bundled_only(&bundled_dirs))
-            .await
-            .context("bundled package loader task panicked")?
-            .context("failed to load bundled resource packages")?
-    };
+    let (mut fallback_loaded, path) = load_workspace_config(
+        lookup.config_path.take(),
+        lookup.default_config_path.take(),
+        bundled_dirs,
+    )
+    .await?;
+    if let Some(path) = path {
+        return resolve_runtime_from_config(fallback_loaded, &path, lookup, catalog);
+    }
 
     let tui = resolve_tui_from_loaded(&mut fallback_loaded, None);
-    let user_skills_dir = fallback_loaded.skills_dir.clone();
-    let package_skill_dirs = fallback_loaded.package_skill_dirs();
-    let prompt_dirs = fallback_loaded.prompt_dirs();
-    let instruction_files = fallback_loaded.instruction_files();
+    let extensions = WorkspaceExtensions::take_from(&mut fallback_loaded, None)?;
     let cfg = fallback_loaded.config;
     let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
@@ -310,8 +328,6 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         .reasoning_effort_arg
         .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort));
     let reasoning_effort = catalog.clamp_reasoning_effort(&model, requested_effort);
-    let plugins = crate::workspace::merge_inline_plugin_tables(&cfg.plugins, &cfg.mcp, &cfg.guard)
-        .context("invalid inline plugin configuration in bundled packages")?;
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -338,18 +354,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             catalog_model: catalog_entry.cloned(),
         },
         active_profile,
-        extensions: WorkspaceExtensions {
-            hooks: cfg.hooks,
-            max_stop_blocks: cfg.max_stop_blocks,
-            plugins,
-            attachments: cfg.attachments,
-            compaction: cfg.compaction,
-            sandbox: cfg.sandbox,
-            user_skills_dir,
-            package_skill_dirs,
-            prompt_dirs,
-            instruction_files,
-        },
+        extensions,
         tui,
         acp: cfg.acp,
         subagent: SubagentRuntimeConfig {
@@ -361,6 +366,29 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     })
 }
 
+pub(crate) async fn load_workspace_config(
+    config_path: Option<PathBuf>,
+    default_config_path: Option<PathBuf>,
+    bundled_dirs: Vec<PathBuf>,
+) -> Result<(LoadedConfig, Option<PathBuf>)> {
+    let Some(source) = resolve_config_source(config_path, default_config_path) else {
+        let loaded = tokio::task::spawn_blocking(move || Config::load_bundled_only(&bundled_dirs))
+            .await
+            .context("bundled package loader task panicked")?
+            .context("failed to load bundled resource packages")?;
+        return Ok((loaded, None));
+    };
+
+    let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
+    let path = source.path().to_path_buf();
+    let loaded = tokio::task::spawn_blocking(move || source.load_with_bundled(&bundled_dirs))
+        .await
+        .context("config loader task panicked")?
+        .with_context(|| format!("failed to read config {}", path.display()))?;
+    let path = (!is_empty_dir_fallback(is_dir_fallback, &loaded)).then_some(path);
+    Ok((loaded, path))
+}
+
 fn resolve_runtime_from_config(
     mut loaded: LoadedConfig,
     path: &Path,
@@ -368,10 +396,7 @@ fn resolve_runtime_from_config(
     catalog: ModelCatalog,
 ) -> Result<ResolvedRuntime> {
     let tui = resolve_tui_from_loaded(&mut loaded, Some(path));
-    let user_skills_dir = loaded.skills_dir.clone();
-    let package_skill_dirs = loaded.package_skill_dirs();
-    let prompt_dirs = loaded.prompt_dirs();
-    let instruction_files = loaded.instruction_files();
+    let extensions = WorkspaceExtensions::take_from(&mut loaded, Some(path))?;
     let cfg = loaded.config;
 
     catalog
@@ -424,8 +449,6 @@ fn resolve_runtime_from_config(
         catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
     });
     let wire_model = model_cfg.model.clone();
-    let plugins = crate::workspace::merge_inline_plugin_tables(&cfg.plugins, &cfg.mcp, &cfg.guard)
-        .with_context(|| format!("invalid inline plugin configuration in {}", path.display()))?;
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -440,18 +463,7 @@ fn resolve_runtime_from_config(
             catalog_model: catalog_entry.cloned(),
         },
         active_profile,
-        extensions: WorkspaceExtensions {
-            hooks: cfg.hooks,
-            max_stop_blocks: cfg.max_stop_blocks,
-            plugins,
-            attachments: cfg.attachments,
-            compaction: cfg.compaction,
-            sandbox: cfg.sandbox,
-            user_skills_dir,
-            package_skill_dirs,
-            prompt_dirs,
-            instruction_files,
-        },
+        extensions,
         tui,
         acp: cfg.acp,
         subagent: SubagentRuntimeConfig {

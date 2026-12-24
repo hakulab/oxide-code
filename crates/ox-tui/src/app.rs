@@ -432,6 +432,24 @@ impl App {
     }
 
     #[must_use]
+    pub const fn with_user_selected_session_mode(mut self, selected: bool) -> Self {
+        self.session.user_selected_session_mode = selected;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_requested_session_mode(mut self, mode: SessionMode) -> Self {
+        self.session.requested_session_mode = Some(mode);
+        self
+    }
+
+    #[must_use]
+    pub fn with_auto_mode_unavailable_notice(mut self) -> Self {
+        self.notify_auto_mode_requires_classifier();
+        self
+    }
+
+    #[must_use]
     pub const fn with_permission_classifier(mut self, available: bool) -> Self {
         self.session.has_permission_classifier = available;
         self
@@ -451,8 +469,13 @@ impl App {
         self.session.user_selected_session_mode
     }
 
+    pub(crate) const fn take_requested_session_mode(&mut self) -> Option<SessionMode> {
+        self.session.requested_session_mode.take()
+    }
+
     pub(super) const fn mark_user_selected_session_mode(&mut self) {
         self.session.user_selected_session_mode = true;
+        self.session.requested_session_mode = None;
     }
 
     #[must_use]
@@ -486,7 +509,7 @@ impl App {
 
     /// Queues a `NoticeBar` warning explaining that `Auto` mode requires an active permission
     /// classifier.
-    pub(super) fn notify_auto_mode_requires_classifier(&mut self) {
+    pub(crate) fn notify_auto_mode_requires_classifier(&mut self) {
         let notice = Notice::new(
             SESSION_MODE_NOTICE_KEY,
             NoticeSeverity::Warn,

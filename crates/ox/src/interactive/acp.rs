@@ -37,8 +37,8 @@ use crate::workspace::{
     ResolveWorkspaceOptions, SessionContextUpdate, SessionToolOverlay, SubagentWiring,
     WorkspacePlugins, WorkspaceRuntime, build_attachment_resolver,
     build_tool_registry_with_overlay, collect_plugin_prompt_sections_by_plugin, discover_skills,
-    flatten_plugin_prompt_sections, resolve_official_plugin_binary, resolve_workspace_trust,
-    shutdown_plugins, spawn_single_plugin,
+    flatten_plugin_prompt_sections, resolve_initial_session_mode, resolve_official_plugin_binary,
+    resolve_workspace_trust, shutdown_plugins, spawn_single_plugin,
 };
 
 pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
@@ -46,6 +46,12 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         crate::daemon::load_daemon_config(acp.workspace.provider.config.as_deref())?;
     let use_daemon = acp.daemon || (daemon_config.enabled && !acp.no_daemon);
     if use_daemon {
+        if acp.workspace.mode.is_some() {
+            bail!(
+                "--mode cannot override the ACP daemon session mode (pass --no-daemon to run standalone)"
+            );
+        }
+
         let socket_path = ox_daemon::resolve_socket_path(
             acp.socket.as_deref(),
             daemon_config.socket_path.as_deref(),
@@ -84,6 +90,14 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         .await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
+    if let Err(err) = resolve_initial_session_mode(
+        acp.workspace.mode,
+        ws.runtime.extensions.session_mode,
+        plugins.hook_runner.has_permission_classifier(),
+    ) {
+        shutdown_plugins(&clients).await;
+        return Err(err);
+    }
     let mut server_config = AcpServerConfig::new(attachment_max_bytes)
         .with_proxy_client_capabilities(acp_config.proxy_client_capabilities)
         .with_plugin_lifecycle_rx(plugin_lifecycle_rx);
@@ -98,6 +112,7 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         explicit_config: acp.workspace.provider.config,
         explicit_system: acp.workspace.provider.system,
         cli_reasoning_effort: acp.workspace.provider.reasoning_effort,
+        cli_mode: acp.workspace.mode,
         max_turns: acp.workspace.max_turns,
         trust_flag: acp.workspace.trust,
     });
@@ -120,6 +135,7 @@ pub(crate) struct AcpSessionFactory {
     pub(crate) explicit_config: Option<PathBuf>,
     pub(crate) explicit_system: Option<String>,
     pub(crate) cli_reasoning_effort: Option<ReasoningEffort>,
+    pub(crate) cli_mode: Option<SessionMode>,
     pub(crate) max_turns: Option<usize>,
     pub(crate) trust_flag: bool,
 }
@@ -193,9 +209,7 @@ impl AcpSessionFactory {
         );
         let model_resolver: Arc<dyn ModelResolver> = config_model_resolver.clone();
 
-        let default_mode = SessionMode::default_for_classifier(
-            self.plugins.hook_runner.has_permission_classifier(),
-        );
+        let default_mode = self.resolve_session_mode()?;
         let session_mode = Arc::new(RwLock::new(default_mode));
 
         let agent_cfg =
@@ -273,6 +287,18 @@ impl AcpSessionFactory {
             session_id: req.session_id,
             extra_host_callback,
         }))
+    }
+
+    fn resolve_session_mode(&self) -> Result<SessionMode> {
+        let resolved = resolve_initial_session_mode(
+            self.cli_mode,
+            self.ws.runtime.extensions.session_mode,
+            self.plugins.hook_runner.has_permission_classifier(),
+        )?;
+        if let Some(warning) = resolved.warning {
+            tracing::warn!("{warning}");
+        }
+        Ok(resolved.mode)
     }
 
     fn resolve_session_reasoning_effort(&self, catalog: &ModelCatalog) -> Option<ReasoningEffort> {

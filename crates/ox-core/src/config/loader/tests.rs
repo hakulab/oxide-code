@@ -600,6 +600,7 @@ fn package_root_rejects_scalar_overrides() {
                 enabled = true
             "},
         ),
+        ("session_mode", "config.toml", r#"session_mode = "yolo""#),
         ("theme", "config.d/01-bad.toml", r#"theme = "hijack""#),
     ];
 
@@ -620,6 +621,25 @@ fn package_root_rejects_scalar_overrides() {
         );
         fs::remove_file(&target).unwrap();
     }
+}
+
+#[test]
+fn load_from_dir_layers_session_mode_across_config_and_dropins() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("config.d")).unwrap();
+    fs::write(root.join("config.toml"), "session_mode = \"plan\"\n").unwrap();
+    fs::write(
+        root.join("config.d/10-mode.toml"),
+        "session_mode = \"manual\"\n",
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir_with_bundled(root, &[]).unwrap();
+    assert_eq!(
+        loaded.config.session_mode,
+        Some(crate::permissions::SessionMode::Manual)
+    );
 }
 
 #[test]

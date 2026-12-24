@@ -1298,6 +1298,41 @@ async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
     );
 }
 
+#[tokio::test]
+async fn mode_picker_ignores_permission_request_plugin_without_classifier_capability() {
+    let perm_hook_only_client = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            capabilities: PluginCapabilities {
+                permission_classifier: false,
+                ..PluginCapabilities::default()
+            },
+            hooks: vec![ox_protocol::plugin::PluginHookSubscription {
+                event: ox_core::hooks::HookEvent::PermissionRequest,
+                matchers: vec!["bash".to_owned()],
+                on_error: ox_core::hooks::HookErrorPolicy::Allow,
+            }],
+            ..PluginManifest::new("rule-hook-plugin", "0.3.0")
+        })
+        .connect()
+        .await
+        .expect("connect non-classifier permission hook plugin"),
+    );
+    let mut app = test_app()
+        .with_plugins(vec![perm_hook_only_client])
+        .with_permission_classifier(false);
+    app.open_mode_picker();
+    let Some(Overlay::Select { details, .. }) = app.overlay() else {
+        panic!("expected mode select overlay");
+    };
+    assert_eq!(
+        details.as_slice(),
+        [
+            "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
+}
+
 #[test]
 fn mouse_command_emits_action_without_mutating_state_and_resyncs_idempotently() {
     let mut app = test_app();

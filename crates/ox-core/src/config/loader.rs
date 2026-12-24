@@ -646,7 +646,7 @@ fn merge_config_table(base: &mut toml::Table, overlay: toml::Table) {
                     base.insert(key, value);
                 }
             },
-            "default_model" | "theme" => {
+            "default_model" | "session_mode" | "theme" => {
                 if value.as_str().is_some_and(|s| s.trim().is_empty()) {
                     continue;
                 }
@@ -732,9 +732,10 @@ fn reject_package_scalars(
     table: &toml::Table,
 ) -> Result<(), ConfigError> {
     let attachments = table.get("attachments").and_then(toml::Value::as_table);
-    let disallowed: [(&'static str, bool); 9] = [
+    let disallowed: [(&'static str, bool); 10] = [
         ("default_model", table.contains_key("default_model")),
         ("max_stop_blocks", table.contains_key("max_stop_blocks")),
+        ("session_mode", table.contains_key("session_mode")),
         ("theme", table.contains_key("theme")),
         (
             "attachments.policy",

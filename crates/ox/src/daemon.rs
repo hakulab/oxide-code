@@ -453,6 +453,17 @@ async fn apply_daemon_run_config_options(
             )
             .await?;
     }
+    if let Some(mode) = args.workspace.mode {
+        _ = client
+            .call(
+                "session/set_mode",
+                json!({
+                    "sessionId": session_id,
+                    "modeId": mode.as_str(),
+                }),
+            )
+            .await?;
+    }
     Ok(())
 }
 
@@ -642,6 +653,7 @@ async fn run_daemon_foreground(
         cwd: None,
         max_turns: None,
         trust: trust_flag,
+        mode: None,
     };
     let base_ws = WorkspaceRuntime::resolve(
         &base_workspace_args,
@@ -777,6 +789,7 @@ impl SessionFactory for DaemonSessionFactory {
             cwd: req.cwd.clone(),
             max_turns: None,
             trust: self.trust_flag,
+            mode: None,
         };
         let ws = WorkspaceRuntime::resolve(
             &ws_args,
@@ -855,6 +868,7 @@ impl SessionFactory for DaemonSessionFactory {
             explicit_config: self.base_config_path.clone(),
             explicit_system: None,
             cli_reasoning_effort: None,
+            cli_mode: None,
             max_turns: None,
             trust_flag: self.trust_flag,
         };

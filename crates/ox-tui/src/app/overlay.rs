@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::context::format_context_breakdown_markdown;
-use ox_core::hooks::{HookEvent, PermissionDecision};
+use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::SessionSummary;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
@@ -579,10 +579,6 @@ impl App {
 
 fn manifest_is_permission_classifier(manifest: &PluginManifest) -> bool {
     manifest.capabilities.permission_classifier
-        || manifest
-            .hooks
-            .iter()
-            .any(|sub| sub.event == HookEvent::PermissionRequest)
 }
 
 fn is_classifier_plugin_name(name: &str) -> bool {

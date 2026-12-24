@@ -238,23 +238,31 @@ impl HookRunner {
                 .any(|plugin| plugin.manifest().hooks.iter().any(|sub| sub.event == event))
     }
 
+    /// Returns `true` when at least one command hook or active plugin subscription matches
+    /// `input`.
+    #[must_use]
+    pub fn has_matching_hook(&self, input: &HookInput) -> bool {
+        let target = matcher_target(input);
+        self.hooks.iter().any(|hook| hook.matches_input(input))
+            || self.plugins.iter().any(|plugin| {
+                !plugin.is_unavailable()
+                    && plugin
+                        .manifest()
+                        .hooks
+                        .iter()
+                        .any(|sub| subscription_matches(sub, input.event, target))
+            })
+    }
+
     /// Returns `true` when any active plugin advertises `PluginCapabilities::permission_classifier`
-    /// or any command or active plugin hook subscribes to [`HookEvent::PermissionRequest`].
+    /// or any command hook subscribes to [`HookEvent::PermissionRequest`].
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
         self.hooks
             .iter()
             .any(|hook| hook.event == HookEvent::PermissionRequest)
             || self.plugins.iter().any(|plugin| {
-                if plugin.is_unavailable() {
-                    return false;
-                }
-                let manifest = plugin.manifest();
-                manifest.capabilities.permission_classifier
-                    || manifest
-                        .hooks
-                        .iter()
-                        .any(|sub| sub.event == HookEvent::PermissionRequest)
+                !plugin.is_unavailable() && plugin.manifest().capabilities.permission_classifier
             })
     }
 

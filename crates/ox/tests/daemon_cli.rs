@@ -39,6 +39,32 @@ impl Drop for DaemonCleanupGuard {
     }
 }
 
+#[test]
+fn acp_bridge_rejects_mode_overrides_before_connecting() {
+    let dir = TempDir::new().expect("tempdir");
+    let config = write_mock_config(
+        dir.path(),
+        "anthropic",
+        "http://localhost",
+        "[daemon]\nenabled = true",
+    );
+
+    for flags in [&["--daemon"][..], &[]] {
+        let output = isolated_ox_cmd(dir.path())
+            .args(["acp", "--mode", "plan", "--config"])
+            .arg(&config)
+            .args(flags)
+            .output()
+            .expect("run ox acp");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--mode") && stderr.contains("--no-daemon"),
+            "{stderr}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn daemon_start_status_run_acp_and_stop_roundtrip() {
     let dir = TempDir::new().expect("tempdir");

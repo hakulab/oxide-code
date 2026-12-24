@@ -267,9 +267,10 @@ where
 
     app.begin_plugin_load(kind);
     let tx = tx.clone();
+    let reload_config = kind == PluginLoadKind::Reload;
     let handle = if let Some(reloader) = reloader {
         tokio::spawn(async move {
-            let prepared = reloader.prepare().await;
+            let prepared = reloader.prepare(reload_config).await;
             _ = tx.send(BackgroundEvent::PluginLoad(PluginLoadOutcome {
                 kind,
                 payload: PreparedPluginPayload::Prepared(prepared),
@@ -304,7 +305,6 @@ pub(in crate::runner) fn apply_plugin_load_outcome<B, H>(
             let reload_outcome = host.apply_prepared_plugins(prepared);
             apply_plugin_load_result(app, reload_outcome, outcome.kind);
             host.sync_context_metadata(app);
-            reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
         }
 
         PreparedPluginPayload::Prepared(Err(err)) => {
@@ -318,9 +318,9 @@ pub(in crate::runner) fn apply_plugin_load_outcome<B, H>(
         PreparedPluginPayload::InPlace(reload_outcome) => {
             apply_plugin_load_result(app, reload_outcome, outcome.kind);
             host.sync_context_metadata(app);
-            reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
         }
     }
+    reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
 
     if let Some(pending) = pending_submit
         && !app.is_busy()
@@ -343,13 +343,15 @@ pub(in crate::runner) fn reconcile_session_mode_after_plugin_load<B, H>(
     H: RunnerHost<B>,
 {
     let has_classifier = app.has_permission_classifier();
-    if kind == PluginLoadKind::Startup
-        && !app.user_selected_session_mode()
-        && has_classifier
-        && app.session_mode() == SessionMode::Manual
-    {
-        host.set_session_mode(SessionMode::Auto);
-        app.set_session_mode_silent(SessionMode::Auto);
+    let requested_auto = kind == PluginLoadKind::Startup
+        && app.take_requested_session_mode() == Some(SessionMode::Auto);
+    if kind == PluginLoadKind::Startup && !app.user_selected_session_mode() {
+        if has_classifier && app.session_mode() == SessionMode::Manual {
+            host.set_session_mode(SessionMode::Auto);
+            app.set_session_mode_silent(SessionMode::Auto);
+        } else if requested_auto && !has_classifier {
+            app.notify_auto_mode_requires_classifier();
+        }
     } else if !has_classifier && app.session_mode() == SessionMode::Auto {
         host.set_session_mode(SessionMode::Manual);
         app.set_session_mode_silent(SessionMode::Manual);
