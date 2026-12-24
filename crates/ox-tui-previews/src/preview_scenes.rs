@@ -583,6 +583,7 @@ fn build_composer_chrome_svg() -> String {
             has_tool_error: false,
             has_collapsed_tools: true,
             has_long_input: false,
+            has_partial_line_kill: false,
             now_ms: 1_000,
         },
         None,

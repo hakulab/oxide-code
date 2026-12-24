@@ -14,7 +14,10 @@ pub const TUI_HINTS_FILENAME: &str = "tui-hints.json";
 pub const HINT_ID_COLLAPSED_TOOLS: &str = "builtin.collapsed_tools";
 pub const HINT_ID_TOOL_ERROR: &str = "builtin.tool_error";
 pub const HINT_ID_LONG_INPUT: &str = "builtin.long_input";
+pub const HINT_ID_CLEAR_INPUT: &str = "builtin.clear_input";
 pub const HINT_ID_SHELL_PREFIX: &str = "builtin.shell_prefix";
+
+const HINT_PRIORITY_CLEAR_INPUT: i32 = 35;
 
 #[must_use]
 pub fn default_hint_store_path() -> Option<PathBuf> {
@@ -99,6 +102,7 @@ pub enum HintTrigger {
     OnToolError,
     OnCollapsedTools,
     OnLongInput,
+    OnPartialLineKill,
     Plugin,
 }
 
@@ -107,7 +111,11 @@ impl HintTrigger {
     pub const fn is_contextual(self) -> bool {
         matches!(
             self,
-            Self::OnToolError | Self::OnCollapsedTools | Self::OnLongInput | Self::Plugin
+            Self::OnToolError
+                | Self::OnCollapsedTools
+                | Self::OnLongInput
+                | Self::OnPartialLineKill
+                | Self::Plugin
         )
     }
 }
@@ -131,12 +139,17 @@ pub struct HintRecord {
     pub demonstrated: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent hint trigger condition"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HintContext {
     pub turn_count: usize,
     pub has_tool_error: bool,
     pub has_collapsed_tools: bool,
     pub has_long_input: bool,
+    pub has_partial_line_kill: bool,
     /// Unix epoch milliseconds.
     pub now_ms: u64,
 }
@@ -223,6 +236,28 @@ impl HintEngine {
         } else {
             self.catalog.push(spec);
         }
+    }
+
+    pub fn unregister(&mut self, hint_id: &str) {
+        self.catalog.retain(|entry| entry.id != hint_id);
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == hint_id)
+        {
+            self.active = None;
+        }
+    }
+
+    #[must_use]
+    pub fn is_hint_eligible(&self, hint_id: &str, ctx: &HintContext) -> bool {
+        if !self.config.enabled || self.active.is_some() || !self.min_interval_elapsed(ctx.now_ms) {
+            return false;
+        }
+        self.catalog
+            .iter()
+            .find(|spec| spec.id == hint_id)
+            .is_some_and(|spec| self.is_eligible(spec, ctx))
     }
 
     /// Namespaces the hint under `<plugin_name>:<id>` and clamps priority to
@@ -417,8 +452,19 @@ impl HintEngine {
     }
 }
 
+#[must_use]
+pub fn clear_input_hint_spec(key_label: &str) -> HintSpec {
+    HintSpec {
+        id: HINT_ID_CLEAR_INPUT.to_owned(),
+        text: format!("Press {key_label} to clear the entire input"),
+        priority: HINT_PRIORITY_CLEAR_INPUT,
+        trigger: HintTrigger::OnPartialLineKill,
+    }
+}
+
 fn builtin_hints() -> Vec<HintSpec> {
     vec![
+        clear_input_hint_spec("Alt+U"),
         HintSpec {
             id: HINT_ID_COLLAPSED_TOOLS.to_owned(),
             text: "Press Ctrl+O to expand or collapse tool output".to_owned(),
@@ -474,6 +520,7 @@ const fn matches_trigger(trigger: &HintTrigger, ctx: &HintContext) -> bool {
         HintTrigger::OnToolError => ctx.has_tool_error,
         HintTrigger::OnCollapsedTools => ctx.has_collapsed_tools,
         HintTrigger::OnLongInput => ctx.has_long_input,
+        HintTrigger::OnPartialLineKill => ctx.has_partial_line_kill,
     }
 }
 

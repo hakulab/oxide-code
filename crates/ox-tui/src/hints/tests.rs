@@ -2,8 +2,8 @@ use ox_core::plugin::PluginHint;
 use tempfile::TempDir;
 
 use super::{
-    HINT_ID_COLLAPSED_TOOLS, HintContext, HintEngine, HintSpec, HintStore, HintTrigger,
-    PLUGIN_HINT_MAX_CHARS, sanitize_plugin_hint_text,
+    HINT_ID_CLEAR_INPUT, HINT_ID_COLLAPSED_TOOLS, HintContext, HintEngine, HintSpec, HintStore,
+    HintTrigger, PLUGIN_HINT_MAX_CHARS, sanitize_plugin_hint_text,
 };
 use crate::style::config::TuiHintsConfig;
 
@@ -33,6 +33,7 @@ fn disabled_config_suppresses_all_hints() {
         has_tool_error: true,
         has_collapsed_tools: true,
         has_long_input: true,
+        has_partial_line_kill: true,
         now_ms: 100_000,
     };
     assert!(engine.evaluate(&ctx, None).is_none());
@@ -566,6 +567,31 @@ fn equal_priority_prefers_contextual_trigger_over_non_contextual() {
             "contextual_first={contextual_first}"
         );
     }
+}
+
+#[test]
+fn partial_line_kill_trigger_is_contextual_and_unregister_clears_active() {
+    assert!(HintTrigger::OnPartialLineKill.is_contextual());
+
+    let mut engine = HintEngine::new(test_config());
+    assert!(engine.evaluate(&ctx_at(10_000), None).is_none());
+
+    let kill_ctx = HintContext {
+        has_partial_line_kill: true,
+        now_ms: 10_000,
+        ..HintContext::default()
+    };
+    assert!(engine.is_hint_eligible(HINT_ID_CLEAR_INPUT, &kill_ctx));
+
+    let shown = engine
+        .evaluate(&kill_ctx, None)
+        .expect("partial line kill should activate clear-input hint");
+    assert_eq!(shown.id, HINT_ID_CLEAR_INPUT);
+    assert_eq!(shown.text, "Press Alt+U to clear the entire input");
+
+    engine.unregister(HINT_ID_CLEAR_INPUT);
+    assert!(engine.active().is_none());
+    assert!(!engine.is_hint_eligible(HINT_ID_CLEAR_INPUT, &kill_ctx));
 }
 
 fn make_plugin_hint(id: &str, text: &str, priority: i32) -> PluginHint {

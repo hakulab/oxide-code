@@ -20,7 +20,9 @@ use super::{
     QuitConfirmKey, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::clipboard::is_remote_session;
-use crate::hints::{HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT, HINT_ID_SHELL_PREFIX};
+use crate::hints::{
+    HINT_ID_CLEAR_INPUT, HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT, HINT_ID_SHELL_PREFIX,
+};
 use crate::input::command::{
     CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
@@ -1261,9 +1263,24 @@ impl App {
                 self.activity.record_typing(now);
             }
             CommandId::ClearInput => {
+                self.mark_hint_feature_used(HINT_ID_CLEAR_INPUT);
                 if !self.composer.is_empty() {
                     self.composer.clear_all();
                     self.activity.record_typing(now);
+                }
+            }
+            CommandId::KillToLineStart | CommandId::KillToLineEnd => {
+                let was_multiline = self.composer.input.as_str().contains('\n');
+                let before_len = self.composer.input.as_str().len();
+                if apply_text_input_command(&mut self.composer.input, command) {
+                    self.composer.reset_history_browsing();
+                    self.activity.record_typing(now);
+                }
+                if was_multiline
+                    && self.composer.input.as_str().len() < before_len
+                    && !self.composer.is_empty()
+                {
+                    self.trigger_partial_line_kill_hint();
                 }
             }
             CommandId::HistoryPrev => {
