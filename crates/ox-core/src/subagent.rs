@@ -887,19 +887,20 @@ fn format_fork_tool_restriction_notice(
     child_tools: &ToolRegistry,
     child_read_only: bool,
 ) -> Option<String> {
-    let parent_specs = parent_tools.specs();
-    let child_specs = child_tools.specs();
-    let child_names: HashSet<&str> = child_specs.iter().map(|spec| spec.name.as_str()).collect();
-
-    let mut removed_eager: Vec<&str> = Vec::new();
-    let mut removed_deferred: Vec<&str> = Vec::new();
-    for spec in &parent_specs {
-        if !child_names.contains(spec.name.as_str()) {
-            if spec.deferred {
-                removed_deferred.push(spec.name.as_str());
-            } else {
-                removed_eager.push(spec.name.as_str());
-            }
+    let child_names: HashSet<_> = child_tools
+        .available_specs_for_mode(false)
+        .map(|spec| spec.name)
+        .collect();
+    let mut removed_eager = Vec::new();
+    let mut removed_deferred = Vec::new();
+    for spec in parent_tools.available_specs_for_mode(false) {
+        if child_names.contains(&spec.name) {
+            continue;
+        }
+        if spec.deferred {
+            removed_deferred.push(spec.name);
+        } else {
+            removed_eager.push(spec.name);
         }
     }
 

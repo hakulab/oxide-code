@@ -209,31 +209,20 @@ impl InvokeSubagentTool {
         }
 
         let model_keys = self.spawner.configured_model_keys();
-        let model_provider_map: BTreeMap<&str, &str> = model_keys
-            .iter()
-            .map(|(key, provider)| (key.as_str(), provider.as_str()))
-            .collect();
-
-        let described: Vec<(&str, &str, &AgentProfile)> = self
-            .spawner
-            .profiles
-            .iter()
-            .filter_map(|(name, profile)| {
-                profile
-                    .description
-                    .as_deref()
-                    .map(|desc| (name.as_str(), desc, profile))
-            })
-            .collect();
-        if !described.is_empty() {
-            description.push_str("\n\nAvailable profiles:");
-            for (name, desc, profile) in described {
-                let meta = format_profile_metadata(profile, &model_provider_map);
-                if meta.is_empty() {
-                    _ = write!(description, "\n- {name}: {desc}");
-                } else {
-                    _ = write!(description, "\n- {name}: {desc} [{meta}]");
-                }
+        let described = self.spawner.profiles.iter().filter_map(|(name, profile)| {
+            profile
+                .description
+                .as_deref()
+                .map(|desc| (name, desc, profile))
+        });
+        for (index, (name, desc, profile)) in described.enumerate() {
+            if index == 0 {
+                description.push_str("\n\nAvailable profiles:");
+            }
+            _ = write!(description, "\n- {name}: {desc}");
+            let meta = format_profile_metadata(profile, &model_keys);
+            if !meta.is_empty() {
+                _ = write!(description, " [{meta}]");
             }
         }
 
@@ -465,10 +454,7 @@ fn format_default_model_target(summary: &DefaultModelSummary) -> String {
     }
 }
 
-fn format_profile_metadata(
-    profile: &AgentProfile,
-    model_providers: &BTreeMap<&str, &str>,
-) -> String {
+fn format_profile_metadata(profile: &AgentProfile, model_keys: &[(String, String)]) -> String {
     let mut parts: Vec<String> = Vec::new();
 
     match (profile.read_only, profile.tools.as_deref()) {
@@ -486,7 +472,7 @@ fn format_profile_metadata(
     }
 
     if let Some(model) = profile.model.as_deref() {
-        if let Some(provider) = model_providers.get(model) {
+        if let Some((_, provider)) = model_keys.iter().find(|(key, _)| key == model) {
             parts.push(format!("model: {model} (provider: {provider})"));
         } else {
             parts.push(format!("model: {model}"));

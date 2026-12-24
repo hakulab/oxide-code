@@ -367,7 +367,10 @@ impl ToolRegistry {
             .collect()
     }
 
-    fn available_specs_for_mode(&self, read_only: bool) -> impl Iterator<Item = ToolSpec> + '_ {
+    pub(crate) fn available_specs_for_mode(
+        &self,
+        read_only: bool,
+    ) -> impl Iterator<Item = ToolSpec> + '_ {
         self.tools
             .values()
             .filter(|tool| tool.is_available())
@@ -450,49 +453,13 @@ pub(crate) fn format_deferred_tools_section(specs: &[ToolSpec]) -> Option<String
         return None;
     }
 
-    let mut grouped: BTreeMap<&str, Vec<&ToolSpec>> = BTreeMap::new();
-    let mut ungrouped: Vec<&ToolSpec> = Vec::new();
-    for spec in specs {
-        if let Some((prefix, tool)) = spec.name.split_once("__")
-            && !prefix.is_empty()
-            && !tool.is_empty()
-        {
-            grouped.entry(prefix).or_default().push(spec);
-        } else {
-            ungrouped.push(spec);
-        }
-    }
-
     let mut content = String::from(indoc! {"
         ## Deferred Tools
 
         The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them."
     });
 
-    if grouped.is_empty() {
-        content.push('\n');
-        append_deferred_tool_entries(&mut content, &ungrouped);
-        return Some(content);
-    }
-
-    if let Some(other) = grouped.get_mut("other") {
-        other.append(&mut ungrouped);
-    }
-
-    for (prefix, group_specs) in grouped {
-        _ = write!(content, "\n\n### {prefix}");
-        append_deferred_tool_entries(&mut content, &group_specs);
-    }
-
-    if !ungrouped.is_empty() {
-        content.push_str("\n\n### other");
-        append_deferred_tool_entries(&mut content, &ungrouped);
-    }
-
-    Some(content)
-}
-
-fn append_deferred_tool_entries(content: &mut String, specs: &[&ToolSpec]) {
+    content.push('\n');
     for spec in specs {
         let name = &spec.name;
         match sanitize_single_line(&spec.description) {
@@ -500,6 +467,7 @@ fn append_deferred_tool_entries(content: &mut String, specs: &[&ToolSpec]) {
             None => _ = write!(content, "\n- `{name}`"),
         }
     }
+    Some(content)
 }
 
 #[derive(Deserialize)]
@@ -853,95 +821,20 @@ mod tests {
     }
 
     #[test]
-    fn format_deferred_tools_section_handles_empty_grouped_ungrouped_mixed_and_multiline() {
+    fn deferred_catalog_preserves_tool_names_and_flattens_descriptions() {
         assert_eq!(format_deferred_tools_section(&[]), None);
-
-        let grouped_specs = vec![
-            StubTool::new("alpha__first")
+        let specs = [
+            StubTool::new("custom")
+                .deferred()
+                .with_description("  ")
+                .spec(),
+            StubTool::new("docs__search")
                 .deferred()
                 .with_description("Line one\n  line two")
                 .spec(),
-            StubTool::new("alpha__second")
-                .deferred()
-                .with_description("   \n\t ")
-                .spec(),
-            StubTool::new("beta__run")
-                .deferred()
-                .with_description("Run beta")
-                .spec(),
         ];
-        assert_eq!(
-            format_deferred_tools_section(&grouped_specs).as_deref(),
-            Some(indoc! {"
-                ## Deferred Tools
-
-                The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
-
-                ### alpha
-                - `alpha__first`: Line one line two
-                - `alpha__second`
-
-                ### beta
-                - `beta__run`: Run beta"
-            })
-        );
-
-        let ungrouped_specs = vec![
-            StubTool::new("custom_a")
-                .deferred()
-                .with_description("Custom A")
-                .spec(),
-            StubTool::new("__leading")
-                .deferred()
-                .with_description("")
-                .spec(),
-            StubTool::new("trailing__")
-                .deferred()
-                .with_description("Trailing")
-                .spec(),
-        ];
-        assert_eq!(
-            format_deferred_tools_section(&ungrouped_specs).as_deref(),
-            Some(indoc! {"
-                ## Deferred Tools
-
-                The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
-
-                - `custom_a`: Custom A
-                - `__leading`
-                - `trailing__`: Trailing"
-            })
-        );
-
-        let mixed_specs = vec![
-            StubTool::new("docs__search")
-                .deferred()
-                .with_description("Search docs")
-                .spec(),
-            StubTool::new("other__check")
-                .deferred()
-                .with_description("Check")
-                .spec(),
-            StubTool::new("standalone")
-                .deferred()
-                .with_description("Standalone helper")
-                .spec(),
-        ];
-        assert_eq!(
-            format_deferred_tools_section(&mixed_specs).as_deref(),
-            Some(indoc! {"
-                ## Deferred Tools
-
-                The following tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
-
-                ### docs
-                - `docs__search`: Search docs
-
-                ### other
-                - `other__check`: Check
-                - `standalone`: Standalone helper"
-            })
-        );
+        let catalog = format_deferred_tools_section(&specs).unwrap();
+        assert!(catalog.ends_with("\n- `custom`\n- `docs__search`: Line one line two"));
     }
 
     #[test]

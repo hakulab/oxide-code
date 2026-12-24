@@ -878,7 +878,6 @@ async fn fresh_subagent_receives_filtered_deferred_catalog_and_can_load_schemas(
         .as_deref()
         .expect("fresh subagent system prompt");
     assert!(system.starts_with("Base subagent instructions.\n\n## Deferred Tools\n"));
-    assert!(system.contains("### docs"));
     assert!(system.contains("- `docs__public_read`: Search public docs"));
     assert!(system.contains("- `docs__private_read`: Read internal docs"));
     assert!(!system.contains("docs__mutate"));
