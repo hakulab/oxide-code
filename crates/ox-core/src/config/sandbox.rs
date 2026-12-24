@@ -77,8 +77,7 @@ pub struct SandboxConfig {
     /// Linux sandbox backend selection mode (see [`LinuxSandboxBackend`]).
     #[serde(default = "default_linux_backend")]
     pub linux_backend: LinuxSandboxBackend,
-    /// Additional writable paths (absolute, `~/`-prefixed, `$XDG_*_HOME`-prefixed, or relative to
-    /// `workdir`).
+    /// Additional writable paths (absolute, `~/`, `$XDG_*_HOME`, or relative to `workdir`).
     #[serde(default = "default_writable_paths")]
     pub writable_paths: Vec<PathBuf>,
     /// Subpaths kept read-only even when nested inside a writable root.
@@ -325,11 +324,11 @@ fn resolve_config_path(
 
 type XdgHomeResolver = fn(Option<&OsStr>, Option<&OsStr>) -> Option<PathBuf>;
 
-const XDG_PREFIXES: &[(&str, &str, XdgHomeResolver)] = &[
-    ("$XDG_DATA_HOME", "XDG_DATA_HOME", data_home_from),
-    ("$XDG_STATE_HOME", "XDG_STATE_HOME", state_home_from),
-    ("$XDG_CACHE_HOME", "XDG_CACHE_HOME", cache_home_from),
-    ("$XDG_CONFIG_HOME", "XDG_CONFIG_HOME", config_home_from),
+const XDG_PREFIXES: &[(&str, XdgHomeResolver)] = &[
+    ("XDG_DATA_HOME", data_home_from),
+    ("XDG_STATE_HOME", state_home_from),
+    ("XDG_CACHE_HOME", cache_home_from),
+    ("XDG_CONFIG_HOME", config_home_from),
 ];
 
 fn expand_sandbox_path(
@@ -337,25 +336,17 @@ fn expand_sandbox_path(
     env_lookup: &impl Fn(&str) -> Option<String>,
     home: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Some(raw_str) = raw.to_str() {
-        for &(prefix, env_key, resolver) in XDG_PREFIXES {
-            if raw_str == prefix {
-                let xdg = env_var_path(env_lookup, env_key);
-                return resolver(
-                    xdg.as_deref().map(Path::as_os_str),
-                    home.map(Path::as_os_str),
-                );
-            }
-            if let Some(rest) = raw_str
-                .strip_prefix(prefix)
-                .and_then(|s| s.strip_prefix('/'))
+    if let Some(after_dollar) = raw.to_str().and_then(|s| s.strip_prefix('$')) {
+        for &(env_key, resolver) in XDG_PREFIXES {
+            if let Some(suffix) = after_dollar.strip_prefix(env_key)
+                && (suffix.is_empty() || suffix.starts_with('/'))
             {
                 let xdg = env_var_path(env_lookup, env_key);
                 let base = resolver(
                     xdg.as_deref().map(Path::as_os_str),
                     home.map(Path::as_os_str),
                 )?;
-                let trimmed = rest.trim_start_matches('/');
+                let trimmed = suffix.trim_start_matches('/');
                 return Some(if trimmed.is_empty() {
                     base
                 } else {
@@ -834,11 +825,6 @@ mod tests {
                 .contains(&canonical_home.join(".config"))
         );
         assert!(
-            !fallback_spec
-                .writable_roots
-                .contains(&canonical_workdir.join("relative/cache"))
-        );
-        assert!(
             fallback_spec
                 .read_only_subpaths
                 .contains(&canonical_home.join(".local/state/ox/trusted.toml"))
@@ -847,6 +833,19 @@ mod tests {
             fallback_spec
                 .deny_read_paths
                 .contains(&canonical_home.join(".config/gh"))
+        );
+
+        let tool_cache_spec =
+            SandboxConfig::default().resolve_with_env(&workdir, |k| relative_env.get(k).cloned());
+        assert!(
+            tool_cache_spec
+                .writable_roots
+                .contains(&canonical_home.join(".cache"))
+        );
+        assert!(
+            !tool_cache_spec
+                .writable_roots
+                .contains(&canonical_workdir.join("relative/cache"))
         );
 
         let unset_home_env = BTreeMap::from([

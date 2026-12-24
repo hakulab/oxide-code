@@ -191,33 +191,6 @@ impl SandboxRuntime {
     }
 }
 
-fn looks_like_sandbox_denial(text: &str) -> bool {
-    if text.is_empty() {
-        return false;
-    }
-    let lower = text.to_ascii_lowercase();
-    SANDBOX_ERROR_PATTERNS
-        .iter()
-        .any(|pattern| lower.contains(pattern))
-}
-
-fn format_hint_writable_roots(roots: &[PathBuf], home: Option<&Path>) -> String {
-    if roots.is_empty() {
-        return "(none)".to_owned();
-    }
-    let mut formatted: Vec<String> = roots
-        .iter()
-        .take(MAX_HINT_WRITABLE_ROOTS)
-        .map(|root| ox_sys::fs::collapse_tilde(root, home).display().to_string())
-        .collect();
-    if let Some(remaining) = roots.len().checked_sub(MAX_HINT_WRITABLE_ROOTS)
-        && remaining > 0
-    {
-        formatted.push(format!("+{remaining} more"));
-    }
-    formatted.join(", ")
-}
-
 fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -247,6 +220,33 @@ fn component_eq_ignore_case(a: Component<'_>, b: Component<'_>) -> bool {
         },
         _ => a == b,
     }
+}
+
+fn looks_like_sandbox_denial(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    SANDBOX_ERROR_PATTERNS
+        .iter()
+        .any(|pattern| lower.contains(pattern))
+}
+
+fn format_hint_writable_roots(roots: &[PathBuf], home: Option<&Path>) -> String {
+    if roots.is_empty() {
+        return "(none)".to_owned();
+    }
+    let mut formatted: Vec<String> = roots
+        .iter()
+        .take(MAX_HINT_WRITABLE_ROOTS)
+        .map(|root| ox_sys::fs::collapse_tilde(root, home).display().to_string())
+        .collect();
+    if let Some(remaining) = roots.len().checked_sub(MAX_HINT_WRITABLE_ROOTS)
+        && remaining > 0
+    {
+        formatted.push(format!("+{remaining} more"));
+    }
+    formatted.join(", ")
 }
 
 #[cfg(test)]
@@ -519,6 +519,44 @@ mod tests {
         assert!(
             !hint.contains("/var/tmp/r3"),
             "roots past cap must be elided: {hint}"
+        );
+
+        let empty_runtime = SandboxRuntime::new(
+            SandboxSpec {
+                writable_roots: Vec::new(),
+                ..sample_spec(dir.path())
+            },
+            None,
+        );
+        let empty_hint = empty_runtime
+            .bash_failure_hint_with_home("", "Permission denied", Some(&home))
+            .expect("empty roots hint");
+        assert!(
+            empty_hint.contains("writable roots: (none)"),
+            "empty roots must render as (none): {empty_hint}"
+        );
+
+        let exact_cap_runtime = SandboxRuntime::new(
+            SandboxSpec {
+                writable_roots: (1..=super::MAX_HINT_WRITABLE_ROOTS)
+                    .map(|idx| std::path::PathBuf::from(format!("/var/tmp/r{idx}")))
+                    .collect(),
+                ..sample_spec(dir.path())
+            },
+            None,
+        );
+        let exact_cap_hint = exact_cap_runtime
+            .bash_failure_hint_with_home("", "Permission denied", Some(&home))
+            .expect("exact cap hint");
+        assert!(
+            exact_cap_hint.contains(
+                "writable roots: /var/tmp/r1, /var/tmp/r2, /var/tmp/r3, /var/tmp/r4, /var/tmp/r5, /var/tmp/r6)"
+            ),
+            "exact cap roots must omit +N more suffix: {exact_cap_hint}"
+        );
+        assert!(
+            !exact_cap_hint.contains("more"),
+            "exact cap hint must not contain +0 more: {exact_cap_hint}"
         );
     }
 
