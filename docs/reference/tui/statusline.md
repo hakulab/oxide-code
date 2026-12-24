@@ -47,6 +47,8 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
   },
   // "idle", "thinking", "streaming", "compacting", or "tool:<name>"
   "status": "idle",
+  // "auto", "plan", "manual", or "yolo" (omitted when suppressed during startup)
+  "session_mode": "auto",
   "width": 104,
   "glyphs": {
     "status_separator": " · ",

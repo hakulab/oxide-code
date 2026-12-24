@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::catalog::ModelPricing;
@@ -9,6 +10,7 @@ use ox_core::context::effective_context_tokens;
 use ox_core::message::Message;
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::TEST_MODEL;
+use ox_protocol::plugin::SessionMode;
 use ox_protocol::tui::GlyphsInput;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -24,6 +26,7 @@ use super::{
     parse_statusline_regions, render_statusline, render_statusline_with_hits,
     run_statusline_command, statusline_height, theme_input_from_theme,
 };
+use crate::app::PluginLoadKind;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
@@ -45,6 +48,7 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
         cost_usd: None,
         output_tokens_per_sec: None,
         status: "idle".into(),
+        session_mode: None,
         active_tasks: None,
         width: 80,
         expanded: false,
@@ -133,6 +137,7 @@ async fn run_statusline_command_passes_json_and_reads_stdout() {
         cost_usd: Some(0.0125),
         output_tokens_per_sec: Some(48.0),
         status: "idle".into(),
+        session_mode: Some(SessionMode::Auto),
         active_tasks: Some(1),
         width: 100,
         expanded: true,
@@ -322,6 +327,54 @@ fn statusline_input_from_app_populates_telemetry_fields() {
     assert_eq!(updated.output_tokens_per_sec, Some(100.0));
     assert_eq!(updated.active_tasks, Some(1));
     assert_eq!(updated.reasoning_effort.as_deref(), Some("xhigh"));
+}
+
+#[test]
+fn statusline_input_populates_visible_session_mode() {
+    let mut app = test_app().with_session_mode(SessionMode::Manual);
+    assert_eq!(
+        app.statusline_input(80).session_mode,
+        Some(SessionMode::Manual)
+    );
+
+    app.begin_plugin_load(PluginLoadKind::Startup);
+    assert_eq!(app.statusline_input(80).session_mode, None);
+
+    app.set_session_mode_silent(SessionMode::Yolo);
+    assert_eq!(
+        app.statusline_input(80).session_mode,
+        Some(SessionMode::Yolo)
+    );
+
+    app.set_session_mode_silent(SessionMode::Manual);
+    assert_eq!(app.statusline_input(80).session_mode, None);
+
+    _ = app.finish_plugin_load();
+    assert_eq!(
+        app.statusline_input(80).session_mode,
+        Some(SessionMode::Manual)
+    );
+
+    app.begin_plugin_load(PluginLoadKind::Startup);
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    app.set_session_mode_silent(SessionMode::Manual);
+    assert_eq!(
+        app.statusline_input(80).session_mode,
+        Some(SessionMode::Manual)
+    );
+
+    _ = app.finish_plugin_load();
+    app.set_session_mode_silent(SessionMode::Plan);
+    assert_eq!(
+        app.statusline_input(80).session_mode,
+        Some(SessionMode::Plan)
+    );
+
+    app.set_session_mode_silent(SessionMode::Auto);
+    assert_eq!(
+        app.statusline_input(80).session_mode,
+        Some(SessionMode::Auto)
+    );
 }
 
 #[test]

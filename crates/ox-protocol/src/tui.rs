@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::plugin::SessionMode;
+
 const DEFAULT_WIDTH: u16 = 80;
 const DEFAULT_STATUS_SEPARATOR: &str = " · ";
 
@@ -367,6 +369,9 @@ pub struct StatusLineInput {
     /// Current agent status (`idle`, `thinking`, `streaming`, or `tool:<name>`).
     #[serde(default = "default_status")]
     pub status: String,
+    /// Active session execution mode, omitted when suppressed (for example during startup).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_mode: Option<SessionMode>,
     /// Number of currently active background tasks, omitted when zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_tasks: Option<u32>,
@@ -494,7 +499,11 @@ fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
 mod tests {
     use serde_json::json;
 
-    use super::{HitRegionAction, StatusLineOutput, SurfaceHitRegion, ThemeStyle};
+    use super::{
+        ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, StatusLineOutput,
+        SurfaceHitRegion, ThemeInput, ThemeStyle,
+    };
+    use crate::plugin::SessionMode;
 
     #[test]
     fn theme_style_to_ansi_sgr_formats_rgb_named_reset_and_modifiers() {
@@ -570,5 +579,52 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&parsed).expect("serialize with regions"))
                 .expect("roundtrip");
         assert_eq!(roundtrip, parsed);
+    }
+
+    #[test]
+    fn statusline_input_roundtrips_optional_session_mode() {
+        let legacy: StatusLineInput = serde_json::from_value(json!({
+            "model": { "id": "test-model" },
+            "context": { "used_tokens": 100 }
+        }))
+        .expect("deserialize without session_mode");
+        assert_eq!(legacy.session_mode, None);
+        let legacy_json = serde_json::to_value(&legacy).expect("serialize without session_mode");
+        assert!(legacy_json.get("session_mode").is_none());
+
+        for (mode, expected_wire) in [
+            (SessionMode::Auto, "auto"),
+            (SessionMode::Plan, "plan"),
+            (SessionMode::Manual, "manual"),
+            (SessionMode::Yolo, "yolo"),
+        ] {
+            let input = StatusLineInput {
+                cwd: String::new(),
+                model: ModelInput {
+                    id: "test-model".to_owned(),
+                    display_name: None,
+                },
+                reasoning_effort: None,
+                context: ContextInput {
+                    used_tokens: 100,
+                    window_size: None,
+                },
+                cost_usd: None,
+                output_tokens_per_sec: None,
+                status: "idle".to_owned(),
+                session_mode: Some(mode),
+                active_tasks: None,
+                width: 80,
+                expanded: false,
+                theme: ThemeInput::default(),
+                glyphs: GlyphsInput::default(),
+                config: serde_json::Value::Null,
+            };
+            let wire = serde_json::to_value(&input).expect("serialize with session_mode");
+            assert_eq!(wire["session_mode"], json!(expected_wire));
+            let roundtrip: StatusLineInput =
+                serde_json::from_value(wire).expect("deserialize with session_mode");
+            assert_eq!(roundtrip.session_mode, Some(mode));
+        }
     }
 }

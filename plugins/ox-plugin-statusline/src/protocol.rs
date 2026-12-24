@@ -1,5 +1,6 @@
 //! Wire protocol re-exports and local theme and config resolution for `ox-plugin-statusline`.
 
+pub use ox_protocol::plugin::SessionMode;
 pub use ox_protocol::tui::{
     ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, StatusLineOutput,
     SurfaceHitRegion, ThemeInput, ThemeStyle,

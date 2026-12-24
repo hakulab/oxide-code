@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ox_jsonrpc::{Response, read_line, write_message};
+use ox_protocol::plugin::SessionMode;
 use ratatui::layout::Rect;
 use serde_json::json;
 use tempfile::TempDir;
@@ -72,9 +73,13 @@ fn width_only_change_detects_pure_resize() {
     tasks_changed.active_tasks = Some(2);
     assert!(!is_width_only_change(&a, &tasks_changed));
 
-    let mut effort_changed = b;
+    let mut effort_changed = b.clone();
     effort_changed.reasoning_effort = Some("high".into());
     assert!(!is_width_only_change(&a, &effort_changed));
+
+    let mut mode_changed = b;
+    mode_changed.session_mode = Some(SessionMode::Yolo);
+    assert!(!is_width_only_change(&a, &mode_changed));
 }
 
 #[tokio::test]

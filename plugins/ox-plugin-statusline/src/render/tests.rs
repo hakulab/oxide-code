@@ -4,12 +4,12 @@ use insta::assert_snapshot;
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use super::{render_statusline_line, render_statusline_output};
-use crate::color::{AnsiColor, Color, Effects, parse_ansi_spans, rgb};
+use super::{format_mode_label, render_statusline_line, render_statusline_output};
+use crate::color::{AnsiColor, Color, Effects, StyledSpan, parse_ansi_spans, rgb};
 use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
 use crate::protocol::{
-    ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, SurfaceHitRegion,
-    ThemeInput, ThemeStyle,
+    ContextInput, GlyphsInput, HitRegionAction, ModelInput, ResolvedTheme, SessionMode,
+    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, resolve_theme,
 };
 
 pub(super) fn sample_input() -> StatusLineInput {
@@ -27,6 +27,7 @@ pub(super) fn sample_input() -> StatusLineInput {
         cost_usd: None,
         output_tokens_per_sec: None,
         status: "idle".to_owned(),
+        session_mode: None,
         active_tasks: None,
         width: 50,
         expanded: true,
@@ -95,6 +96,226 @@ fn three_layer_color_overrides_and_wcag_contrast_fg() {
 }
 
 #[test]
+fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
+    let rows = collect_mode_matrix_rows();
+    assert_snapshot!(
+        rows.join("\n"),
+        @"
+    pill      unicode none  : | Test Model   ◔ 21% |
+    pill      unicode auto  : | Test Model   Auto   ◔ 21% |
+    pill      unicode plan  : | Test Model   Plan   ◔ 21% |
+    pill      unicode manual: | Test Model   Manual   ◔ 21% |
+    pill      unicode yolo  : | Test Model   ⚠ YOLO   ◔ 21% |
+    pill      nerd    none  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    auto  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Auto\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    plan  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Plan\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    manual: |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Manual\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    yolo  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}⚠ YOLO\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      ascii   none  : |[Test Model] [21%]|
+    pill      ascii   auto  : |[Test Model] [Auto] [21%]|
+    pill      ascii   plan  : |[Test Model] [Plan] [21%]|
+    pill      ascii   manual: |[Test Model] [Manual] [21%]|
+    pill      ascii   yolo  : |[Test Model] [! YOLO] [21%]|
+    plain     unicode none  : | Test Model · Ctx: 21%                                  |
+    plain     unicode auto  : | Test Model · Auto · Ctx: 21%                           |
+    plain     unicode plan  : | Test Model · Plan · Ctx: 21%                           |
+    plain     unicode manual: | Test Model · Manual · Ctx: 21%                         |
+    plain     unicode yolo  : | Test Model · ⚠ YOLO · Ctx: 21%                         |
+    plain     nerd    none  : | Test Model · Ctx: 21%                                  |
+    plain     nerd    auto  : | Test Model · Auto · Ctx: 21%                           |
+    plain     nerd    plan  : | Test Model · Plan · Ctx: 21%                           |
+    plain     nerd    manual: | Test Model · Manual · Ctx: 21%                         |
+    plain     nerd    yolo  : | Test Model · ⚠ YOLO · Ctx: 21%                         |
+    plain     ascii   none  : | Test Model · Ctx: 21%                                  |
+    plain     ascii   auto  : | Test Model · Auto · Ctx: 21%                           |
+    plain     ascii   plan  : | Test Model · Plan · Ctx: 21%                           |
+    plain     ascii   manual: | Test Model · Manual · Ctx: 21%                         |
+    plain     ascii   yolo  : | Test Model · ! YOLO · Ctx: 21%                         |
+    powerline unicode none  : | Test Model > Ctx: 21% >                                |
+    powerline unicode auto  : | Test Model > Auto > Ctx: 21% >                         |
+    powerline unicode plan  : | Test Model > Plan > Ctx: 21% >                         |
+    powerline unicode manual: | Test Model > Manual > Ctx: 21% >                       |
+    powerline unicode yolo  : | Test Model > ⚠ YOLO > Ctx: 21% >                       |
+    powerline nerd    none  : | Test Model \u{e0b0} Ctx: 21% \u{e0b0}                                |
+    powerline nerd    auto  : | Test Model \u{e0b0} Auto \u{e0b0} Ctx: 21% \u{e0b0}                         |
+    powerline nerd    plan  : | Test Model \u{e0b0} Plan \u{e0b0} Ctx: 21% \u{e0b0}                         |
+    powerline nerd    manual: | Test Model \u{e0b0} Manual \u{e0b0} Ctx: 21% \u{e0b0}                       |
+    powerline nerd    yolo  : | Test Model \u{e0b0} ⚠ YOLO \u{e0b0} Ctx: 21% \u{e0b0}                       |
+    powerline ascii   none  : | Test Model > Ctx: 21% >                                |
+    powerline ascii   auto  : | Test Model > Auto > Ctx: 21% >                         |
+    powerline ascii   plan  : | Test Model > Plan > Ctx: 21% >                         |
+    powerline ascii   manual: | Test Model > Manual > Ctx: 21% >                       |
+    powerline ascii   yolo  : | Test Model > ! YOLO > Ctx: 21% >                       |
+    "
+    );
+}
+
+fn collect_mode_matrix_rows() -> Vec<String> {
+    let theme = resolve_theme(&ThemeInput::default());
+    let modes = [
+        ("none", None),
+        ("auto", Some(SessionMode::Auto)),
+        ("plan", Some(SessionMode::Plan)),
+        ("manual", Some(SessionMode::Manual)),
+        ("yolo", Some(SessionMode::Yolo)),
+    ];
+
+    let mut rows = Vec::new();
+    for (style_label, style) in [
+        ("pill", StatusLineStyle::Pill),
+        ("plain", StatusLineStyle::Plain),
+        ("powerline", StatusLineStyle::Powerline),
+    ] {
+        let cfg = StatusLineConfig::default().with_style(style);
+        for (glyph_label, nerd, ascii) in [
+            ("unicode", false, false),
+            ("nerd", true, false),
+            ("ascii", false, true),
+        ] {
+            for (mode_label, mode) in modes {
+                let mut input = sample_input();
+                input.width = 56;
+                input.expanded = false;
+                input.glyphs.nerd = nerd;
+                input.glyphs.ascii = ascii;
+                input.session_mode = mode;
+
+                let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+                let plain = strip_ansi(&line);
+                if ascii || !nerd {
+                    assert_no_pua_chrome(&plain);
+                }
+
+                let spans = parse_ansi_spans(&line);
+                if let Some(mode) = mode {
+                    assert_mode_span_style(
+                        &spans,
+                        style,
+                        mode,
+                        nerd,
+                        ascii,
+                        &theme,
+                        &format!("{style_label}/{glyph_label}/{mode_label}"),
+                    );
+                } else {
+                    for forbidden in ["Auto", "Plan", "Manual", "YOLO"] {
+                        assert!(
+                            !plain.contains(forbidden),
+                            "session_mode=None must omit {forbidden} in {style_label}/{glyph_label}: {plain:?}"
+                        );
+                    }
+                }
+
+                rows.push(format!(
+                    "{style_label:9} {glyph_label:7} {mode_label:6}: |{plain}|"
+                ));
+            }
+        }
+    }
+    rows
+}
+
+fn assert_mode_span_style(
+    spans: &[StyledSpan],
+    style: StatusLineStyle,
+    mode: SessionMode,
+    nerd: bool,
+    ascii: bool,
+    theme: &ResolvedTheme,
+    case: &str,
+) {
+    let label = format_mode_label(mode, ascii);
+    let mode_idx = spans
+        .iter()
+        .position(|s| s.text.contains(label))
+        .unwrap_or_else(|| panic!("missing mode span {label:?} for {case}: {spans:?}"));
+    let mode_span = &spans[mode_idx];
+    let is_yolo = mode == SessionMode::Yolo;
+    let expected_text_fg = match mode {
+        SessionMode::Auto => theme.muted.fg,
+        SessionMode::Plan => theme.border_focused.fg,
+        SessionMode::Manual => theme.tool_running.fg,
+        SessionMode::Yolo => theme.tool_error.fg,
+    };
+
+    match style {
+        StatusLineStyle::Pill => {
+            let expected_bg = match mode {
+                SessionMode::Auto => theme.border.fg,
+                SessionMode::Plan => theme.border_focused.fg,
+                SessionMode::Manual => theme.tool_running.fg,
+                SessionMode::Yolo => theme.tool_error.fg,
+            };
+            assert_eq!(mode_span.style.bg, expected_bg, "pill bg for {case}");
+            assert_eq!(
+                mode_span.style.add_effects.contains(Effects::BOLD),
+                is_yolo,
+                "pill bold for {case}"
+            );
+        }
+        StatusLineStyle::Plain => {
+            assert_eq!(mode_span.style.fg, expected_text_fg, "plain fg for {case}");
+            assert_eq!(
+                mode_span.style.bg, theme.status_bar.bg,
+                "plain bg for {case}"
+            );
+            assert_eq!(
+                mode_span.style.add_effects.contains(Effects::BOLD),
+                is_yolo,
+                "plain bold for {case}"
+            );
+        }
+        StatusLineStyle::Powerline => {
+            if is_yolo {
+                assert_eq!(
+                    mode_span.style.bg, theme.tool_error.fg,
+                    "powerline YOLO bg for {case}"
+                );
+                assert_ne!(
+                    mode_span.style.fg, theme.tool_error.fg,
+                    "powerline YOLO contrast for {case}"
+                );
+                assert!(
+                    mode_span.style.add_effects.contains(Effects::BOLD),
+                    "powerline YOLO bold for {case}"
+                );
+                let chevron = if !ascii && nerd { "\u{e0b0}" } else { ">" };
+                let prev = spans[..mode_idx]
+                    .iter()
+                    .rev()
+                    .find(|s| s.text == chevron)
+                    .expect("preceding powerline chevron");
+                let next = spans[mode_idx + 1..]
+                    .iter()
+                    .find(|s| s.text == chevron)
+                    .expect("following powerline chevron");
+                assert_eq!(
+                    prev.style.bg, theme.tool_error.fg,
+                    "incoming chevron bg for {case}"
+                );
+                assert_eq!(
+                    next.style.fg, theme.tool_error.fg,
+                    "outgoing chevron fg for {case}"
+                );
+            } else {
+                assert_eq!(
+                    mode_span.style.fg, expected_text_fg,
+                    "powerline fg for {case}"
+                );
+                assert_eq!(
+                    mode_span.style.bg, theme.status_bar.bg,
+                    "powerline bg for {case}"
+                );
+                assert!(
+                    !mode_span.style.add_effects.contains(Effects::BOLD),
+                    "powerline non-YOLO should not be bold for {case}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn narrow_width_hides_whole_segments_in_default_priority_order() {
     let cmd = vec!["git".to_owned(), "branch".to_owned()];
     let mut outputs = BTreeMap::new();
@@ -135,6 +356,74 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     29: | Test Model · bash           |
     18: | Test Model       |
     10: | Test Mo… |
+    "
+    );
+}
+
+#[test]
+fn narrow_width_preserves_mode_over_context_and_yolo_over_model() {
+    let cfg = StatusLineConfig::default().with_style(StatusLineStyle::Plain);
+    let outputs = BTreeMap::new();
+
+    let mut plan_input = sample_input();
+    plan_input.expanded = false;
+    plan_input.session_mode = Some(SessionMode::Plan);
+
+    let plan_matrix = [30_u16, 20, 14]
+        .into_iter()
+        .map(|width| {
+            let mut framed = plan_input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            format!("plan {width:2}: |{plain}|")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut yolo_input = sample_input();
+    yolo_input.expanded = false;
+    yolo_input.session_mode = Some(SessionMode::Yolo);
+
+    let yolo_matrix = [32_u16, 22, 14]
+        .into_iter()
+        .map(|width| {
+            let mut framed = yolo_input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            format!("yolo {width:2}: |{plain}|")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Explicit priority override disables the automatic YOLO boost.
+    let explicit_cfg = StatusLineConfig::with_segments(
+        vec![
+            StatusSegment::model(),
+            StatusSegment::mode().with_priority(70),
+        ],
+        vec![],
+    )
+    .with_style(StatusLineStyle::Plain);
+    let mut explicit_yolo = yolo_input.clone();
+    explicit_yolo.width = 14;
+    let explicit_plain = strip_ansi(&render_statusline_line(
+        &explicit_cfg,
+        &explicit_yolo,
+        &outputs,
+    ));
+
+    assert_snapshot!(
+        format!("{plan_matrix}\n{yolo_matrix}\nexplicit 14: |{explicit_plain}|"),
+        @"
+    plan 30: | Test Model · Plan · Ctx: 21% |
+    plan 20: | Test Model · Plan  |
+    plan 14: | Test Model   |
+    yolo 32: | Test Model · ⚠ YOLO · Ctx: 21% |
+    yolo 22: | Test Model · ⚠ YOLO  |
+    yolo 14: | ⚠ YOLO       |
+    explicit 14: | Test Model   |
     "
     );
 }

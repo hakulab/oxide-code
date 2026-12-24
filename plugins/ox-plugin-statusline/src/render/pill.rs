@@ -2,12 +2,12 @@
 
 use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    render_bar, render_label_spans, resolve_command_segment, resolve_context_usage,
-    resolved_segment_override,
+    format_mode_label, mode_accent_style, render_bar, render_label_spans, resolve_command_segment,
+    resolve_context_usage, resolved_segment_override,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{ContextThresholds, StatusLineConfig, StatusSegment, StatusSegmentKind};
-use crate::protocol::ResolvedTheme;
+use crate::protocol::{ResolvedTheme, SessionMode};
 
 struct PillPayload {
     pill_bg: Option<Color>,
@@ -70,6 +70,10 @@ fn render_pill_segment(
             let (label, bg, style) = render_pill_model(ctx, theme);
             (label, bg, style, Vec::new())
         }
+        StatusSegmentKind::Mode => {
+            let (label, bg, style) = render_pill_mode(ctx, theme)?;
+            (label, bg, style, Vec::new())
+        }
         StatusSegmentKind::Context => {
             let (label, bg, style) = render_pill_context(thresholds, ctx, theme);
             (label, bg, style, Vec::new())
@@ -119,6 +123,26 @@ fn render_pill_model(
         track_style(theme),
     );
     (label, bg, style)
+}
+
+fn render_pill_mode(
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) -> Option<(String, Option<Color>, Style)> {
+    let mode = ctx.session_mode?;
+    let label = format_mode_label(mode, ctx.ascii).to_owned();
+    let (bg, style) = if let Some(accent) = mode_accent_style(mode, theme) {
+        pill_body_style(
+            accent.fg,
+            theme.selected.fg,
+            mode == SessionMode::Yolo,
+            accent,
+        )
+    } else {
+        let bar_style = track_style(theme);
+        pill_body_style(theme.border.fg, bar_style.fg, false, bar_style)
+    };
+    Some((label, bg, style))
 }
 
 fn render_pill_context(
