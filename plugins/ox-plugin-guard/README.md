@@ -151,7 +151,7 @@ Enable `[auto_classifier]` in `guard.toml`, `[guard.auto_classifier]` in `config
 ```toml title="guard.toml"
 [auto_classifier]
 enabled = true
-# Or set model = "<fast-model-id>" (mutually exclusive with profile)
+# Or set model = "<models-key>" using a [models.<key>] alias (mutually exclusive with profile)
 profile = "fast"
 # Optional overrides (values below are the defaults):
 # reasoning_effort = "low"
@@ -162,7 +162,7 @@ profile = "fast"
 # prompt = "..."
 ```
 
-Pair `profile = "fast"` with a fast model profile in `config.toml`:
+Pair `profile = "fast"` with a fast model profile in `config.toml`, or set `model` to a configured `[models.<key>]` alias (such as `"haiku"`) so `ox` routes to that alias's provider even when the active session switches providers. An unrecognized `model` string falls back to a raw wire model ID on the active session's current provider:
 
 ```toml title="config.toml"
 [profiles.fast]

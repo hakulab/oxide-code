@@ -11,6 +11,7 @@ use crate::client::{ReasoningEffort, Wire, build_wire};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
 
 const MAX_MATCHING_CONFIGURED_KEYS: usize = 5;
+const MAX_ERROR_AVAILABLE_KEYS: usize = 8;
 
 /// Provenance describing how a [`ResolvedModelTarget`] was selected.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -404,6 +405,88 @@ impl ModelResolver for ConfigModelResolver {
             .map(|(key, cfg)| (key.clone(), cfg.provider.clone()))
             .collect()
     }
+}
+
+pub(crate) fn log_raw_model_fallback(
+    resolution: &ModelResolution,
+    provider_wire: Option<&str>,
+    caller: &str,
+) {
+    if let ModelResolution::RawFallback {
+        requested,
+        session_provider_alias,
+        matching_configured_keys,
+    } = resolution
+        && !matching_configured_keys.is_empty()
+    {
+        let matching_keys = matching_configured_keys
+            .iter()
+            .map(|(key, provider)| format!("{key} ({provider})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tracing::debug!(
+            caller,
+            requested = %requested,
+            session_provider = ?session_provider_alias,
+            provider_wire = ?provider_wire,
+            matching_keys = %matching_keys,
+            "requested raw wire model ID matching configured model key"
+        );
+    }
+}
+
+pub(crate) fn format_raw_model_fallback_error(
+    err: &str,
+    resolution: &ModelResolution,
+    provider_wire: Option<&str>,
+    available_keys: &[(String, String)],
+) -> String {
+    let ModelResolution::RawFallback {
+        requested,
+        session_provider_alias,
+        matching_configured_keys,
+    } = resolution
+    else {
+        return err.to_owned();
+    };
+
+    let target_provider = match (session_provider_alias.as_deref(), provider_wire) {
+        (Some(alias), Some(wire)) => format!("provider `{alias}` (wire: {wire})"),
+        (Some(alias), None) => format!("provider `{alias}`"),
+        (None, Some(wire)) => format!("the current session's provider (wire: {wire})"),
+        (None, None) => "the current session's provider".to_owned(),
+    };
+
+    let mut sentences = vec![format!(
+        "Note: `{requested}` is not a configured `[models.<key>]` alias, so it was sent as a raw wire model ID to {target_provider}."
+    )];
+
+    if !matching_configured_keys.is_empty() {
+        let formatted =
+            format_model_key_list(matching_configured_keys, matching_configured_keys.len());
+        sentences.push(format!(
+            "Configured model keys for this wire ID: {formatted}. Pass one of those keys to route to its configured provider."
+        ));
+    } else if !available_keys.is_empty() {
+        let formatted = format_model_key_list(available_keys, MAX_ERROR_AVAILABLE_KEYS);
+        sentences.push(format!("Available configured model keys: {formatted}."));
+    }
+
+    let note = sentences.join(" ");
+    format!("{err}\n{note}")
+}
+
+fn format_model_key_list(keys: &[(String, String)], limit: usize) -> String {
+    let mut parts: Vec<String> = keys
+        .iter()
+        .take(limit)
+        .map(|(key, provider)| format!("`{key}` (provider: {provider})"))
+        .collect();
+    if keys.len() > limit {
+        let remaining = keys.len() - limit;
+        parts.push(format!("... ({remaining} more)"));
+    }
+    parts.join(", ")
 }
 
 #[cfg(test)]

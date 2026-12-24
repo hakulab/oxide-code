@@ -38,6 +38,7 @@ use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 pub use self::resolver::{
     ConfigModelResolver, ModelResolution, ModelResolver, ResolvedModelTarget,
 };
+pub(crate) use self::resolver::{format_raw_model_fallback_error, log_raw_model_fallback};
 pub use self::spec::{
     DEFAULT_MAX_DEPTH, ForkedSession, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence,
     SpawnResult, SpawnRun, SpawnSpec,
@@ -49,7 +50,6 @@ pub use self::team::{
 pub use self::tool::{INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
-const MAX_ERROR_AVAILABLE_KEYS: usize = 8;
 
 static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -458,7 +458,11 @@ impl AgentSpawner {
         let resolved_model_display = target.display_model().to_owned();
         let resolved_provider = target.provider.clone();
         let resolved_resolution = target.resolution.clone();
-        log_raw_model_fallback(&resolved_resolution, resolved_provider.as_deref());
+        log_raw_model_fallback(
+            &resolved_resolution,
+            resolved_provider.as_deref(),
+            "subagent",
+        );
         let config = self.build_agent_config(&spec, &target);
 
         let persisted_session_id =
@@ -664,7 +668,7 @@ impl AgentSpawner {
         } else {
             Vec::new()
         };
-        format_subagent_agent_error(&err, resolution, provider_wire, &available_keys)
+        format_raw_model_fallback_error(&err, resolution, provider_wire, &available_keys)
     }
 
     pub(super) fn configured_model_keys(&self) -> Vec<(String, String)> {
@@ -837,83 +841,6 @@ impl AgentSpawner {
 
         Arc::new(child)
     }
-}
-
-fn log_raw_model_fallback(resolution: &ModelResolution, provider_wire: Option<&str>) {
-    if let ModelResolution::RawFallback {
-        requested,
-        session_provider_alias,
-        matching_configured_keys,
-    } = resolution
-        && !matching_configured_keys.is_empty()
-    {
-        let matching_keys = matching_configured_keys
-            .iter()
-            .map(|(key, provider)| format!("{key} ({provider})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        tracing::debug!(
-            requested = %requested,
-            session_provider = ?session_provider_alias,
-            provider_wire = ?provider_wire,
-            matching_keys = %matching_keys,
-            "subagent requested raw wire model ID matching configured model key"
-        );
-    }
-}
-
-fn format_subagent_agent_error(
-    err: &str,
-    resolution: &ModelResolution,
-    provider_wire: Option<&str>,
-    available_keys: &[(String, String)],
-) -> String {
-    let ModelResolution::RawFallback {
-        requested,
-        session_provider_alias,
-        matching_configured_keys,
-    } = resolution
-    else {
-        return err.to_owned();
-    };
-
-    let target_provider = match (session_provider_alias.as_deref(), provider_wire) {
-        (Some(alias), Some(wire)) => format!("provider `{alias}` (wire: {wire})"),
-        (Some(alias), None) => format!("provider `{alias}`"),
-        (None, Some(wire)) => format!("the current session's provider (wire: {wire})"),
-        (None, None) => "the current session's provider".to_owned(),
-    };
-
-    let mut sentences = vec![format!(
-        "Note: `{requested}` is not a configured `[models.<key>]` alias, so it was sent as a raw wire model ID to {target_provider}."
-    )];
-
-    if !matching_configured_keys.is_empty() {
-        let formatted =
-            format_model_key_list(matching_configured_keys, matching_configured_keys.len());
-        sentences.push(format!(
-            "Configured model keys for this wire ID: {formatted}. Pass one of those keys to route to its configured provider."
-        ));
-    } else if !available_keys.is_empty() {
-        let formatted = format_model_key_list(available_keys, MAX_ERROR_AVAILABLE_KEYS);
-        sentences.push(format!("Available configured model keys: {formatted}."));
-    }
-
-    let note = sentences.join(" ");
-    format!("{err}\n{note}")
-}
-
-fn format_model_key_list(keys: &[(String, String)], limit: usize) -> String {
-    let mut parts: Vec<String> = keys
-        .iter()
-        .take(limit)
-        .map(|(key, provider)| format!("`{key}` (provider: {provider})"))
-        .collect();
-    if keys.len() > limit {
-        let remaining = keys.len() - limit;
-        parts.push(format!("... ({remaining} more)"));
-    }
-    parts.join(", ")
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
