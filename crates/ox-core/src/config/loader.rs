@@ -732,7 +732,7 @@ fn reject_package_scalars(
     table: &toml::Table,
 ) -> Result<(), ConfigError> {
     let attachments = table.get("attachments").and_then(toml::Value::as_table);
-    let disallowed: [(&'static str, bool); 8] = [
+    let disallowed: [(&'static str, bool); 9] = [
         ("default_model", table.contains_key("default_model")),
         ("max_stop_blocks", table.contains_key("max_stop_blocks")),
         ("theme", table.contains_key("theme")),
@@ -752,6 +752,7 @@ fn reject_package_scalars(
         ),
         ("sandbox", table.contains_key("sandbox")),
         ("acp", table.contains_key("acp")),
+        ("daemon", table.contains_key("daemon")),
     ];
 
     if let Some((field, _)) = disallowed.into_iter().find(|&(_, present)| present) {

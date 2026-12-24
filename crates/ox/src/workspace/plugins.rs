@@ -103,6 +103,10 @@ pub(crate) struct PluginDiscoveryContext<'a> {
     pub(crate) xdg_config_home: Option<&'a Path>,
 }
 
+pub(crate) fn is_daemon_global_plugin(name: &str) -> bool {
+    matches!(name, "compaction" | "stats" | "memory")
+}
+
 pub(crate) fn resolve_official_plugin_binary(name: &str) -> Option<PathBuf> {
     let spec = OFFICIAL_PLUGINS
         .iter()
@@ -400,19 +404,19 @@ fn is_non_empty_config(value: &Value) -> bool {
     }
 }
 
-pub(super) struct PluginSpawnInputs<'a> {
-    pub(super) workdir: &'a Path,
-    pub(super) plugins: &'a [PluginConfig],
-    pub(super) hooks: Vec<HookConfig>,
-    pub(super) wire: &'a Arc<dyn Wire>,
-    pub(super) wire_model: &'a str,
-    pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
-    pub(super) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
-    pub(super) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
-    pub(super) task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
+pub(crate) struct PluginSpawnInputs<'a> {
+    pub(crate) workdir: &'a Path,
+    pub(crate) plugins: &'a [PluginConfig],
+    pub(crate) hooks: Vec<HookConfig>,
+    pub(crate) wire: &'a Arc<dyn Wire>,
+    pub(crate) wire_model: &'a str,
+    pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
+    pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    pub(crate) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    pub(crate) task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
 }
 
-pub(super) async fn spawn_plugins_and_hooks(
+pub(crate) async fn spawn_plugins_and_hooks(
     inputs: PluginSpawnInputs<'_>,
 ) -> Result<(
     Arc<WorkspaceHostCallback>,
@@ -577,6 +581,7 @@ pub(crate) struct SessionToolOverlay {
     pub(crate) session_mcp_client: Option<Arc<PluginClient>>,
     pub(crate) tool_overrides: Vec<Arc<dyn Tool>>,
     pub(crate) elicitation_handler: Option<Arc<dyn ElicitationHandler>>,
+    pub(crate) capability_router: Option<Arc<ox_acp::CapabilityRouter>>,
 }
 
 pub(crate) fn build_tool_registry(
@@ -617,6 +622,12 @@ pub(crate) fn build_tool_registry_with_overlay(
             register_plugin_tools(&mut raw_registry, mcp_client);
         }
         for tool in &overlay.tool_overrides {
+            if let Some(router) = &overlay.capability_router {
+                let name = tool.spec().name;
+                if let Some(existing) = raw_registry.get(&name) {
+                    router.set_fallback_tool(name, existing);
+                }
+            }
             raw_registry.register(Arc::clone(tool));
         }
         if let Some(handler) = &overlay.elicitation_handler
@@ -1747,6 +1758,7 @@ mod tests {
                 }),
             ],
             elicitation_handler: Some(Arc::new(StubFormHandler)),
+            capability_router: None,
         };
 
         let profile = AgentProfile {

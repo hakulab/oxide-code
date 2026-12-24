@@ -1,0 +1,154 @@
+//! Wire constants and DTOs for the `daemon/*` JSON-RPC 2.0 extension methods.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// JSON-RPC method returning daemon runtime metadata and liveness counters.
+pub const DAEMON_STATUS_METHOD: &str = "daemon/status";
+
+/// JSON-RPC method listing live sessions hosted by the daemon.
+pub const DAEMON_LIST_SESSIONS_METHOD: &str = "daemon/list_sessions";
+
+/// JSON-RPC method attaching the calling client to a live session with replay.
+pub const DAEMON_ATTACH_METHOD: &str = "daemon/attach";
+
+/// JSON-RPC method detaching the calling client from a live session without closing it.
+pub const DAEMON_DETACH_METHOD: &str = "daemon/detach";
+
+/// JSON-RPC method initiating a graceful (or forced) daemon shutdown.
+pub const DAEMON_SHUTDOWN_METHOD: &str = "daemon/shutdown";
+
+/// Client attachment mode sent in `daemon/attach`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DaemonAttachMode {
+    /// Interactive client receiving updates and permission/elicitation prompts.
+    #[default]
+    Interactive,
+    /// Read-only observer receiving updates without permission/elicitation prompts.
+    Observer,
+}
+
+/// Response payload for `daemon/status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatusResult {
+    /// Operating system process ID of the daemon.
+    pub pid: u32,
+    /// `oxide-code` version string.
+    pub version: String,
+    /// Unix domain socket path bound by the daemon.
+    pub socket_path: String,
+    /// RFC 3339 startup timestamp.
+    pub started_at: String,
+    /// Daemon uptime in seconds.
+    pub uptime_secs: u64,
+    /// Whether this daemon was transparently auto-started.
+    pub auto_started: bool,
+    /// Number of currently connected client sockets.
+    pub attached_clients: usize,
+    /// Number of currently live hosted sessions.
+    pub live_sessions: usize,
+    /// Number of active standing hooks keeping the daemon alive.
+    pub active_standing_hooks: usize,
+}
+
+/// Request parameters for `daemon/list_sessions`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonListSessionsParams {
+    /// Optional working directory filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+}
+
+/// Summary of one live session returned in `daemon/list_sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonSessionInfo {
+    /// Session identifier.
+    pub session_id: String,
+    /// Canonical working directory path.
+    pub cwd: String,
+    /// Optional session title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Active model identifier.
+    pub model: String,
+    /// Active session mode (`"manual"`, `"plan"`, `"auto"`, `"yolo"`).
+    pub mode: String,
+    /// Current session activity state (`"idle"`, `"running"`, `"waiting_permission"`,
+    /// `"waiting_elicitation"`).
+    pub state: String,
+    /// Number of currently attached clients.
+    pub attached_clients: usize,
+    /// Most recent `session/update` sequence number emitted on this session.
+    pub latest_seq: u64,
+    /// Optional RFC 3339 creation timestamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    /// Optional RFC 3339 last-update timestamp.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+/// Response payload for `daemon/list_sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonListSessionsResult {
+    /// Live sessions ordered by last update time descending.
+    pub sessions: Vec<DaemonSessionInfo>,
+}
+
+/// Request parameters for `daemon/attach`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonAttachParams {
+    /// Live session identifier to attach to.
+    pub session_id: String,
+    /// Attachment mode (`"interactive"` or `"observer"`).
+    #[serde(default)]
+    pub mode: DaemonAttachMode,
+    /// Optional last sequence number observed by this client for ring-buffer delta replay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
+}
+
+/// Response payload for `daemon/attach`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonAttachResult {
+    /// Attached session identifier.
+    pub session_id: String,
+    /// Effective attachment mode.
+    pub mode: DaemonAttachMode,
+    /// Current session activity state.
+    pub state: String,
+    /// Latest sequence number at attach time.
+    pub latest_seq: u64,
+    /// Replay source used (`"delta"` or `"snapshot"`).
+    pub replayed_from: String,
+    /// Current ACP `modes` object.
+    pub modes: Value,
+    /// Current ACP `configOptions` array.
+    pub config_options: Value,
+}
+
+/// Request parameters for `daemon/detach`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonDetachParams {
+    /// Live session identifier to detach from.
+    pub session_id: String,
+}
+
+/// Request parameters for `daemon/shutdown`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonShutdownParams {
+    /// When `true`, abort active turns immediately instead of waiting for graceful teardown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+}

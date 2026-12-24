@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use futures_util::StreamExt as _;
 use ox_core::agent::{
     AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
@@ -35,6 +35,25 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         ResolveWorkspaceOptions::default(),
     )
     .await?;
+    let daemon_cfg = ox_daemon::DaemonConfig::from_table(&ws.runtime.daemon)?;
+    let use_daemon = args.daemon || (daemon_cfg.enabled && !args.no_daemon);
+    if use_daemon {
+        let socket_path = ox_daemon::resolve_socket_path(
+            args.socket.as_deref(),
+            daemon_cfg.socket_path.as_deref(),
+        )?;
+        return crate::daemon::run_headless_via_daemon(
+            args,
+            &socket_path,
+            std::io::stdout(),
+            std::io::stderr(),
+        )
+        .await;
+    }
+    if args.detach {
+        bail!("--detach requires --daemon or [daemon].enabled = true");
+    }
+
     let session_mode = args.session.to_mode();
     let store =
         open_optional_session_store(session_mode.as_ref(), args.session.storage.session_db)?;
@@ -1529,6 +1548,7 @@ mod tests {
                 extensions: WorkspaceExtensions::default(),
                 tui: RawTuiConfig::default(),
                 acp: toml::Table::new(),
+                daemon: toml::Table::new(),
                 subagent: SubagentRuntimeConfig::default(),
             },
             wire,

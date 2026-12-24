@@ -8,18 +8,18 @@ use ox_core::agent::{AgentEvent, SteeringMode};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::Usage;
 use ox_core::compaction::CompactionTrigger;
-use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::permissions::SessionMode;
 use ox_core::subagent::TeamEvent;
 use ox_core::tools::ToolRegistry;
-use ox_jsonrpc::{Request as RpcRequest, RpcError};
+use ox_jsonrpc::RpcError;
 use serde_json::{Value, json};
 
 use super::SessionWorker;
-use super::registry::permission_options_for;
 use crate::config::{SessionConfigOption, build_config_options};
-use crate::permissions::{PendingAcpPermission, classify_tool_kind, format_tool_title};
+use crate::event_bus::SessionEventBus;
+use crate::permissions::PendingAcpPermission;
+use crate::permissions::{classify_tool_kind, format_tool_title};
 use crate::updates::{
     ToolResultUpdate, build_team_update, build_tool_progress_update, build_tool_result_updates,
     build_usage_update, extract_tool_locations,
@@ -60,82 +60,47 @@ pub(super) enum PermissionSendStatus {
     Closed,
 }
 
+/// Target for emitting `session/update` notifications: either the multi-client [`SessionEventBus`]
+/// or a single [`OutboundWriter`] (used for direct history replay).
+#[derive(Clone, Copy)]
+pub(crate) enum UpdateSink<'a> {
+    Bus(&'a SessionEventBus),
+    Writer(&'a OutboundWriter),
+}
+
+impl UpdateSink<'_> {
+    async fn send_session_update(self, session_id: &str, update: Value) -> WriteStatus {
+        match self {
+            Self::Bus(bus) => bus.publish_update(session_id, update).await,
+            Self::Writer(writer) => writer
+                .send_session_update(session_id, update)
+                .await
+                .unwrap_or(WriteStatus::Closed),
+        }
+    }
+}
+
 impl SessionWorker {
     pub(super) async fn send_permission_request(
         &mut self,
         pending: PendingAcpPermission,
+        session_scoped: bool,
     ) -> PermissionSendStatus {
-        if pending.is_cancelled() {
-            return PermissionSendStatus::Written(None);
-        }
-        if let Some(cached) = pending.lookup_cached() {
-            pending.respond(cached);
-            return PermissionSendStatus::Written(None);
-        }
-
-        let workdir = self.session.agent().workdir();
-        let title = format_tool_title(&pending.tool_name, pending.summary.as_deref());
-        let kind = classify_tool_kind(&pending.tool_name, pending.read_only);
-        let locations = extract_tool_locations(&pending.arguments, workdir);
-        let offered_options =
-            permission_options_for(&pending.tool_name, pending.cache_target.is_cacheable());
-        let explicit_tool_call_id = pending.tool_call_id.clone();
-        let arguments = pending.arguments.clone();
-        let reason = pending
-            .reason
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-
-        let req_id = self.permissions.register(pending, offered_options);
-        let tool_call_id = explicit_tool_call_id.unwrap_or_else(|| req_id.clone());
-
-        let mut tool_call = json!({
-            "toolCallId": tool_call_id,
-            "title": title,
-            "kind": kind,
-            "status": "pending",
-            "rawInput": arguments,
-        });
-        if !locations.is_empty() {
-            tool_call["locations"] = Value::Array(locations);
-        }
-        if let Some(reason) = reason {
-            tool_call["content"] = json!([{
-                "type": "content",
-                "content": { "type": "text", "text": reason },
-            }]);
-        }
-
-        let rpc_req = RpcRequest::new(
-            req_id.clone(),
-            "session/request_permission",
-            json!({
-                "sessionId": self.session_id,
-                "toolCall": tool_call,
-                "options": offered_options,
-            }),
-        );
-
-        let status = match self.writer.send_request(&rpc_req).await {
-            Ok(status) => status,
-            Err(err) => {
-                tracing::warn!(
-                    session_id = %self.session_id,
-                    error = %format_args!("{err:#}"),
-                    "failed to serialize ACP permission request"
-                );
-                WriteStatus::Closed
+        let workdir = self.session.agent().workdir().to_path_buf();
+        match self
+            .client_router
+            .request_permission(pending, &workdir, session_scoped)
+            .await
+        {
+            Ok(req_id) => PermissionSendStatus::Written(req_id),
+            Err(()) => {
+                if self.is_worker_closed() {
+                    PermissionSendStatus::Closed
+                } else {
+                    PermissionSendStatus::Written(None)
+                }
             }
-        };
-        if status == WriteStatus::Closed {
-            if let Some(pending) = self.permissions.take(&req_id) {
-                pending.respond(PermissionDecision::Deny);
-            }
-            return PermissionSendStatus::Closed;
         }
-        PermissionSendStatus::Written(Some(req_id))
     }
 
     pub(super) async fn write_team_event(&mut self, event: &TeamEvent) -> WriteStatus {
@@ -171,11 +136,23 @@ impl SessionWorker {
     ) -> WriteStatus {
         match event {
             AgentEvent::TextDelta(text) => {
-                write_text_chunk(&self.writer, &self.session_id, "agent_message_chunk", &text).await
+                publish_text_chunk(
+                    UpdateSink::Bus(&self.event_bus),
+                    &self.session_id,
+                    "agent_message_chunk",
+                    &text,
+                )
+                .await
             }
 
             AgentEvent::ThinkingDelta(text) => {
-                write_text_chunk(&self.writer, &self.session_id, "agent_thought_chunk", &text).await
+                publish_text_chunk(
+                    UpdateSink::Bus(&self.event_bus),
+                    &self.session_id,
+                    "agent_thought_chunk",
+                    &text,
+                )
+                .await
             }
 
             AgentEvent::ToolCallStart {
@@ -185,8 +162,8 @@ impl SessionWorker {
                 summary,
             } => {
                 let workdir = self.session.agent().workdir();
-                record_and_write_tool_call_start(
-                    &self.writer,
+                record_and_publish_tool_call_start(
+                    UpdateSink::Bus(&self.event_bus),
                     &self.session_id,
                     tools,
                     workdir,
@@ -299,8 +276,8 @@ impl SessionWorker {
             input.display,
             workdir,
         );
-        write_tool_call_result(
-            &self.writer,
+        publish_tool_call_result(
+            UpdateSink::Bus(&self.event_bus),
             &self.session_id,
             input.call_id,
             &title,
@@ -346,8 +323,8 @@ impl SessionWorker {
             }))
             .await
         } else {
-            write_text_chunk(
-                &self.writer,
+            publish_text_chunk(
+                UpdateSink::Bus(&self.event_bus),
                 &self.session_id,
                 "agent_thought_chunk",
                 fallback_text,
@@ -371,8 +348,8 @@ impl SessionWorker {
             }))
             .await
         } else {
-            write_text_chunk(
-                &self.writer,
+            publish_text_chunk(
+                UpdateSink::Bus(&self.event_bus),
                 &self.session_id,
                 "agent_thought_chunk",
                 &format!(
@@ -401,8 +378,8 @@ impl SessionWorker {
             }))
             .await
         } else {
-            write_text_chunk(
-                &self.writer,
+            publish_text_chunk(
+                UpdateSink::Bus(&self.event_bus),
                 &self.session_id,
                 "agent_thought_chunk",
                 &format!("[compaction] Compacted {before_messages} messages to {after_messages}."),
@@ -425,8 +402,8 @@ impl SessionWorker {
             }))
             .await
         } else {
-            write_text_chunk(
-                &self.writer,
+            publish_text_chunk(
+                UpdateSink::Bus(&self.event_bus),
                 &self.session_id,
                 "agent_thought_chunk",
                 &format!("[compaction] Compaction failed after {attempts} attempt(s): {error}"),
@@ -468,29 +445,32 @@ impl SessionWorker {
     }
 
     pub(super) async fn send_session_update(&mut self, update: Value) -> WriteStatus {
-        match self
-            .writer
-            .send_session_update(&self.session_id, update)
+        self.event_bus
+            .publish_update(&self.session_id, update)
             .await
-        {
-            Ok(status) => status,
-            Err(err) => {
-                tracing::warn!(
-                    session_id = %self.session_id,
-                    error = %format_args!("{err:#}"),
-                    "failed to serialize ACP session/update"
-                );
-                WriteStatus::Closed
-            }
+    }
+
+    pub(super) async fn send_result_to(
+        &mut self,
+        writer: &OutboundWriter,
+        id: Value,
+        result: Value,
+    ) -> WriteStatus {
+        let status = send_result_with_writer(writer, &self.session_id, id, result).await;
+        if status == WriteStatus::Closed && self.is_worker_closed() {
+            WriteStatus::Closed
+        } else {
+            WriteStatus::Written
         }
     }
 
-    pub(super) async fn send_result(&mut self, id: Value, result: Value) -> WriteStatus {
-        send_result_with_writer(&self.writer, &self.session_id, id, result).await
-    }
-
-    pub(super) async fn send_error(&mut self, id: Option<Value>, error: RpcError) -> WriteStatus {
-        match self.writer.send_error(id, error).await {
+    pub(super) async fn send_error_to(
+        &mut self,
+        writer: &OutboundWriter,
+        id: Option<Value>,
+        error: RpcError,
+    ) -> WriteStatus {
+        let status = match writer.send_error(id, error).await {
             Ok(status) => status,
             Err(err) => {
                 tracing::warn!(
@@ -500,11 +480,16 @@ impl SessionWorker {
                 );
                 WriteStatus::Closed
             }
+        };
+        if status == WriteStatus::Closed && self.is_worker_closed() {
+            WriteStatus::Closed
+        } else {
+            WriteStatus::Written
         }
     }
 
     pub(super) fn write_status(&self) -> WriteStatus {
-        if self.writer.is_closed() {
+        if self.is_worker_closed() {
             WriteStatus::Closed
         } else {
             WriteStatus::Written
@@ -531,8 +516,8 @@ pub(super) async fn send_result_with_writer(
     }
 }
 
-pub(crate) async fn write_text_chunk(
-    writer: &OutboundWriter,
+pub(crate) async fn publish_text_chunk(
+    sink: UpdateSink<'_>,
     session_id: &str,
     session_update: &str,
     text: &str,
@@ -540,20 +525,27 @@ pub(crate) async fn write_text_chunk(
     if text.is_empty() {
         return WriteStatus::Written;
     }
-    writer
-        .send_session_update(
-            session_id,
-            json!({
-                "sessionUpdate": session_update,
-                "content": { "type": "text", "text": text },
-            }),
-        )
-        .await
-        .unwrap_or(WriteStatus::Closed)
+    sink.send_session_update(
+        session_id,
+        json!({
+            "sessionUpdate": session_update,
+            "content": { "type": "text", "text": text },
+        }),
+    )
+    .await
 }
 
-pub(crate) async fn record_and_write_tool_call_start(
+pub(crate) async fn write_text_chunk(
     writer: &OutboundWriter,
+    session_id: &str,
+    session_update: &str,
+    text: &str,
+) -> WriteStatus {
+    publish_text_chunk(UpdateSink::Writer(writer), session_id, session_update, text).await
+}
+
+pub(crate) async fn record_and_publish_tool_call_start(
+    sink: UpdateSink<'_>,
     session_id: &str,
     tools: &ToolRegistry,
     workdir: &Path,
@@ -570,8 +562,8 @@ pub(crate) async fn record_and_write_tool_call_start(
             arguments: input.arguments.clone(),
         },
     );
-    write_tool_call_start(
-        writer,
+    publish_tool_call_start(
+        sink,
         session_id,
         ToolCallStart {
             call_id: input.call_id,
@@ -585,8 +577,27 @@ pub(crate) async fn record_and_write_tool_call_start(
     .await
 }
 
-async fn write_tool_call_start(
+pub(crate) async fn record_and_write_tool_call_start(
     writer: &OutboundWriter,
+    session_id: &str,
+    tools: &ToolRegistry,
+    workdir: &Path,
+    tool_calls: &mut HashMap<String, InFlightToolCall>,
+    input: ToolCallStartInput<'_>,
+) -> WriteStatus {
+    record_and_publish_tool_call_start(
+        UpdateSink::Writer(writer),
+        session_id,
+        tools,
+        workdir,
+        tool_calls,
+        input,
+    )
+    .await
+}
+
+async fn publish_tool_call_start(
+    sink: UpdateSink<'_>,
     session_id: &str,
     start: ToolCallStart<'_>,
 ) -> WriteStatus {
@@ -602,14 +613,11 @@ async fn write_tool_call_start(
     if !start.locations.is_empty() {
         update["locations"] = Value::Array(start.locations);
     }
-    writer
-        .send_session_update(session_id, update)
-        .await
-        .unwrap_or(WriteStatus::Closed)
+    sink.send_session_update(session_id, update).await
 }
 
-pub(crate) async fn write_tool_call_result(
-    writer: &OutboundWriter,
+pub(crate) async fn publish_tool_call_result(
+    sink: UpdateSink<'_>,
     session_id: &str,
     call_id: &str,
     title: &str,
@@ -631,10 +639,28 @@ pub(crate) async fn write_tool_call_result(
     if !rendered.locations.is_empty() {
         update["locations"] = Value::Array(rendered.locations);
     }
-    writer
-        .send_session_update(session_id, update)
-        .await
-        .unwrap_or(WriteStatus::Closed)
+    sink.send_session_update(session_id, update).await
+}
+
+pub(crate) async fn write_tool_call_result(
+    writer: &OutboundWriter,
+    session_id: &str,
+    call_id: &str,
+    title: &str,
+    content: &str,
+    is_error: bool,
+    rendered: ToolResultUpdate,
+) -> WriteStatus {
+    publish_tool_call_result(
+        UpdateSink::Writer(writer),
+        session_id,
+        call_id,
+        title,
+        content,
+        is_error,
+        rendered,
+    )
+    .await
 }
 
 pub(crate) fn encode_user_attachment_content(

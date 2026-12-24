@@ -381,6 +381,20 @@ Optional frontend settings for `ox acp` (cannot be set by `package_roots`). See 
 | --------------------------- | --------- | ------- | --------------------------------------------------------------------------------------------------- |
 | `proxy_client_capabilities` | `boolean` | `true`  | Proxy `fs/*` and `terminal/*` tool calls through the ACP client when advertised during `initialize` |
 
+## Daemon
+
+### `[daemon]`
+
+Optional settings for the local session host daemon (`ox daemon`, cannot be set by `package_roots`).
+
+| Field                              | Type      | Default  | Description                                                                                                              |
+| ---------------------------------- | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`                          | `boolean` | `false`  | Automatically route `ox run` and `ox acp` through the local daemon unless `--no-daemon` is passed                        |
+| `socket_path`                      | `string`  | auto     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`) |
+| `idle_timeout_secs`                | `integer` | `300`    | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks       |
+| `detached_permission_policy`       | `string`  | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                     |
+| `detached_permission_timeout_secs` | `integer` | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                             |
+
 [ACP]: ../extensions/acp.md
 [Agent Behavior]: #agent-behavior
 [attachment-convert]: ../plugins/methods.md#attachmentconvert

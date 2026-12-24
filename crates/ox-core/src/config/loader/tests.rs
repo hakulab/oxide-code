@@ -592,6 +592,14 @@ fn package_root_rejects_scalar_overrides() {
                 proxy_client_capabilities = false
             "},
         ),
+        (
+            "daemon",
+            "config.toml",
+            indoc! {"
+                [daemon]
+                enabled = true
+            "},
+        ),
         ("theme", "config.d/01-bad.toml", r#"theme = "hijack""#),
     ];
 

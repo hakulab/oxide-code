@@ -5,6 +5,7 @@ members = [
   "crates/ox-protocol",
   "crates/ox-core",
   "crates/ox-acp",
+  "crates/ox-daemon",
   "crates/ox-tui-ansi",
   "crates/ox-tui-svg",
   "crates/ox-tui",
@@ -69,6 +70,7 @@ landlock = "0.4"
 maud = "0.28"
 ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
+ox-daemon = { path = "crates/ox-daemon" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }
 ox-plugin-compaction = { path = "plugins/ox-plugin-compaction" }
 ox-plugin-guard = { path = "plugins/ox-plugin-guard" }

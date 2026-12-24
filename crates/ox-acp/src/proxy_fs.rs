@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 
 use crate::attach_display;
+use crate::capability_router::CapabilityRouter;
 use crate::client_rpc::{ClientRpcError, ClientRpcHandle, DEFAULT_CLIENT_RPC_TIMEOUT};
 
 const DEFAULT_MAX_LINES: usize = 2000;
@@ -113,16 +114,20 @@ struct ReadArgs {
     limit: Option<usize>,
 }
 
-/// Proxied `read` tool forwarding file reads to the ACP client via `fs/read_text_file`.
+/// Proxied `read` tool forwarding file reads to the active ACP client via `fs/read_text_file`,
+/// falling back to the underlying workspace tool when no capable client is attached.
 pub(crate) struct AcpReadTool {
-    rpc: ClientRpcHandle,
+    router: Arc<CapabilityRouter>,
     tracker: Arc<ProxiedFileTracker>,
 }
 
 impl AcpReadTool {
     /// Creates a new proxied `read` tool.
-    pub(crate) const fn new(rpc: ClientRpcHandle, tracker: Arc<ProxiedFileTracker>) -> Self {
-        Self { rpc, tracker }
+    pub(crate) const fn new(
+        router: Arc<CapabilityRouter>,
+        tracker: Arc<ProxiedFileTracker>,
+    ) -> Self {
+        Self { router, tracker }
     }
 }
 
@@ -162,6 +167,15 @@ impl Tool for AcpReadTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let Some((_client_id, rpc)) = self.router.rpc_for_read() else {
+            return match self.router.fallback_tool("read") {
+                Some(fallback) => fallback.execute(ctx, args).await,
+                None => Err(ToolError::PreconditionFailed(
+                    "no attached client advertises fs.readTextFile capability".to_owned(),
+                )),
+            };
+        };
+
         let args: ReadArgs =
             serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let resolved = resolve_normalized_path(ctx, &args.path)?;
@@ -175,7 +189,7 @@ impl Tool for AcpReadTool {
             return Err(ToolError::InvalidArgs("limit must be >= 1".to_owned()));
         }
 
-        let result = read_text_file(&self.rpc, &resolved, args.offset, args.limit, &ctx.cancel)
+        let result = read_text_file(&rpc, &resolved, args.offset, args.limit, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -200,25 +214,21 @@ struct WriteArgs {
     content: String,
 }
 
-/// Proxied `write` tool forwarding file writes to the ACP client via `fs/write_text_file`.
+/// Proxied `write` tool forwarding file writes to the active ACP client via
+/// `fs/write_text_file`, falling back to the underlying workspace tool when no capable client is
+/// attached.
 pub(crate) struct AcpWriteTool {
-    rpc: ClientRpcHandle,
+    router: Arc<CapabilityRouter>,
     tracker: Arc<ProxiedFileTracker>,
-    can_read: bool,
 }
 
 impl AcpWriteTool {
     /// Creates a new proxied `write` tool.
     pub(crate) const fn new(
-        rpc: ClientRpcHandle,
+        router: Arc<CapabilityRouter>,
         tracker: Arc<ProxiedFileTracker>,
-        can_read: bool,
     ) -> Self {
-        Self {
-            rpc,
-            tracker,
-            can_read,
-        }
+        Self { router, tracker }
     }
 }
 
@@ -252,13 +262,23 @@ impl Tool for AcpWriteTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let Some((client_id, rpc)) = self.router.rpc_for_write() else {
+            return match self.router.fallback_tool("write") {
+                Some(fallback) => fallback.execute(ctx, args).await,
+                None => Err(ToolError::PreconditionFailed(
+                    "no attached client advertises fs.writeTextFile capability".to_owned(),
+                )),
+            };
+        };
+
         let args: WriteArgs =
             serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let resolved = resolve_normalized_path(ctx, &args.path)?;
 
         let _mutation = self.tracker.lock_mutations().await;
-        let prior_text = if self.can_read {
-            match read_text_file(&self.rpc, &resolved, None, None, &ctx.cancel).await {
+        let can_read = self.router.write_client_can_read(client_id);
+        let prior_text = if can_read {
+            match read_text_file(&rpc, &resolved, None, None, &ctx.cancel).await {
                 Ok(value) => {
                     let prior = extract_read_content(&value)?.to_owned();
                     self.tracker
@@ -276,7 +296,7 @@ impl Tool for AcpWriteTool {
             None
         };
 
-        write_text_file(&self.rpc, &resolved, &args.content, &ctx.cancel)
+        write_text_file(&rpc, &resolved, &args.content, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -327,16 +347,20 @@ struct ResolvedSpan {
 }
 
 /// Proxied `edit` tool applying atomic text replacements via `fs/read_text_file` and
-/// `fs/write_text_file`.
+/// `fs/write_text_file`, falling back to the underlying workspace tool when no capable client is
+/// attached.
 pub(crate) struct AcpEditTool {
-    rpc: ClientRpcHandle,
+    router: Arc<CapabilityRouter>,
     tracker: Arc<ProxiedFileTracker>,
 }
 
 impl AcpEditTool {
     /// Creates a new proxied `edit` tool.
-    pub(crate) const fn new(rpc: ClientRpcHandle, tracker: Arc<ProxiedFileTracker>) -> Self {
-        Self { rpc, tracker }
+    pub(crate) const fn new(
+        router: Arc<CapabilityRouter>,
+        tracker: Arc<ProxiedFileTracker>,
+    ) -> Self {
+        Self { router, tracker }
     }
 }
 
@@ -390,6 +414,16 @@ impl Tool for AcpEditTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let Some((_client_id, rpc)) = self.router.rpc_for_read_write() else {
+            return match self.router.fallback_tool("edit") {
+                Some(fallback) => fallback.execute(ctx, args).await,
+                None => Err(ToolError::PreconditionFailed(
+                    "no attached client advertises fs.readTextFile and fs.writeTextFile capabilities"
+                        .to_owned(),
+                )),
+            };
+        };
+
         let args: EditArgs =
             serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let resolved = resolve_normalized_path(ctx, &args.path)?;
@@ -398,7 +432,7 @@ impl Tool for AcpEditTool {
         let _mutation = self.tracker.lock_mutations().await;
         self.tracker.ensure_tracked(&resolved, &args.path)?;
 
-        let read_value = read_text_file(&self.rpc, &resolved, None, None, &ctx.cancel)
+        let read_value = read_text_file(&rpc, &resolved, None, None, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -408,7 +442,7 @@ impl Tool for AcpEditTool {
 
         let updated = apply_atomic_edits(&raw_content, &args.edits, &args.path)?;
 
-        write_text_file(&self.rpc, &resolved, &updated, &ctx.cancel)
+        write_text_file(&rpc, &resolved, &updated, &ctx.cancel)
             .await
             .map_err(|err| map_fs_rpc_error(&args.path, err))?;
 
@@ -719,8 +753,30 @@ mod tests {
         AcpEditTool, AcpReadTool, AcpWriteTool, EditOp, ProxiedFileTracker, apply_atomic_edits,
         normalize_lexical_path, validate_edits,
     };
+    use crate::capability_router::CapabilityRouter;
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
+    use crate::server::protocol::{AcpClientCapabilities, ClientFsCapabilities};
     use crate::writer::OutboundWriter;
+
+    fn test_fs_router(
+        rpc: ClientRpcHandle,
+        can_read: bool,
+        can_write: bool,
+    ) -> Arc<CapabilityRouter> {
+        let router = Arc::new(CapabilityRouter::new("session-fs".to_owned(), true));
+        router.attach_client(
+            1,
+            AcpClientCapabilities {
+                fs: ClientFsCapabilities {
+                    read_text_file: can_read,
+                    write_text_file: can_write,
+                },
+                ..AcpClientCapabilities::default()
+            },
+            rpc,
+        );
+        router
+    }
 
     #[test]
     fn normalize_lexical_path_handles_root_clamping_and_relative_parents() {
@@ -844,9 +900,10 @@ mod tests {
         let rpc = ClientRpcHandle::new("session-fs".to_owned(), writer, Arc::clone(&registry));
         let tracker = Arc::new(ProxiedFileTracker::new());
 
-        let read_tool = AcpReadTool::new(rpc.clone(), Arc::clone(&tracker));
-        let write_tool = AcpWriteTool::new(rpc.clone(), Arc::clone(&tracker), true);
-        let edit_tool = AcpEditTool::new(rpc, Arc::clone(&tracker));
+        let router = test_fs_router(rpc, true, true);
+        let read_tool = AcpReadTool::new(Arc::clone(&router), Arc::clone(&tracker));
+        let write_tool = AcpWriteTool::new(Arc::clone(&router), Arc::clone(&tracker));
+        let edit_tool = AcpEditTool::new(router, Arc::clone(&tracker));
         let ctx = ToolContext::new("/workspace");
 
         // Editing before reading fails immediately without an RPC.
@@ -935,16 +992,17 @@ mod tests {
         let rpc = ClientRpcHandle::new("session-fs".to_owned(), writer, Arc::clone(&registry));
         let tracker = Arc::new(ProxiedFileTracker::new());
 
-        let read_tool = AcpReadTool::new(rpc.clone(), Arc::clone(&tracker));
-        let write_with_read = AcpWriteTool::new(rpc.clone(), Arc::clone(&tracker), true);
-        let write_only = AcpWriteTool::new(rpc, Arc::clone(&tracker), false);
+        let router_rw = test_fs_router(rpc.clone(), true, true);
+        let router_wo = test_fs_router(rpc, false, true);
+        let read_tool = AcpReadTool::new(Arc::clone(&router_rw), Arc::clone(&tracker));
+        let write_with_read = AcpWriteTool::new(Arc::clone(&router_rw), Arc::clone(&tracker));
+        let write_only = AcpWriteTool::new(router_wo, Arc::clone(&tracker));
         let ctx = ToolContext::new("/workspace");
 
         // Non-not-found read error (permission denied) must propagate instead of overwriting.
         let perm_task = tokio::spawn({
             let ctx = ctx.clone();
-            let write_with_read =
-                AcpWriteTool::new(write_with_read.rpc.clone(), Arc::clone(&tracker), true);
+            let write_with_read = AcpWriteTool::new(Arc::clone(&router_rw), Arc::clone(&tracker));
             async move {
                 write_with_read
                     .execute(&ctx, json!({ "path": "secret.txt", "content": "x" }))

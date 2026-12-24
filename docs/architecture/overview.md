@@ -21,7 +21,8 @@ Domain capabilities run out of process as [plugins][Official Plugins]. See [Arch
 | `crates/ox-tui-svg`      | Leaf crate rendering a `ratatui::buffer::Buffer` to deterministic SVG snapshots with vector box-drawing.                                                               |
 | `crates/ox-tui`          | Terminal UI crate built on `ox-core`.                                                                                                                                  |
 | `crates/ox-tui-previews` | Internal tooling crate generating deterministic `ox-tui` SVG previews, animated demo frames, and SHA-256 parity tests.                                                 |
-| `crates/ox-acp`          | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                                                                     |
+| `crates/ox-acp`          | Agent Client Protocol (ACP) multi-client `SessionHost` and stdio server crate built on `ox-core`.                                                                      |
+| `crates/ox-daemon`       | Local Unix-socket session host daemon client (default `client` feature, no `ox-acp` dependency) and optional `server` feature built on `ox-acp`.                       |
 | `crates/ox`              | Binary crate (`ox`): CLI parsing and runtime bootstrap.                                                                                                                |
 | `plugins/*`              | Official out-of-process plugins: stdio JSON-RPC core plugins and Unix-socket / stdio TUI plugins. See [Official Plugins].                                              |
 
@@ -38,7 +39,10 @@ config:
 flowchart TB
   ox["crates/ox"] --> ox_tui["crates/ox-tui"]
   ox --> ox_acp["crates/ox-acp"]
+  ox --> ox_daemon["crates/ox-daemon"]
   ox --> ox_core["crates/ox-core"]
+  ox_daemon -. "server feature" .-> ox_acp
+  ox_daemon -. "server feature" .-> ox_core
   ox_tui --> ox_core
   ox_acp --> ox_core
 
@@ -71,12 +75,14 @@ flowchart TB
   ox_core --> leaves
   ox_tui --> leaves
   ox_acp["crates/ox-acp"] --> leaves
+  ox_daemon["crates/ox-daemon"] --> leaves
 ```
 
 - [`ox`][ox] owns CLI parsing and runtime startup.
 - [`ox-tui`][ox-tui] renders `ox-core` sessions and communicates with TUI plugins over JSON-RPC. It leaves network requests to the core and CLI parsing to `ox`.
 - [`ox-tui-previews`][ox-tui-previews] depends on the TUI for preview generation and stays outside the runtime dependency graph.
-- [`ox-acp`][ox-acp] exposes `ox-core` sessions over stdio JSON-RPC 2.0 without CLI parsing or terminal rendering.
+- [`ox-acp`][ox-acp] exposes `ox-core` sessions through a multi-client `SessionHost` and stdio JSON-RPC 2.0 wrapper without CLI parsing or terminal rendering.
+- [`ox-daemon`][ox-daemon] provides the local Unix-socket daemon client (`client` feature, decoupled from `ox-acp`) and optional multi-client daemon server (`server` feature) with workspace plugin pooling.
 - [`ox-core`][ox-core] runs sessions independently of the CLI and frontends.
 - [`ox-sys`][ox-sys] provides Unix OS primitives without depending on `ox-core`.
 - [`ox-tui-ansi`][ox-tui-ansi] and [`ox-tui-svg`][ox-tui-svg] render Ratatui buffers independently of the rest of the workspace.
@@ -90,6 +96,7 @@ flowchart TB
 [ox]: ../../crates/ox/Cargo.toml
 [ox-acp]: ../../crates/ox-acp/Cargo.toml
 [ox-core]: ../../crates/ox-core/Cargo.toml
+[ox-daemon]: ../../crates/ox-daemon/Cargo.toml
 [ox-jsonrpc]: ../../crates/ox-jsonrpc/Cargo.toml
 [ox-protocol]: ../../crates/ox-protocol/Cargo.toml
 [ox-sys]: ../../crates/ox-sys/Cargo.toml

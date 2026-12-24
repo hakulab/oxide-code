@@ -35,7 +35,7 @@ pub(crate) struct AcpClientCapabilities {
 }
 
 impl AcpClientCapabilities {
-    pub(super) fn from_raw(raw: &RawClientCapabilities) -> Self {
+    pub(crate) fn from_raw(raw: &RawClientCapabilities) -> Self {
         let fs = raw
             .fs
             .as_ref()
@@ -63,7 +63,7 @@ impl AcpClientCapabilities {
         }
     }
 
-    pub(super) const fn effective_for_proxying(self, proxy_enabled: bool) -> Self {
+    pub(crate) const fn effective_for_proxying(self, proxy_enabled: bool) -> Self {
         if proxy_enabled {
             self
         } else {
@@ -101,113 +101,113 @@ fn parse_elicitation_capabilities(raw: Option<&Value>) -> (bool, bool) {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct InitializeParams {
-    pub(super) client_capabilities: Option<RawClientCapabilities>,
+pub(crate) struct InitializeParams {
+    pub(crate) client_capabilities: Option<RawClientCapabilities>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RawClientCapabilities {
-    pub(super) fs: Option<RawClientFsCapabilities>,
-    pub(super) terminal: Option<bool>,
-    pub(super) elicitation: Option<Value>,
-    pub(super) session: Option<RawClientSessionCapabilities>,
+pub(crate) struct RawClientCapabilities {
+    pub(crate) fs: Option<RawClientFsCapabilities>,
+    pub(crate) terminal: Option<bool>,
+    pub(crate) elicitation: Option<Value>,
+    pub(crate) session: Option<RawClientSessionCapabilities>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RawClientFsCapabilities {
-    pub(super) read_text_file: Option<bool>,
-    pub(super) write_text_file: Option<bool>,
+pub(crate) struct RawClientFsCapabilities {
+    pub(crate) read_text_file: Option<bool>,
+    pub(crate) write_text_file: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RawClientSessionCapabilities {
-    pub(super) compaction: Option<bool>,
-    pub(super) notices: Option<bool>,
-    pub(super) team: Option<bool>,
+pub(crate) struct RawClientSessionCapabilities {
+    pub(crate) compaction: Option<bool>,
+    pub(crate) notices: Option<bool>,
+    pub(crate) team: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionNewParams {
-    pub(super) cwd: Option<PathBuf>,
-    pub(super) mcp_servers: Option<Value>,
+pub(crate) struct SessionNewParams {
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) mcp_servers: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionListParams {
-    pub(super) cwd: Option<PathBuf>,
-    pub(super) cursor: Option<String>,
+pub(crate) struct SessionListParams {
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) cursor: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionInfo {
-    pub(super) session_id: String,
-    pub(super) cwd: String,
+pub(crate) struct SessionInfo {
+    pub(crate) session_id: String,
+    pub(crate) cwd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) title: Option<String>,
+    pub(crate) title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) updated_at: Option<String>,
+    pub(crate) updated_at: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionListResult {
-    pub(super) sessions: Vec<SessionInfo>,
+pub(crate) struct SessionListResult {
+    pub(crate) sessions: Vec<SessionInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) next_cursor: Option<String>,
+    pub(crate) next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionLoadParams {
-    pub(super) session_id: String,
-    pub(super) cwd: Option<PathBuf>,
-    pub(super) mcp_servers: Option<Value>,
+pub(crate) struct SessionLoadParams {
+    pub(crate) session_id: String,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) mcp_servers: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionSetModeParams {
-    pub(super) session_id: String,
-    pub(super) mode_id: String,
+pub(crate) struct SessionSetModeParams {
+    pub(crate) session_id: String,
+    pub(crate) mode_id: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionSetConfigOptionParams {
-    pub(super) session_id: String,
-    pub(super) config_id: String,
-    pub(super) value: String,
+pub(crate) struct SessionSetConfigOptionParams {
+    pub(crate) session_id: String,
+    pub(crate) config_id: String,
+    pub(crate) value: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionPromptParams {
-    pub(super) session_id: String,
-    pub(super) prompt: PromptInput,
+pub(crate) struct SessionPromptParams {
+    pub(crate) session_id: String,
+    pub(crate) prompt: PromptInput,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionSteeringParams {
-    pub(super) session_id: String,
-    pub(super) prompt: PromptInput,
-    pub(super) mode: Option<String>,
+pub(crate) struct SessionSteeringParams {
+    pub(crate) session_id: String,
+    pub(crate) prompt: PromptInput,
+    pub(crate) mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct SessionCancelParams {
-    pub(super) session_id: String,
+pub(crate) struct SessionCancelParams {
+    pub(crate) session_id: String,
 }
 
 /// Parses and validates an optional ACP `mcpServers` parameter array.
-pub(super) fn parse_mcp_servers(raw: Option<Value>) -> Result<Vec<AcpMcpServer>, RpcError> {
+pub(crate) fn parse_mcp_servers(raw: Option<Value>) -> Result<Vec<AcpMcpServer>, RpcError> {
     let Some(value) = raw else {
         return Ok(Vec::new());
     };

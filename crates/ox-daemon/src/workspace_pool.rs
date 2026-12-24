@@ -1,0 +1,309 @@
+//! Workspace-scoped plugin pool keyed by `(canonical_workdir, TrustDecision, sandbox_hash,
+//! plugin_config_hash)` with reference counting and idle cleanup.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use ox_core::trust::TrustDecision;
+use ox_sys::sync::lock_unpoisoned;
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+use tokio::sync::Mutex as AsyncMutex;
+
+/// Isolation key for workspace-scoped plugin groups (`ox-plugin-tools`, `ox-plugin-mcp`,
+/// `ox-plugin-guard`, and custom project `[[plugins]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WorkspacePoolKey {
+    /// Canonicalized workspace directory path.
+    pub canonical_workdir: PathBuf,
+    /// Workspace trust decision (`Allowed` vs `Untrusted`).
+    pub trust: TrustDecision,
+    /// Stable SHA-256 hex digest of the resolved sandbox policy.
+    pub sandbox_hash: String,
+    /// Stable SHA-256 hex digest of the effective workspace plugin configurations.
+    pub plugin_config_hash: String,
+}
+
+impl WorkspacePoolKey {
+    /// Builds a [`WorkspacePoolKey`] by hashing `sandbox` and `plugin_configs` deterministically.
+    pub fn new<S: Serialize, P: Serialize>(
+        canonical_workdir: PathBuf,
+        trust: TrustDecision,
+        sandbox: &S,
+        plugin_configs: &P,
+    ) -> Result<Self> {
+        Ok(Self {
+            canonical_workdir,
+            trust,
+            sandbox_hash: hash_serializable(sandbox)?,
+            plugin_config_hash: hash_serializable(plugin_configs)?,
+        })
+    }
+}
+
+/// Computes a deterministic SHA-256 hex digest of a serializable configuration value.
+pub fn hash_serializable<T: Serialize>(value: &T) -> Result<String> {
+    let bytes = serde_json::to_vec(value)?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
+}
+
+struct PoolEntry<V> {
+    value: Arc<V>,
+    ref_count: usize,
+    idle_since: Option<Instant>,
+}
+
+/// Reference-counted pool of workspace-scoped runtime resources with single-flight initialization
+/// and idle eviction.
+pub struct WorkspacePool<V> {
+    entries: Arc<Mutex<HashMap<WorkspacePoolKey, PoolEntry<V>>>>,
+    init_locks: Mutex<HashMap<WorkspacePoolKey, Arc<AsyncMutex<()>>>>,
+}
+
+impl<V> Default for WorkspacePool<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V> WorkspacePool<V> {
+    /// Creates an empty [`WorkspacePool`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(HashMap::new())),
+            init_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Acquires a reference-counted [`WorkspaceLease`] for `key`, initializing a new entry with
+    /// `builder` if none exists yet.
+    ///
+    /// Concurrent callers for the same `key` serialize on a per-key init lock so workspace plugins
+    /// are spawned at most once.
+    pub async fn acquire<F, Fut>(
+        &self,
+        key: WorkspacePoolKey,
+        builder: F,
+    ) -> Result<WorkspaceLease<V>>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<V>>,
+    {
+        if let Some(value) = self.try_checkout(&key) {
+            return Ok(WorkspaceLease {
+                key,
+                value,
+                entries: Arc::clone(&self.entries),
+            });
+        }
+
+        let key_lock = {
+            let mut locks = lock_unpoisoned(&self.init_locks);
+            Arc::clone(
+                locks
+                    .entry(key.clone())
+                    .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+            )
+        };
+        let _guard = key_lock.lock().await;
+
+        if let Some(value) = self.try_checkout(&key) {
+            return Ok(WorkspaceLease {
+                key,
+                value,
+                entries: Arc::clone(&self.entries),
+            });
+        }
+
+        let created = Arc::new(builder().await?);
+        {
+            let mut entries = lock_unpoisoned(&self.entries);
+            entries.insert(
+                key.clone(),
+                PoolEntry {
+                    value: Arc::clone(&created),
+                    ref_count: 1,
+                    idle_since: None,
+                },
+            );
+        }
+
+        Ok(WorkspaceLease {
+            key,
+            value: created,
+            entries: Arc::clone(&self.entries),
+        })
+    }
+
+    fn try_checkout(&self, key: &WorkspacePoolKey) -> Option<Arc<V>> {
+        let mut entries = lock_unpoisoned(&self.entries);
+        let entry = entries.get_mut(key)?;
+        entry.ref_count = entry.ref_count.saturating_add(1);
+        entry.idle_since = None;
+        Some(Arc::clone(&entry.value))
+    }
+
+    /// Returns the number of entries currently held in the pool (active + idle).
+    pub fn len(&self) -> usize {
+        lock_unpoisoned(&self.entries).len()
+    }
+
+    /// Returns `true` when the pool contains no entries.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Evicts entries whose reference count has been zero for at least `max_idle` and returns them
+    /// so the caller can perform asynchronous shutdown outside the pool lock.
+    pub fn drain_idle(&self, max_idle: Duration) -> Vec<Arc<V>> {
+        let now = Instant::now();
+        let mut entries = lock_unpoisoned(&self.entries);
+        let expired_keys: Vec<WorkspacePoolKey> = entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.ref_count == 0
+                    && entry
+                        .idle_since
+                        .is_some_and(|since| now.saturating_duration_since(since) >= max_idle)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut drained = Vec::with_capacity(expired_keys.len());
+        for key in expired_keys {
+            if let Some(entry) = entries.remove(&key) {
+                drained.push(entry.value);
+            }
+        }
+        drained
+    }
+
+    /// Removes and returns all entries from the pool for graceful daemon shutdown.
+    pub fn drain_all(&self) -> Vec<Arc<V>> {
+        let mut entries = lock_unpoisoned(&self.entries);
+        entries.drain().map(|(_, entry)| entry.value).collect()
+    }
+}
+
+/// Reference-counted lease keeping a workspace pool entry active until dropped.
+pub struct WorkspaceLease<V> {
+    key: WorkspacePoolKey,
+    value: Arc<V>,
+    entries: Arc<Mutex<HashMap<WorkspacePoolKey, PoolEntry<V>>>>,
+}
+
+impl<V> WorkspaceLease<V> {
+    /// Returns a reference to the leased workspace resource.
+    pub fn get(&self) -> &V {
+        &self.value
+    }
+
+    /// Returns a cloned [`Arc`] to the leased workspace resource.
+    pub fn arc(&self) -> Arc<V> {
+        Arc::clone(&self.value)
+    }
+}
+
+impl<V> Drop for WorkspaceLease<V> {
+    fn drop(&mut self) {
+        let mut entries = lock_unpoisoned(&self.entries);
+        if let Some(entry) = entries.get_mut(&self.key) {
+            entry.ref_count = entry.ref_count.saturating_sub(1);
+            if entry.ref_count == 0 {
+                entry.idle_since = Some(Instant::now());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use ox_core::trust::TrustDecision;
+
+    use super::{WorkspacePool, WorkspacePoolKey};
+
+    #[tokio::test]
+    async fn workspace_pool_reuses_matching_keys_and_isolates_distinct_keys() {
+        let pool: WorkspacePool<usize> = WorkspacePool::new();
+        let builds = AtomicUsize::new(0);
+
+        let key_a = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/a"),
+            TrustDecision::Allowed,
+            &"sandbox-v1",
+            &"plugins-v1",
+        )
+        .expect("key_a");
+        let key_untrusted = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/a"),
+            TrustDecision::Untrusted,
+            &"sandbox-v1",
+            &"plugins-v1",
+        )
+        .expect("key_untrusted");
+        let key_sandbox_v2 = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/a"),
+            TrustDecision::Allowed,
+            &"sandbox-v2",
+            &"plugins-v1",
+        )
+        .expect("key_sandbox_v2");
+
+        let lease1 = pool
+            .acquire(key_a.clone(), || async {
+                Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
+            })
+            .await
+            .expect("lease1");
+        let lease2 = pool
+            .acquire(key_a.clone(), || async {
+                Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
+            })
+            .await
+            .expect("lease2");
+        assert_eq!(*lease1.get(), 1);
+        assert_eq!(*lease2.get(), 1);
+        assert_eq!(builds.load(Ordering::Relaxed), 1);
+
+        // Distinct trust decision and sandbox hash must produce isolated entries.
+        let lease_untrusted = pool
+            .acquire(key_untrusted, || async {
+                Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
+            })
+            .await
+            .expect("lease_untrusted");
+        let lease_sandbox = pool
+            .acquire(key_sandbox_v2, || async {
+                Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
+            })
+            .await
+            .expect("lease_sandbox");
+        assert_eq!(*lease_untrusted.get(), 2);
+        assert_eq!(*lease_sandbox.get(), 3);
+        assert_eq!(pool.len(), 3);
+
+        // Active leases are not evicted; once dropped, idle entries drain cleanly.
+        assert_eq!(pool.drain_idle(Duration::ZERO).len(), 0);
+        drop(lease1);
+        assert_eq!(pool.drain_idle(Duration::ZERO).len(), 0);
+        drop(lease2);
+        let evicted = pool.drain_idle(Duration::ZERO);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(*evicted[0], 1);
+        assert_eq!(pool.len(), 2);
+    }
+}

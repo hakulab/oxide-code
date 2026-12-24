@@ -1,5 +1,7 @@
 //! Slash, doctor, plugin, and compaction command execution for [`SessionWorker`].
 
+use std::sync::Arc;
+
 use ox_core::agent::{CancellationToken, PreparedCompaction};
 use ox_core::commands::{CommandExecution, HeadlessCommandAction, parse_headless_command};
 use ox_core::compaction::{CompactionError, CompactionTrigger, format_nothing_to_compact};
@@ -15,7 +17,7 @@ use ox_core::skills::format_skill_prompt;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::wire::{PermissionSendStatus, send_result_with_writer, write_text_chunk};
+use super::wire::{PermissionSendStatus, UpdateSink, publish_text_chunk, send_result_with_writer};
 use super::{
     QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl, recv_team_event,
 };
@@ -27,19 +29,28 @@ use crate::config::{
     CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT, apply_config_option,
     apply_session_mode, build_config_options,
 };
+use crate::event_bus::SessionEventBus;
 use crate::writer::{OutboundWriter, WriteStatus};
 
 impl SessionWorker {
     pub(super) async fn handle_prompt_submission_idle(&mut self, queued: QueuedPrompt) -> bool {
         let Some(action) = self.parse_or_queue_prompt(queued).await else {
-            return self.writer.is_closed();
+            return self.is_worker_closed();
         };
 
         match action {
-            ParsedPromptAction::Immediate { id, action } => match action {
-                HeadlessCommandAction::Doctor => self.execute_doctor_command_idle(id).await,
+            ParsedPromptAction::Immediate {
+                id,
+                reply_to,
+                action,
+            } => match action {
+                HeadlessCommandAction::Doctor => {
+                    self.execute_doctor_command_idle(id, reply_to).await
+                }
                 immediate => {
-                    self.execute_immediate_command(id, immediate).await == WriteStatus::Closed
+                    self.execute_immediate_command(id, &reply_to, immediate)
+                        .await
+                        == WriteStatus::Closed
                 }
             },
 
@@ -64,9 +75,18 @@ impl SessionWorker {
         };
 
         match action {
-            ParsedPromptAction::Immediate { id, action } => match action {
-                HeadlessCommandAction::Doctor => self.spawn_doctor_command_in_flight(id).await,
-                immediate => self.execute_immediate_command(id, immediate).await,
+            ParsedPromptAction::Immediate {
+                id,
+                reply_to,
+                action,
+            } => match action {
+                HeadlessCommandAction::Doctor => {
+                    self.spawn_doctor_command_in_flight(id, reply_to).await
+                }
+                immediate => {
+                    self.execute_immediate_command(id, &reply_to, immediate)
+                        .await
+                }
             },
 
             ParsedPromptAction::Plugin {
@@ -95,7 +115,9 @@ impl SessionWorker {
         let action = match parsed {
             Ok(action) => action,
             Err(err) => {
-                _ = self.finish_command_reply(queued.id, &err).await;
+                _ = self
+                    .finish_command_reply(&queued.reply_to, queued.id, &err)
+                    .await;
                 return None;
             }
         };
@@ -115,6 +137,7 @@ impl SessionWorker {
 
                 immediate => Some(ParsedPromptAction::Immediate {
                     id: queued.id,
+                    reply_to: queued.reply_to,
                     action: immediate,
                 }),
             },
@@ -123,6 +146,7 @@ impl SessionWorker {
                 HeadlessCommandAction::Compact { focus } => {
                     self.prompt_queue.push_back(QueuedWork::Compact {
                         id: queued.id,
+                        reply_to: queued.reply_to,
                         focus,
                     });
                     None
@@ -142,7 +166,9 @@ impl SessionWorker {
                         }
                         Err(err) => {
                             let msg = format!("Failed to load skill `{name}`: {err}");
-                            _ = self.finish_command_reply(queued.id, &msg).await;
+                            _ = self
+                                .finish_command_reply(&queued.reply_to, queued.id, &msg)
+                                .await;
                         }
                     }
                     None
@@ -153,15 +179,19 @@ impl SessionWorker {
         }
     }
 
-    pub(super) async fn execute_doctor_command_idle(&mut self, id: Option<Value>) -> bool {
+    pub(super) async fn execute_doctor_command_idle(
+        &mut self,
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+    ) -> bool {
         let Some(runner) = self.session.doctor_runner().cloned() else {
             return self
-                .finish_command_reply(id, DOCTOR_UNAVAILABLE_MESSAGE)
+                .finish_command_reply(&reply_to, id, DOCTOR_UNAVAILABLE_MESSAGE)
                 .await
                 == WriteStatus::Closed;
         };
         let result = match self
-            .await_idle_command_future(id.as_ref(), None, runner.run())
+            .await_idle_command_future(id.as_ref(), &reply_to, None, runner.run())
             .await
         {
             IdleFutureOutcome::Completed(result) => result,
@@ -171,19 +201,20 @@ impl SessionWorker {
             Ok(report) => format_doctor_report_markdown(&report),
             Err(err) => format_doctor_failed(err),
         };
-        self.finish_command_reply(id, &reply).await == WriteStatus::Closed
+        self.finish_command_reply(&reply_to, id, &reply).await == WriteStatus::Closed
     }
 
     pub(super) async fn spawn_doctor_command_in_flight(
         &mut self,
         id: Option<Value>,
+        reply_to: OutboundWriter,
     ) -> WriteStatus {
         let Some(runner) = self.session.doctor_runner().cloned() else {
             return self
-                .finish_command_reply(id, DOCTOR_UNAVAILABLE_MESSAGE)
+                .finish_command_reply(&reply_to, id, DOCTOR_UNAVAILABLE_MESSAGE)
                 .await;
         };
-        let writer = self.writer.clone();
+        let event_bus = Arc::clone(&self.event_bus);
         let session_id = self.session_id.clone();
         let task_cancel = self.session_cancel.child_token();
         let guard = self
@@ -196,7 +227,7 @@ impl SessionWorker {
 
                 () = task_cancel.cancelled() => {
                     if let Some(id) = id {
-                        _ = send_cancelled_result_with_writer(&writer, &session_id, id).await;
+                        _ = send_cancelled_result_with_writer(&reply_to, &session_id, id).await;
                     }
                 }
 
@@ -205,7 +236,7 @@ impl SessionWorker {
                         Ok(report) => format_doctor_report_markdown(&report),
                         Err(err) => format_doctor_failed(err),
                     };
-                    _ = finish_command_reply_with_writer(&writer, &session_id, id, &reply).await;
+                    _ = finish_command_reply_with_bus(&event_bus, &reply_to, &session_id, id, &reply).await;
                 }
             }
         });
@@ -215,6 +246,7 @@ impl SessionWorker {
     async fn await_idle_command_future<T, F>(
         &mut self,
         request_id: Option<&Value>,
+        reply_to: &OutboundWriter,
         cancel: Option<&CancellationToken>,
         future: F,
     ) -> IdleFutureOutcome<T>
@@ -222,14 +254,20 @@ impl SessionWorker {
         F: std::future::Future<Output = T>,
     {
         let session_end_count_before = self.session.agent().session_end_hook_count();
-        let output_closed = self.writer.closed_token();
+        let output_closed = self.output_closed.clone();
         tokio::pin!(future);
 
         let control = loop {
             tokio::select! {
                 biased;
 
-                () = output_closed.cancelled() => {
+                () = async {
+                    if let Some(token) = &output_closed {
+                        token.cancelled().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
                     break WorkerControl::OutputClosed;
                 }
 
@@ -238,12 +276,9 @@ impl SessionWorker {
                 }
 
                 Some(pending) = self.permission_rx.recv() => {
-                    match self.send_permission_request(pending).await {
+                    match self.send_permission_request(pending, true).await {
                         PermissionSendStatus::Closed => break WorkerControl::OutputClosed,
-                        PermissionSendStatus::Written(Some(req_id)) => {
-                            self.permissions.mark_session_scoped(&req_id, &self.session_id);
-                        }
-                        PermissionSendStatus::Written(None) => {}
+                        PermissionSendStatus::Written(_) => {}
                     }
                 }
 
@@ -280,7 +315,7 @@ impl SessionWorker {
         }
         if let Some(id) = request_id.cloned()
             && self
-                .send_result(id, json!({ "stopReason": "cancelled" }))
+                .send_result_to(reply_to, id, json!({ "stopReason": "cancelled" }))
                 .await
                 == WriteStatus::Closed
         {
@@ -295,25 +330,27 @@ impl SessionWorker {
     async fn execute_immediate_command(
         &mut self,
         id: Option<Value>,
+        reply_to: &OutboundWriter,
         action: HeadlessCommandAction,
     ) -> WriteStatus {
         match action {
             HeadlessCommandAction::Context => {
                 let snapshot = self.session_context_snapshot();
                 let markdown = format_context_breakdown_markdown(&snapshot);
-                self.finish_command_reply(id, &markdown).await
+                self.finish_command_reply(reply_to, id, &markdown).await
             }
 
             HeadlessCommandAction::Mode(None) => {
                 let reply = format_mode_status(&self.session);
-                self.finish_command_reply(id, &reply).await
+                self.finish_command_reply(reply_to, id, &reply).await
             }
 
             HeadlessCommandAction::Mode(Some(mode)) => {
                 let outcome = match apply_session_mode(self.session.agent_mut(), mode.as_str()) {
                     Ok(outcome) => outcome,
-                    Err(err) => return self.finish_command_reply(id, &err.message).await,
+                    Err(err) => return self.finish_command_reply(reply_to, id, &err.message).await,
                 };
+                self.sync_runtime_meta();
                 if outcome.changed
                     && self.write_mode_and_config_updates(outcome.mode).await == WriteStatus::Closed
                 {
@@ -321,20 +358,21 @@ impl SessionWorker {
                 }
                 let mode_str = outcome.mode.as_str();
                 let reply = format!("Session mode set to `{mode_str}`.");
-                self.finish_command_reply(id, &reply).await
+                self.finish_command_reply(reply_to, id, &reply).await
             }
 
             HeadlessCommandAction::Model(None) => {
                 let reply = format_model_status(&self.session);
-                self.finish_command_reply(id, &reply).await
+                self.finish_command_reply(reply_to, id, &reply).await
             }
 
             HeadlessCommandAction::Model(Some(target)) => {
                 let outcome = match apply_config_option(&mut self.session, CONFIG_ID_MODEL, &target)
                 {
                     Ok(outcome) => outcome,
-                    Err(err) => return self.finish_command_reply(id, &err.message).await,
+                    Err(err) => return self.finish_command_reply(reply_to, id, &err.message).await,
                 };
+                self.sync_runtime_meta();
                 if outcome.changed {
                     let config_options = build_config_options(&self.session);
                     if self.write_config_option_update(&config_options).await == WriteStatus::Closed
@@ -347,20 +385,23 @@ impl SessionWorker {
                     .active_model_key()
                     .unwrap_or_else(|| self.session.agent().config().model.as_str());
                 let reply = format!("Active model set to `{active}`.");
-                self.finish_command_reply(id, &reply).await
+                self.finish_command_reply(reply_to, id, &reply).await
             }
 
             HeadlessCommandAction::Effort(None) => {
                 let reply = format_effort_status(&self.session);
-                self.finish_command_reply(id, &reply).await
+                self.finish_command_reply(reply_to, id, &reply).await
             }
 
             HeadlessCommandAction::Effort(Some(level)) => {
                 let outcome =
                     match apply_config_option(&mut self.session, CONFIG_ID_THOUGHT_LEVEL, &level) {
                         Ok(outcome) => outcome,
-                        Err(err) => return self.finish_command_reply(id, &err.message).await,
+                        Err(err) => {
+                            return self.finish_command_reply(reply_to, id, &err.message).await;
+                        }
                     };
+                self.sync_runtime_meta();
                 if outcome.changed {
                     let config_options = build_config_options(&self.session);
                     if self.write_config_option_update(&config_options).await == WriteStatus::Closed
@@ -373,7 +414,7 @@ impl SessionWorker {
                     |effort| effort.to_string(),
                 );
                 let reply = format!("Reasoning effort set to `{current}`.");
-                self.finish_command_reply(id, &reply).await
+                self.finish_command_reply(reply_to, id, &reply).await
             }
 
             HeadlessCommandAction::Compact { .. }
@@ -402,7 +443,10 @@ impl SessionWorker {
             .cloned()
         else {
             let msg = format!("Plugin `{plugin_name}` is not available.");
-            return self.finish_command_reply(queued.id, &msg).await == WriteStatus::Closed;
+            return self
+                .finish_command_reply(&queued.reply_to, queued.id, &msg)
+                .await
+                == WriteStatus::Closed;
         };
 
         let snapshot = self.session_context_snapshot();
@@ -411,6 +455,7 @@ impl SessionWorker {
         let result = match self
             .await_idle_command_future(
                 queued.id.as_ref(),
+                &queued.reply_to,
                 None,
                 client.invoke_command(command_name, args, &ctx, trusted),
             )
@@ -438,28 +483,31 @@ impl SessionWorker {
                 }
                 match output.mode {
                     PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                        self.finish_command_reply(queued.id, &output.content).await
+                        self.finish_command_reply(&queued.reply_to, queued.id, &output.content)
+                            .await
                             == WriteStatus::Closed
                     }
 
                     PluginCommandOutputMode::Prompt => {
                         replace_leading_text(&mut queued.user_message, output.content);
                         self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-                        self.writer.is_closed()
+                        self.is_worker_closed()
                     }
                 }
             }
 
             Err(err) => {
                 let msg = format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
-                self.finish_command_reply(queued.id, &msg).await == WriteStatus::Closed
+                self.finish_command_reply(&queued.reply_to, queued.id, &msg)
+                    .await
+                    == WriteStatus::Closed
             }
         }
     }
 
     pub(super) async fn spawn_plugin_command_in_flight(
         &mut self,
-        mut queued: QueuedPrompt,
+        queued: QueuedPrompt,
         plugin_name: String,
         command_name: String,
         args: String,
@@ -472,7 +520,9 @@ impl SessionWorker {
             .cloned()
         else {
             let msg = format!("Plugin `{plugin_name}` is not available.");
-            return self.finish_command_reply(queued.id, &msg).await;
+            return self
+                .finish_command_reply(&queued.reply_to, queued.id, &msg)
+                .await;
         };
 
         let snapshot = self.session_context_snapshot();
@@ -482,7 +532,7 @@ impl SessionWorker {
             cwd: Some(self.session.agent().workdir().to_path_buf()),
             trusted,
         };
-        let writer = self.writer.clone();
+        let event_bus = Arc::clone(&self.event_bus);
         let session_id = self.session_id.clone();
         let cmd_tx = self.cmd_tx.clone();
         let task_cancel = self.session_cancel.child_token();
@@ -496,7 +546,7 @@ impl SessionWorker {
 
                 () = task_cancel.cancelled() => {
                     if let Some(id) = queued.id {
-                        _ = send_cancelled_result_with_writer(&writer, &session_id, id).await;
+                        _ = send_cancelled_result_with_writer(&queued.reply_to, &session_id, id).await;
                     }
                     return;
                 }
@@ -518,8 +568,9 @@ impl SessionWorker {
                     }
                     match output.mode {
                         PluginCommandOutputMode::Markdown | PluginCommandOutputMode::System => {
-                            _ = finish_command_reply_with_writer(
-                                &writer,
+                            _ = finish_command_reply_with_bus(
+                                &event_bus,
+                                &queued.reply_to,
                                 &session_id,
                                 queued.id,
                                 &output.content,
@@ -528,31 +579,14 @@ impl SessionWorker {
                         }
 
                         PluginCommandOutputMode::Prompt => {
-                            if task_cancel.is_cancelled() {
-                                if let Some(id) = queued.id {
-                                    _ = send_cancelled_result_with_writer(&writer, &session_id, id)
-                                        .await;
-                                }
-                                return;
-                            }
-                            replace_leading_text(&mut queued.user_message, output.content);
-                            let unsent = match cmd_tx.upgrade() {
-                                Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
-                                    queued,
-                                    cancel: task_cancel.clone(),
-                                }) {
-                                    Ok(()) => None,
-                                    Err(mpsc::error::SendError(
-                                        SessionCommand::EnqueuePrompt { queued, .. },
-                                    )) => Some(queued.id),
-                                    Err(_) => unreachable!("only EnqueuePrompt is sent here"),
-                                },
-                                None => Some(queued.id),
-                            };
-                            if let Some(Some(id)) = unsent {
-                                _ = send_cancelled_result_with_writer(&writer, &session_id, id)
-                                    .await;
-                            }
+                            enqueue_plugin_prompt_result(
+                                queued,
+                                output.content,
+                                &session_id,
+                                &cmd_tx,
+                                &task_cancel,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -560,15 +594,61 @@ impl SessionWorker {
                 Err(err) => {
                     let msg =
                         format!("Plugin command `/{plugin_name}:{command_name}` failed: {err}");
-                    _ = finish_command_reply_with_writer(&writer, &session_id, queued.id, &msg)
-                        .await;
+                    _ = finish_command_reply_with_bus(
+                        &event_bus,
+                        &queued.reply_to,
+                        &session_id,
+                        queued.id,
+                        &msg,
+                    )
+                    .await;
                 }
             }
         });
         self.write_status()
     }
+}
 
-    pub(super) async fn run_compact(&mut self, id: Option<Value>, focus: Option<String>) -> bool {
+async fn enqueue_plugin_prompt_result(
+    mut queued: QueuedPrompt,
+    content: String,
+    session_id: &str,
+    cmd_tx: &mpsc::WeakUnboundedSender<SessionCommand>,
+    task_cancel: &CancellationToken,
+) {
+    if task_cancel.is_cancelled() {
+        if let Some(id) = queued.id {
+            _ = send_cancelled_result_with_writer(&queued.reply_to, session_id, id).await;
+        }
+        return;
+    }
+    replace_leading_text(&mut queued.user_message, content);
+    let reply_to = queued.reply_to.clone();
+    let unsent = match cmd_tx.upgrade() {
+        Some(tx) => match tx.send(SessionCommand::EnqueuePrompt {
+            queued,
+            cancel: task_cancel.clone(),
+        }) {
+            Ok(()) => None,
+            Err(mpsc::error::SendError(SessionCommand::EnqueuePrompt { queued, .. })) => {
+                Some(queued.id)
+            }
+            Err(_) => unreachable!("only EnqueuePrompt is sent here"),
+        },
+        None => Some(queued.id),
+    };
+    if let Some(Some(id)) = unsent {
+        _ = send_cancelled_result_with_writer(&reply_to, session_id, id).await;
+    }
+}
+
+impl SessionWorker {
+    pub(super) async fn run_compact(
+        &mut self,
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+        focus: Option<String>,
+    ) -> bool {
         let cancel = CancellationToken::new();
         let compact_fut = self.session.agent().compact_detached(
             self.messages.clone(),
@@ -577,10 +657,12 @@ impl SessionWorker {
             cancel.clone(),
         );
         match self
-            .await_idle_command_future(id.as_ref(), Some(&cancel), compact_fut)
+            .await_idle_command_future(id.as_ref(), &reply_to, Some(&cancel), compact_fut)
             .await
         {
-            IdleFutureOutcome::Completed(outcome) => self.finish_compact(id, outcome).await,
+            IdleFutureOutcome::Completed(outcome) => {
+                self.finish_compact(id, &reply_to, outcome).await
+            }
             IdleFutureOutcome::Interrupted { should_exit } => should_exit,
         }
     }
@@ -588,16 +670,17 @@ impl SessionWorker {
     pub(super) async fn finish_compact(
         &mut self,
         id: Option<Value>,
+        reply_to: &OutboundWriter,
         outcome: Option<Result<PreparedCompaction, CompactionError>>,
     ) -> bool {
         let Some(prepared) = outcome else {
             return match id {
                 Some(id) => {
-                    self.send_result(id, json!({ "stopReason": "cancelled" }))
+                    self.send_result_to(reply_to, id, json!({ "stopReason": "cancelled" }))
                         .await
                         == WriteStatus::Closed
                 }
-                None => self.writer.is_closed(),
+                None => self.is_worker_closed(),
             };
         };
 
@@ -622,19 +705,19 @@ impl SessionWorker {
                 let msg = format!(
                     "Compacted conversation: {before} -> {after} messages ({summary_chars} chars summary)."
                 );
-                self.finish_command_reply(id, &msg).await == WriteStatus::Closed
+                self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
             }
 
             Err(CompactionError::NothingToCompact) => {
                 let keep_recent_tokens =
                     self.session.agent().config().compaction.keep_recent_tokens;
                 let msg = format_nothing_to_compact(keep_recent_tokens);
-                self.finish_command_reply(id, &msg).await == WriteStatus::Closed
+                self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
             }
 
             Err(err) => {
                 let msg = format!("Compaction failed: {err}");
-                self.finish_command_reply(id, &msg).await == WriteStatus::Closed
+                self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
             }
         }
     }
@@ -670,8 +753,20 @@ impl SessionWorker {
         )
     }
 
-    async fn finish_command_reply(&mut self, id: Option<Value>, text: &str) -> WriteStatus {
-        finish_command_reply_with_writer(&self.writer, &self.session_id, id, text).await
+    async fn finish_command_reply(
+        &mut self,
+        reply_to: &OutboundWriter,
+        id: Option<Value>,
+        text: &str,
+    ) -> WriteStatus {
+        let status =
+            finish_command_reply_with_bus(&self.event_bus, reply_to, &self.session_id, id, text)
+                .await;
+        if status == WriteStatus::Closed && self.is_worker_closed() {
+            WriteStatus::Closed
+        } else {
+            WriteStatus::Written
+        }
     }
 }
 
@@ -703,6 +798,7 @@ async fn fetch_refreshed_prompt_sections(
 enum ParsedPromptAction {
     Immediate {
         id: Option<Value>,
+        reply_to: OutboundWriter,
         action: HeadlessCommandAction,
     },
     Plugin {
@@ -726,25 +822,37 @@ async fn send_cancelled_result_with_writer(
     send_result_with_writer(writer, session_id, id, json!({ "stopReason": "cancelled" })).await
 }
 
-async fn finish_command_reply_with_writer(
-    writer: &OutboundWriter,
+async fn finish_command_reply_with_bus(
+    event_bus: &SessionEventBus,
+    reply_to: &OutboundWriter,
     session_id: &str,
     id: Option<Value>,
     text: &str,
 ) -> WriteStatus {
     if !text.is_empty()
-        && write_text_chunk(writer, session_id, "agent_message_chunk", text).await
+        && publish_text_chunk(
+            UpdateSink::Bus(event_bus),
+            session_id,
+            "agent_message_chunk",
+            text,
+        )
+        .await
             == WriteStatus::Closed
     {
         return WriteStatus::Closed;
     }
     match id {
         Some(id) => {
-            send_result_with_writer(writer, session_id, id, json!({ "stopReason": "end_turn" }))
-                .await
+            send_result_with_writer(
+                reply_to,
+                session_id,
+                id,
+                json!({ "stopReason": "end_turn" }),
+            )
+            .await
         }
         None => {
-            if writer.is_closed() {
+            if reply_to.is_closed() {
                 WriteStatus::Closed
             } else {
                 WriteStatus::Written

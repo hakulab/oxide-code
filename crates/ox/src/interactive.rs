@@ -1,6 +1,6 @@
 //! Interactive TUI chat and ACP stdio server entrypoints.
 
-mod acp;
+pub(crate) mod acp;
 mod chat;
 mod guard_summary;
 mod tui_config;

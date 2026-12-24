@@ -5,10 +5,12 @@ mod registry;
 mod wire;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
+use jiff::Timestamp;
 use ox_core::agent::{
     AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions, SteeringMessage,
     SteeringMode, SteeringOrigin, SteeringSender, steering_channel,
@@ -19,6 +21,7 @@ use ox_core::commands::HeadlessCommandCatalog;
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::ROOT_PEER_ID;
 use ox_core::message::Message;
+use ox_core::permissions::SessionMode;
 use ox_core::prompt::PromptSection;
 use ox_core::session::{SessionLease, SessionStore, derive_session_title_from_message};
 use ox_core::subagent::{TeamEvent, TeamHandle};
@@ -29,20 +32,20 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
-#[cfg(test)]
-use self::registry::CACHEABLE_PERMISSION_OPTIONS;
-pub(crate) use self::registry::PendingPermissionRegistry;
-#[cfg(test)]
-pub(crate) use self::registry::permission_options_for;
-use self::registry::{InFlightCommandRegistry, deny_active_permissions};
+use self::registry::InFlightCommandRegistry;
+pub(crate) use self::registry::{PermissionOption, permission_options_for};
 use self::wire::PermissionSendStatus;
 pub(crate) use self::wire::{
     InFlightToolCall, ToolCallStartInput, encode_user_attachment_content,
     record_and_write_tool_call_start, write_text_chunk, write_tool_call_result,
 };
 use crate::AcpSession;
+use crate::client_router::AttachedClientRouter;
 use crate::client_rpc::PendingClientRpcRegistry;
-use crate::config::{apply_config_option, apply_session_mode, build_config_options};
+use crate::config::{
+    apply_config_option, apply_session_mode, build_config_options, build_mode_state,
+};
+use crate::event_bus::SessionEventBus;
 use crate::permissions::PendingAcpPermission;
 use crate::updates::build_prompt_response_usage;
 use crate::writer::{OutboundWriter, WriteStatus};
@@ -57,9 +60,25 @@ pub(crate) struct ClientSessionCapabilities {
     pub(crate) team: bool,
 }
 
+/// Shared live metadata snapshot maintained by a [`SessionWorker`] for non-blocking reads by
+/// `daemon/list_sessions` and `daemon/attach`.
+pub(crate) struct SessionRuntimeMeta {
+    pub(crate) workdir: PathBuf,
+    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) title: Option<String>,
+    pub(crate) model: String,
+    pub(crate) mode: SessionMode,
+    pub(crate) is_running: bool,
+    pub(crate) created_at_ms: i64,
+    pub(crate) updated_at_ms: i64,
+    pub(crate) modes_json: Value,
+    pub(crate) config_options_json: Value,
+}
+
 /// A decoded `session/prompt` request waiting to execute on its session worker.
 pub(crate) struct QueuedPrompt {
     pub(crate) id: Option<Value>,
+    pub(crate) reply_to: OutboundWriter,
     pub(crate) user_message: Message,
 }
 
@@ -67,6 +86,7 @@ enum QueuedWork {
     Prompt(QueuedPrompt),
     Compact {
         id: Option<Value>,
+        reply_to: OutboundWriter,
         focus: Option<String>,
     },
 }
@@ -79,15 +99,15 @@ impl QueuedWork {
         }
     }
 
-    fn into_id(self) -> Option<Value> {
+    fn into_id_and_writer(self) -> (Option<Value>, OutboundWriter) {
         match self {
-            Self::Prompt(queued) => queued.id,
-            Self::Compact { id, .. } => id,
+            Self::Prompt(queued) => (queued.id, queued.reply_to),
+            Self::Compact { id, reply_to, .. } => (id, reply_to),
         }
     }
 }
 
-/// Control and request messages sent from the stdio server loop to a [`SessionWorker`].
+/// Control and request messages sent from a client loop to a [`SessionWorker`].
 pub(crate) enum SessionCommand {
     Prompt(QueuedPrompt),
     EnqueuePrompt {
@@ -96,15 +116,18 @@ pub(crate) enum SessionCommand {
     },
     Steer {
         id: Option<Value>,
+        reply_to: OutboundWriter,
         message: SteeringMessage,
         mode: SteeringMode,
     },
     SetMode {
         id: Option<Value>,
+        reply_to: OutboundWriter,
         mode_id: String,
     },
     SetConfigOption {
         id: Option<Value>,
+        reply_to: OutboundWriter,
         config_id: String,
         value: String,
     },
@@ -115,17 +138,19 @@ pub(crate) enum SessionCommand {
     },
     CancelSession {
         id: Option<Value>,
+        reply_to: OutboundWriter,
     },
     CancelRequest {
         target_id: Value,
     },
     Close {
         id: Option<Value>,
+        reply_to: OutboundWriter,
     },
     Shutdown,
 }
 
-/// Handle retained by the stdio server loop for an active session worker task.
+/// Handle retained by [`SessionHost`](crate::host::SessionHost) for an active session worker task.
 pub(crate) struct SessionHandle {
     pub(crate) cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     pub(crate) join: JoinHandle<()>,
@@ -141,12 +166,15 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     pub(crate) needs_title_update: bool,
     pub(crate) command_catalog: HeadlessCommandCatalog,
-    pub(crate) writer: OutboundWriter,
-    pub(crate) permissions: Arc<PendingPermissionRegistry>,
-    pub(crate) client_rpc: Arc<PendingClientRpcRegistry>,
+    pub(crate) event_bus: Arc<SessionEventBus>,
+    pub(crate) client_router: Arc<AttachedClientRouter>,
+    pub(crate) output_closed: Option<CancellationToken>,
+    pub(crate) runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
+    pub(crate) client_rpc: Option<Arc<PendingClientRpcRegistry>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
+    pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// Spawns a dedicated background worker task for one ACP session.
@@ -169,12 +197,15 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         cmd_rx,
         session_cancel: CancellationToken::new(),
         in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
-        writer: init.writer,
-        permissions: init.permissions,
+        event_bus: init.event_bus,
+        client_router: init.client_router,
+        output_closed: init.output_closed,
+        runtime_meta: init.runtime_meta,
         client_rpc: init.client_rpc,
         session_store: init.session_store,
         _session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
+        on_exit: init.on_exit,
     };
     let join = tokio::spawn(worker.run());
     SessionHandle { cmd_tx, join }
@@ -197,25 +228,53 @@ struct SessionWorker {
     cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
     session_cancel: CancellationToken,
     in_flight_commands: Arc<InFlightCommandRegistry>,
-    writer: OutboundWriter,
-    permissions: Arc<PendingPermissionRegistry>,
-    client_rpc: Arc<PendingClientRpcRegistry>,
+    event_bus: Arc<SessionEventBus>,
+    client_router: Arc<AttachedClientRouter>,
+    output_closed: Option<CancellationToken>,
+    runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
+    client_rpc: Option<Arc<PendingClientRpcRegistry>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     _session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
+    on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl SessionWorker {
+    pub(super) fn is_worker_closed(&self) -> bool {
+        self.output_closed
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+            || self.event_bus.is_closed()
+    }
+
+    pub(super) fn sync_runtime_meta(&self) {
+        let mut meta = lock_unpoisoned(&self.runtime_meta);
+        meta.model.clone_from(&self.session.agent().config().model);
+        meta.mode = self.session.agent().session_mode();
+        meta.tools = Arc::clone(self.session.agent().tools());
+        meta.updated_at_ms = Timestamp::now().as_millisecond();
+        if let Ok(modes_json) = serde_json::to_value(build_mode_state(self.session.agent())) {
+            meta.modes_json = modes_json;
+        }
+        if let Ok(config_options_json) = serde_json::to_value(build_config_options(&self.session)) {
+            meta.config_options_json = config_options_json;
+        }
+    }
+
     async fn run(mut self) {
-        let output_closed = self.writer.closed_token();
+        let output_closed = self.output_closed.clone();
         loop {
-            if self.writer.is_closed() || self.drain_ready_commands().await {
+            if self.is_worker_closed() || self.drain_ready_commands().await {
                 break;
             }
             if let Some(work) = self.prompt_queue.pop_front() {
                 let should_exit = match work {
                     QueuedWork::Prompt(queued) => self.run_prompt(queued).await,
-                    QueuedWork::Compact { id, focus } => self.run_compact(id, focus).await,
+                    QueuedWork::Compact {
+                        id,
+                        reply_to,
+                        focus,
+                    } => self.run_compact(id, reply_to, focus).await,
                 };
                 if should_exit {
                     break;
@@ -225,14 +284,17 @@ impl SessionWorker {
 
             let cmd = tokio::select! {
                 biased;
-                () = output_closed.cancelled() => break,
+                () = async {
+                    if let Some(token) = &output_closed {
+                        token.cancelled().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => break,
                 Some(pending) = self.permission_rx.recv() => {
-                    match self.send_permission_request(pending).await {
+                    match self.send_permission_request(pending, true).await {
                         PermissionSendStatus::Closed => break,
-                        PermissionSendStatus::Written(Some(req_id)) => {
-                            self.permissions.mark_session_scoped(&req_id, &self.session_id);
-                        }
-                        PermissionSendStatus::Written(None) => {}
+                        PermissionSendStatus::Written(_) => {}
                     }
                     continue;
                 }
@@ -261,6 +323,9 @@ impl SessionWorker {
         }
 
         self.cleanup_session().await;
+        if let Some(on_exit) = self.on_exit.take() {
+            on_exit();
+        }
     }
 
     /// Drains immediately ready commands before starting the next queued prompt.
@@ -287,21 +352,30 @@ impl SessionWorker {
                 self.handle_enqueue_prompt(queued, &cancel).await == WriteStatus::Closed
             }
 
-            SessionCommand::Steer { id, .. } => {
+            SessionCommand::Steer { id, reply_to, .. } => {
                 let session_id = &self.session_id;
                 let msg = format!("session `{session_id}` has no active prompt to steer");
-                self.send_error(id, RpcError::invalid_request(msg)).await == WriteStatus::Closed
+                self.send_error_to(&reply_to, id, RpcError::invalid_request(msg))
+                    .await
+                    == WriteStatus::Closed
             }
 
-            SessionCommand::SetMode { id, mode_id } => {
-                self.handle_set_mode(id, &mode_id).await == WriteStatus::Closed
-            }
+            SessionCommand::SetMode {
+                id,
+                reply_to,
+                mode_id,
+            } => self.handle_set_mode(&reply_to, id, &mode_id).await == WriteStatus::Closed,
 
             SessionCommand::SetConfigOption {
                 id,
+                reply_to,
                 config_id,
                 value,
-            } => self.handle_set_config_option(id, &config_id, &value).await == WriteStatus::Closed,
+            } => {
+                self.handle_set_config_option(&reply_to, id, &config_id, &value)
+                    .await
+                    == WriteStatus::Closed
+            }
 
             SessionCommand::RefreshCommands => self.refresh_commands().await == WriteStatus::Closed,
 
@@ -314,11 +388,11 @@ impl SessionWorker {
                     == WriteStatus::Closed
             }
 
-            SessionCommand::CancelSession { id } => {
+            SessionCommand::CancelSession { id, reply_to } => {
                 self.in_flight_commands.cancel_all();
-                self.permissions.deny_for_session(&self.session_id);
+                self.client_router.deny_session_scoped_permissions();
                 if let Some(id) = id
-                    && self.send_result(id, json!({})).await == WriteStatus::Closed
+                    && self.send_result_to(&reply_to, id, json!({})).await == WriteStatus::Closed
                 {
                     return true;
                 }
@@ -327,18 +401,18 @@ impl SessionWorker {
 
             SessionCommand::CancelRequest { target_id } => {
                 if self.in_flight_commands.cancel_request(&target_id) {
-                    return self.writer.is_closed();
+                    return self.is_worker_closed();
                 }
                 self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed
             }
 
-            SessionCommand::Close { id } => {
+            SessionCommand::Close { id, reply_to } => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
                 self.cleanup_session().await;
                 self.session.agent().run_session_end_hooks().await;
                 if let Some(id) = id {
-                    _ = self.send_result(id, json!({})).await;
+                    _ = self.send_result_to(&reply_to, id, json!({})).await;
                 }
                 true
             }
@@ -354,11 +428,18 @@ impl SessionWorker {
 
     /// Executes one queued prompt turn and returns `true` when the worker must exit.
     async fn run_prompt(&mut self, queued: QueuedPrompt) -> bool {
-        let QueuedPrompt { id, user_message } = queued;
+        let QueuedPrompt {
+            id,
+            reply_to,
+            user_message,
+        } = queued;
         let pre_turn_len = self.messages.len();
         let mut turn_messages = Vec::with_capacity(pre_turn_len + 1);
         turn_messages.extend(self.messages.iter().cloned());
         turn_messages.push(user_message.clone());
+
+        self.event_bus.mark_turn_start();
+        lock_unpoisoned(&self.runtime_meta).is_running = true;
 
         let cancel = CancellationToken::new();
         let (steering_tx, steering_rx) = steering_channel();
@@ -393,7 +474,7 @@ impl SessionWorker {
             }
         }
 
-        match outcome {
+        let should_exit = match outcome {
             PromptOutcome::Error {
                 message,
                 compacted,
@@ -406,13 +487,16 @@ impl SessionWorker {
                 } else if saw_assistant_output {
                     self.persist_submitted_user_message(user_message);
                 }
-                let status = self.send_error(id, RpcError::internal_error(message)).await;
+                let status = self
+                    .send_error_to(&reply_to, id, RpcError::internal_error(message))
+                    .await;
                 status == WriteStatus::Closed
             }
 
             PromptOutcome::Done(done) => {
                 self.finish_prompt_turn(
                     id,
+                    &reply_to,
                     pre_turn_len,
                     session_end_count_before,
                     user_message,
@@ -420,7 +504,15 @@ impl SessionWorker {
                 )
                 .await
             }
+        };
+
+        self.event_bus.clear_turn_start();
+        {
+            let mut meta = lock_unpoisoned(&self.runtime_meta);
+            meta.is_running = false;
+            meta.updated_at_ms = Timestamp::now().as_millisecond();
         }
+        should_exit
     }
 
     async fn drive_prompt_stream(
@@ -438,13 +530,19 @@ impl SessionWorker {
             pricing: config.pricing,
             ..ActiveTurnState::default()
         };
-        let output_closed = self.writer.closed_token();
+        let output_closed = self.output_closed.clone();
 
         let control = loop {
             tokio::select! {
                 biased;
 
-                () = output_closed.cancelled() => {
+                () = async {
+                    if let Some(token) = &output_closed {
+                        token.cancelled().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
                     break WorkerControl::OutputClosed;
                 }
 
@@ -461,13 +559,11 @@ impl SessionWorker {
 
                 Some(pending) = self.permission_rx.recv() => {
                     let is_prompt_owned = pending.is_root && pending.tool_call_id.is_some();
-                    match self.send_permission_request(pending).await {
+                    match self.send_permission_request(pending, !is_prompt_owned).await {
                         PermissionSendStatus::Closed => break WorkerControl::OutputClosed,
                         PermissionSendStatus::Written(Some(req_id)) => {
                             if is_prompt_owned {
                                 active_perm_ids.insert(req_id);
-                            } else {
-                                self.permissions.mark_session_scoped(&req_id, &self.session_id);
                             }
                         }
                         PermissionSendStatus::Written(None) => {}
@@ -513,7 +609,7 @@ impl SessionWorker {
         mut state: ActiveTurnState,
         control: WorkerControl,
     ) -> PromptOutcome {
-        deny_active_permissions(&self.permissions, active_perm_ids);
+        self.deny_active_permissions(active_perm_ids);
         cancel.cancel();
 
         let mut final_messages = None;
@@ -554,10 +650,8 @@ impl SessionWorker {
                             || (self.in_flight_commands.is_empty() && self.team.is_none())
                         {
                             pending.respond(PermissionDecision::Deny);
-                        } else if let PermissionSendStatus::Written(Some(req_id)) =
-                            self.send_permission_request(pending).await
-                        {
-                            self.permissions.mark_session_scoped(&req_id, &self.session_id);
+                        } else {
+                            _ = self.send_permission_request(pending, true).await;
                         }
                     }
                 }
@@ -581,6 +675,12 @@ impl SessionWorker {
         })
     }
 
+    fn deny_active_permissions(&mut self, active_perm_ids: &mut HashSet<String>) {
+        for req_id in active_perm_ids.drain() {
+            self.client_router.deny_permission(&req_id);
+        }
+    }
+
     async fn handle_stream_event(
         &mut self,
         event: Option<AgentEvent>,
@@ -589,7 +689,7 @@ impl SessionWorker {
         state: &mut ActiveTurnState,
     ) -> StreamStep {
         let Some(event) = event else {
-            deny_active_permissions(&self.permissions, active_perm_ids);
+            self.deny_active_permissions(active_perm_ids);
             return StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                 stop_reason: "end_turn",
                 final_messages: None,
@@ -606,7 +706,7 @@ impl SessionWorker {
             AgentEvent::Done {
                 reason, messages, ..
             } => {
-                deny_active_permissions(&self.permissions, active_perm_ids);
+                self.deny_active_permissions(active_perm_ids);
                 StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                     stop_reason: map_stop_reason(&reason),
                     final_messages: Some(messages),
@@ -620,7 +720,7 @@ impl SessionWorker {
             }
 
             AgentEvent::PromptRejected { reason } => {
-                deny_active_permissions(&self.permissions, active_perm_ids);
+                self.deny_active_permissions(active_perm_ids);
                 StreamStep::Finish(PromptOutcome::Error {
                     message: format!("Blocked by hook: {reason}"),
                     compacted: state.compacted,
@@ -631,7 +731,7 @@ impl SessionWorker {
             }
 
             AgentEvent::Error(message) => {
-                deny_active_permissions(&self.permissions, active_perm_ids);
+                self.deny_active_permissions(active_perm_ids);
                 StreamStep::Finish(PromptOutcome::Error {
                     message,
                     compacted: state.compacted,
@@ -697,10 +797,15 @@ impl SessionWorker {
                     .then_some(WorkerControl::OutputClosed)
             }
 
-            SessionCommand::Steer { id, message, mode } => {
+            SessionCommand::Steer {
+                id,
+                reply_to,
+                message,
+                mode,
+            } => {
                 let status = match steering_tx {
                     Some(tx) if tx.send(message, mode).is_ok() => match id {
-                        Some(id) => self.send_result(id, json!({})).await,
+                        Some(id) => self.send_result_to(&reply_to, id, json!({})).await,
                         None => self.write_status(),
                     },
                     Some(_) => {
@@ -708,26 +813,34 @@ impl SessionWorker {
                         let msg = format!(
                             "session `{session_id}` prompt is no longer accepting steering"
                         );
-                        self.send_error(id, RpcError::invalid_request(msg)).await
+                        self.send_error_to(&reply_to, id, RpcError::invalid_request(msg))
+                            .await
                     }
                     None => {
                         let session_id = &self.session_id;
                         let msg = format!("session `{session_id}` has no active prompt to steer");
-                        self.send_error(id, RpcError::invalid_request(msg)).await
+                        self.send_error_to(&reply_to, id, RpcError::invalid_request(msg))
+                            .await
                     }
                 };
                 (status == WriteStatus::Closed).then_some(WorkerControl::OutputClosed)
             }
 
-            SessionCommand::SetMode { id, mode_id } => (self.handle_set_mode(id, &mode_id).await
-                == WriteStatus::Closed)
+            SessionCommand::SetMode {
+                id,
+                reply_to,
+                mode_id,
+            } => (self.handle_set_mode(&reply_to, id, &mode_id).await == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
 
             SessionCommand::SetConfigOption {
                 id,
+                reply_to,
                 config_id,
                 value,
-            } => (self.handle_set_config_option(id, &config_id, &value).await
+            } => (self
+                .handle_set_config_option(&reply_to, id, &config_id, &value)
+                .await
                 == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
 
@@ -744,9 +857,10 @@ impl SessionWorker {
                 == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
 
-            SessionCommand::CancelSession { id } => {
+            SessionCommand::CancelSession { id, reply_to } => {
                 if let Some(cancel_id) = id
-                    && self.send_result(cancel_id, json!({})).await == WriteStatus::Closed
+                    && self.send_result_to(&reply_to, cancel_id, json!({})).await
+                        == WriteStatus::Closed
                 {
                     return Some(WorkerControl::OutputClosed);
                 }
@@ -759,15 +873,14 @@ impl SessionWorker {
                 }
                 if self.in_flight_commands.cancel_request(&target_id) {
                     return self
-                        .writer
-                        .is_closed()
+                        .is_worker_closed()
                         .then_some(WorkerControl::OutputClosed);
                 }
                 (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
                     .then_some(WorkerControl::OutputClosed)
             }
 
-            SessionCommand::Close { id } => Some(WorkerControl::Close(id)),
+            SessionCommand::Close { id, reply_to } => Some(WorkerControl::Close(id, reply_to)),
 
             SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
         }
@@ -776,6 +889,7 @@ impl SessionWorker {
     async fn finish_prompt_turn(
         &mut self,
         id: Option<Value>,
+        reply_to: &OutboundWriter,
         pre_turn_len: usize,
         session_end_count_before: u64,
         user_message: Message,
@@ -807,7 +921,8 @@ impl SessionWorker {
                     );
                 } else {
                     if self
-                        .send_error(
+                        .send_error_to(
+                            reply_to,
                             id,
                             crate::internal_error(format!(
                                 "failed to persist turn messages: {err}"
@@ -840,7 +955,7 @@ impl SessionWorker {
             if let Some(usage) = turn_usage {
                 result["usage"] = build_prompt_response_usage(usage);
             }
-            if self.send_result(id, result).await == WriteStatus::Closed {
+            if self.send_result_to(reply_to, id, result).await == WriteStatus::Closed {
                 return true;
             }
         }
@@ -855,11 +970,11 @@ impl SessionWorker {
         control: WorkerControl,
     ) -> bool {
         match control {
-            WorkerControl::Continue | WorkerControl::CancelActivePrompt => self.writer.is_closed(),
+            WorkerControl::Continue | WorkerControl::CancelActivePrompt => self.is_worker_closed(),
 
             WorkerControl::CancelSession => {
                 self.in_flight_commands.cancel_all();
-                self.permissions.deny_for_session(&self.session_id);
+                self.client_router.deny_session_scoped_permissions();
                 self.cancel_queued_prompts().await == WriteStatus::Closed
             }
 
@@ -868,7 +983,7 @@ impl SessionWorker {
                 true
             }
 
-            WorkerControl::Close(close_id) => {
+            WorkerControl::Close(close_id, close_reply_to) => {
                 self.session_cancel.cancel();
                 _ = self.cancel_queued_prompts().await;
                 self.cleanup_session().await;
@@ -876,7 +991,7 @@ impl SessionWorker {
                     self.session.agent().run_session_end_hooks().await;
                 }
                 if let Some(cid) = close_id {
-                    _ = self.send_result(cid, json!({})).await;
+                    _ = self.send_result_to(&close_reply_to, cid, json!({})).await;
                 }
                 true
             }
@@ -893,10 +1008,15 @@ impl SessionWorker {
     async fn cleanup_session(&mut self) {
         self.session_cancel.cancel();
         self.shutdown_team().await;
-        self.client_rpc.cancel_for_session(&self.session_id);
+        if let Some(rpc) = &self.client_rpc {
+            rpc.cancel_for_session(&self.session_id);
+        }
         self.session.run_shutdown().await;
-        self.client_rpc.cancel_for_session(&self.session_id);
-        self.permissions.deny_for_session(&self.session_id);
+        if let Some(rpc) = &self.client_rpc {
+            rpc.cancel_for_session(&self.session_id);
+        }
+        self.client_router.deny_all_permissions();
+        self.client_router.cancel_all_elicitations().await;
         while let Ok(stale) = self.permission_rx.try_recv() {
             stale.respond(PermissionDecision::Deny);
         }
@@ -907,7 +1027,7 @@ impl SessionWorker {
             self.team_event_rx = None;
             return;
         };
-        self.permissions.deny_for_session(&self.session_id);
+        self.client_router.deny_session_scoped_permissions();
         let shutdown = team.shutdown_all();
         tokio::pin!(shutdown);
         loop {
@@ -931,7 +1051,7 @@ impl SessionWorker {
         if cancel.is_cancelled() {
             return match queued.id {
                 Some(id) => {
-                    self.send_result(id, json!({ "stopReason": "cancelled" }))
+                    self.send_result_to(&queued.reply_to, id, json!({ "stopReason": "cancelled" }))
                         .await
                 }
                 None => self.write_status(),
@@ -943,9 +1063,10 @@ impl SessionWorker {
 
     async fn cancel_queued_prompts(&mut self) -> WriteStatus {
         while let Some(work) = self.prompt_queue.pop_front() {
-            if let Some(id) = work.into_id()
+            let (id, reply_to) = work.into_id_and_writer();
+            if let Some(id) = id
                 && self
-                    .send_result(id, json!({ "stopReason": "cancelled" }))
+                    .send_result_to(&reply_to, id, json!({ "stopReason": "cancelled" }))
                     .await
                     == WriteStatus::Closed
             {
@@ -961,20 +1082,28 @@ impl SessionWorker {
             .iter()
             .position(|work| work.id() == Some(target_id))
             && let Some(removed) = self.prompt_queue.remove(pos)
-            && let Some(removed_id) = removed.into_id()
         {
-            return self
-                .send_result(removed_id, json!({ "stopReason": "cancelled" }))
-                .await;
+            let (removed_id, reply_to) = removed.into_id_and_writer();
+            if let Some(removed_id) = removed_id {
+                return self
+                    .send_result_to(&reply_to, removed_id, json!({ "stopReason": "cancelled" }))
+                    .await;
+            }
         }
         self.write_status()
     }
 
-    async fn handle_set_mode(&mut self, id: Option<Value>, mode_id: &str) -> WriteStatus {
+    async fn handle_set_mode(
+        &mut self,
+        reply_to: &OutboundWriter,
+        id: Option<Value>,
+        mode_id: &str,
+    ) -> WriteStatus {
         let outcome = match apply_session_mode(self.session.agent_mut(), mode_id) {
             Ok(outcome) => outcome,
-            Err(err) => return self.send_error(id, err).await,
+            Err(err) => return self.send_error_to(reply_to, id, err).await,
         };
+        self.sync_runtime_meta();
         let config_options = outcome.changed.then(|| build_config_options(&self.session));
 
         if let Some(config_options) = config_options {
@@ -987,21 +1116,23 @@ impl SessionWorker {
         }
 
         match id {
-            Some(id) => self.send_result(id, json!({})).await,
+            Some(id) => self.send_result_to(reply_to, id, json!({})).await,
             None => self.write_status(),
         }
     }
 
     async fn handle_set_config_option(
         &mut self,
+        reply_to: &OutboundWriter,
         id: Option<Value>,
         config_id: &str,
         value: &str,
     ) -> WriteStatus {
         let outcome = match apply_config_option(&mut self.session, config_id, value) {
             Ok(outcome) => outcome,
-            Err(err) => return self.send_error(id, err).await,
+            Err(err) => return self.send_error_to(reply_to, id, err).await,
         };
+        self.sync_runtime_meta();
         let config_options = build_config_options(&self.session);
 
         if let Some(mode) = outcome.mode_changed
@@ -1017,7 +1148,7 @@ impl SessionWorker {
 
         match id {
             Some(id) => {
-                self.send_result(id, json!({ "configOptions": config_options }))
+                self.send_result_to(reply_to, id, json!({ "configOptions": config_options }))
                     .await
             }
             None => self.write_status(),
@@ -1054,6 +1185,7 @@ impl SessionWorker {
                 "failed to update ACP session title"
             );
         }
+        lock_unpoisoned(&self.runtime_meta).title = Some(title);
         self.needs_title_update = false;
     }
 
@@ -1103,7 +1235,7 @@ enum WorkerControl {
     Continue,
     CancelActivePrompt,
     CancelSession,
-    Close(Option<Value>),
+    Close(Option<Value>, OutboundWriter),
     Shutdown,
     OutputClosed,
 }
