@@ -146,7 +146,7 @@ pub enum StatusLineStyle {
     Pill,
     /// Spaced segments with a clean accent model label and theme separator.
     Plain,
-    /// Alternating pill backgrounds joined by powerline chevron transitions.
+    /// Semantic segment backgrounds joined by powerline chevron transitions.
     Powerline,
 }
 
@@ -534,23 +534,11 @@ impl StatusLineConfig {
         if let Some(rows) = &self.rows {
             return rows.iter().take(MAX_STATUSLINE_ROWS).cloned().collect();
         }
-        if self.left.is_some() || self.right.is_some() {
-            return vec![StatusLineRow {
-                left: self.left.clone().unwrap_or_else(default_single_row_left),
-                right: self.right.clone().unwrap_or_else(default_single_row_right),
-                style: None,
-            }];
-        }
-        default_rows()
+        vec![StatusLineRow::new(
+            self.left.clone().unwrap_or_else(default_single_row_left),
+            self.right.clone().unwrap_or_else(default_single_row_right),
+        )]
     }
-}
-
-/// Returns the default single-row statusline layout.
-pub fn default_rows() -> Vec<StatusLineRow> {
-    vec![StatusLineRow::new(
-        default_single_row_left(),
-        default_single_row_right(),
-    )]
 }
 
 fn default_single_row_left() -> Vec<StatusSegment> {
@@ -573,7 +561,7 @@ mod tests {
 
     use super::{
         DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle,
-        StatusSegment, default_rows,
+        StatusSegment, default_single_row_left, default_single_row_right,
     };
     use crate::protocol::ThemeStyle;
 
@@ -700,7 +688,13 @@ mod tests {
     #[test]
     fn mode_segment_parses_canonical_name_and_session_mode_alias() {
         let default_cfg = StatusLineConfig::default();
-        assert_eq!(default_cfg.resolved_rows(), default_rows());
+        assert_eq!(
+            default_cfg.resolved_rows(),
+            vec![StatusLineRow::new(
+                default_single_row_left(),
+                default_single_row_right(),
+            )]
+        );
         assert_eq!(StatusSegment::mode().effective_priority(), 80);
 
         let raw = json!({

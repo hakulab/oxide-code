@@ -69,10 +69,10 @@ fn build_powerline_side(
         }
         .unwrap_or(theme.status_bar);
         let cap = if pill.bg == neighbor.bg {
-            let mut style = theme.muted;
-            if let Some(bg) = pill.bg {
-                style = style.bg(bg);
-            }
+            let style = match pill.bg {
+                Some(bg) => Style::new().bg(bg).fg(contrast_fg_for(bg, theme.muted.fg)),
+                None => theme.muted,
+            };
             StyledSpan::styled(thin_chevron, style)
         } else {
             StyledSpan::styled(chevron, chevron_style(pill, neighbor))
@@ -173,7 +173,9 @@ mod tests {
 
     use super::super::render_statusline_line;
     use super::super::tests::{assert_no_pua_chrome, sample_input, strip_ansi};
-    use crate::config::{StatusLineConfig, StatusLineStyle};
+    use crate::color::{contrast_fg_for, parse_ansi_spans};
+    use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
+    use crate::protocol::resolve_theme;
 
     #[test]
     fn powerline_mode_snapshots_unicode_nerd_and_ascii_with_full_row_padding() {
@@ -211,5 +213,41 @@ mod tests {
         ascii:   | Test Model > Ctx: 21% >                          |
         "
         );
+    }
+
+    #[test]
+    fn powerline_same_bg_neighbors_use_thin_chevrons_with_contrasting_fg() {
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::dir(), StatusSegment::cost()],
+            vec![StatusSegment::cost(), StatusSegment::expanded()],
+        )
+        .with_style(StatusLineStyle::Powerline);
+        let mut input = sample_input();
+        input.cwd = "/tmp/oxide-code".to_owned();
+        input.cost_usd = Some(0.42);
+        input.width = 60;
+        input.glyphs.nerd = true;
+
+        let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+        let spans = parse_ansi_spans(&line);
+        let theme = resolve_theme(&input.theme);
+        let neutral_bg = theme.border.fg.expect("default theme border.fg");
+        let expected_fg = contrast_fg_for(neutral_bg, theme.muted.fg);
+
+        let left_thin = spans
+            .iter()
+            .find(|s| s.text == "\u{e0b1}")
+            .expect("left thin powerline chevron");
+        assert_eq!(left_thin.style.bg, Some(neutral_bg));
+        assert_eq!(left_thin.style.fg, Some(expected_fg));
+        assert_ne!(left_thin.style.fg, Some(neutral_bg));
+
+        let right_thin = spans
+            .iter()
+            .find(|s| s.text == "\u{e0b3}")
+            .expect("right thin powerline chevron");
+        assert_eq!(right_thin.style.bg, Some(neutral_bg));
+        assert_eq!(right_thin.style.fg, Some(expected_fg));
+        assert_ne!(right_thin.style.fg, Some(neutral_bg));
     }
 }

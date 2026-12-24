@@ -18,7 +18,7 @@ The `ox` TUI reads these host-level fields under `[statusline]` in [`config.toml
 | `enabled` | `boolean`  | `true`  | Set to `false` to disable the statusline and collapse the bar to zero height             |
 | `command` | `string[]` | None    | Optional argv array for one-shot external command mode, replacing `ox-plugin-statusline` |
 
-All other fields under `[statusline]` are forwarded verbatim inside the payload's `config` object. By default, `ox-plugin-statusline` renders a single-row `pill` layout (`dir`, `git`, `model`, `context`, and `cost` on the left, `expanded` on the right), and supports up to 4 rows via `[[statusline.rows]]` with optional per-row `style` overrides. See [Statusline Plugin][ox-plugin-statusline] for its shared daemon lifecycle, segment options, and narrow-terminal priority rules.
+All other fields under `[statusline]` are forwarded verbatim inside the payload's `config` object. By default, `ox-plugin-statusline` renders a single-row `pill` layout and supports up to 4 rows via `[[statusline.rows]]` with optional per-row `style` overrides. See [Statusline Plugin][ox-plugin-statusline] for the default segment layout, shared daemon lifecycle, segment options, and narrow-terminal priority rules.
 
 ## One-Shot External Command Mode
 

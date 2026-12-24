@@ -4965,7 +4965,7 @@
                 "type": "null"
               }
             ],
-            "description": "Highlighted selection style used for the primary model pill and alternating powerline pills."
+            "description": "Highlighted selection style used for the primary model segment in pill and powerline styles."
           },
           "status_bar": {
             "anyOf": [
@@ -5610,7 +5610,7 @@
             "type": "null"
           }
         ],
-        "description": "Highlighted selection style used for the primary model pill and alternating powerline pills."
+        "description": "Highlighted selection style used for the primary model segment in pill and powerline styles."
       },
       "status_bar": {
         "anyOf": [

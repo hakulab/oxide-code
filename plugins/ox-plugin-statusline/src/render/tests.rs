@@ -56,7 +56,9 @@ pub(super) fn assert_no_pua_chrome(text: &str) {
     for glyph in [
         '\u{e0a0}',
         '\u{e0b0}',
+        '\u{e0b1}',
         '\u{e0b2}',
+        '\u{e0b3}',
         '\u{e0b4}',
         '\u{e0b6}',
         '\u{f024b}',
@@ -121,11 +123,11 @@ fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
     pill      unicode plan  : | Test Model   Plan   ◔ 21% |
     pill      unicode manual: | Test Model   Manual   ◔ 21% |
     pill      unicode yolo  : | Test Model   ⚠ YOLO   ◔ 21% |
-    pill      nerd    none  : |Test Model 󰪟 21%|
-    pill      nerd    auto  : |Test Model Auto 󰪟 21%|
-    pill      nerd    plan  : |Test Model Plan 󰪟 21%|
-    pill      nerd    manual: |Test Model Manual 󰪟 21%|
-    pill      nerd    yolo  : |Test Model ⚠ YOLO 󰪟 21%|
+    pill      nerd    none  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    auto  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Auto\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    plan  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Plan\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    manual: |\u{e0b6}Test Model\u{e0b4} \u{e0b6}Manual\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
+    pill      nerd    yolo  : |\u{e0b6}Test Model\u{e0b4} \u{e0b6}⚠ YOLO\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}|
     pill      ascii   none  : |[Test Model] [21%]|
     pill      ascii   auto  : |[Test Model] [Auto] [21%]|
     pill      ascii   plan  : |[Test Model] [Plan] [21%]|
@@ -151,11 +153,11 @@ fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
     powerline unicode plan  : | Test Model > Plan > Ctx: 21% >                         |
     powerline unicode manual: | Test Model > Manual > Ctx: 21% >                       |
     powerline unicode yolo  : | Test Model > ⚠ YOLO > Ctx: 21% >                       |
-    powerline nerd    none  : | Test Model  Ctx: 21%                                 |
-    powerline nerd    auto  : | Test Model  Auto  Ctx: 21%                          |
-    powerline nerd    plan  : | Test Model  Plan  Ctx: 21%                          |
-    powerline nerd    manual: | Test Model  Manual  Ctx: 21%                        |
-    powerline nerd    yolo  : | Test Model  ⚠ YOLO  Ctx: 21%                        |
+    powerline nerd    none  : | Test Model \u{e0b0} Ctx: 21% \u{e0b0}                                |
+    powerline nerd    auto  : | Test Model \u{e0b0} Auto \u{e0b0} Ctx: 21% \u{e0b0}                         |
+    powerline nerd    plan  : | Test Model \u{e0b1} Plan \u{e0b0} Ctx: 21% \u{e0b0}                         |
+    powerline nerd    manual: | Test Model \u{e0b0} Manual \u{e0b0} Ctx: 21% \u{e0b0}                       |
+    powerline nerd    yolo  : | Test Model \u{e0b0} ⚠ YOLO \u{e0b0} Ctx: 21% \u{e0b0}                       |
     powerline ascii   none  : | Test Model > Ctx: 21% >                                |
     powerline ascii   auto  : | Test Model > Auto > Ctx: 21% >                         |
     powerline ascii   plan  : | Test Model > Plan > Ctx: 21% >                         |
@@ -848,20 +850,20 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
         entries.join("\n"),
         @"
     pill      unicode: | oxide-code   main +! ↑2↓1   Test Model   ◔ 21%   $0.42                            expanded |
-    pill      nerd   : |󰉋 oxide-code  main +! ↑2↓1 Test Model 󰪟 21% $0.42                      expanded|
+    pill      nerd   : |\u{e0b6}\u{f024b} oxide-code\u{e0b4} \u{e0b6}\u{e0a0} main +! ↑2↓1\u{e0b4} \u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4} \u{e0b6}$0.42\u{e0b4}                      \u{e0b6}expanded\u{e0b4}|
     pill      ascii  : |[oxide-code] [main +! >2<1] [Test Model] [21%] [$0.42]                            [expanded]|
     plain     unicode: | oxide-code · main +! ↑2↓1 · Test Model · Ctx: 21% · $0.42                         expanded|
-    plain     nerd   : | 󰉋 oxide-code ·  main +! ↑2↓1 · Test Model · Ctx: 21% · $0.42                     expanded|
+    plain     nerd   : | \u{f024b} oxide-code · \u{e0a0} main +! ↑2↓1 · Test Model · Ctx: 21% · $0.42                     expanded|
     plain     ascii  : | oxide-code · main +! >2<1 · Test Model · Ctx: 21% · $0.42                         expanded|
     powerline unicode: | oxide-code > main +! ↑2↓1 > Test Model > Ctx: 21% > $0.42 >                     < expanded |
-    powerline nerd   : | 󰉋 oxide-code   main +! ↑2↓1  Test Model  Ctx: 21%  $0.42                   expanded |
+    powerline nerd   : | \u{f024b} oxide-code \u{e0b0} \u{e0a0} main +! ↑2↓1 \u{e0b0} Test Model \u{e0b0} Ctx: 21% \u{e0b0} $0.42 \u{e0b0}                 \u{e0b2} expanded |
     powerline ascii  : | oxide-code > main +! >2<1 > Test Model > Ctx: 21% > $0.42 >                     < expanded |
     "
     );
 }
 
 #[test]
-fn git_segment_applies_semantic_colors_in_pill_and_multi_span_in_plain() {
+fn git_segment_applies_semantic_colors_across_styles() {
     let theme = resolve_theme(&ThemeInput::default());
     assert_ne!(
         theme.success.fg, theme.tool_ok.fg,

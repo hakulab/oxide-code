@@ -11,7 +11,7 @@ nix build '.#ox-plugin-statusline'
 
 ## Configuration
 
-By default, `ox-plugin-statusline` renders a single-row pill layout with `dir`, `git` (omitted outside Git repositories), active model display name (`model`, falling back to the wire model ID), context usage (`context`, `<pct>%` when the window size is known or `<used>k` otherwise, prefixed with `Ctx:` in `plain` and `powerline` styles), and estimated session cost (`cost`, omitted when unset or under `$0.005`) on the left, with `expanded` on the right when tool details are expanded (`Ctrl+O`). The context badge uses the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
+By default, `ox-plugin-statusline` renders a single-row `pill` layout with `dir`, `git`, `model`, `context`, and `cost` on the left and `expanded` on the right. The `context` segment switches to the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
 
 For multi-row layouts, configure up to 4 `[[statusline.rows]]` entries, each with its own `left`, `right`, and optional `style` override (defaulting to the top-level `statusline.style`). Any row that produces zero visible segments collapses automatically.
 
@@ -26,7 +26,7 @@ style = "pill"
 
 # Optional multi-row layout (mutually exclusive with top-level `left` / `right`):
 [[statusline.rows]]
-style = "plain" # optional per-row override; defaults to `statusline.style`
+style = "plain" # optional per-row override, defaulting to statusline.style
 left = ["dir", "git"]
 
 [[statusline.rows]]
@@ -90,11 +90,11 @@ Segment styles resolve from highest to lowest priority:
 
 1. **Per-segment overrides**: Inline style fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes].
 2. **Theme `[statusline]` defaults**: Optional `[statusline.model]`, `[statusline.expanded]`, and `[statusline.command]` slots in a custom theme file.
-3. **Layout defaults**: Derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, and `tool.*` slots.
+3. **Layout defaults**: Derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, `diff.added` (falling back to `code.string`), and `tool.*` slots.
 
 In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
 
-The `git` segment uses the theme's green success color when clean, `tool.running` when dirty, and `tool.error` when conflicts exist in `pill` and `powerline` styles, and renders multi-span colors for the branch, status markers, and ahead / behind counts in `plain` mode. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
+The `git` segment uses `diff.added` (falling back to `code.string`) when clean, `tool.running` when dirty, and `tool.error` when conflicts exist in `pill` and `powerline` styles, and renders multi-span colors for the branch, status markers, and ahead / behind counts in `plain` mode. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
 
 ### Narrow-Terminal Priority
 

@@ -4,7 +4,7 @@ use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
     format_cost_label, format_dir_label, format_git_parts, format_mode_label, git_state_style,
     mode_accent_style, render_bar, render_label_spans, resolve_command_segment,
-    resolve_context_usage, resolved_segment_override,
+    resolve_context_usage, resolved_segment_override, transparent_bar_style,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{
@@ -31,7 +31,7 @@ pub(super) fn render_pill_bar(
         min_gap: 1,
         leading_pad: false,
         trailing_pad: 0,
-        gap_style: track_style(theme),
+        gap_style: transparent_bar_style(theme),
         pad_fill: None,
     };
     render_bar(
@@ -75,7 +75,7 @@ fn render_pill_segment(
                 theme.selected.bg,
                 theme.selected.fg,
                 true,
-                track_style(theme),
+                transparent_bar_style(theme),
             );
             (ctx.model_display.to_owned(), bg, style, Vec::new())
         }
@@ -236,7 +236,7 @@ fn render_pill_status(
 }
 
 fn neutral_pill_style(theme: &ResolvedTheme) -> (Option<Color>, Style) {
-    let bar_style = track_style(theme);
+    let bar_style = transparent_bar_style(theme);
     pill_body_style(theme.border.fg, bar_style.fg, false, bar_style)
 }
 
@@ -265,18 +265,12 @@ fn pill_body_style(
     (Some(bg), style)
 }
 
-const fn track_style(theme: &ResolvedTheme) -> Style {
-    let mut style = theme.status_bar;
-    style.bg = None;
-    style
-}
-
 fn build_pill_side(
     slots: &[SegmentSlot<PillPayload>],
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
-    let bar_style = track_style(theme);
+    let bar_style = transparent_bar_style(theme);
     let mut bar = RenderedBar::default();
 
     for (idx, slot) in slots.iter().enumerate() {

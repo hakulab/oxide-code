@@ -404,6 +404,12 @@ struct RightAlignOpts {
     gap_style: Style,
 }
 
+const fn transparent_bar_style(theme: &ResolvedTheme) -> Style {
+    let mut style = theme.status_bar;
+    style.bg = None;
+    style
+}
+
 fn render_bar<T>(
     row: &StatusLineRow,
     ctx: &RenderContext<'_>,
@@ -735,15 +741,6 @@ fn render_text_segment(
     ))
 }
 
-fn render_text_status(status: ParsedStatus<'_>, theme: &ResolvedTheme) -> Option<(String, Style)> {
-    match status {
-        ParsedStatus::Idle => None,
-        ParsedStatus::Thinking => Some(("thinking".to_owned(), theme.tool_running)),
-        ParsedStatus::Streaming => Some(("streaming".to_owned(), theme.tool_ok)),
-        ParsedStatus::RunningTool(name) => Some((name.to_owned(), theme.tool_running)),
-    }
-}
-
 fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> Option<Style> {
     let theme_override = match &segment.kind {
         StatusSegmentKind::Model => theme.model,
@@ -968,6 +965,15 @@ fn format_tokens_k(tokens: u64) -> String {
 fn format_cost_label(cost_usd: Option<f64>) -> Option<String> {
     let usd = cost_usd.filter(|val| val.is_finite() && *val >= 0.005)?;
     Some(format!("${usd:.2}"))
+}
+
+fn render_text_status(status: ParsedStatus<'_>, theme: &ResolvedTheme) -> Option<(String, Style)> {
+    match status {
+        ParsedStatus::Idle => None,
+        ParsedStatus::Thinking => Some(("thinking".to_owned(), theme.tool_running)),
+        ParsedStatus::Streaming => Some(("streaming".to_owned(), theme.tool_ok)),
+        ParsedStatus::RunningTool(name) => Some((name.to_owned(), theme.tool_running)),
+    }
 }
 
 fn resolve_command_segment(

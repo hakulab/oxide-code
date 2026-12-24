@@ -4,9 +4,9 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot,
-    TextGitMode, render_bar, render_label_spans, render_text_segment,
+    TextGitMode, render_bar, render_label_spans, render_text_segment, transparent_bar_style,
 };
-use crate::color::{Style, StyledSpan};
+use crate::color::StyledSpan;
 use crate::config::{StatusLineConfig, StatusLineRow};
 use crate::protocol::ResolvedTheme;
 
@@ -41,12 +41,6 @@ pub(super) fn render_plain_bar(
         },
         |slots, _side| build_plain_side(slots, ctx, theme),
     )
-}
-
-const fn transparent_bar_style(theme: &ResolvedTheme) -> Style {
-    let mut style = theme.status_bar;
-    style.bg = None;
-    style
 }
 
 fn build_plain_side(

@@ -102,6 +102,14 @@ fn statusline_input_from_app_captures_state_theme_glyphs_and_options() {
             .and_then(|s| s.bg.as_deref()),
         Some("#313244")
     );
+    assert_eq!(
+        input.theme.success.as_ref().and_then(|s| s.fg.as_deref()),
+        Some("#a6e3a1")
+    );
+    assert_eq!(
+        input.theme.success.as_ref().and_then(|s| s.bg.as_deref()),
+        None
+    );
     assert_eq!(input.config["style"], json!("powerline"));
     assert_eq!(input.config["left"], json!(["model", "context"]));
 }
@@ -118,6 +126,24 @@ fn theme_input_formats_ansi_colors_and_modifiers() {
     assert_eq!(
         wire.tool_error.as_ref().and_then(|s| s.fg.as_deref()),
         Some("red")
+    );
+    assert_eq!(
+        wire.success.as_ref().and_then(|s| s.fg.as_deref()),
+        Some("green")
+    );
+    assert_eq!(wire.success.as_ref().and_then(|s| s.bg.as_deref()), None);
+
+    let mut fallback_theme = Theme::by_name("catppuccin-mocha").expect("mocha theme");
+    fallback_theme.diff.added.fg = None;
+    fallback_theme.code.string = Style::default().fg(Color::Rgb(0x40, 0xa0, 0x2b));
+    let fallback_wire = theme_input_from_theme(&fallback_theme);
+    assert_eq!(
+        fallback_wire.success.as_ref().and_then(|s| s.fg.as_deref()),
+        Some("#40a02b")
+    );
+    assert_eq!(
+        fallback_wire.success.as_ref().and_then(|s| s.bg.as_deref()),
+        None
     );
 }
 
