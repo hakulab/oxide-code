@@ -200,6 +200,7 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
                                 text: output.content,
                             }],
                             Vec::new(),
+                            None,
                         );
                     } else {
                         let messages = app.submit_user_message(output.content, Vec::new());
@@ -324,7 +325,11 @@ pub(in crate::runner) fn apply_plugin_load_outcome<B, H>(
     if let Some(pending) = pending_submit
         && !app.is_busy()
     {
-        let messages = app.submit_user_blocks_with_skills(pending.content, pending.loaded_skills);
+        let messages = app.submit_user_blocks_with_display(
+            pending.content,
+            pending.loaded_skills,
+            pending.display_content,
+        );
         start_agent_turn(app, messages, active_turn, host);
     }
 }

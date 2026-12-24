@@ -2711,3 +2711,163 @@ fn assert_compacted_skill_queries(store: &SessionStore, session_id: &str, rust_s
     assert_eq!(epoch_msgs[0].loaded_skills, rust_skill);
     assert_eq!(epoch_msgs[2].loaded_skills, sql_skill);
 }
+
+#[test]
+fn message_display_persists_deduplicates_blobs_hydrates_forks_and_titles() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-disp", "Untitled", TEST_MODEL, "/work")
+        .expect("create session");
+
+    let attachment = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("shot.png".into()),
+        source: AttachmentSource::Base64 {
+            data: BASE64_STANDARD.encode(b"png-bytes"),
+        },
+    };
+    let raw_blocks = vec![
+        ContentBlock::Text {
+            text: "please $review ".into(),
+        },
+        attachment.clone(),
+    ];
+    let expanded_blocks = vec![
+        ContentBlock::Text {
+            text: "<skill name=\"review\">\nCheck bugs.\n</skill>\n\nplease $review ".into(),
+        },
+        attachment,
+    ];
+    let msg = Message::user_blocks(expanded_blocks)
+        .with_loaded_skills(vec!["review".into()])
+        .with_display(crate::message::MessageDisplay::UserPrompt {
+            content: raw_blocks.clone(),
+        });
+
+    assert_eq!(
+        derive_session_title_from_message(&msg).as_deref(),
+        Some("please $review")
+    );
+
+    let stored = store.append_message("s-disp", &msg).expect("append");
+    let blob_count: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0))
+        .expect("count blobs");
+    assert_eq!(blob_count, 1, "display attachment must share blob row");
+    assert!(matches!(
+        stored.message.display_content(),
+        [
+            ContentBlock::Text { text },
+            ContentBlock::Attachment {
+                source: AttachmentSource::BlobRef { .. },
+                ..
+            }
+        ] if text == "please $review "
+    ));
+
+    // append_turn_messages prefix matching succeeds with un-persisted Base64 incoming message.
+    let reply = Message::assistant("Done.");
+    store
+        .append_turn_messages("s-disp", &[msg.clone(), reply.clone()], 1, false)
+        .expect("append turn messages");
+
+    let hydrated = store
+        .load_hydrated_active_messages("s-disp")
+        .expect("load hydrated");
+    assert_eq!(hydrated.len(), 2);
+    assert_eq!(hydrated[0].display_content(), raw_blocks.as_slice());
+
+    let (recent, _) = store
+        .load_recent_messages("s-disp", 10)
+        .expect("load recent");
+    assert_eq!(
+        recent[0].display_metadata(),
+        stored.message.display_metadata()
+    );
+
+    let forked = store
+        .fork_session("s-disp", ForkPoint::Head)
+        .expect("fork session");
+    let forked_hydrated = store
+        .load_hydrated_active_messages(&forked.id)
+        .expect("load forked hydrated");
+    assert_eq!(forked_hydrated[0].display_content(), raw_blocks.as_slice());
+}
+
+#[test]
+fn open_readonly_reads_legacy_v2_database_without_display_column() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("legacy-v2.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("create db");
+        conn.execute_batch(&formatdoc! {r#"
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                parent_session_id TEXT,
+                forked_from_seq INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                archived_at INTEGER
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                loaded_skills TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL,
+                UNIQUE (session_id, seq)
+            );
+            CREATE TABLE compactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                up_to_seq INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                active_skills TEXT NOT NULL DEFAULT '[]',
+                archived_start_seq INTEGER,
+                archived_end_seq INTEGER,
+                active_skills_block TEXT,
+                subagent_outputs TEXT NOT NULL DEFAULT '[]',
+                modified_files TEXT NOT NULL DEFAULT '[]',
+                read_files TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+            VALUES ('s1', 'Legacy', '{TEST_MODEL}', '/work', 1, 1);
+            INSERT INTO messages (session_id, seq, role, content, loaded_skills, created_at)
+            VALUES ('s1', 0, 'user', '[{{"type":"text","text":"hello"}}]', '[]', 1);
+            PRAGMA user_version = 2;
+        "#})
+            .expect("seed legacy v2 db");
+    }
+
+    let ro = SessionStore::open_readonly(&db_path).expect("open readonly");
+    let loaded = ro.load_messages("s1").expect("load_messages");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].message.display, None);
+    assert_eq!(
+        ro.load_active_messages("s1")
+            .expect("load_active_messages")
+            .len(),
+        1
+    );
+    assert_eq!(
+        ro.load_recent_messages("s1", 5)
+            .expect("load_recent_messages")
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(
+        ro.load_epoch_messages("s1", 0, 0)
+            .expect("load_epoch_messages")
+            .len(),
+        1
+    );
+}

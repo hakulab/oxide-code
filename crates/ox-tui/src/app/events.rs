@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
 use ox_core::compaction::has_leading_compaction_summary;
-use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::message::{ContentBlock, Message, MessageDisplay, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_protocol::display::{ToolDisplay, sanitize_single_line};
@@ -39,9 +39,22 @@ impl App {
         content: Vec<ContentBlock>,
         loaded_skills: Vec<String>,
     ) -> Vec<Message> {
-        self.record_submitted_user_message(
-            Message::user_blocks(content).with_loaded_skills(loaded_skills),
-        )
+        self.submit_user_blocks_with_display(content, loaded_skills, None)
+    }
+
+    pub fn submit_user_blocks_with_display(
+        &mut self,
+        content: Vec<ContentBlock>,
+        loaded_skills: Vec<String>,
+        display_content: Option<Vec<ContentBlock>>,
+    ) -> Vec<Message> {
+        let mut message = Message::user_blocks(content).with_loaded_skills(loaded_skills);
+        if let Some(display_content) = display_content {
+            message = message.with_display(MessageDisplay::UserPrompt {
+                content: display_content,
+            });
+        }
+        self.record_submitted_user_message(message)
     }
 
     pub fn submit_user_message(
@@ -285,7 +298,7 @@ impl App {
                     text: "\n".to_owned(),
                 });
             }
-            blocks.extend(msg.content);
+            blocks.extend(msg.into_display_content());
         }
         if !blocks.is_empty() {
             self.composer
@@ -380,7 +393,7 @@ impl App {
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
             self.composer
-                .load_blocks(removed.content, &self.tui_config.glyphs);
+                .load_blocks(removed.into_display_content(), &self.tui_config.glyphs);
         }
         self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
         Some(prompt)
@@ -697,7 +710,7 @@ pub(super) fn messages_to_transcript_entries(
 }
 
 pub(super) fn message_text(message: &Message) -> String {
-    format_blocks_inline(&message.content, |block| match block {
+    format_blocks_inline(message.display_content(), |block| match block {
         ContentBlock::Attachment {
             media_type,
             filename,

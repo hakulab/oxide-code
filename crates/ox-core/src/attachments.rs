@@ -240,6 +240,7 @@ impl AttachmentResolver {
             content,
             loaded_skills: message.loaded_skills.clone(),
             compaction: message.compaction.clone(),
+            display: message.display.clone(),
         })
     }
 
@@ -599,6 +600,7 @@ pub fn decode_text_attachments_in_messages(
             content,
             loaded_skills: message.loaded_skills.clone(),
             compaction: message.compaction.clone(),
+            display: message.display.clone(),
         });
     }
     Ok(resolved)

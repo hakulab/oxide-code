@@ -160,8 +160,10 @@ impl SessionStore {
 
         tx.execute(
             indoc! {"
-                INSERT INTO messages (session_id, seq, role, content, loaded_skills, created_at)
-                SELECT ?1, seq, role, content, loaded_skills, created_at
+                INSERT INTO messages (
+                    session_id, seq, role, content, loaded_skills, display, created_at
+                )
+                SELECT ?1, seq, role, content, loaded_skills, display, created_at
                 FROM messages
                 WHERE session_id = ?2 AND (?3 IS NULL OR seq <= ?3)
                 ORDER BY seq ASC

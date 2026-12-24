@@ -7,7 +7,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ox_core::agent::{SteeringMessage, SteeringSender};
+use ox_core::agent::{SteeringMessage, SteeringOrigin, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::render_compaction_summary;
@@ -1305,6 +1305,9 @@ impl ActivityState {
             .as_ref()
             .map(SteeringSender::snapshot)
             .unwrap_or_default()
+            .into_iter()
+            .filter(|msg| msg.origin == SteeringOrigin::User)
+            .collect()
     }
 
     pub(super) fn take_pending_steering(&mut self) -> Vec<SteeringMessage> {

@@ -10,7 +10,7 @@ use ox_core::client::format_reasoning_effort_unsupported;
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::context::format_context_breakdown_markdown;
 use ox_core::hooks::PermissionDecision;
-use ox_core::message::ContentBlock;
+use ox_core::message::{ContentBlock, MessageDisplay};
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 
 use super::types::DETACH_CONFIRM_WINDOW;
@@ -1115,26 +1115,31 @@ impl App {
             return self.handle_command_submit(triggers.command);
         }
 
-        let (content, loaded_skills) = self.take_composer_submission();
-        if content.is_empty() {
+        let submission = self.take_composer_submission();
+        if submission.content.is_empty() {
             return None;
         }
 
         if self.is_manual_compacting() {
-            self.queue_pending_submit(content, loaded_skills);
+            self.queue_pending_submit(
+                submission.content,
+                submission.loaded_skills,
+                submission.display_content,
+            );
             return None;
         }
 
         if self.is_busy() {
             return Some(AppAction::Steer {
-                message: SteeringMessage::blocks(content).with_loaded_skills(loaded_skills),
+                message: submission.into_steering_message(),
                 mode: SteeringMode::Queue,
             });
         }
 
         Some(AppAction::Submit {
-            content,
-            loaded_skills,
+            content: submission.content,
+            loaded_skills: submission.loaded_skills,
+            display_content: submission.display_content,
         })
     }
 
@@ -1183,20 +1188,21 @@ impl App {
         {
             return None;
         }
-        let (content, loaded_skills) = self.take_composer_submission();
-        if content.is_empty() {
+        let submission = self.take_composer_submission();
+        if submission.content.is_empty() {
             return None;
         }
         Some(AppAction::Steer {
-            message: SteeringMessage::blocks(content).with_loaded_skills(loaded_skills),
+            message: submission.into_steering_message(),
             mode: SteeringMode::Interrupt,
         })
     }
 
-    fn take_composer_submission(&mut self) -> (Vec<ContentBlock>, Vec<String>) {
+    fn take_composer_submission(&mut self) -> ComposerSubmission {
         self.activity.clear_typing();
         let mut resolved = self.composer.take_submission();
         self.record_prompt_history(&resolved.history_text, resolved.has_leading_space);
+        let raw_content = resolved.content.clone();
         let loaded_skills = match self.session.skills.as_deref() {
             Some(skills) => {
                 let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
@@ -1204,7 +1210,12 @@ impl App {
             }
             None => Vec::new(),
         };
-        (resolved.content, loaded_skills)
+        let display_content = (!loaded_skills.is_empty()).then_some(raw_content);
+        ComposerSubmission {
+            content: resolved.content,
+            loaded_skills,
+            display_content,
+        }
     }
 
     fn record_prompt_history(&mut self, text: &str, has_leading_space: bool) {
@@ -1293,11 +1304,11 @@ impl App {
         let Some(sender) = self.activity.active_steering() else {
             return false;
         };
-        let Some((msg, _mode)) = sender.pop_last() else {
+        let Some((msg, _mode)) = sender.pop_last_user() else {
             return false;
         };
         self.composer
-            .load_blocks(msg.content, &self.tui_config.glyphs);
+            .load_blocks(msg.into_display_content(), &self.tui_config.glyphs);
         true
     }
 
@@ -1452,6 +1463,7 @@ impl App {
                 AppAction::Submit {
                     content: vec![ContentBlock::Text { text }],
                     loaded_skills,
+                    display_content: None,
                 },
             ),
 
@@ -2018,5 +2030,22 @@ fn default_pasted_filename(media_type: &str) -> &'static str {
         "image/webp" => "clipboard.webp",
         "image/gif" => "clipboard.gif",
         _ => "clipboard.bin",
+    }
+}
+
+struct ComposerSubmission {
+    content: Vec<ContentBlock>,
+    loaded_skills: Vec<String>,
+    display_content: Option<Vec<ContentBlock>>,
+}
+
+impl ComposerSubmission {
+    fn into_steering_message(self) -> SteeringMessage {
+        let mut message =
+            SteeringMessage::blocks(self.content).with_loaded_skills(self.loaded_skills);
+        if let Some(content) = self.display_content {
+            message = message.with_display(MessageDisplay::UserPrompt { content });
+        }
+        message
     }
 }

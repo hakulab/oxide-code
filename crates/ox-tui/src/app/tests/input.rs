@@ -69,6 +69,7 @@ fn handle_key_edits_input_and_submits() {
                 text: "é\n2".into(),
             }],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
     assert_eq!(app.input(), "");
@@ -213,6 +214,7 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
                     text: prompt.into(),
                 }],
                 loaded_skills: Vec::new(),
+                display_content: None,
             })
         );
     }
@@ -252,6 +254,7 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
                     text: prompt.into(),
                 }],
                 loaded_skills: Vec::new(),
+                display_content: None,
             })
         );
     }
@@ -316,6 +319,7 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
                     text: prompt.into(),
                 }],
                 loaded_skills: Vec::new(),
+                display_content: None,
             })
         );
     }
@@ -632,6 +636,7 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     let Some(AppAction::Submit {
         content,
         loaded_skills,
+        ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected Submit action");
@@ -695,6 +700,7 @@ fn folded_paste_survives_clear_and_undo_on_submit() {
                 .expect("expected text attachment"),
             ],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
     assert_eq!(app.input(), "");
@@ -722,6 +728,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
                 text: "other message".into(),
             }],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
 
@@ -740,6 +747,7 @@ fn killed_folded_paste_survives_submit_and_expands_on_yank() {
                 .expect("expected text attachment"),
             ],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
 }
@@ -769,6 +777,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     let Some(AppAction::Submit {
         content,
         loaded_skills,
+        ..
     }) = action
     else {
         panic!("expected attachment-only Submit action");
@@ -1872,6 +1881,7 @@ fn killed_attachment_token_survives_other_submit_and_resolves_after_yank() {
                 text: "unrelated prompt".into(),
             }],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
 
@@ -1977,6 +1987,7 @@ fn editor_round_trip_keeps_moved_attachments_prunes_removed_and_expands_pastes()
                 text: "[◫ Image #2: drop.png]".into(),
             }],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
 }
@@ -2021,6 +2032,7 @@ fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment
     let Some(AppAction::Submit {
         content,
         loaded_skills,
+        ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected Submit action");
@@ -2052,6 +2064,7 @@ fn inline_skill_expansion_deduplicates_across_text_blocks_and_ignores_attachment
     let Some(AppAction::Submit {
         content: att_first,
         loaded_skills: att_first_skills,
+        ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected attachment-first Submit action");

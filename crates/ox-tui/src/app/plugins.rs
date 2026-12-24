@@ -118,23 +118,19 @@ impl App {
         &mut self,
         content: Vec<ContentBlock>,
         loaded_skills: Vec<String>,
+        display_content: Option<Vec<ContentBlock>>,
     ) {
         if let Some(existing) = self.pending_submit.as_mut() {
-            let mut incoming = content.into_iter();
-            if let (
-                Some(ContentBlock::Text { text: prev }),
-                Some(ContentBlock::Text { text: next }),
-            ) = (existing.content.last_mut(), incoming.as_slice().first())
-            {
-                prev.push_str("\n\n");
-                prev.push_str(next);
-                _ = incoming.next();
-            } else if !existing.content.is_empty() && !incoming.as_slice().is_empty() {
-                existing.content.push(ContentBlock::Text {
-                    text: "\n\n".to_owned(),
-                });
+            if existing.display_content.is_some() || display_content.is_some() {
+                let mut existing_display = existing
+                    .display_content
+                    .take()
+                    .unwrap_or_else(|| existing.content.clone());
+                let incoming_display = display_content.unwrap_or_else(|| content.clone());
+                append_content_blocks(&mut existing_display, incoming_display);
+                existing.display_content = Some(existing_display);
             }
-            existing.content.extend(incoming);
+            append_content_blocks(&mut existing.content, content);
             for skill in loaded_skills {
                 if !existing.loaded_skills.contains(&skill) {
                     existing.loaded_skills.push(skill);
@@ -144,6 +140,7 @@ impl App {
             self.pending_submit = Some(PendingSubmit {
                 content,
                 loaded_skills,
+                display_content,
             });
         }
         self.sync_plugin_loading_notice();
@@ -154,8 +151,10 @@ impl App {
             return false;
         };
         if self.composer.is_empty() {
-            self.composer
-                .load_blocks(queued.content, &self.tui_config.glyphs);
+            self.composer.load_blocks(
+                queued.display_content.unwrap_or(queued.content),
+                &self.tui_config.glyphs,
+            );
         }
         self.sync_plugin_loading_notice();
         true
@@ -587,6 +586,22 @@ impl App {
             render,
         }
     }
+}
+
+fn append_content_blocks(existing: &mut Vec<ContentBlock>, incoming: Vec<ContentBlock>) {
+    let mut incoming = incoming.into_iter();
+    if let (Some(ContentBlock::Text { text: prev }), Some(ContentBlock::Text { text: next })) =
+        (existing.last_mut(), incoming.as_slice().first())
+    {
+        prev.push_str("\n\n");
+        prev.push_str(next);
+        _ = incoming.next();
+    } else if !existing.is_empty() && !incoming.as_slice().is_empty() {
+        existing.push(ContentBlock::Text {
+            text: "\n\n".to_owned(),
+        });
+    }
+    existing.extend(incoming);
 }
 
 fn summarize_plugin_error(reason: &str) -> String {

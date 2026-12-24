@@ -21,10 +21,10 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use thiserror::Error;
 
 use self::compaction::latest_compaction_conn;
-use self::schema::{migrate, store_message_blobs};
+use self::schema::{has_column, migrate, store_message_blobs};
 use self::snapshots::link_message_snapshots;
 use crate::compaction::{CompactedSubagentOutput, CompactionMetadata, render_compaction_summary};
-use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
 use crate::sqlite::{self, now_millis};
 
 pub use self::branch::{ForkPoint, RewindTarget};
@@ -354,6 +354,7 @@ pub struct SessionEpoch {
 pub struct SessionStore {
     conn: Connection,
     path: Option<PathBuf>,
+    has_message_display: bool,
 }
 
 impl SessionStore {
@@ -378,9 +379,11 @@ impl SessionStore {
                 max_supported,
             },
         )?;
+        let has_message_display = has_column(&conn, "messages", "display")?;
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
+            has_message_display,
         })
     }
 
@@ -767,6 +770,8 @@ impl SessionStore {
         let persisted_content = store_message_blobs(&tx, &message.content, now)?;
         let content_json = serde_json::to_string(&persisted_content)?;
         let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
+        let (persisted_display, display_json) =
+            persist_message_display(&tx, message.display.as_deref(), now)?;
 
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
@@ -776,10 +781,20 @@ impl SessionStore {
 
         tx.execute(
             indoc! {"
-                INSERT INTO messages (session_id, seq, role, content, loaded_skills, created_at)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                INSERT INTO messages (
+                    session_id, seq, role, content, loaded_skills, display, created_at
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             "},
-            params![session_id, seq, role, content_json, loaded_skills_json, now],
+            params![
+                session_id,
+                seq,
+                role,
+                content_json,
+                loaded_skills_json,
+                display_json,
+                now
+            ],
         )?;
         let id = tx.last_insert_rowid();
         link_message_snapshots(&tx, session_id, seq, message)?;
@@ -795,6 +810,7 @@ impl SessionStore {
                 content: persisted_content,
                 loaded_skills: message.loaded_skills.clone(),
                 compaction: message.compaction.clone(),
+                display: persisted_display,
             },
             created_at: now,
         })
@@ -829,7 +845,7 @@ impl SessionStore {
             });
         }
 
-        let (persisted, _) = load_active_history_conn(&tx, session_id)?;
+        let (persisted, _) = load_active_history_conn(&tx, session_id, self.has_message_display)?;
         let persisted_len = persisted.len();
         let prefix_conflict = (!compacted && persisted_len < persisted_prefix_len)
             || persisted_len > messages.len()
@@ -864,14 +880,24 @@ impl SessionStore {
                 let persisted_content = store_message_blobs(&tx, &message.content, now)?;
                 let content_json = serde_json::to_string(&persisted_content)?;
                 let loaded_skills_json = serde_json::to_string(&message.loaded_skills)?;
+                let (_, display_json) =
+                    persist_message_display(&tx, message.display.as_deref(), now)?;
                 tx.execute(
                     indoc! {"
                         INSERT INTO messages (
-                            session_id, seq, role, content, loaded_skills, created_at
+                            session_id, seq, role, content, loaded_skills, display, created_at
                         )
-                        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                     "},
-                    params![session_id, seq, role, content_json, loaded_skills_json, now],
+                    params![
+                        session_id,
+                        seq,
+                        role,
+                        content_json,
+                        loaded_skills_json,
+                        display_json,
+                        now
+                    ],
                 )?;
                 link_message_snapshots(&tx, session_id, seq, message)?;
             }
@@ -896,8 +922,27 @@ impl SessionStore {
     /// Returns a copy of `message` with any [`AttachmentSource::BlobRef`] attachments resolved to
     /// inline [`AttachmentSource::Base64`] payloads.
     pub fn hydrate_message(&self, message: &Message) -> Result<Message, SessionError> {
-        let mut content = Vec::with_capacity(message.content.len());
-        for block in &message.content {
+        let content = self.hydrate_blocks(&message.content)?;
+        let display = match message.display.as_deref() {
+            Some(MessageDisplay::UserPrompt { content }) => {
+                Some(Box::new(MessageDisplay::UserPrompt {
+                    content: self.hydrate_blocks(content)?,
+                }))
+            }
+            None => None,
+        };
+        Ok(Message {
+            role: message.role,
+            content,
+            loaded_skills: message.loaded_skills.clone(),
+            compaction: message.compaction.clone(),
+            display,
+        })
+    }
+
+    fn hydrate_blocks(&self, blocks: &[ContentBlock]) -> Result<Vec<ContentBlock>, SessionError> {
+        let mut hydrated = Vec::with_capacity(blocks.len());
+        for block in blocks {
             match block {
                 ContentBlock::Attachment {
                     media_type,
@@ -909,7 +954,7 @@ impl SessionStore {
                             sha256: sha256.clone(),
                         });
                     };
-                    content.push(ContentBlock::Attachment {
+                    hydrated.push(ContentBlock::Attachment {
                         media_type: media_type.clone(),
                         filename: filename.clone(),
                         source: AttachmentSource::Base64 {
@@ -918,25 +963,22 @@ impl SessionStore {
                     });
                 }
 
-                other => content.push(other.clone()),
+                other => hydrated.push(other.clone()),
             }
         }
-        Ok(Message {
-            role: message.role,
-            content,
-            loaded_skills: message.loaded_skills.clone(),
-            compaction: message.compaction.clone(),
-        })
+        Ok(hydrated)
     }
 
     /// Loads all messages for `session_id` ordered by `seq` ascending.
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<StoredMessage>, SessionError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT id, session_id, seq, role, content, loaded_skills, created_at
+        let display_expr = self.display_column_expr();
+        let sql = formatdoc! {"
+            SELECT id, session_id, seq, role, content, loaded_skills, {display_expr}, created_at
             FROM messages
             WHERE session_id = ?1
             ORDER BY seq ASC
-        "})?;
+        "};
+        let mut stmt = self.conn.prepare(&sql)?;
 
         let rows = stmt.query_map(params![session_id], |row| {
             Ok((
@@ -946,16 +988,27 @@ impl SessionStore {
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
             ))
         })?;
 
         let mut messages = Vec::new();
         for row in rows {
-            let (id, session_id, seq, role_raw, content_raw, loaded_skills_raw, created_at) = row?;
+            let (
+                id,
+                session_id,
+                seq,
+                role_raw,
+                content_raw,
+                loaded_skills_raw,
+                display_raw,
+                created_at,
+            ) = row?;
             let role = role_from_str(&role_raw)?;
             let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
             let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
+            let display = decode_message_display(display_raw.as_deref())?;
             messages.push(StoredMessage {
                 id,
                 session_id,
@@ -965,6 +1018,7 @@ impl SessionStore {
                     content,
                     loaded_skills,
                     compaction: None,
+                    display,
                 },
                 created_at,
             });
@@ -1019,18 +1073,21 @@ impl SessionStore {
         let compaction = self.latest_compaction(session_id)?;
         let min_seq = compaction.as_ref().map(|record| record.up_to_seq);
 
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT role, content, loaded_skills
+        let display_expr = self.display_column_expr();
+        let sql = formatdoc! {"
+            SELECT role, content, loaded_skills, {display_expr}
             FROM messages
             WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
             ORDER BY seq DESC
             LIMIT ?3
-        "})?;
+        "};
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![session_id, min_seq, sql_limit], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
         let mut messages = decode_message_rows(rows)?;
@@ -1049,11 +1106,19 @@ impl SessionStore {
     fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, SessionError> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate(&mut conn)?;
-        Ok(Self { conn, path })
+        Ok(Self {
+            conn,
+            path,
+            has_message_display: true,
+        })
+    }
+
+    pub(super) const fn display_column_expr(&self) -> &'static str {
+        display_column_expr(self.has_message_display)
     }
 
     fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
-        load_active_history_conn(&self.conn, session_id)
+        load_active_history_conn(&self.conn, session_id, self.has_message_display)
     }
 }
 
@@ -1108,7 +1173,7 @@ pub fn derive_session_title(input: &str) -> String {
 #[must_use]
 pub fn derive_session_title_from_message(message: &Message) -> Option<String> {
     let mut text = String::new();
-    for block in &message.content {
+    for block in message.display_content() {
         if let ContentBlock::Text { text: chunk } = block {
             if !text.is_empty() {
                 text.push(' ');
@@ -1183,26 +1248,62 @@ fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(),
     Ok(())
 }
 
+const fn display_column_expr(has_message_display: bool) -> &'static str {
+    if has_message_display {
+        "display"
+    } else {
+        "NULL"
+    }
+}
+
+fn persist_message_display(
+    tx: &Transaction<'_>,
+    display: Option<&MessageDisplay>,
+    now: i64,
+) -> Result<(Option<Box<MessageDisplay>>, Option<String>), SessionError> {
+    let Some(display) = display else {
+        return Ok((None, None));
+    };
+    let persisted = match display {
+        MessageDisplay::UserPrompt { content } => MessageDisplay::UserPrompt {
+            content: store_message_blobs(tx, content, now)?,
+        },
+    };
+    let json = serde_json::to_string(&persisted)?;
+    Ok((Some(Box::new(persisted)), Some(json)))
+}
+
+fn decode_message_display(raw: Option<&str>) -> Result<Option<Box<MessageDisplay>>, SessionError> {
+    raw.map(serde_json::from_str)
+        .transpose()
+        .map(|opt| opt.map(Box::new))
+        .map_err(SessionError::from)
+}
+
 fn load_active_history_conn(
     conn: &Connection,
     session_id: &str,
+    has_message_display: bool,
 ) -> Result<(Vec<Message>, bool), SessionError> {
     let latest_compaction = latest_compaction_conn(conn, session_id)?;
     let up_to_seq = latest_compaction
         .as_ref()
         .map_or(-1, |record| record.up_to_seq);
 
-    let mut stmt = conn.prepare(indoc! {"
-        SELECT role, content, loaded_skills
+    let display_expr = display_column_expr(has_message_display);
+    let sql = formatdoc! {"
+        SELECT role, content, loaded_skills, {display_expr}
         FROM messages
         WHERE session_id = ?1 AND seq > ?2
         ORDER BY seq ASC
-    "})?;
+    "};
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![session_id, up_to_seq], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
         ))
     })?;
     let tail = decode_message_rows(rows)?;
@@ -1227,11 +1328,29 @@ fn messages_match(persisted: &Message, incoming: &Message) -> bool {
     }
     persisted.compaction.is_none()
         && incoming.compaction.is_none()
-        && persisted.content.len() == incoming.content.len()
+        && message_display_matches(persisted.display.as_deref(), incoming.display.as_deref())
+        && content_block_slices_match(&persisted.content, &incoming.content)
+}
+
+fn message_display_matches(
+    persisted: Option<&MessageDisplay>,
+    incoming: Option<&MessageDisplay>,
+) -> bool {
+    match (persisted, incoming) {
+        (None, None) => true,
+        (
+            Some(MessageDisplay::UserPrompt { content: lhs }),
+            Some(MessageDisplay::UserPrompt { content: rhs }),
+        ) => content_block_slices_match(lhs, rhs),
+        _ => false,
+    }
+}
+
+fn content_block_slices_match(persisted: &[ContentBlock], incoming: &[ContentBlock]) -> bool {
+    persisted.len() == incoming.len()
         && persisted
-            .content
             .iter()
-            .zip(&incoming.content)
+            .zip(incoming)
             .all(|(lhs, rhs)| content_blocks_match(lhs, rhs))
 }
 
@@ -1280,20 +1399,24 @@ fn format_concurrent_write_error(
     }
 }
 
+type RawMessageRow = (String, String, String, Option<String>);
+
 fn decode_message_rows(
-    rows: impl Iterator<Item = rusqlite::Result<(String, String, String)>>,
+    rows: impl Iterator<Item = rusqlite::Result<RawMessageRow>>,
 ) -> Result<Vec<Message>, SessionError> {
     let mut messages = Vec::new();
     for row in rows {
-        let (role_raw, content_raw, loaded_skills_raw) = row?;
+        let (role_raw, content_raw, loaded_skills_raw, display_raw) = row?;
         let role = role_from_str(&role_raw)?;
         let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
         let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
+        let display = decode_message_display(display_raw.as_deref())?;
         messages.push(Message {
             role,
             content,
             loaded_skills,
             compaction: None,
+            display,
         });
     }
     Ok(messages)

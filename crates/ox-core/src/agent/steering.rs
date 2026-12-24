@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
 use super::{AgentEvent, LoopState};
-use crate::message::{ContentBlock, Message};
+use crate::message::{ContentBlock, Message, MessageDisplay};
 
 /// Delivery mode for a mid-stream steering message.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,8 @@ pub struct SteeringMessage {
     pub origin: SteeringOrigin,
     /// Host-tracked skill names expanded into this steering message.
     pub loaded_skills: Vec<String>,
+    /// Host-tracked display metadata for rendering or recalling this steering message.
+    pub display: Option<Box<MessageDisplay>>,
 }
 
 impl SteeringMessage {
@@ -49,6 +51,7 @@ impl SteeringMessage {
             content: Message::user_blocks(content).content,
             origin: SteeringOrigin::User,
             loaded_skills: Vec::new(),
+            display: None,
         }
     }
 
@@ -65,6 +68,7 @@ impl SteeringMessage {
             content: Message::user_with_attachments(text, attachments).content,
             origin: SteeringOrigin::User,
             loaded_skills: Vec::new(),
+            display: None,
         }
     }
 
@@ -83,6 +87,40 @@ impl SteeringMessage {
         self
     }
 
+    /// Attaches host-tracked display metadata to this steering message.
+    #[must_use]
+    pub fn with_display(mut self, display: MessageDisplay) -> Self {
+        self.display = Some(Box::new(display));
+        self
+    }
+
+    /// Returns the host-tracked display metadata attached to this steering message, if any.
+    #[must_use]
+    pub fn display_metadata(&self) -> Option<&MessageDisplay> {
+        self.display.as_deref()
+    }
+
+    /// Returns the user-facing content blocks for rendering or recalling this steering message,
+    /// falling back to [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is
+    /// present.
+    #[must_use]
+    pub fn display_content(&self) -> &[ContentBlock] {
+        match self.display.as_deref() {
+            Some(MessageDisplay::UserPrompt { content }) => content,
+            None => &self.content,
+        }
+    }
+
+    /// Consumes this steering message and returns its user-facing content blocks, falling back to
+    /// [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is present.
+    #[must_use]
+    pub fn into_display_content(self) -> Vec<ContentBlock> {
+        match self.display.map(|display| *display) {
+            Some(MessageDisplay::UserPrompt { content }) => content,
+            None => self.content,
+        }
+    }
+
     /// Returns `true` when the message contains neither non-whitespace text nor attachments.
     pub fn is_empty(&self) -> bool {
         self.content
@@ -92,13 +130,18 @@ impl SteeringMessage {
 
     /// Converts this steering payload into a wire-neutral user [`Message`].
     pub fn to_message(&self) -> Message {
-        Message::user_blocks(self.content.clone()).with_loaded_skills(self.loaded_skills.clone())
+        let mut message = Message::user_blocks(self.content.clone())
+            .with_loaded_skills(self.loaded_skills.clone());
+        message.display.clone_from(&self.display);
+        message
     }
 
     /// Consumes this steering payload and converts it into a wire-neutral user [`Message`].
     #[must_use]
     pub fn into_message(self) -> Message {
-        Message::user_blocks(self.content).with_loaded_skills(self.loaded_skills)
+        let mut message = Message::user_blocks(self.content).with_loaded_skills(self.loaded_skills);
+        message.display = self.display;
+        message
     }
 }
 
@@ -152,6 +195,17 @@ impl SteeringSender {
     /// Atomically removes and returns the most recently queued steering message, if any.
     pub fn pop_last(&self) -> Option<(SteeringMessage, SteeringMode)> {
         lock_unpoisoned(&self.state).queue.pop_back()
+    }
+
+    /// Atomically removes and returns the most recently queued user steering message, leaving
+    /// peer-mail entries untouched in FIFO order.
+    pub fn pop_last_user(&self) -> Option<(SteeringMessage, SteeringMode)> {
+        let mut state = lock_unpoisoned(&self.state);
+        let idx = state
+            .queue
+            .iter()
+            .rposition(|(msg, _)| msg.origin == SteeringOrigin::User)?;
+        state.queue.remove(idx)
     }
 
     /// Returns a FIFO snapshot of currently queued steering messages.

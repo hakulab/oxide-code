@@ -68,6 +68,7 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
                 .into(),
             }],
             loaded_skills: vec!["review".into()],
+            display_content: None,
         })
     );
 
@@ -188,6 +189,7 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
         Some(AppAction::Submit {
             content: vec![ContentBlock::Text { text: "x".into() }],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
 }
@@ -237,6 +239,7 @@ fn file_trigger_enter_accepts_partial_token_and_submits_exact_match() {
                 text: "inspect @src/main.rs".into(),
             }],
             loaded_skills: Vec::new(),
+            display_content: None,
         })
     );
     assert!(app.active_trigger().is_none());
@@ -1795,15 +1798,26 @@ fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
     let Some(AppAction::Submit {
         content,
         loaded_skills,
+        display_content,
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected inline skill Submit action");
     };
     assert_eq!(loaded_skills, vec!["review"]);
+    assert_eq!(
+        display_content,
+        Some(vec![ContentBlock::Text {
+            text: "please $review this".into(),
+        }])
+    );
 
-    let messages = app.submit_user_blocks_with_skills(content, loaded_skills);
+    let messages = app.submit_user_blocks_with_display(content, loaded_skills, display_content);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].loaded_skills, vec!["review"]);
+    assert_eq!(
+        app.entries(),
+        &[TranscriptEntry::User("please $review this".into())]
+    );
 
     type_text(&mut app, "also $review that");
     let Some(AppAction::Steer { message, .. }) = app.handle_key(key(KeyCode::Enter)) else {
@@ -1811,4 +1825,62 @@ fn inline_skill_invocations_populate_submit_and_steer_loaded_skills() {
     };
     assert_eq!(message.loaded_skills, vec!["review"]);
     assert_eq!(message.to_message().loaded_skills, vec!["review"]);
+    assert_eq!(
+        message.display_content(),
+        &[ContentBlock::Text {
+            text: "also $review that".into(),
+        }]
+    );
+
+    // Enqueue user steering and peer mail, verify pending_steering hides peer mail and Up recalls
+    // the raw user `$review` prompt while leaving peer mail in the channel.
+    let (tx, mut rx) = steering_channel();
+    app.set_active_steering(Some(tx.clone()));
+    tx.send(message, SteeringMode::Queue)
+        .expect("queue user steering");
+    tx.send(
+        SteeringMessage::peer_mail("[Message from worker]: done"),
+        SteeringMode::Queue,
+    )
+    .expect("queue peer mail");
+
+    let pending = app.pending_steering();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[0].display_content(),
+        &[ContentBlock::Text {
+            text: "also $review that".into(),
+        }]
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Up)), None);
+    assert_eq!(app.input(), "also $review that");
+    assert_eq!(app.pending_steering(), Vec::new());
+    let remaining = rx.try_recv().expect("peer mail preserved in queue");
+    assert_eq!(
+        remaining.0,
+        SteeringMessage::peer_mail("[Message from worker]: done")
+    );
+
+    // Rewind with prefill restores the raw `$review` shorthand into the composer.
+    app.apply_agent_event(AgentEvent::Done {
+        messages: app.messages().to_vec(),
+        reason: AgentStopReason::Completed(ox_core::client::StopReason::EndTurn),
+        turns: 1,
+    });
+    assert_eq!(
+        app.apply_rewind(0, true).as_deref(),
+        Some("please $review this")
+    );
+    assert_eq!(app.input(), "please $review this");
+
+    // PendingSubmit preserves raw `$review` across merge and Esc cancel.
+    app.set_input(String::new());
+    app.begin_manual_compaction();
+    type_text(&mut app, "queued $review one");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut app, "and two");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.cancel_pending_submit());
+    assert_eq!(app.input(), "queued $review one\n\nand two");
 }

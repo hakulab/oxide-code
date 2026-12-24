@@ -1,6 +1,6 @@
 //! Compaction record persistence and chronological epoch projection.
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_protocol::display::sanitize_single_line_checked;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
@@ -215,17 +215,20 @@ impl SessionStore {
         start_seq: i64,
         end_seq: i64,
     ) -> Result<Vec<Message>, SessionError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT role, content, loaded_skills
+        let display_expr = self.display_column_expr();
+        let sql = formatdoc! {"
+            SELECT role, content, loaded_skills, {display_expr}
             FROM messages
             WHERE session_id = ?1 AND seq >= ?2 AND seq <= ?3
             ORDER BY seq ASC
-        "})?;
+        "};
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params![session_id, start_seq, end_seq], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
         decode_message_rows(rows)
@@ -315,7 +318,7 @@ fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, Sess
 fn first_user_turn_preview(messages: &[StoredMessage]) -> Option<String> {
     let user_msg = messages.iter().find(|m| is_user_turn(&m.message))?;
     let mut parts = Vec::new();
-    for block in &user_msg.message.content {
+    for block in user_msg.message.display_content() {
         if let ContentBlock::Text { text } = block {
             let trimmed = text.trim();
             if !trimmed.is_empty() {

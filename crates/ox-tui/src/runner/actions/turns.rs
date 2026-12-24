@@ -23,6 +23,7 @@ pub(super) fn handle_submit_action<B, H>(
     ctx: &mut LoopContext<'_, B, H>,
     content: Vec<ContentBlock>,
     loaded_skills: Vec<String>,
+    display_content: Option<Vec<ContentBlock>>,
 ) where
     B: Backend,
     H: RunnerHost<B>,
@@ -30,11 +31,12 @@ pub(super) fn handle_submit_action<B, H>(
     ctx.state.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if ctx.app.is_loading_plugins() {
-        ctx.app.queue_pending_submit(content, loaded_skills);
+        ctx.app
+            .queue_pending_submit(content, loaded_skills, display_content);
     } else {
-        let messages = ctx
-            .app
-            .submit_user_blocks_with_skills(content, loaded_skills);
+        let messages =
+            ctx.app
+                .submit_user_blocks_with_display(content, loaded_skills, display_content);
         start_agent_turn(ctx.app, messages, &mut ctx.state.active_turn, ctx.host);
     }
 }
