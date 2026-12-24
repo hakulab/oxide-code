@@ -145,8 +145,7 @@ pub enum MessageDisplay {
 }
 
 impl MessageDisplay {
-    /// Returns the raw user prompt blocks when this display metadata is
-    /// [`Self::UserPrompt`].
+    /// Returns the raw user prompt blocks when this display metadata is [`Self::UserPrompt`].
     #[must_use]
     pub fn as_user_prompt(&self) -> Option<&[ContentBlock]> {
         match self {
@@ -155,8 +154,7 @@ impl MessageDisplay {
         }
     }
 
-    /// Consumes this display metadata and returns the raw user prompt blocks when it is
-    /// [`Self::UserPrompt`].
+    /// Consumes this metadata and returns its raw user prompt blocks for [`Self::UserPrompt`].
     #[must_use]
     pub fn into_user_prompt(self) -> Option<Vec<ContentBlock>> {
         match self {

@@ -1668,8 +1668,7 @@ fn subagent_notification_renders_compact_collapsed_expands_opens_viewer_and_pres
     assert!(expanded_output.contains("Show all"));
     assert!(expanded_output.contains(r#"{"error":{"message":"Rate limit exceeded"}}"#));
 
-    // EntryViewer opens, renders, and copies exact detail for completed, failed, and blank-detail
-    // notifications.
+    // EntryViewer opens, renders, and copies exact detail for completed and failed notifications.
     assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 1));
     let viewer_output = render_to_string(&app, 100, 30);
     assert!(viewer_output.contains("researcher-1 (completed)"));
