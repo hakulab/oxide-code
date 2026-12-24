@@ -199,11 +199,12 @@ async fn execute_foreground(
         .timeout_secs
         .unwrap_or_else(|| default_timeout.as_secs().max(1));
 
+    let active_sandbox = ctx.sandbox.as_deref().filter(|_| args.sandbox);
     let mut cmd = build_bash_command(
         &args.command,
         &ctx.cwd,
         ctx.session_id.as_deref(),
-        ctx.sandbox.as_deref().filter(|_| args.sandbox),
+        active_sandbox,
     )?;
     let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
     let mut readers = ForegroundReaders::spawn(&mut child);
@@ -238,6 +239,7 @@ async fn execute_foreground(
                     stdout_capture,
                     stderr_capture,
                     Termination::from_exit_status(status),
+                    active_sandbox,
                 ));
             }
             StopReason::Cancelled => break Termination::Cancelled,
@@ -285,6 +287,7 @@ async fn execute_foreground(
         stdout_capture,
         stderr_capture,
         termination,
+        None,
     ))
 }
 
@@ -794,6 +797,7 @@ fn build_tool_output(
     stdout_capture: StreamCapture,
     stderr_capture: StreamCapture,
     termination: Termination,
+    sandbox: Option<&SandboxRuntime>,
 ) -> ToolOutput {
     let stdout = String::from_utf8_lossy(&stdout_capture.bytes);
     let stderr = String::from_utf8_lossy(&stderr_capture.bytes);
@@ -813,6 +817,15 @@ fn build_tool_output(
         !stdout.is_empty(),
         !stderr.is_empty(),
     );
+    let sandbox_hint = match termination {
+        Termination::Exited(code) if code != 0 => {
+            sandbox.and_then(|runtime| runtime.bash_failure_hint(&stdout, &stderr))
+        }
+        _ => None,
+    };
+    let sandbox_footer = sandbox_hint
+        .as_deref()
+        .map(|hint| format!("[sandbox: {hint}]"));
 
     let content = format_bounded_output(
         &stdout,
@@ -820,6 +833,7 @@ fn build_tool_output(
         stderr_capture.truncated,
         termination,
         spill_notice.as_deref(),
+        sandbox_footer.as_deref(),
         MAX_OUTPUT_BYTES,
     );
 
@@ -832,6 +846,7 @@ fn build_tool_output(
         termination,
         stdout_spill: stdout_spill.as_ref(),
         stderr_spill: stderr_spill.as_ref(),
+        sandbox_hint: sandbox_hint.as_deref(),
     });
 
     ToolOutput {
@@ -889,16 +904,22 @@ fn format_bounded_output(
     stderr_truncated: bool,
     termination: Termination,
     spill_notice: Option<&str>,
+    sandbox_hint: Option<&str>,
     max_bytes: usize,
 ) -> String {
     let full = format_output(stdout, stderr, termination);
-    if !stderr_truncated && spill_notice.is_none() && full.len() <= max_bytes {
+    if !stderr_truncated
+        && spill_notice.is_none()
+        && sandbox_hint.is_none()
+        && full.len() <= max_bytes
+    {
         return full;
     }
 
     let status_line = format_status_line(termination);
-    let footer_len =
-        spill_notice.map_or(0, |s| s.len() + 1) + status_line.as_ref().map_or(0, |s| s.len() + 1);
+    let footer_len = spill_notice.map_or(0, |s| s.len() + 1)
+        + status_line.as_ref().map_or(0, |s| s.len() + 1)
+        + sandbox_hint.map_or(0, |s| s.len() + 1);
     let body_budget = max_bytes.saturating_sub(footer_len);
 
     let mut body = match (stdout.is_empty(), stderr.is_empty()) {
@@ -932,6 +953,7 @@ fn format_bounded_output(
 
     append_footer_line(&mut body, spill_notice);
     append_footer_line(&mut body, status_line.as_deref());
+    append_footer_line(&mut body, sandbox_hint);
 
     body
 }
@@ -1011,6 +1033,7 @@ struct BashDisplayInput<'a> {
     termination: Termination,
     stdout_spill: Option<&'a SpillResult>,
     stderr_spill: Option<&'a SpillResult>,
+    sandbox_hint: Option<&'a str>,
 }
 
 fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
@@ -1023,6 +1046,7 @@ fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
         termination,
         stdout_spill,
         stderr_spill,
+        sandbox_hint,
     } = input;
     let preview = match termination {
         Termination::Exited(0) => {
@@ -1062,23 +1086,29 @@ fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
         ));
     }
 
-    let mut spill_fields = Vec::new();
+    let mut meta_fields = Vec::new();
     if let Some(out) = stdout_spill {
-        spill_fields.push(DisplayField {
+        meta_fields.push(DisplayField {
             key: "stdout log".to_owned(),
             value: out.path.display().to_string(),
         });
     }
     if let Some(err) = stderr_spill {
-        spill_fields.push(DisplayField {
+        meta_fields.push(DisplayField {
             key: "stderr log".to_owned(),
             value: err.path.display().to_string(),
         });
     }
-    if !spill_fields.is_empty() {
+    if let Some(hint) = sandbox_hint {
+        meta_fields.push(DisplayField {
+            key: "sandbox".to_owned(),
+            value: hint.to_owned(),
+        });
+    }
+    if !meta_fields.is_empty() {
         display = display.with_block(DisplayBlock::Fields {
             title: None,
-            fields: spill_fields,
+            fields: meta_fields,
         });
     }
 

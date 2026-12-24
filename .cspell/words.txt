@@ -19,6 +19,7 @@ direnv
 doas
 dorny
 dtracehelper
+EACCES
 EBUSY
 envrc
 EPERM

@@ -43,6 +43,38 @@ pub enum SandboxBackend {
     },
 }
 
+impl SandboxBackend {
+    /// Returns a concise human-readable label identifying this sandbox backend.
+    pub const fn label(&self) -> &'static str {
+        match self {
+            Self::Seatbelt => "macOS Seatbelt",
+            Self::LinuxBwrapLandlock => "Linux bwrap + Landlock",
+            Self::LinuxLandlockOnly => "Linux Landlock",
+            Self::Unavailable { .. } => "unavailable",
+        }
+    }
+}
+
+/// Returns the human-readable label for the active OS sandbox backend on this host.
+///
+/// On macOS, returns `"macOS Seatbelt"` without spawning `/usr/bin/sandbox-exec`.
+pub fn active_backend_label(linux_backend: LinuxSandboxBackend) -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        _ = linux_backend;
+        SandboxBackend::Seatbelt.label()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        probe_backend_for(linux_backend).backend.label()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        _ = linux_backend;
+        "unavailable"
+    }
+}
+
 /// Result of probing the host OS for sandbox backend support.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxProbe {
@@ -223,7 +255,8 @@ mod tests {
     use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 
     use super::{
-        MAX_SPEC_BYTES, exec_from_spec_fd, probe_backend, probe_backend_for, read_spec_from_reader,
+        MAX_SPEC_BYTES, SandboxBackend, active_backend_label, exec_from_spec_fd, probe_backend,
+        probe_backend_for, read_spec_from_reader,
     };
 
     #[test]
@@ -263,6 +296,34 @@ mod tests {
         assert_eq!(
             probe_backend(),
             probe_backend_for(LinuxSandboxBackend::Auto)
+        );
+    }
+
+    #[test]
+    fn sandbox_backend_labels_match_variants_and_active_host() {
+        assert_eq!(SandboxBackend::Seatbelt.label(), "macOS Seatbelt");
+        assert_eq!(
+            SandboxBackend::LinuxBwrapLandlock.label(),
+            "Linux bwrap + Landlock"
+        );
+        assert_eq!(SandboxBackend::LinuxLandlockOnly.label(), "Linux Landlock");
+        assert_eq!(
+            SandboxBackend::Unavailable {
+                reason: "missing".to_owned(),
+            }
+            .label(),
+            "unavailable"
+        );
+
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            active_backend_label(LinuxSandboxBackend::Auto),
+            "macOS Seatbelt"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            active_backend_label(LinuxSandboxBackend::Auto),
+            probe_backend_for(LinuxSandboxBackend::Auto).backend.label()
         );
     }
 }
