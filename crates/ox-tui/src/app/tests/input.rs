@@ -2720,6 +2720,7 @@ fn clear_input_clears_attachments_and_folded_paste_with_undo() {
     let Some(AppAction::Submit {
         content,
         loaded_skills,
+        ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected Submit action after undo");
