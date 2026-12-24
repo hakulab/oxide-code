@@ -2,7 +2,7 @@
 source: crates/ox-tui/src/render/ui/tests/narrow.rs
 expression: "render_snapshot(&app, 30, 16)"
 ---
-ox · test-model [MANUAL]
+ox · test-model · /home/u/pro…
 ❯ run checks
 
 ▸  ⣾ very_long_diagnostic_too…
@@ -13,7 +13,7 @@ ox · test-model [MANUAL]
 
 
 ⣾ Running very_long_diagnosti…
-──────────────────────[MANUAL]
+────────────────────── MANUAL
 ❯ Working...
 ──────────────────────────────
   ⣾ reviewer 0s: auditing nar…

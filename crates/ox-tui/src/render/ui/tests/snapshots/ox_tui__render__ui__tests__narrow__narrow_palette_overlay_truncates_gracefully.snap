@@ -20,7 +20,7 @@ commands).
 │    /compact      │
 │    /context      │
 ╰──────────────────╯
-────────────[MANUAL]
+──────────── MANUAL
 ❯ Ask anything...
 ────────────────────
 
@@ -42,7 +42,7 @@ begin (/help for commands).
 │    /compact       Compact conversat… │
 │    /context       Show current cont… │
 ╰──────────────────────────────────────╯
-────────────────────────────────[MANUAL]
+──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
@@ -64,6 +64,6 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /compact       Compact conversation history ([focus])                     │
 │    /context       Show current context window token breakdown                │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-────────────────────────────────────────────────────────────────────────[MANUAL]
+──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────

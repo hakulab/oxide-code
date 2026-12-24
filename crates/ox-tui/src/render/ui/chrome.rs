@@ -21,7 +21,7 @@ use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{
     WrapOptions, clamp_wrapped_lines, ellipsis_str, truncate_to_width, wrap_owned_line,
 };
-use crate::style::config::TuiConfig;
+use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
 const HINT_ITEMS: &[HintItem<'static>] = &[
@@ -86,10 +86,13 @@ pub(super) fn render_header(
             }
         })
         .flatten();
-    let mode_badge = app
-        .visible_session_mode()
-        .and_then(|mode| format_session_mode_badge(mode, ctx, ascii));
-    let mode_badge_w = mode_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
+    let show_mode_in_header = config.input.border == InputBorderStyle::None
+        || !config.layout.slots.contains(&LayoutSlot::Input);
+    let mode_badge = show_mode_in_header
+        .then(|| app.visible_session_mode())
+        .flatten()
+        .map(|mode| format_session_mode_badge(mode, ctx, ascii));
+    let mode_badge_w = mode_badge.map_or(0, |(text, _)| 1 + text.width());
     let side_badge_w = side_badge.as_deref().map_or(0, str::width);
 
     if ox_w + sep.width() >= width {
