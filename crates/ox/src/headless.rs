@@ -613,6 +613,7 @@ mod tests {
                 tools: Vec::new(),
                 max_output_tokens: None,
                 reasoning_effort: None,
+                prompt_cache_key: None,
             };
             let mut out = Vec::new();
             run_complete(&wire, req, &mut out)

@@ -545,18 +545,10 @@ impl App {
             session_id: self.session.session_id.clone(),
             context_window: self.usage.context_window,
             latest_context_tokens: self.usage.latest_context_tokens,
-            auto_compact_threshold_pct: self.usage.auto_compact_threshold_pct,
-            compaction_threshold_tokens: self.usage.compaction_threshold_tokens,
-            system_tokens: self.usage.system_tokens,
-            instructions_tokens: self.usage.instructions_tokens,
-            skills_tokens: self.usage.skills_tokens,
-            mcp_index_tokens: self.usage.mcp_index_tokens,
-            tool_schema_tokens: self.usage.tool_schema_tokens,
-            tool_count: self.usage.tool_count,
             session_input_tokens: self.usage.usage.input_tokens,
             session_cache_read_tokens: self.usage.usage.cache_read_tokens,
             session_cache_write_tokens: self.usage.usage.cache_write_tokens,
-            ..SessionContextSnapshot::default()
+            ..self.usage.context_metadata.into()
         };
         accumulate_messages_into_snapshot(
             &self.transcript.messages,

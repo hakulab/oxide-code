@@ -14,7 +14,7 @@ use super::{
 use crate::compaction::{
     CompactOutput, CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
     MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, compact_messages, find_cut_point,
-    prune_deferred_tools, render_compaction_summary,
+    render_compaction_summary,
 };
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
@@ -190,6 +190,10 @@ impl Agent {
         }
 
         *messages = output.next_messages;
+        lock_unpoisoned(&self.runtime.active_deferred_tools).prune(
+            &self.runtime.tools,
+            MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
+        );
         self.reset_context_fill();
         _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
@@ -331,8 +335,7 @@ impl LoopState {
             }
         }
         self.messages = output.next_messages;
-        self.active_deferred_tools = prune_deferred_tools(
-            &self.active_deferred_tools,
+        lock_unpoisoned(&self.ctx.runtime.active_deferred_tools).prune(
             &self.ctx.runtime.tools,
             MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
         );

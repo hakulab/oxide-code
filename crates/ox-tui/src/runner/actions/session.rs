@@ -287,7 +287,6 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
     if !retry_unsaved_turn_before_transition(ctx, SESSION_CLEAR_NOTICE_KEY, "clearing") {
         return;
     }
-    ctx.host.reset_context_fill();
     ctx.state.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     ctx.state.turn_persistence.reset(0);
@@ -304,7 +303,10 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
             NoticeSeverity::Info,
             format!("Started a new session. Use {prefix}resume to reopen the previous session."),
         );
+    } else {
+        ctx.host.reset_session_state();
     }
+    ctx.host.sync_context_metadata(ctx.app);
 }
 
 pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
@@ -377,6 +379,7 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
     ctx.app.replace_transcript_from_messages(Vec::new());
     ctx.state.turn_persistence.reset(0);
     update_peer_session_handle(ctx.app, &generate_session_id(), None);
+    ctx.host.sync_context_metadata(ctx.app);
     ctx.app.push_notice(
         SESSION_ARCHIVE_NOTICE_KEY,
         NoticeSeverity::Info,
@@ -414,6 +417,7 @@ pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
         return;
     }
+    ctx.host.sync_context_metadata(ctx.app);
     ctx.state.turn_persistence.reset(ctx.app.messages().len());
     ctx.app
         .record_activity(tokio::time::Instant::now().into_std());
@@ -570,6 +574,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                         app.refresh_leading_compaction_summary(parent_id, &new_id);
                     }
                     sync_peer_session_metadata(app, &new_id, new_title);
+                    host.sync_context_metadata(app);
                     let notice = match (source_id, title, at) {
                         (Some(_), Some(fork_title), ForkPoint::BeforeCompaction(_)) => {
                             format!("Forked '{fork_title}' -> {new_id}")

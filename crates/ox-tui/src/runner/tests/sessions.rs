@@ -1074,6 +1074,10 @@ async fn clear_then_quit_without_submitting_creates_no_new_session_row() {
     let (app, store) =
         test_app_with_sessions([SessionSeed::new("original").messages(saved.clone())]);
     let mut app = app.with_session_id("original").with_messages(saved);
+    app.set_context_metadata(ox_core::context::AgentContextMetadata {
+        deferred_tools_loaded: 1,
+        ..Default::default()
+    });
     let agent = RefCell::new(
         AgentTestBuilder::new(dir.path())
             .build()
@@ -1090,6 +1094,9 @@ async fn clear_then_quit_without_submitting_creates_no_new_session_row() {
         detach_session: Box::new(|| {
             agent.borrow_mut().clear_session();
         }),
+        on_sync_context_metadata: Box::new(|app| {
+            super::super::sync_agent_context_metadata(&agent.borrow(), app);
+        }),
         ..TestHost::default()
     };
 
@@ -1102,6 +1109,7 @@ async fn clear_then_quit_without_submitting_creates_no_new_session_row() {
     .expect("run_loop should exit cleanly after /clear");
 
     assert_eq!(app.session_id(), None);
+    assert_eq!(app.session_context_snapshot().deferred_tools_loaded, 0);
     assert!(agent.borrow().session().is_none());
     assert_eq!(app.messages(), []);
     let ids: Vec<String> = store

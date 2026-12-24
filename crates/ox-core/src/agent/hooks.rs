@@ -2,6 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
+use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentEvent, AgentRuntime, RunContext};
@@ -34,10 +35,16 @@ pub(super) async fn run_session_start_hooks(
     messages: &mut [Message],
     external_cancel: Option<&CancellationToken>,
 ) -> SessionStartOutcome {
+    let cached_context = {
+        let state = lock_unpoisoned(&ctx.runtime.session_start_state);
+        state.completed.then(|| state.context.clone())
+    };
     let mut session_start_context = None;
     let mut session_started = false;
 
-    if ctx.runtime.hooks.has_hooks_for(HookEvent::SessionStart) {
+    if let Some(context) = cached_context {
+        session_start_context = context;
+    } else if ctx.runtime.hooks.has_hooks_for(HookEvent::SessionStart) {
         session_started = true;
         let input = HookInput::session_start(&ctx.runtime.tool_ctx.cwd)
             .with_trusted(ctx.runtime.tool_ctx.trusted)
@@ -94,6 +101,14 @@ pub(super) async fn run_session_start_hooks(
         }
     }
 
+    {
+        let mut state = lock_unpoisoned(&ctx.runtime.session_start_state);
+        if !state.completed {
+            state.completed = true;
+            state.context.clone_from(&session_start_context);
+        }
+    }
+
     SessionStartOutcome {
         proceed: true,
         session_start_context,
@@ -145,7 +160,7 @@ pub(super) async fn run_turn_end_hook(ctx: &RunContext, telemetry: TurnEndTeleme
             .run(
                 &HookInput::turn_end(&ctx.runtime.tool_ctx.cwd, telemetry.turn)
                     .with_trusted(ctx.runtime.tool_ctx.trusted)
-                    .with_session_id(ctx.session_id())
+                    .with_session_id(ctx.runtime.telemetry_session_id())
                     .with_model(telemetry.model)
                     .with_provider(telemetry.provider.map(str::to_owned))
                     .with_usage(telemetry.usage)

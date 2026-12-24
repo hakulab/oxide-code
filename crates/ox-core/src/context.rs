@@ -1,7 +1,7 @@
 //! Shared session context snapshot assembly and Markdown breakdown formatting for `/context`.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 pub use ox_protocol::plugin::SessionContextSnapshot;
@@ -16,7 +16,6 @@ use crate::compaction::{
 use crate::message::{ContentBlock, Message, Role};
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::is_user_turn;
-use crate::tools::LOAD_TOOL_SCHEMAS_NAME;
 
 /// Pre-turn static context metadata derived from an [`Agent`]'s prompt, tools, and compaction
 /// configuration.
@@ -25,8 +24,26 @@ pub struct AgentContextMetadata {
     pub prompt_breakdown: PromptTokenBreakdown,
     pub tool_schema_tokens: u64,
     pub tool_count: u64,
+    pub deferred_tools_loaded: u64,
     pub auto_compact_threshold_pct: Option<u8>,
     pub compaction_threshold_tokens: Option<u64>,
+}
+
+impl From<AgentContextMetadata> for SessionContextSnapshot {
+    fn from(meta: AgentContextMetadata) -> Self {
+        Self {
+            auto_compact_threshold_pct: meta.auto_compact_threshold_pct,
+            compaction_threshold_tokens: meta.compaction_threshold_tokens,
+            system_tokens: meta.prompt_breakdown.total_tokens,
+            instructions_tokens: meta.prompt_breakdown.instructions_tokens,
+            skills_tokens: meta.prompt_breakdown.skills_tokens,
+            mcp_index_tokens: meta.prompt_breakdown.mcp_index_tokens,
+            tool_schema_tokens: meta.tool_schema_tokens,
+            tool_count: meta.tool_count,
+            deferred_tools_loaded: meta.deferred_tools_loaded,
+            ..Self::default()
+        }
+    }
 }
 
 /// Computes static context-window metadata for `agent`.
@@ -47,13 +64,13 @@ pub fn compute_agent_context_metadata(agent: &Agent) -> AgentContextMetadata {
         }
     };
 
-    let specs = agent.tools().specs();
-    let tool_count = u64::try_from(specs.len()).unwrap_or(u64::MAX);
-    let tool_schema_tokens: u64 = specs
-        .iter()
-        .filter(|spec| !spec.deferred)
-        .map(estimate_tool_spec_tokens)
-        .sum();
+    let (specs, tool_count) = agent.active_tool_specs();
+    let mut tool_schema_tokens = 0u64;
+    let mut deferred_tools_loaded = 0;
+    for spec in &specs {
+        deferred_tools_loaded += u64::from(spec.deferred);
+        tool_schema_tokens = tool_schema_tokens.saturating_add(estimate_tool_spec_tokens(spec));
+    }
 
     let auto_compact_threshold_pct = config
         .compaction
@@ -73,6 +90,7 @@ pub fn compute_agent_context_metadata(agent: &Agent) -> AgentContextMetadata {
         prompt_breakdown,
         tool_schema_tokens,
         tool_count,
+        deferred_tools_loaded,
         auto_compact_threshold_pct,
         compaction_threshold_tokens,
     }
@@ -96,18 +114,10 @@ pub fn build_session_context_snapshot(
         session_id,
         context_window: config.context_window,
         latest_context_tokens,
-        auto_compact_threshold_pct: meta.auto_compact_threshold_pct,
-        compaction_threshold_tokens: meta.compaction_threshold_tokens,
-        system_tokens: meta.prompt_breakdown.total_tokens,
-        instructions_tokens: meta.prompt_breakdown.instructions_tokens,
-        skills_tokens: meta.prompt_breakdown.skills_tokens,
-        mcp_index_tokens: meta.prompt_breakdown.mcp_index_tokens,
-        tool_schema_tokens: meta.tool_schema_tokens,
-        tool_count: meta.tool_count,
         session_input_tokens: cumulative_usage.input_tokens,
         session_cache_read_tokens: cumulative_usage.cache_read_tokens,
         session_cache_write_tokens: cumulative_usage.cache_write_tokens,
-        ..SessionContextSnapshot::default()
+        ..meta.into()
     };
     let has_compaction_summary = has_leading_compaction_summary(messages);
     accumulate_messages_into_snapshot(messages, has_compaction_summary, &mut snapshot);
@@ -121,7 +131,6 @@ pub fn accumulate_messages_into_snapshot(
     snapshot: &mut SessionContextSnapshot,
 ) {
     let mut call_names: HashMap<&str, &str> = HashMap::new();
-    let mut loaded_deferred: BTreeSet<&str> = BTreeSet::new();
 
     for (idx, message) in messages.iter().enumerate() {
         if idx == 0 && has_compaction_summary {
@@ -168,13 +177,6 @@ pub fn accumulate_messages_into_snapshot(
                     ..
                 } => {
                     call_names.insert(id.as_str(), name.as_str());
-                    if name == LOAD_TOOL_SCHEMAS_NAME
-                        && let Some(names) = arguments.get("names").and_then(|v| v.as_array())
-                    {
-                        for item in names.iter().filter_map(|v| v.as_str()) {
-                            loaded_deferred.insert(item);
-                        }
-                    }
                     let tokens = estimate_text_tokens(name)
                         .saturating_add(estimate_text_tokens(&arguments.to_string()));
                     snapshot.assistant_tokens = snapshot.assistant_tokens.saturating_add(tokens);
@@ -208,8 +210,6 @@ pub fn accumulate_messages_into_snapshot(
             }
         }
     }
-
-    snapshot.deferred_tools_loaded = u64::try_from(loaded_deferred.len()).unwrap_or(u64::MAX);
 }
 
 /// Returns the effective context-window usage in tokens for `snapshot`, preferring
@@ -490,15 +490,28 @@ const fn u64_to_f64(value: u64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use futures_util::StreamExt as _;
     use indoc::{formatdoc, indoc};
+    use serde_json::json;
     use tempfile::tempdir;
 
     use super::{
-        PromptTokenBreakdown, SessionContextSnapshot, compute_agent_context_metadata,
-        effective_context_tokens, format_context_breakdown_markdown,
+        PromptTokenBreakdown, SessionContextSnapshot, build_session_context_snapshot,
+        compute_agent_context_metadata, effective_context_tokens,
+        format_context_breakdown_markdown,
     };
-    use crate::agent::AgentConfig;
-    use crate::test_support::{AgentTestBuilder, TEST_MODEL, TEST_PROVIDER};
+    use crate::agent::{AgentConfig, AgentEvent, RunOptions};
+    use crate::client::{Usage, Wire};
+    use crate::compaction::estimate_tool_spec_tokens;
+    use crate::message::Message;
+    use crate::permissions::SessionMode;
+    use crate::test_support::{
+        AgentTestBuilder, ScriptedWire, StubTool, TEST_MODEL, TEST_PROVIDER, text_turn,
+        tool_call_turn,
+    };
+    use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
 
     #[test]
     fn compute_agent_context_metadata_resolves_prompt_breakdown() {
@@ -545,6 +558,82 @@ mod tests {
 
             assert_eq!(meta.prompt_breakdown, expected, "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn context_metadata_and_snapshot_reflect_active_deferred_tools_and_reset() {
+        let dir = tempdir().expect("create tempdir");
+        let eager = Arc::new(StubTool::new("read").read_only());
+        let deferred = Arc::new(
+            StubTool::new("GitHub__create_issue")
+                .with_description("Create a GitHub issue")
+                .deferred(),
+        );
+
+        let mut tools = ToolRegistry::new();
+        tools.register(eager);
+        tools.register(deferred);
+
+        let wire = Arc::new(ScriptedWire::from_turns([
+            tool_call_turn(
+                "c1",
+                LOAD_TOOL_SCHEMAS_NAME,
+                json!({ "names": ["GitHub__create_issue"] }),
+            ),
+            text_turn("Loaded."),
+            text_turn("Planning."),
+        ]));
+
+        let mut agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+            .tools(tools)
+            .build();
+
+        let before = compute_agent_context_metadata(&agent);
+        assert_eq!(before.tool_count, 2);
+        assert_eq!(before.deferred_tools_loaded, 0);
+
+        let events: Vec<AgentEvent> = agent
+            .run(
+                vec![Message::user("Load deferred tool")],
+                RunOptions::default(),
+            )
+            .collect()
+            .await;
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, AgentEvent::Done { .. }))
+        );
+
+        let after = compute_agent_context_metadata(&agent);
+        assert_eq!(after.deferred_tools_loaded, 1);
+
+        let snapshot = build_session_context_snapshot(&agent, &[], Usage::default(), 0, None, None);
+        assert_eq!(snapshot.deferred_tools_loaded, 1);
+        assert_eq!(snapshot.tool_schema_tokens, after.tool_schema_tokens);
+
+        agent.set_session_mode(SessionMode::Plan);
+        let plan = compute_agent_context_metadata(&agent);
+        assert_eq!(plan.tool_count, 1);
+        assert_eq!(plan.deferred_tools_loaded, 0);
+        _ = agent
+            .run(vec![Message::user("Plan")], RunOptions::default())
+            .collect::<Vec<_>>()
+            .await;
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 3);
+        for (request, metadata) in requests.iter().zip([before, after, plan]) {
+            let tokens: u64 = request.tools.iter().map(estimate_tool_spec_tokens).sum();
+            assert_eq!(metadata.tool_schema_tokens, tokens);
+        }
+        agent.set_session_mode(SessionMode::Manual);
+        assert_eq!(compute_agent_context_metadata(&agent), after);
+
+        agent.reset_session_state();
+        let reset = compute_agent_context_metadata(&agent);
+        assert_eq!(reset.deferred_tools_loaded, 0);
+        assert_eq!(reset.tool_schema_tokens, before.tool_schema_tokens);
     }
 
     #[test]

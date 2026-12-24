@@ -19,8 +19,8 @@ use crate::session::{SessionArchiveFilter, SessionStore};
 use crate::subagent::tests::test_target;
 use crate::subagent::{ConfigModelResolver, ModelResolution, SpawnContext};
 use crate::test_support::{
-    RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn,
-    find_tool_result, mock_hook_command, text_turn_with_usage, tool_call_turn,
+    RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, command_hook,
+    error_turn, find_tool_result, mock_hook_command, text_turn_with_usage, tool_call_turn,
 };
 use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
 
@@ -240,6 +240,50 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
         assert_eq!(initial.system, next.system);
         _ = team.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn teammate_wake_preserves_session_start_and_active_schemas() {
+    let dir = tempdir().unwrap();
+    let counter = dir.path().join("starts");
+    let hooks = HookRunner::new(vec![command_hook(
+        HookEvent::SessionStart,
+        None,
+        mock_hook_command(&["count-start", &counter.to_string_lossy()]),
+    )]);
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(StubTool::new("search").deferred().read_only()));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("load", LOAD_TOOL_SCHEMAS_NAME, json!({"names": ["search"]})),
+        text_turn_with_usage("ready", 2, 1),
+        text_turn_with_usage("done", 2, 1),
+        text_turn_with_usage("sibling", 2, 1),
+    ]));
+    let team = TeamHandle::new(
+        AgentSpawner::new(wire.clone(), Arc::new(tools), TEST_MODEL).with_hooks(hooks),
+    );
+    spawn_teammate(&team, "worker", SpawnSpec::new("start", dir.path())).unwrap();
+    _ = wait_for_snapshot(&team, "worker", |s| s.state == TeammateState::Waiting).await;
+    team.mailbox()
+        .send("coordinator", "worker", "follow up")
+        .unwrap();
+    _ = wait_for_snapshot(&team, "worker", |s| {
+        s.state == TeammateState::Waiting && s.turns == 3
+    })
+    .await;
+    spawn_teammate(&team, "peer", SpawnSpec::new("start", dir.path())).unwrap();
+    _ = wait_for_snapshot(&team, "peer", |s| s.state == TeammateState::Waiting).await;
+    let requests = wire.recorded_requests();
+    let [_, loaded, wake, peer] = requests.as_slice() else {
+        panic!("expected four requests");
+    };
+    assert!(wake.system.as_deref().unwrap().contains("START_1"));
+    assert_eq!(wake.prompt_cache_key, loaded.prompt_cache_key);
+    assert!(wake.tools.iter().any(|spec| spec.name == "search"));
+    assert_ne!(peer.prompt_cache_key, wake.prompt_cache_key);
+    assert!(peer.system.as_deref().unwrap().contains("START_2"));
+    assert!(!peer.tools.iter().any(|spec| spec.name == "search"));
+    _ = team.shutdown().await;
 }
 
 #[tokio::test]

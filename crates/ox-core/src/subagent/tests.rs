@@ -24,8 +24,9 @@ use crate::plugin::{PluginManager, PluginManifest, ToolDefinition, register_plug
 use crate::skills::SkillRegistry;
 use crate::test_support::{
     RoutingWire, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL,
-    TEST_MODEL_ALT, error_turn, events_turn, find_tool_result, hook_response, mock_hook_command,
-    test_manifest, test_provider_config, text_turn, text_turn_with_usage, tool_call_turn,
+    TEST_MODEL_ALT, command_hook, error_turn, events_turn, find_tool_result, hook_response,
+    mock_hook_command, test_manifest, test_provider_config, text_turn, text_turn_with_usage,
+    tool_call_turn,
 };
 use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, Tool, ToolError, ToolOutput};
 
@@ -100,22 +101,27 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
 }
 
 #[tokio::test]
-async fn subagent_fires_subagent_stop_hook_on_completion() {
+async fn ephemeral_subagent_isolates_turn_telemetry_but_preserves_parent_tool_and_stop_hooks() {
     let dir = tempdir().unwrap();
-    let marker = dir.path().join("subagent_stopped.txt");
-    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
-        "done", 2, 1,
-    )]));
-    let hooks = HookRunner::new(vec![HookConfig {
-        event: HookEvent::SubagentStop,
-        matchers: Vec::new(),
-        command: mock_hook_command(&["capture", &marker.to_string_lossy()]),
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }]);
+    let pre = dir.path().join("pre");
+    let post = dir.path().join("post");
+    let stop = dir.path().join("stop");
+    let turn = dir.path().join("turn");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "read", json!({})),
+        text_turn_with_usage("done", 2, 1),
+    ]));
+    let hooks = HookRunner::new(vec![
+        capture_hook(HookEvent::PreToolUse, &pre),
+        capture_hook(HookEvent::PostToolUse, &post),
+        capture_hook(HookEvent::SubagentStop, &stop),
+        capture_hook(HookEvent::TurnEnd, &turn),
+    ]);
 
     let mut spawner =
-        AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_hooks(hooks);
+        AgentSpawner::new(wire.clone(), Arc::new(stub_registry(&["read"])), TEST_MODEL)
+            .with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Yolo)))
+            .with_hooks(hooks);
     spawner.session_id = Some("parent-session-42".to_owned());
 
     let result = spawner
@@ -124,10 +130,18 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
         .unwrap();
     assert_eq!(result.text, "done");
 
-    let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
-    assert!(recorded.contains(r#""SubagentStop""#));
-    assert!(recorded.contains(r#""last_assistant_message":"done""#));
-    assert!(recorded.contains(r#""session_id":"parent-session-42""#));
+    for path in [&pre, &post, &stop] {
+        assert_eq!(recorded_hook(path)["session_id"], "parent-session-42");
+    }
+    assert_eq!(recorded_hook(&stop)["last_assistant_message"], "done");
+    let telemetry = recorded_hook(&turn);
+    let key = telemetry["session_id"].as_str().unwrap();
+    assert!(key.starts_with("subagent-"));
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    for req in requests {
+        assert_eq!(req.prompt_cache_key.as_deref(), Some(key));
+    }
 }
 
 #[tokio::test]
@@ -1086,7 +1100,12 @@ async fn spawn_persist_new_creates_linked_child_session_and_persists_messages() 
         .create_session("parent-1", "Parent", TEST_MODEL, "/work")
         .expect("create parent");
 
-    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+    let turn = dir.path().join("turn");
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_hooks(HookRunner::new(vec![capture_hook(
+            HookEvent::TurnEnd,
+            &turn,
+        )]))
         .with_session_store(Arc::clone(&store));
 
     let mut spec = SpawnSpec::new("investigate lineage", dir.path());
@@ -1099,6 +1118,11 @@ async fn spawn_persist_new_creates_linked_child_session_and_persists_messages() 
     let result = spawner.spawn(spec).await.unwrap();
     let child_id = result.session_id.expect("persisted child session id");
     assert_eq!(result.text, "child response");
+    assert_eq!(recorded_hook(&turn)["session_id"], child_id);
+    assert_eq!(
+        wire.recorded_requests()[0].prompt_cache_key.as_deref(),
+        Some(child_id.as_str())
+    );
 
     let store_guard = store.lock().unwrap();
     let children = store_guard.list_child_sessions("parent-1").unwrap();
@@ -3339,6 +3363,18 @@ async fn raw_fallback_background_team_first_turn_error_enriches_state_event_and_
     );
 
     _ = team.shutdown_all().await;
+}
+
+fn capture_hook(event: HookEvent, path: &std::path::Path) -> HookConfig {
+    command_hook(
+        event,
+        None,
+        mock_hook_command(&["capture", &path.to_string_lossy()]),
+    )
+}
+
+fn recorded_hook(path: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
 fn stub_registry(names: &[&'static str]) -> ToolRegistry {

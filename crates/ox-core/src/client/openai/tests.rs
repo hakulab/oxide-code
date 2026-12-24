@@ -71,6 +71,7 @@ async fn streams_reasoning_text_tool_call_and_usage() {
         }],
         max_output_tokens: Some(256),
         reasoning_effort: Some(ReasoningEffort::High),
+        prompt_cache_key: None,
     };
 
     let mut stream = wire.stream(req).await.unwrap();
@@ -140,6 +141,7 @@ async fn extra_headers_authorization_takes_precedence_over_api_key() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let mut stream = wire.stream(req).await.unwrap();
@@ -166,6 +168,7 @@ async fn http_error_status_returns_client_error() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let Err(err) = wire.stream(req).await else {
@@ -289,6 +292,19 @@ async fn response_failed_and_error_events_return_stream_parse_error() {
     assert!(matches!(err2, ClientError::StreamParse(ref msg) if msg == "internal error"));
 }
 
+#[test]
+fn responses_request_only_sends_nonempty_prompt_cache_keys() {
+    let mut req = replay_request();
+    for key in [None, Some(""), Some("session-a")] {
+        req.prompt_cache_key = key.map(str::to_owned);
+        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+        match key {
+            None | Some("") => assert!(encoded.get("prompt_cache_key").is_none()),
+            Some(value) => assert_eq!(encoded["prompt_cache_key"], value),
+        }
+    }
+}
+
 fn replay_request() -> Request {
     Request {
         model: "gpt-6.2".into(),
@@ -334,6 +350,7 @@ fn replay_request() -> Request {
         }],
         max_output_tokens: Some(512),
         reasoning_effort: Some(ReasoningEffort::Max),
+        prompt_cache_key: None,
     }
 }
 
@@ -441,6 +458,7 @@ fn maps_reasoning_effort_levels() {
             tools: Vec::new(),
             max_output_tokens: None,
             reasoning_effort: Some(effort),
+            prompt_cache_key: None,
         };
         let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
         assert_eq!(
@@ -492,6 +510,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
 
     let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
@@ -582,6 +601,7 @@ fn flushes_attachment_parts_around_non_message_blocks() {
         tools: Vec::new(),
         max_output_tokens: None,
         reasoning_effort: None,
+        prompt_cache_key: None,
     };
     let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
     assert_eq!(encoded["input"][0]["type"], "message");

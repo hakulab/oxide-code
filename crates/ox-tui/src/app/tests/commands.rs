@@ -584,7 +584,6 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
         .with_provider(TEST_PROVIDER)
         .with_session_id("session-9")
         .with_context_window(200_000)
-        .with_auto_compact_threshold_pct(85)
         .with_messages(vec![
             Message::user("<compaction-summary>Prior summary text here.</compaction-summary>")
                 .with_compaction(ox_core::compaction::CompactionMetadata {
@@ -646,7 +645,18 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
                 ],
             ),
         ]);
-    app.set_context_metadata(500, 1_500, 12);
+    app.set_context_metadata(ox_core::context::AgentContextMetadata {
+        prompt_breakdown: ox_core::prompt::PromptTokenBreakdown {
+            total_tokens: 500,
+            instructions_tokens: 500,
+            ..Default::default()
+        },
+        tool_schema_tokens: 1_500,
+        tool_count: 12,
+        deferred_tools_loaded: 2,
+        auto_compact_threshold_pct: Some(85),
+        compaction_threshold_tokens: None,
+    });
 
     let snap = app.session_context_snapshot();
     assert_eq!(snap.model, TEST_MODEL);
@@ -675,11 +685,14 @@ fn context_command_opens_context_breakdown_info_overlay() {
     let mut app = test_app()
         .with_context_window(100_000)
         .with_messages(vec![Message::user("hello")]);
-    app.set_prompt_breakdown(ox_core::prompt::PromptTokenBreakdown {
-        instructions_tokens: 1_200,
-        skills_tokens: 300,
-        mcp_index_tokens: 500,
-        total_tokens: 2_000,
+    app.set_context_metadata(ox_core::context::AgentContextMetadata {
+        prompt_breakdown: ox_core::prompt::PromptTokenBreakdown {
+            instructions_tokens: 1_200,
+            skills_tokens: 300,
+            mcp_index_tokens: 500,
+            total_tokens: 2_000,
+        },
+        ..Default::default()
     });
 
     app.set_input("/context".into());

@@ -220,19 +220,33 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
     let mut app = App::new(TEST_MODEL)
         .with_provider(TEST_PROVIDER)
         .with_session_id("session-42")
-        .with_context_window(200_000)
-        .with_auto_compact_threshold_pct(85);
-    app.set_context_metadata(1_000, 2_000, 8);
+        .with_context_window(200_000);
     let mut active_turn = ActiveTurn::default();
     let mut turn_persistence = TurnPersistence::default();
-    let mut host = TestHost::<TestBackend>::default();
+    let mut host = TestHost::<TestBackend> {
+        on_sync_context_metadata: Box::new(|app| {
+            app.set_context_metadata(ox_core::context::AgentContextMetadata {
+                prompt_breakdown: ox_core::prompt::PromptTokenBreakdown {
+                    total_tokens: 1_000,
+                    instructions_tokens: 1_000,
+                    ..Default::default()
+                },
+                tool_schema_tokens: 2_000,
+                tool_count: 8,
+                deferred_tools_loaded: 1,
+                auto_compact_threshold_pct: Some(85),
+                compaction_threshold_tokens: None,
+            });
+        }),
+        ..TestHost::default()
+    };
 
     handle_agent_event(
         Some(AgentEvent::ToolCallStart {
             id: "call_1".into(),
-            name: "bash".into(),
-            arguments: serde_json::json!({ "command": "ls" }),
-            summary: Some("ls".into()),
+            name: ox_core::tools::LOAD_TOOL_SCHEMAS_NAME.into(),
+            arguments: serde_json::json!({ "names": ["search"] }),
+            summary: None,
         }),
         &mut app,
         &mut turn_persistence,
@@ -244,9 +258,9 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
     handle_agent_event(
         Some(AgentEvent::ToolResult {
             call_id: "call_1".into(),
-            name: "bash".into(),
-            content: "Cargo.toml\nsrc".into(),
-            is_error: true,
+            name: ox_core::tools::LOAD_TOOL_SCHEMAS_NAME.into(),
+            content: "Loaded search".into(),
+            is_error: false,
             display: None,
         }),
         &mut app,
@@ -270,6 +284,7 @@ fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
     assert_eq!(snapshot.system_tokens, 1_000);
     assert_eq!(snapshot.tool_schema_tokens, 2_000);
     assert_eq!(snapshot.tool_count, 8);
+    assert_eq!(snapshot.deferred_tools_loaded, 1);
 }
 
 #[test]

@@ -7,7 +7,7 @@ mod steering;
 mod tools;
 mod turn;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -25,7 +25,7 @@ use self::hooks::{
     TurnEndTelemetry, last_role_text, run_session_end_for_runtime, run_session_end_hook,
     run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
-use self::tools::{ToolBatchParams, execute_tools, inject_pinned_skills, preloaded_skills};
+use self::tools::{ToolBatchParams, execute_tools, load_pinned_skills, preloaded_skills};
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
 use crate::catalog::{CatalogModel, ModelPricing};
@@ -37,7 +37,7 @@ use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
-use crate::session::{SessionLease, SessionStore};
+use crate::session::{SessionLease, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
 use crate::tools::{
@@ -384,6 +384,65 @@ pub trait PermissionHandler: Send + Sync {
 pub type SystemPromptRefresher =
     Arc<dyn Fn(&str) -> (Option<String>, Option<PromptTokenBreakdown>) + Send + Sync>;
 
+/// Session-scoped active deferred tool state persisted across [`Agent::run`] calls.
+#[derive(Debug, Default)]
+struct ActiveDeferredToolsState {
+    tools: BTreeMap<String, DeferredToolUsage>,
+    next_seq: usize,
+}
+
+#[derive(Debug)]
+struct DeferredToolUsage {
+    first_activation: usize,
+    last_use: usize,
+}
+
+impl ActiveDeferredToolsState {
+    fn activate(&mut self, name: String) {
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.tools
+            .entry(name)
+            .and_modify(|usage| usage.last_use = self.next_seq)
+            .or_insert(DeferredToolUsage {
+                first_activation: self.next_seq,
+                last_use: self.next_seq,
+            });
+    }
+
+    fn prune(&mut self, registry: &ToolRegistry, max_chars: usize) {
+        let recency = self
+            .tools
+            .iter()
+            .map(|(name, usage)| (name.clone(), usage.last_use))
+            .collect();
+        let kept = crate::compaction::prune_deferred_tools(&recency, registry, max_chars);
+        self.tools.retain(|name, _| kept.contains_key(name));
+    }
+
+    fn retain_registered(&mut self, registry: &ToolRegistry) {
+        self.tools.retain(|name, _| {
+            registry
+                .get_with_spec(name)
+                .is_some_and(|(_, s)| s.deferred)
+        });
+    }
+}
+
+/// Cached pinned skill names and rendered system block for a session epoch.
+#[derive(Debug, Clone, Default)]
+struct CachedPinnedSkills {
+    names: Vec<String>,
+    block: Option<String>,
+}
+
+/// Session-scoped `SessionStart` hook and pinned-skill cache persisted across [`Agent::run`] calls.
+#[derive(Debug, Default)]
+struct SessionStartState {
+    completed: bool,
+    context: Option<String>,
+    pinned_skills: Option<CachedPinnedSkills>,
+}
+
 /// Shared runtime dependencies cloned once per [`Agent`] run.
 #[derive(Clone)]
 pub(super) struct AgentRuntime {
@@ -405,6 +464,16 @@ pub(super) struct AgentRuntime {
     pub(super) session_mode: Arc<RwLock<SessionMode>>,
     pub(super) session_end_count: Arc<AtomicU64>,
     auto_compaction_state: Arc<Mutex<AutoCompactionState>>,
+    active_deferred_tools: Arc<Mutex<ActiveDeferredToolsState>>,
+    session_start_state: Arc<Mutex<SessionStartState>>,
+    telemetry_session_id: Option<String>,
+    ephemeral_cache_key: String,
+}
+
+struct ActiveToolSpecs {
+    specs: Vec<ToolSpec>,
+    registered: u64,
+    catalog: Option<String>,
 }
 
 impl AgentRuntime {
@@ -413,6 +482,69 @@ impl AgentRuntime {
             .as_ref()
             .map(|(_, id)| id.clone())
             .or_else(|| self.tool_ctx.session_id.clone())
+    }
+
+    fn telemetry_session_id(&self) -> Option<String> {
+        self.telemetry_session_id
+            .clone()
+            .or_else(|| self.session_id())
+    }
+
+    fn prompt_cache_key(&self) -> String {
+        self.telemetry_session_id()
+            .unwrap_or_else(|| self.ephemeral_cache_key.clone())
+    }
+
+    fn build_active_tool_specs(&self, mode: SessionMode) -> ActiveToolSpecs {
+        let (mut specs, mut deferred): (Vec<_>, Vec<_>) = self
+            .tools
+            .available_specs_for_mode(mode == SessionMode::Plan)
+            .partition(|spec| !spec.deferred);
+        let registered = u64::try_from(specs.len() + deferred.len()).unwrap_or(u64::MAX);
+
+        if mode == SessionMode::Plan
+            && self.is_teammate()
+            && !specs.iter().any(|spec| spec.name == SEND_MESSAGE_TOOL_NAME)
+            && let Some(tool) = self.tools.get(SEND_MESSAGE_TOOL_NAME)
+        {
+            specs.push(tool.spec());
+        }
+        if !deferred.is_empty() {
+            specs.push(load_tool_schemas_spec());
+        }
+        if mode == SessionMode::Plan && self.is_root_agent() {
+            specs.push(exit_plan_mode_spec());
+        }
+
+        let catalog = if self.include_deferred_catalog {
+            format_deferred_tools_section(&deferred)
+        } else {
+            None
+        };
+
+        // New activations append to the request prefix, independent of recency and tool names.
+        if !deferred.is_empty() {
+            let active = lock_unpoisoned(&self.active_deferred_tools);
+            deferred.retain(|spec| active.tools.contains_key(&spec.name));
+            deferred.sort_by_key(|spec| active.tools[&spec.name].first_activation);
+            specs.extend(deferred);
+        }
+        ActiveToolSpecs {
+            specs,
+            registered,
+            catalog,
+        }
+    }
+
+    fn is_root_agent(&self) -> bool {
+        self.tool_ctx.agent_id.as_deref() == Some(ROOT_AGENT_ID)
+    }
+
+    fn is_teammate(&self) -> bool {
+        self.tool_ctx
+            .agent_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("teammate:"))
     }
 }
 
@@ -454,6 +586,10 @@ impl Agent {
                 session_mode,
                 session_end_count: Arc::new(AtomicU64::new(0)),
                 auto_compaction_state: Arc::default(),
+                active_deferred_tools: Arc::default(),
+                session_start_state: Arc::default(),
+                telemetry_session_id: None,
+                ephemeral_cache_key: generate_session_id(),
             },
             config,
         }
@@ -552,26 +688,38 @@ impl Agent {
     ///
     /// Acquires a liveness lease for the new session before releasing any previous lease.
     pub fn set_session(&mut self, store: Arc<Mutex<SessionStore>>, session_id: impl Into<String>) {
-        let id = session_id.into();
-        let new_lease = acquire_agent_lease(&store, &id);
+        self.bind_session(Some(store), session_id.into());
+    }
+
+    fn bind_session(&mut self, store: Option<Arc<Mutex<SessionStore>>>, id: String) {
+        let session_changed = self.runtime.session_id().as_deref() != Some(id.as_str());
+        let new_lease = store
+            .as_ref()
+            .and_then(|store| acquire_agent_lease(store, &id));
+        self.runtime.telemetry_session_id = None;
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
             *write_unpoisoned(shared) = Some(id.clone());
         }
-        self.runtime.session = Some((store, id));
+        self.runtime.session = store.map(|store| (store, id));
         self.runtime.session_lease = new_lease;
-        self.reset_context_fill();
+        if session_changed {
+            self.reset_session_state();
+        } else {
+            self.reset_context_fill();
+        }
     }
 
     /// Detaches any persistent [`SessionStore`] binding and releases its liveness lease.
     pub fn clear_session(&mut self) {
+        self.runtime.telemetry_session_id = None;
         self.runtime.tool_ctx.session_id = None;
         if let Some(shared) = &self.runtime.shared_session_id {
             *write_unpoisoned(shared) = None;
         }
         self.runtime.session = None;
         self.runtime.session_lease = None;
-        self.reset_context_fill();
+        self.reset_session_state();
     }
 
     /// Returns the active [`AgentConfig`] for this agent.
@@ -635,6 +783,11 @@ impl Agent {
         self
     }
 
+    pub(crate) fn with_telemetry_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.runtime.telemetry_session_id = Some(session_id.into());
+        self
+    }
+
     /// Returns the active [`AttachmentResolver`] attached to this agent, if any.
     pub fn attachment_resolver(&self) -> Option<&Arc<AttachmentResolver>> {
         self.runtime.attachment_resolver.as_ref()
@@ -662,8 +815,14 @@ impl Agent {
         Arc::clone(&self.runtime.session_mode)
     }
 
+    pub(crate) fn active_tool_specs(&self) -> (Vec<ToolSpec>, u64) {
+        let tools = self.runtime.build_active_tool_specs(self.session_mode());
+        (tools.specs, tools.registered)
+    }
+
     /// Replaces the [`ToolRegistry`] attached to this agent.
     pub fn set_tools(&mut self, tools: Arc<ToolRegistry>) {
+        lock_unpoisoned(&self.runtime.active_deferred_tools).retain_registered(&tools);
         self.runtime.tools = tools;
     }
 
@@ -750,27 +909,26 @@ impl Agent {
     /// Updates the active session identifier on the tool context and, when attached, the
     /// [`SessionStore`] binding and its liveness lease.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
-        let id = session_id.into();
-        let new_lease = self
+        let store = self
             .runtime
             .session
             .as_ref()
-            .and_then(|(store, _)| acquire_agent_lease(store, &id));
-        self.runtime.tool_ctx.session_id = Some(id.clone());
-        if let Some(shared) = &self.runtime.shared_session_id {
-            *write_unpoisoned(shared) = Some(id.clone());
-        }
-        if let Some((_, active_id)) = &mut self.runtime.session {
-            *active_id = id;
-        }
-        self.runtime.session_lease = new_lease;
-        self.reset_context_fill();
+            .map(|(store, _)| Arc::clone(store));
+        self.bind_session(store, session_id.into());
     }
 
     /// Resets context fill and the high-water circuit breaker for future runs.
     /// Runs already in progress keep their own state so late usage cannot undo the reset.
     pub fn reset_context_fill(&mut self) {
         self.runtime.auto_compaction_state = Arc::default();
+    }
+
+    /// Starts a fresh prompt cache and context budget without changing the session binding or mode.
+    pub fn reset_session_state(&mut self) {
+        self.runtime.auto_compaction_state = Arc::default();
+        self.runtime.active_deferred_tools = Arc::default();
+        self.runtime.session_start_state = Arc::default();
+        self.runtime.ephemeral_cache_key = generate_session_id();
     }
 
     /// Fires configured [`HookEvent::SessionEnd`](crate::hooks::HookEvent::SessionEnd) hooks for
@@ -828,7 +986,6 @@ impl Agent {
                 external_cancel,
                 detach,
                 cancelled_messages,
-                active_deferred_tools: BTreeMap::new(),
                 turns: 0,
                 stop_block_count: 0,
                 loaded_skills: HashSet::new(),
@@ -859,18 +1016,6 @@ impl RunContext {
     pub(super) fn set_session_mode(&self, mode: SessionMode) {
         *write_unpoisoned(&self.runtime.session_mode) = mode;
     }
-
-    pub(super) fn is_root_agent(&self) -> bool {
-        self.runtime.tool_ctx.agent_id.as_deref() == Some(ROOT_AGENT_ID)
-    }
-
-    pub(super) fn is_teammate(&self) -> bool {
-        self.runtime
-            .tool_ctx
-            .agent_id
-            .as_deref()
-            .is_some_and(|id| id.starts_with("teammate:"))
-    }
 }
 
 struct ReceiverStream(mpsc::UnboundedReceiver<AgentEvent>);
@@ -898,7 +1043,6 @@ struct LoopState {
     external_cancel: Option<CancellationToken>,
     detach: Option<DetachHandle>,
     cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
-    active_deferred_tools: BTreeMap<String, usize>,
     turns: usize,
     stop_block_count: usize,
     loaded_skills: HashSet<String>,
@@ -955,12 +1099,23 @@ impl LoopState {
     fn sync_system_and_loaded_skills(&mut self, apply_system_additions: bool) {
         self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
         if apply_system_additions {
-            self.injected_pinned_skills = inject_pinned_skills(
-                &self.ctx.runtime.skills,
-                &self.config.pinned_skills,
-                &mut self.config.system,
-                &self.loaded_skills,
-            );
+            let cached = {
+                let mut state = lock_unpoisoned(&self.ctx.runtime.session_start_state);
+                state
+                    .pinned_skills
+                    .get_or_insert_with(|| {
+                        load_pinned_skills(
+                            &self.ctx.runtime.skills,
+                            &self.config.pinned_skills,
+                            &self.loaded_skills,
+                        )
+                    })
+                    .clone()
+            };
+            self.injected_pinned_skills = cached.names;
+            if let Some(block) = cached.block.as_deref() {
+                append_system_context(&mut self.config.system, block);
+            }
             if let Some(session_ctx) = self.session_start_context.as_deref() {
                 append_system_context(&mut self.config.system, session_ctx);
             }
@@ -1012,8 +1167,14 @@ impl LoopState {
         };
 
         let mode = self.ctx.session_mode();
-        let (specs, catalog) = self.build_active_tool_specs(mode);
-        let req = build_turn_request(&self.config, mode, wire_messages, specs, catalog.as_deref());
+        let tools = self.ctx.runtime.build_active_tool_specs(mode);
+        let req = build_turn_request(
+            &self.config,
+            mode,
+            wire_messages,
+            tools,
+            self.ctx.runtime.prompt_cache_key(),
+        );
 
         let turn = match run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
         {
@@ -1074,44 +1235,6 @@ impl LoopState {
 
         self.execute_turn_tools(turn.tool_calls, cancel.as_ref())
             .await
-    }
-
-    fn build_active_tool_specs(&self, mode: SessionMode) -> (Vec<ToolSpec>, Option<String>) {
-        let read_only = mode == SessionMode::Plan;
-        let active_names: BTreeSet<&str> = self
-            .active_deferred_tools
-            .keys()
-            .map(String::as_str)
-            .collect();
-        let mut specs = self
-            .ctx
-            .runtime
-            .tools
-            .active_specs_for_mode(&active_names, read_only);
-        if mode == SessionMode::Plan
-            && self.ctx.is_teammate()
-            && !specs.iter().any(|spec| spec.name == SEND_MESSAGE_TOOL_NAME)
-            && let Some(tool) = self.ctx.runtime.tools.get(SEND_MESSAGE_TOOL_NAME)
-        {
-            specs.push(tool.spec());
-        }
-        let tools = &self.ctx.runtime.tools;
-        let (has_deferred, catalog) = if self.ctx.runtime.include_deferred_catalog {
-            let deferred = tools.deferred_specs_for_mode(read_only);
-            (
-                !deferred.is_empty(),
-                format_deferred_tools_section(&deferred),
-            )
-        } else {
-            (tools.has_deferred_for_mode(read_only), None)
-        };
-        if has_deferred {
-            specs.push(load_tool_schemas_spec());
-        }
-        if mode == SessionMode::Plan && self.ctx.is_root_agent() {
-            specs.push(exit_plan_mode_spec());
-        }
-        (specs, catalog)
     }
 
     async fn emit_turn_end(
@@ -1184,8 +1307,6 @@ impl LoopState {
             &self.ctx,
             ToolBatchParams {
                 loaded_skills: &mut self.loaded_skills,
-                active_deferred_tools: &mut self.active_deferred_tools,
-                current_turn: self.turns,
                 tool_calls,
                 last_assistant_message: last_assistant_message.as_deref(),
                 model: Some(self.config.model.as_str()),
@@ -1232,11 +1353,11 @@ fn build_turn_request(
     config: &AgentConfig,
     session_mode: SessionMode,
     messages: Vec<Message>,
-    tools: Vec<ToolSpec>,
-    catalog: Option<&str>,
+    tools: ActiveToolSpecs,
+    prompt_cache_key: String,
 ) -> Request {
     let mut system = config.system.clone();
-    if let Some(catalog) = catalog {
+    if let Some(catalog) = tools.catalog.as_deref() {
         append_system_context(&mut system, catalog);
     }
     if session_mode == SessionMode::Plan {
@@ -1246,9 +1367,10 @@ fn build_turn_request(
         model: config.model.clone(),
         system,
         messages,
-        tools,
+        tools: tools.specs,
         max_output_tokens: config.max_output_tokens,
         reasoning_effort: config.reasoning_effort,
+        prompt_cache_key: Some(prompt_cache_key),
     }
 }
 

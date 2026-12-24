@@ -340,33 +340,6 @@ impl ToolRegistry {
         self.available_specs_for_mode(false).collect()
     }
 
-    /// Returns `true` if any registered tool matching `read_only` filtering has
-    /// [`ToolSpec::deferred`] set.
-    pub fn has_deferred_for_mode(&self, read_only: bool) -> bool {
-        self.available_specs_for_mode(read_only)
-            .any(|spec| spec.deferred)
-    }
-
-    /// Returns [`ToolSpec`] entries for all available deferred tools matching `read_only`
-    /// filtering in deterministic name order.
-    pub(crate) fn deferred_specs_for_mode(&self, read_only: bool) -> Vec<ToolSpec> {
-        self.available_specs_for_mode(read_only)
-            .filter(|spec| spec.deferred)
-            .collect()
-    }
-
-    /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
-    /// in `active_deferred`, restricting to `read_only` tools when `read_only` is `true`.
-    pub fn active_specs_for_mode(
-        &self,
-        active_deferred: &BTreeSet<&str>,
-        read_only: bool,
-    ) -> Vec<ToolSpec> {
-        self.available_specs_for_mode(read_only)
-            .filter(|spec| !spec.deferred || active_deferred.contains(spec.name.as_str()))
-            .collect()
-    }
-
     pub(crate) fn available_specs_for_mode(
         &self,
         read_only: bool,
@@ -692,73 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_deferred_and_active_specs_filter_correctly() {
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubTool::new("eager")));
-        assert!(!registry.has_deferred_for_mode(false));
-
-        registry.register(Arc::new(StubTool::new("mcp__alpha").deferred()));
-        registry.register(Arc::new(StubTool::new("mcp__beta").deferred()));
-        assert!(registry.has_deferred_for_mode(false));
-
-        let active_none: Vec<String> = registry
-            .active_specs_for_mode(&BTreeSet::new(), false)
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
-        assert_eq!(active_none, vec!["eager"]);
-
-        let active_alpha = BTreeSet::from(["mcp__alpha"]);
-        let active_some: Vec<String> = registry
-            .active_specs_for_mode(&active_alpha, false)
-            .into_iter()
-            .map(|s| s.name)
-            .collect();
-        assert_eq!(active_some, vec!["eager", "mcp__alpha"]);
-    }
-
-    #[test]
-    fn deferred_specs_for_mode_filters_by_mode_and_subagent_visibility() {
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubTool::new("eager_read").read_only()));
-        registry.register(Arc::new(StubTool::new("mcp__zeta_write").deferred()));
-        registry.register(Arc::new(
-            StubTool::new("mcp__alpha_read").deferred().read_only(),
-        ));
-        registry.register(Arc::new(
-            StubTool::new("mcp__private_read")
-                .deferred()
-                .read_only()
-                .subagent_only(),
-        ));
-
-        let all_names: Vec<String> = registry
-            .deferred_specs_for_mode(false)
-            .into_iter()
-            .map(|spec| spec.name)
-            .collect();
-        assert_eq!(all_names, vec!["mcp__alpha_read", "mcp__zeta_write"]);
-
-        let read_only_names: Vec<String> = registry
-            .deferred_specs_for_mode(true)
-            .into_iter()
-            .map(|spec| spec.name)
-            .collect();
-        assert_eq!(read_only_names, vec!["mcp__alpha_read"]);
-
-        registry.set_include_subagent_only(true);
-        let subagent_ro_names: Vec<String> = registry
-            .deferred_specs_for_mode(true)
-            .into_iter()
-            .map(|spec| spec.name)
-            .collect();
-        assert_eq!(
-            subagent_ro_names,
-            vec!["mcp__alpha_read", "mcp__private_read"]
-        );
-    }
-
-    #[test]
     fn registry_hides_subagent_only_tools_until_enabled_and_exposes_them_for_subagents() {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(StubTool::new("shared").read_only()));
@@ -777,7 +683,6 @@ mod tests {
         assert_eq!(root_specs, vec!["shared"]);
         assert!(registry.get("mcp__private_read").is_none());
         assert!(registry.get("mcp__private_write").is_none());
-        assert!(!registry.has_deferred_for_mode(false));
 
         let (out, activated) = execute_load_tool_schemas_filtered(
             &json!({ "names": ["mcp__private_write"] }),
@@ -798,7 +703,6 @@ mod tests {
             vec!["mcp__private_read", "mcp__private_write", "shared"]
         );
         assert!(subagent_visible.get("mcp__private_write").is_some());
-        assert!(subagent_visible.has_deferred_for_mode(false));
 
         let subagent_ro = crate::subagent::filter_tool_registry(&registry, None, true);
         let subagent_ro_names: Vec<String> =

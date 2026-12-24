@@ -176,7 +176,7 @@ Response:
 
 Each entry in `tools` accepts these optional fields:
 
-- `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
+- `deferred` (`boolean`, default `false`): When `true`, the host includes the tool's full schema in subsequent requests once the model loads it via `load_tool_schemas` or calls the tool directly. Active schemas carry across prompts and may be pruned during compaction.
 - `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when [`read_only` filtering][Subagents] is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
 - `backgroundable` (`boolean`, default `false`): When `true` and the plugin advertises `capabilities.task_detach`, the host can promote an active foreground `tool/call` for this tool to a background task via `task/detach`.
 - `subagent_only` (`boolean`, default `false`): When `true`, the host excludes the tool from the root agent's tool registry and exposes it only to spawned subagents (still subject to `read_only` and `allowed_tools` filtering).

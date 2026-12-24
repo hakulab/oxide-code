@@ -1,6 +1,6 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -10,7 +10,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentEvent, DetachHandle, RunContext, append_system_context};
+use super::{AgentEvent, CachedPinnedSkills, DetachHandle, RunContext, append_system_context};
 use crate::hooks::{HookEvent, HookInput, HookOutcome, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{ContentBlock, ToolSpec};
@@ -82,8 +82,6 @@ impl<'a> PreparedToolCall<'a> {
 struct ToolBatchState<'a> {
     loaded_skills: &'a mut HashSet<String>,
     batch_loaded_skills: Vec<String>,
-    active_deferred_tools: &'a mut BTreeMap<String, usize>,
-    current_turn: usize,
     last_assistant_message: Option<&'a str>,
     model: Option<&'a str>,
     provider: Option<&'a str>,
@@ -102,8 +100,6 @@ impl ToolBatchState<'_> {
 
 pub(super) struct ToolBatchParams<'a> {
     pub(super) loaded_skills: &'a mut HashSet<String>,
-    pub(super) active_deferred_tools: &'a mut BTreeMap<String, usize>,
-    pub(super) current_turn: usize,
     pub(super) tool_calls: Vec<(String, String, Value)>,
     pub(super) last_assistant_message: Option<&'a str>,
     pub(super) model: Option<&'a str>,
@@ -118,8 +114,6 @@ pub(super) async fn execute_tools(
 ) -> Option<(Vec<ContentBlock>, Vec<String>)> {
     let ToolBatchParams {
         loaded_skills,
-        active_deferred_tools,
-        current_turn,
         tool_calls,
         last_assistant_message,
         model,
@@ -130,8 +124,6 @@ pub(super) async fn execute_tools(
     let mut state = ToolBatchState {
         loaded_skills,
         batch_loaded_skills: Vec::new(),
-        active_deferred_tools,
-        current_turn,
         last_assistant_message,
         model,
         provider,
@@ -226,23 +218,23 @@ pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {
         .collect()
 }
 
-pub(super) fn inject_pinned_skills(
+pub(super) fn load_pinned_skills(
     skills: &SkillRegistry,
     pinned: &[String],
-    system: &mut Option<String>,
     preloaded: &HashSet<String>,
-) -> Vec<String> {
-    let mut injected = Vec::new();
+) -> CachedPinnedSkills {
+    let mut names = Vec::new();
+    let mut block = None;
     for raw_name in pinned {
         let name = raw_name.trim();
-        if name.is_empty() || preloaded.contains(name) || injected.iter().any(|seen| seen == name) {
+        if name.is_empty() || preloaded.contains(name) || names.iter().any(|seen| seen == name) {
             continue;
         }
         match skills.load_body(name) {
             Ok(body) => {
                 let formatted = format_loaded_skill(name, &body);
-                append_system_context(system, &formatted);
-                injected.push(name.to_owned());
+                append_system_context(&mut block, &formatted);
+                names.push(name.to_owned());
             }
             Err(err) => {
                 tracing::warn!(
@@ -253,7 +245,7 @@ pub(super) fn inject_pinned_skills(
             }
         }
     }
-    injected
+    CachedPinnedSkills { names, block }
 }
 
 fn emit_tool_result(
@@ -354,17 +346,16 @@ async fn run_single_tool(
             &ctx.runtime.tools,
             mode == SessionMode::Plan,
         );
-        for tool_name in activated {
-            state
-                .active_deferred_tools
-                .insert(tool_name, state.current_turn);
+        if !activated.is_empty() {
+            let mut active = lock_unpoisoned(&ctx.runtime.active_deferred_tools);
+            for tool_name in activated {
+                active.activate(tool_name);
+            }
         }
         out
     } else {
         if call.is_deferred() {
-            state
-                .active_deferred_tools
-                .insert(name.to_owned(), state.current_turn);
+            lock_unpoisoned(&ctx.runtime.active_deferred_tools).activate(name.to_owned());
         }
         let tool_ctx = match state.cancel {
             Some(token) => ctx.runtime.tool_ctx.clone().with_cancel(token.clone()),
@@ -432,7 +423,7 @@ fn plan_mode_blocked_output(
     if ctx.session_mode() != SessionMode::Plan
         || name == EXIT_PLAN_MODE_TOOL_NAME
         || name == LOAD_TOOL_SCHEMAS_NAME
-        || (name == SEND_MESSAGE_TOOL_NAME && ctx.is_teammate())
+        || (name == SEND_MESSAGE_TOOL_NAME && ctx.runtime.is_teammate())
         || read_only == Some(true)
     {
         return None;
@@ -448,7 +439,7 @@ async fn execute_exit_plan_mode(
     arguments: &Value,
     summary: Option<&str>,
 ) -> ToolOutput {
-    if !ctx.is_root_agent() {
+    if !ctx.runtime.is_root_agent() {
         return ToolOutput::error(format!(
             "`{EXIT_PLAN_MODE_TOOL_NAME}` is only available to the root agent."
         ));

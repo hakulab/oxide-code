@@ -200,6 +200,8 @@ pub struct Request {
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional stable per-session prompt cache routing key.
+    pub prompt_cache_key: Option<String>,
 }
 
 /// Boxed stream of [`ResponseEvent`] items.
