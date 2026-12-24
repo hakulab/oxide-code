@@ -2,14 +2,15 @@
 
 use super::{
     BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, Side,
-    render_bar, render_label_spans, render_text_segment,
+    TextGitMode, render_bar, render_label_spans, render_text_segment,
 };
 use crate::color::{Style, StyledSpan, contrast_fg_for};
-use crate::config::StatusLineConfig;
+use crate::config::{StatusLineConfig, StatusLineRow};
 use crate::protocol::ResolvedTheme;
 
 pub(super) fn render_powerline_bar(
     config: &StatusLineConfig,
+    row: &StatusLineRow,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
@@ -28,12 +29,12 @@ pub(super) fn render_powerline_bar(
         pad_fill: Some(theme.status_bar),
     };
     render_bar(
-        config,
+        row,
         ctx,
         layout,
         |segment| {
             let (label, payload) =
-                render_text_segment(segment, config.context_thresholds, ctx, theme)?;
+                render_text_segment(segment, config, ctx, theme, TextGitMode::SingleSpan)?;
             Some(CollectedSlot {
                 label,
                 overhead: 3,

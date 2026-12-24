@@ -1,12 +1,20 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use insta::assert_snapshot;
-use serde_json::Value;
+use serde_json::{Value, json};
+use tempfile::tempdir;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use super::{format_mode_label, render_statusline_line, render_statusline_output};
+use super::{
+    StatuslineEngine, format_mode_label, render_statusline_line, render_statusline_output,
+    render_statusline_output_with_env, render_statusline_output_with_git,
+};
 use crate::color::{AnsiColor, Color, Effects, StyledSpan, parse_ansi_spans, rgb};
-use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
+use crate::config::{
+    DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle, StatusSegment,
+};
+use crate::git::GitInfo;
 use crate::protocol::{
     ContextInput, GlyphsInput, HitRegionAction, ModelInput, ResolvedTheme, SessionMode,
     StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, resolve_theme,
@@ -45,7 +53,14 @@ pub(super) fn strip_ansi(s: &str) -> String {
 }
 
 pub(super) fn assert_no_pua_chrome(text: &str) {
-    for glyph in ['\u{e0b0}', '\u{e0b2}', '\u{e0b4}', '\u{e0b6}'] {
+    for glyph in [
+        '\u{e0a0}',
+        '\u{e0b0}',
+        '\u{e0b2}',
+        '\u{e0b4}',
+        '\u{e0b6}',
+        '\u{f024b}',
+    ] {
         let code = u32::from(glyph);
         assert!(
             !text.contains(glyph),
@@ -166,7 +181,15 @@ fn collect_mode_matrix_rows() -> Vec<String> {
         ("plain", StatusLineStyle::Plain),
         ("powerline", StatusLineStyle::Powerline),
     ] {
-        let cfg = StatusLineConfig::default().with_style(style);
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::model(),
+                StatusSegment::mode(),
+                StatusSegment::context(),
+            ],
+            vec![StatusSegment::expanded()],
+        )
+        .with_style(style);
         for (glyph_label, nerd, ascii) in [
             ("unicode", false, false),
             ("nerd", true, false),
@@ -362,7 +385,15 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
 
 #[test]
 fn narrow_width_preserves_mode_over_context_and_yolo_over_model() {
-    let cfg = StatusLineConfig::default().with_style(StatusLineStyle::Plain);
+    let cfg = StatusLineConfig::with_segments(
+        vec![
+            StatusSegment::model(),
+            StatusSegment::mode(),
+            StatusSegment::context(),
+        ],
+        vec![StatusSegment::expanded()],
+    )
+    .with_style(StatusLineStyle::Plain);
     let outputs = BTreeMap::new();
 
     let mut plan_input = sample_input();
@@ -525,7 +556,15 @@ fn tiny_widths_never_exceed_budget_across_styles() {
         StatusLineStyle::Pill,
         StatusLineStyle::Powerline,
     ] {
-        let cfg = StatusLineConfig::default().with_style(style);
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::model(),
+                StatusSegment::mode(),
+                StatusSegment::context(),
+            ],
+            vec![StatusSegment::expanded()],
+        )
+        .with_style(style);
         for (ascii, nerd) in [(false, false), (false, true), (true, false), (true, true)] {
             for width in [0_u16, 1, 2, 3, 4, 15, 25, 40] {
                 let mut input = sample_input();
@@ -541,7 +580,9 @@ fn tiny_widths_never_exceed_budget_across_styles() {
                     plain_width <= usize::from(width),
                     "style={style:?} ascii={ascii} nerd={nerd} width={width} produced {plain:?} (w={plain_width})"
                 );
-                if matches!(style, StatusLineStyle::Plain | StatusLineStyle::Powerline) {
+                if matches!(style, StatusLineStyle::Plain | StatusLineStyle::Powerline)
+                    && !plain.is_empty()
+                {
                     assert_eq!(
                         plain.width(),
                         usize::from(width),
@@ -702,7 +743,15 @@ fn context_hit_region_aligns_after_double_width_cjk_model_name() {
         (StatusLineStyle::Plain, 12, 8, "Ctx: 21%"),
         (StatusLineStyle::Powerline, 11, 10, " Ctx: 21% "),
     ] {
-        let cfg = StatusLineConfig::default().with_style(style);
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::model(),
+                StatusSegment::mode(),
+                StatusSegment::context(),
+            ],
+            vec![StatusSegment::expanded()],
+        )
+        .with_style(style);
         let (line, region) =
             assert_context_region(&format!("{style:?}"), &cfg, &input, expected_slice);
         let plain = strip_ansi(&line);
@@ -755,6 +804,350 @@ fn raw_inputs_preserve_single_line_and_hit_region_alignment() {
         assert_eq!(region.col, expected_col, "{style:?}: plain={plain:?}");
         assert_eq!(region.width, expected_width, "{style:?}: plain={plain:?}");
     }
+}
+
+#[test]
+fn default_two_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
+    let git = GitInfo {
+        branch: "main".to_owned(),
+        ahead: 2,
+        behind: 1,
+        staged: 1,
+        modified: 1,
+        untracked: 0,
+        conflicts: 0,
+        is_worktree: false,
+    };
+    let mut entries = Vec::new();
+
+    for (style_label, style) in [
+        ("pill", StatusLineStyle::Pill),
+        ("plain", StatusLineStyle::Plain),
+        ("powerline", StatusLineStyle::Powerline),
+    ] {
+        let cfg = StatusLineConfig::default().with_style(style);
+        for (glyph_label, nerd, ascii) in [
+            ("unicode", false, false),
+            ("nerd", true, false),
+            ("ascii", false, true),
+        ] {
+            let mut input = sample_input();
+            input.cwd = "/home/user/src/oxide-code".to_owned();
+            input.cost_usd = Some(0.42);
+            input.width = 56;
+            input.glyphs.nerd = nerd;
+            input.glyphs.ascii = ascii;
+
+            let out = render_statusline_output_with_env(
+                &cfg,
+                &input,
+                &BTreeMap::new(),
+                Some(&git),
+                Some(Path::new("/home/user")),
+                None,
+            );
+            assert_eq!(out.lines.len(), 2, "{style_label}/{glyph_label}");
+            assert_eq!(out.regions.len(), 1, "{style_label}/{glyph_label}");
+            assert_eq!(out.regions[0].row, 1, "{style_label}/{glyph_label}");
+
+            let row0 = strip_ansi(&out.lines[0]);
+            let row1 = strip_ansi(&out.lines[1]);
+            if ascii || !nerd {
+                assert_no_pua_chrome(&row0);
+                assert_no_pua_chrome(&row1);
+            }
+            entries.push(format!(
+                "{style_label:9} {glyph_label:7} r0: |{row0}|\n{style_label:9} {glyph_label:7} r1: |{row1}|"
+            ));
+        }
+    }
+
+    assert_snapshot!(
+        entries.join("\n"),
+        @"
+    pill      unicode r0: | oxide-code   main +! ↑2↓1 |
+    pill      unicode r1: | Test Model   ◔ 21%   $0.42                    expanded |
+    pill      nerd    r0: |\u{e0b6}\u{f024b} oxide-code\u{e0b4} \u{e0b6}\u{e0a0} main +! ↑2↓1\u{e0b4}|
+    pill      nerd    r1: |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4} \u{e0b6}$0.42\u{e0b4}                  \u{e0b6}expanded\u{e0b4}|
+    pill      ascii   r0: |[oxide-code] [main +! >2<1]|
+    pill      ascii   r1: |[Test Model] [21%] [$0.42]                    [expanded]|
+    plain     unicode r0: | oxide-code · main +! ↑2↓1                              |
+    plain     unicode r1: | Test Model · Ctx: 21% · $0.42                 expanded |
+    plain     nerd    r0: | \u{f024b} oxide-code · \u{e0a0} main +! ↑2↓1                          |
+    plain     nerd    r1: | Test Model · Ctx: 21% · $0.42                 expanded |
+    plain     ascii   r0: | oxide-code · main +! >2<1                              |
+    plain     ascii   r1: | Test Model · Ctx: 21% · $0.42                 expanded |
+    powerline unicode r0: | oxide-code > main +! ↑2↓1 >                            |
+    powerline unicode r1: | Test Model > Ctx: 21% > $0.42 >             < expanded |
+    powerline nerd    r0: | \u{f024b} oxide-code \u{e0b0} \u{e0a0} main +! ↑2↓1 \u{e0b0}                        |
+    powerline nerd    r1: | Test Model \u{e0b0} Ctx: 21% \u{e0b0} $0.42 \u{e0b0}             \u{e0b2} expanded |
+    powerline ascii   r0: | oxide-code > main +! >2<1 >                            |
+    powerline ascii   r1: | Test Model > Ctx: 21% > $0.42 >             < expanded |
+    "
+    );
+}
+
+#[test]
+fn git_segment_applies_semantic_colors_in_pill_and_multi_span_in_plain() {
+    let theme = resolve_theme(&ThemeInput::default());
+    let states = [
+        (
+            "clean",
+            GitInfo {
+                branch: "main".to_owned(),
+                ..GitInfo::default()
+            },
+            theme.tool_ok.fg,
+        ),
+        (
+            "dirty",
+            GitInfo {
+                branch: "main".to_owned(),
+                modified: 1,
+                ..GitInfo::default()
+            },
+            theme.tool_running.fg,
+        ),
+        (
+            "conflicts",
+            GitInfo {
+                branch: "main".to_owned(),
+                conflicts: 1,
+                staged: 1,
+                ahead: 1,
+                ..GitInfo::default()
+            },
+            theme.tool_error.fg,
+        ),
+    ];
+
+    let pill_cfg = StatusLineConfig::with_segments(vec![StatusSegment::git()], vec![]);
+    let plain_cfg = pill_cfg.clone().with_style(StatusLineStyle::Plain);
+    let input = sample_input();
+
+    for (label, info, expected_color) in states {
+        let pill_out =
+            render_statusline_output_with_git(&pill_cfg, &input, &BTreeMap::new(), Some(&info));
+        let pill_spans = parse_ansi_spans(&pill_out.lines[0]);
+        let branch_span = pill_spans
+            .iter()
+            .find(|s| s.text.contains("main"))
+            .expect("pill git span");
+        assert_eq!(branch_span.style.bg, expected_color, "pill bg for {label}");
+
+        let plain_out =
+            render_statusline_output_with_git(&plain_cfg, &input, &BTreeMap::new(), Some(&info));
+        let plain_spans = parse_ansi_spans(&plain_out.lines[0]);
+        let plain_branch = plain_spans
+            .iter()
+            .find(|s| s.text == "main")
+            .expect("plain git branch span");
+        assert_eq!(
+            plain_branch.style.fg, expected_color,
+            "plain branch fg for {label}"
+        );
+
+        if label == "conflicts" {
+            let eq_span = plain_spans
+                .iter()
+                .find(|s| s.text == "=")
+                .expect("conflict marker span");
+            let staged_span = plain_spans
+                .iter()
+                .find(|s| s.text == "+")
+                .expect("staged marker span");
+            let ab_span = plain_spans
+                .iter()
+                .find(|s| s.text.contains("↑1"))
+                .expect("ahead marker span");
+            assert_eq!(eq_span.style.fg, theme.tool_error.fg);
+            assert_eq!(staged_span.style.fg, theme.tool_running.fg);
+            assert_eq!(ab_span.style.fg, theme.border_focused.fg);
+        }
+    }
+}
+
+#[test]
+fn multi_row_collapses_empty_rows_and_stamps_hit_region_rows() {
+    let cfg = StatusLineConfig::with_rows(vec![
+        StatusLineRow::new(vec![StatusSegment::dir()], vec![]),
+        StatusLineRow::new(vec![StatusSegment::status()], vec![]),
+        StatusLineRow::new(
+            vec![StatusSegment::model(), StatusSegment::context()],
+            vec![],
+        ),
+    ]);
+
+    // Row 0 is visible, row 1 (idle status) collapses, so row 2 emits at index 1.
+    let mut with_cwd = sample_input();
+    with_cwd.cwd = "/home/user/app".to_owned();
+    let out_two = render_statusline_output(&cfg, &with_cwd, &BTreeMap::new());
+    assert_eq!(out_two.lines.len(), 2);
+    assert_eq!(out_two.regions.len(), 1);
+    assert_eq!(out_two.regions[0].row, 1);
+
+    // Row 0 (empty cwd) and row 1 (idle status) both collapse, so row 2 emits at index 0.
+    let mut no_cwd = sample_input();
+    no_cwd.cwd = String::new();
+    let out_one = render_statusline_output(&cfg, &no_cwd, &BTreeMap::new());
+    assert_eq!(out_one.lines.len(), 1);
+    assert_eq!(out_one.regions.len(), 1);
+    assert_eq!(out_one.regions[0].row, 0);
+}
+
+#[test]
+fn cost_segment_visibility_and_formatting() {
+    let cost_cfg = StatusLineConfig::with_segments(vec![StatusSegment::cost()], vec![])
+        .with_style(StatusLineStyle::Plain);
+    for (cost, expected) in [
+        (None, None),
+        (Some(0.0), None),
+        (Some(0.004), None),
+        (Some(-1.0), None),
+        (Some(f64::NAN), None),
+        (Some(0.005), Some("$0.01")),
+        (Some(0.42), Some("$0.42")),
+        (Some(12.345), Some("$12.35")),
+    ] {
+        let mut input = sample_input();
+        input.cost_usd = cost;
+        let out = render_statusline_output(&cost_cfg, &input, &BTreeMap::new());
+        match expected {
+            Some(needle) => {
+                assert_eq!(out.lines.len(), 1, "cost={cost:?}");
+                assert!(
+                    strip_ansi(&out.lines[0]).contains(needle),
+                    "cost={cost:?} expected {needle} in {:?}",
+                    strip_ansi(&out.lines[0])
+                );
+            }
+            None => assert!(out.lines.is_empty(), "cost={cost:?} should omit row"),
+        }
+    }
+}
+
+#[test]
+fn git_and_dir_options_control_visibility_and_formatting() {
+    let mut cfg =
+        StatusLineConfig::with_segments(vec![StatusSegment::dir(), StatusSegment::git()], vec![])
+            .with_style(StatusLineStyle::Plain);
+    cfg.dir = DirConfig {
+        style: DirStyle::RelativeToGit,
+        max_depth: None,
+    };
+    cfg.git = GitConfig {
+        show_status: false,
+        show_ahead_behind: false,
+        show_untracked: false,
+        show_worktree: true,
+        max_branch_len: Some(10),
+    };
+    let git = GitInfo {
+        branch: "feature/very-long-branch-name".to_owned(),
+        ahead: 3,
+        behind: 2,
+        staged: 1,
+        modified: 2,
+        untracked: 4,
+        conflicts: 0,
+        is_worktree: true,
+    };
+    let mut input = sample_input();
+    input.cwd = "/home/user/repo/crates/ox-tui".to_owned();
+    input.width = 70;
+
+    let out = render_statusline_output_with_env(
+        &cfg,
+        &input,
+        &BTreeMap::new(),
+        Some(&git),
+        Some(Path::new("/home/user")),
+        Some(Path::new("/home/user/repo")),
+    );
+    let plain = strip_ansi(&out.lines[0]);
+    assert!(plain.contains("repo/crates/ox-tui"), "plain={plain:?}");
+    assert!(plain.contains("feature/v… [wt]"), "plain={plain:?}");
+    assert!(!plain.contains("+!"), "show_status=false: {plain:?}");
+    assert!(!plain.contains("↑3"), "show_ahead_behind=false: {plain:?}");
+
+    cfg.git = GitConfig {
+        show_status: true,
+        show_ahead_behind: false,
+        show_untracked: true,
+        show_worktree: false,
+        max_branch_len: None,
+    };
+    let with_untracked = strip_ansi(
+        &render_statusline_output_with_env(
+            &cfg,
+            &input,
+            &BTreeMap::new(),
+            Some(&git),
+            Some(Path::new("/home/user")),
+            Some(Path::new("/home/user/repo")),
+        )
+        .lines[0],
+    );
+    assert!(
+        with_untracked.contains("+!?"),
+        "show_untracked=true: {with_untracked:?}"
+    );
+    assert!(
+        !with_untracked.contains("[wt]"),
+        "show_worktree=false: {with_untracked:?}"
+    );
+
+    cfg.git.show_untracked = false;
+    let without_untracked = strip_ansi(
+        &render_statusline_output_with_env(
+            &cfg,
+            &input,
+            &BTreeMap::new(),
+            Some(&git),
+            Some(Path::new("/home/user")),
+            Some(Path::new("/home/user/repo")),
+        )
+        .lines[0],
+    );
+    assert!(
+        without_untracked.contains("+!") && !without_untracked.contains('?'),
+        "show_untracked=false: {without_untracked:?}"
+    );
+}
+
+#[tokio::test]
+async fn statusline_engine_renders_two_rows_for_git_repo_subdirectory() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("demo-repo");
+    let subdir = repo.join("crates/ox-tui");
+    std::fs::create_dir_all(&subdir).expect("create repo subdir");
+
+    crate::git::tests::run_git(&repo, &["init", "-b", "main"]);
+    crate::git::tests::run_git(&repo, &["config", "user.email", "test@example.com"]);
+    crate::git::tests::run_git(&repo, &["config", "user.name", "Test User"]);
+    std::fs::write(repo.join("README.md"), "hello\n").expect("write README");
+    crate::git::tests::run_git(&repo, &["add", "README.md"]);
+    crate::git::tests::run_git(&repo, &["commit", "-m", "initial"]);
+
+    let engine = StatuslineEngine::for_once();
+    let mut input = sample_input();
+    input.cwd = subdir.to_string_lossy().into_owned();
+    input.width = 70;
+    input.config = json!({
+        "style": "plain",
+        "dir": { "style": "relative_to_git" },
+    });
+
+    let out = engine.render(&input).await.expect("engine render succeeds");
+    assert_eq!(out.lines.len(), 2);
+    assert_eq!(out.regions.len(), 1);
+    assert_eq!(out.regions[0].row, 1);
+
+    let row0 = strip_ansi(&out.lines[0]);
+    let row1 = strip_ansi(&out.lines[1]);
+    assert!(row0.contains("demo-repo/crates/ox-tui"), "row0={row0:?}");
+    assert!(row0.contains("main"), "row0={row0:?}");
+    assert!(row1.contains("Test Model"), "row1={row1:?}");
 }
 
 fn assert_context_region(

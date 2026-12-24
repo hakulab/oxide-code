@@ -7,6 +7,8 @@
 mod color;
 mod commands;
 mod config;
+mod dir;
+pub mod git;
 pub mod protocol;
 pub mod render;
 pub mod server;

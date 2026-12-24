@@ -1,6 +1,8 @@
 //! Shared TTL-cached async executor for `{ command = [...] }` statusline segments.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -187,7 +189,14 @@ fn evict_expired(entries: &mut CacheEntries, now: Instant, ttl: Duration) {
     });
 }
 
-async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option<String> {
+/// Runs `cmd` in `cwd` (when provided) inside its own process group with a hard `timeout` and
+/// bounded stdout capture (`max_bytes`), returning `Some(stdout)` only on exit status 0.
+pub(crate) async fn run_bounded_command<S: AsRef<OsStr>>(
+    cwd: Option<&Path>,
+    cmd: &[S],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
     let (program, args) = cmd.split_first()?;
     let mut command = Command::new(program);
     command
@@ -195,13 +204,13 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    if !cwd.is_empty() {
-        command.current_dir(cwd);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
     }
 
     let mut child = ProcessGroupChild::spawn(&mut command).ok()?;
     let ProcessOutput::Completed(output) = child
-        .wait_with_bounded_output(None, Some(cmd_timeout), None, MAX_COMMAND_STDOUT_BYTES)
+        .wait_with_bounded_output(None, Some(timeout), None, max_bytes)
         .await
         .ok()?
     else {
@@ -211,7 +220,13 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
         return None;
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
+    Some(output.stdout)
+}
+
+async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option<String> {
+    let work_dir = (!cwd.is_empty()).then(|| Path::new(cwd));
+    let stdout = run_bounded_command(work_dir, cmd, cmd_timeout, MAX_COMMAND_STDOUT_BYTES).await?;
+    let text = String::from_utf8_lossy(&stdout);
     let first_line = text.lines().next().unwrap_or_default();
     (!first_line.is_empty()).then(|| first_line.to_owned())
 }

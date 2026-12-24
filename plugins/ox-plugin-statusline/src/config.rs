@@ -7,6 +7,94 @@ use crate::protocol::ThemeStyle;
 const DEFAULT_CONTEXT_WARN_PCT: u8 = 50;
 const DEFAULT_CONTEXT_ERROR_PCT: u8 = 80;
 
+/// Maximum number of statusline rows rendered (matching `ox-tui`'s
+/// `MAX_EXTERNAL_STATUSLINE_LINES`).
+pub const MAX_STATUSLINE_ROWS: usize = 4;
+
+/// Formatting style for the built-in `dir` segment.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirStyle {
+    /// Last path component only (`~` for `$HOME`, `/` at filesystem root).
+    #[default]
+    Basename,
+    /// Fish-shell style abbreviated ancestor directories with a full final component.
+    Fish,
+    /// Path relative to the enclosing Git repository root, falling back to [`Self::Basename`].
+    RelativeToGit,
+    /// Full path with `$HOME` contracted to `~`.
+    Full,
+}
+
+/// Configuration for the built-in `dir` segment.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirConfig {
+    /// Path formatting style.
+    #[serde(default)]
+    pub style: DirStyle,
+    /// Optional maximum trailing path components to keep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<usize>,
+}
+
+/// Configuration for the built-in `git` segment.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TOML configuration struct exposes four independent boolean display flags"
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitConfig {
+    /// Show working tree status markers (`+`, `!`, `?`, `=`).
+    #[serde(default = "default_true")]
+    pub show_status: bool,
+    /// Show ahead / behind upstream commit counts.
+    #[serde(default = "default_true")]
+    pub show_ahead_behind: bool,
+    /// Include untracked files (`?`) in working tree status.
+    #[serde(default = "default_true")]
+    pub show_untracked: bool,
+    /// Show a linked worktree indicator when inside a secondary Git worktree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_worktree: bool,
+    /// Optional maximum branch display width before truncation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_branch_len: Option<usize>,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            show_status: true,
+            show_ahead_behind: true,
+            show_untracked: true,
+            show_worktree: false,
+            max_branch_len: None,
+        }
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Left and right segment groups for a single statusline row.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusLineRow {
+    /// Left-aligned segments on this row.
+    #[serde(default)]
+    pub left: Vec<StatusSegment>,
+    /// Right-aligned segments on this row.
+    #[serde(default)]
+    pub right: Vec<StatusSegment>,
+}
+
+impl StatusLineRow {
+    /// Creates a row with `left` and `right` segment lists.
+    pub const fn new(left: Vec<StatusSegment>, right: Vec<StatusSegment>) -> Self {
+        Self { left, right }
+    }
+}
+
 /// Percentage thresholds controlling context usage color tiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextThresholds {
@@ -55,8 +143,14 @@ pub enum StatusSegmentKind {
     Model,
     /// Active [`SessionMode`](crate::protocol::SessionMode) execution posture.
     Mode,
+    /// Current working directory formatted according to [`DirConfig`].
+    Dir,
+    /// Git branch and working-tree status summary.
+    Git,
     /// Context token usage with configurable color thresholds.
     Context,
+    /// Estimated session cost in USD (omitted when unset or under `$0.005`).
+    Cost,
     /// Tool expansion indicator (shown only when expanded).
     Expanded,
     /// Active agent status (shown only when busy).
@@ -100,9 +194,24 @@ impl StatusSegment {
         Self::new(StatusSegmentKind::Mode)
     }
 
+    /// Creates a built-in `dir` segment.
+    pub fn dir() -> Self {
+        Self::new(StatusSegmentKind::Dir)
+    }
+
+    /// Creates a built-in `git` segment.
+    pub fn git() -> Self {
+        Self::new(StatusSegmentKind::Git)
+    }
+
     /// Creates a built-in `context` segment.
     pub fn context() -> Self {
         Self::new(StatusSegmentKind::Context)
+    }
+
+    /// Creates a built-in `cost` segment.
+    pub fn cost() -> Self {
+        Self::new(StatusSegmentKind::Cost)
     }
 
     /// Creates a built-in `expanded` segment.
@@ -142,9 +251,11 @@ impl StatusSegment {
             Some(priority) => priority,
             None => match self.kind {
                 StatusSegmentKind::Model => 100,
-                StatusSegmentKind::Mode => 80,
+                StatusSegmentKind::Mode | StatusSegmentKind::Dir => 80,
+                StatusSegmentKind::Git => 70,
                 StatusSegmentKind::Status => 60,
                 StatusSegmentKind::Context => 50,
+                StatusSegmentKind::Cost => 45,
                 StatusSegmentKind::Command(_) => 40,
                 StatusSegmentKind::Expanded => 10,
             },
@@ -157,7 +268,10 @@ impl StatusSegment {
             StatusSegmentKind::Command(cmd) => Some(cmd.as_slice()),
             StatusSegmentKind::Model
             | StatusSegmentKind::Mode
+            | StatusSegmentKind::Dir
+            | StatusSegmentKind::Git
             | StatusSegmentKind::Context
+            | StatusSegmentKind::Cost
             | StatusSegmentKind::Expanded
             | StatusSegmentKind::Status => None,
         }
@@ -175,7 +289,10 @@ enum BuiltinSegmentName {
     Model,
     #[serde(alias = "session_mode")]
     Mode,
+    Dir,
+    Git,
     Context,
+    Cost,
     Expanded,
     Status,
 }
@@ -185,7 +302,10 @@ impl BuiltinSegmentName {
         match self {
             Self::Model => StatusSegmentKind::Model,
             Self::Mode => StatusSegmentKind::Mode,
+            Self::Dir => StatusSegmentKind::Dir,
+            Self::Git => StatusSegmentKind::Git,
             Self::Context => StatusSegmentKind::Context,
+            Self::Cost => StatusSegmentKind::Cost,
             Self::Expanded => StatusSegmentKind::Expanded,
             Self::Status => StatusSegmentKind::Status,
         }
@@ -214,7 +334,10 @@ impl From<StatusSegment> for SegmentRepr {
         let (segment, command) = match seg.kind {
             StatusSegmentKind::Model => (Some(BuiltinSegmentName::Model), None),
             StatusSegmentKind::Mode => (Some(BuiltinSegmentName::Mode), None),
+            StatusSegmentKind::Dir => (Some(BuiltinSegmentName::Dir), None),
+            StatusSegmentKind::Git => (Some(BuiltinSegmentName::Git), None),
             StatusSegmentKind::Context => (Some(BuiltinSegmentName::Context), None),
+            StatusSegmentKind::Cost => (Some(BuiltinSegmentName::Cost), None),
             StatusSegmentKind::Expanded => (Some(BuiltinSegmentName::Expanded), None),
             StatusSegmentKind::Status => (Some(BuiltinSegmentName::Status), None),
             StatusSegmentKind::Command(cmd) => (None, Some(cmd)),
@@ -271,43 +394,117 @@ impl TryFrom<SegmentRepr> for StatusSegment {
 
 /// Configuration for the statusline plugin renderer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StatusLineConfigRepr", into = "StatusLineConfigRepr")]
 pub struct StatusLineConfig {
     /// Visual layout style (see [`StatusLineStyle`]).
-    #[serde(default)]
     pub style: StatusLineStyle,
-    /// Left-aligned segments.
-    #[serde(default = "default_left_segments")]
-    pub left: Vec<StatusSegment>,
-    /// Right-aligned segments.
-    #[serde(default = "default_right_segments")]
-    pub right: Vec<StatusSegment>,
+    /// Single-row shorthand left-aligned segments (mutually exclusive with [`Self::rows`]).
+    pub left: Option<Vec<StatusSegment>>,
+    /// Single-row shorthand right-aligned segments (mutually exclusive with [`Self::rows`]).
+    pub right: Option<Vec<StatusSegment>>,
+    /// Explicit multi-row layout (up to [`MAX_STATUSLINE_ROWS`] rows, mutually exclusive with
+    /// [`Self::left`] and [`Self::right`]).
+    pub rows: Option<Vec<StatusLineRow>>,
     /// Percentage thresholds for context usage color tiers.
-    #[serde(default)]
     pub context_thresholds: ContextThresholds,
+    /// Formatting options for the built-in `dir` segment.
+    pub dir: DirConfig,
+    /// Display options for the built-in `git` segment.
+    pub git: GitConfig,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StatusLineConfigRepr {
+    #[serde(default)]
+    style: StatusLineStyle,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left: Option<Vec<StatusSegment>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    right: Option<Vec<StatusSegment>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rows: Option<Vec<StatusLineRow>>,
+    #[serde(default)]
+    context_thresholds: ContextThresholds,
+    #[serde(default)]
+    dir: DirConfig,
+    #[serde(default)]
+    git: GitConfig,
+}
+
+impl From<StatusLineConfig> for StatusLineConfigRepr {
+    fn from(cfg: StatusLineConfig) -> Self {
+        Self {
+            style: cfg.style,
+            left: cfg.left,
+            right: cfg.right,
+            rows: cfg.rows,
+            context_thresholds: cfg.context_thresholds,
+            dir: cfg.dir,
+            git: cfg.git,
+        }
+    }
+}
+
+impl TryFrom<StatusLineConfigRepr> for StatusLineConfig {
+    type Error = String;
+
+    fn try_from(repr: StatusLineConfigRepr) -> Result<Self, Self::Error> {
+        if repr.rows.is_some() && (repr.left.is_some() || repr.right.is_some()) {
+            return Err(
+                "statusline config cannot specify both `rows` and top-level `left` / `right`"
+                    .to_owned(),
+            );
+        }
+        if repr
+            .rows
+            .as_ref()
+            .is_some_and(|rows| rows.len() > MAX_STATUSLINE_ROWS)
+        {
+            return Err(format!(
+                "statusline `rows` supports at most {MAX_STATUSLINE_ROWS} rows"
+            ));
+        }
+        Ok(Self {
+            style: repr.style,
+            left: repr.left,
+            right: repr.right,
+            rows: repr.rows,
+            context_thresholds: repr.context_thresholds,
+            dir: repr.dir,
+            git: repr.git,
+        })
+    }
 }
 
 impl Default for StatusLineConfig {
     fn default() -> Self {
         Self {
             style: StatusLineStyle::Pill,
-            left: default_left_segments(),
-            right: default_right_segments(),
+            left: None,
+            right: None,
+            rows: None,
             context_thresholds: ContextThresholds::default(),
+            dir: DirConfig::default(),
+            git: GitConfig::default(),
         }
     }
 }
 
 impl StatusLineConfig {
-    /// Creates a configuration with custom left and right segment lists.
-    pub const fn with_segments(left: Vec<StatusSegment>, right: Vec<StatusSegment>) -> Self {
+    /// Creates a single-row configuration with custom left and right segment lists.
+    pub fn with_segments(left: Vec<StatusSegment>, right: Vec<StatusSegment>) -> Self {
         Self {
-            style: StatusLineStyle::Pill,
-            left,
-            right,
-            context_thresholds: ContextThresholds {
-                warn_pct: DEFAULT_CONTEXT_WARN_PCT,
-                error_pct: DEFAULT_CONTEXT_ERROR_PCT,
-            },
+            left: Some(left),
+            right: Some(right),
+            ..Self::default()
+        }
+    }
+
+    /// Creates a multi-row configuration with explicit `rows`.
+    pub fn with_rows(rows: Vec<StatusLineRow>) -> Self {
+        Self {
+            rows: Some(rows),
+            ..Self::default()
         }
     }
 
@@ -317,17 +514,42 @@ impl StatusLineConfig {
         self.style = style;
         self
     }
+
+    /// Returns the effective rows to render, clamped to [`MAX_STATUSLINE_ROWS`].
+    pub fn resolved_rows(&self) -> Vec<StatusLineRow> {
+        if let Some(rows) = &self.rows {
+            return rows.iter().take(MAX_STATUSLINE_ROWS).cloned().collect();
+        }
+        if self.left.is_some() || self.right.is_some() {
+            return vec![StatusLineRow {
+                left: self.left.clone().unwrap_or_else(default_single_row_left),
+                right: self.right.clone().unwrap_or_else(default_single_row_right),
+            }];
+        }
+        default_rows()
+    }
 }
 
-fn default_left_segments() -> Vec<StatusSegment> {
+/// Returns the default 2-row statusline layout.
+pub fn default_rows() -> Vec<StatusLineRow> {
     vec![
-        StatusSegment::model(),
-        StatusSegment::mode(),
-        StatusSegment::context(),
+        StatusLineRow::new(vec![StatusSegment::dir(), StatusSegment::git()], vec![]),
+        StatusLineRow::new(
+            vec![
+                StatusSegment::model(),
+                StatusSegment::context(),
+                StatusSegment::cost(),
+            ],
+            vec![StatusSegment::expanded()],
+        ),
     ]
 }
 
-fn default_right_segments() -> Vec<StatusSegment> {
+fn default_single_row_left() -> Vec<StatusSegment> {
+    vec![StatusSegment::model(), StatusSegment::context()]
+}
+
+fn default_single_row_right() -> Vec<StatusSegment> {
     vec![StatusSegment::expanded()]
 }
 
@@ -335,7 +557,10 @@ fn default_right_segments() -> Vec<StatusSegment> {
 mod tests {
     use serde_json::json;
 
-    use super::{StatusLineConfig, StatusSegment};
+    use super::{
+        DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusSegment,
+        default_rows,
+    };
     use crate::protocol::ThemeStyle;
 
     #[test]
@@ -354,7 +579,7 @@ mod tests {
         let cfg: StatusLineConfig = serde_json::from_value(raw).expect("parse statusline config");
         assert_eq!(
             cfg.left,
-            vec![
+            Some(vec![
                 StatusSegment::model().with_style(ThemeStyle {
                     fg: Some("#1e1e2e".into()),
                     bg: Some("#cba6f7".into()),
@@ -377,17 +602,17 @@ mod tests {
                     italic: None,
                     underlined: Some(true),
                 }),
-            ]
+            ])
         );
         assert_eq!(
             cfg.right,
-            vec![
+            Some(vec![
                 StatusSegment::expanded().with_style(ThemeStyle {
                     fg: Some("yellow".into()),
                     ..ThemeStyle::default()
                 }),
                 StatusSegment::status(),
-            ]
+            ])
         );
 
         let serialized = serde_json::to_value(&cfg).expect("serialize statusline config");
@@ -411,23 +636,28 @@ mod tests {
             ],
         });
         let cfg: StatusLineConfig = serde_json::from_value(raw).expect("parse statusline config");
+        let left = cfg.left.as_ref().expect("left segments");
+        let right = cfg.right.as_ref().expect("right segments");
 
-        assert_eq!(cfg.left[0].priority, Some(120));
-        assert_eq!(cfg.left[0].effective_priority(), 120);
-        assert!(!cfg.left[0].has_style_override());
-        assert_eq!(cfg.left[1], StatusSegment::context());
-        assert_eq!(cfg.left[1].priority, None);
-        assert_eq!(cfg.left[1].effective_priority(), 50);
-        assert_eq!(cfg.left[2].priority, Some(-5));
-        assert_eq!(cfg.left[2].effective_priority(), -5);
-        assert!(cfg.left[2].has_style_override());
-        assert_eq!(cfg.left[3].priority, None);
-        assert_eq!(cfg.left[3].effective_priority(), 40);
-        assert_eq!(cfg.right[0].priority, Some(90));
-        assert_eq!(cfg.right[0].effective_priority(), 90);
-        assert_eq!(cfg.right[1].priority, None);
-        assert_eq!(cfg.right[1].effective_priority(), 60);
+        assert_eq!(left[0].priority, Some(120));
+        assert_eq!(left[0].effective_priority(), 120);
+        assert!(!left[0].has_style_override());
+        assert_eq!(left[1], StatusSegment::context());
+        assert_eq!(left[1].priority, None);
+        assert_eq!(left[1].effective_priority(), 50);
+        assert_eq!(left[2].priority, Some(-5));
+        assert_eq!(left[2].effective_priority(), -5);
+        assert!(left[2].has_style_override());
+        assert_eq!(left[3].priority, None);
+        assert_eq!(left[3].effective_priority(), 40);
+        assert_eq!(right[0].priority, Some(90));
+        assert_eq!(right[0].effective_priority(), 90);
+        assert_eq!(right[1].priority, None);
+        assert_eq!(right[1].effective_priority(), 60);
         assert_eq!(StatusSegment::model().effective_priority(), 100);
+        assert_eq!(StatusSegment::dir().effective_priority(), 80);
+        assert_eq!(StatusSegment::git().effective_priority(), 70);
+        assert_eq!(StatusSegment::cost().effective_priority(), 45);
         assert_eq!(StatusSegment::expanded().effective_priority(), 10);
 
         let serialized = serde_json::to_value(&cfg).expect("serialize statusline config");
@@ -456,14 +686,7 @@ mod tests {
     #[test]
     fn mode_segment_parses_canonical_name_and_session_mode_alias() {
         let default_cfg = StatusLineConfig::default();
-        assert_eq!(
-            default_cfg.left,
-            vec![
-                StatusSegment::model(),
-                StatusSegment::mode(),
-                StatusSegment::context(),
-            ]
-        );
+        assert_eq!(default_cfg.resolved_rows(), default_rows());
         assert_eq!(StatusSegment::mode().effective_priority(), 80);
 
         let raw = json!({
@@ -475,15 +698,16 @@ mod tests {
             "right": [],
         });
         let cfg: StatusLineConfig = serde_json::from_value(raw).expect("parse mode segments");
+        let left = cfg.left.as_ref().expect("left segments");
         assert_eq!(
-            cfg.left,
-            vec![
+            left,
+            &vec![
                 StatusSegment::mode(),
                 StatusSegment::mode(),
                 StatusSegment::mode().with_priority(95),
             ]
         );
-        assert_eq!(cfg.left[2].effective_priority(), 95);
+        assert_eq!(left[2].effective_priority(), 95);
 
         let serialized = serde_json::to_value(&cfg).expect("serialize mode segments");
         assert_eq!(
@@ -497,12 +721,99 @@ mod tests {
     }
 
     #[test]
+    fn multi_row_dir_git_cost_config_roundtrips_and_validates_constraints() {
+        let raw = json!({
+            "rows": [
+                { "left": ["dir", "git"] },
+                { "left": ["model", "context", "cost"], "right": ["mode", "expanded"] },
+            ],
+            "dir": { "style": "fish", "max_depth": 3 },
+            "git": {
+                "show_status": true,
+                "show_ahead_behind": false,
+                "show_untracked": false,
+                "show_worktree": true,
+                "max_branch_len": 24,
+            },
+        });
+        let cfg: StatusLineConfig = serde_json::from_value(raw).expect("parse multi-row config");
+
+        assert_eq!(
+            cfg.resolved_rows(),
+            vec![
+                StatusLineRow::new(vec![StatusSegment::dir(), StatusSegment::git()], vec![]),
+                StatusLineRow::new(
+                    vec![
+                        StatusSegment::model(),
+                        StatusSegment::context(),
+                        StatusSegment::cost(),
+                    ],
+                    vec![StatusSegment::mode(), StatusSegment::expanded()],
+                ),
+            ]
+        );
+        assert_eq!(
+            cfg.dir,
+            DirConfig {
+                style: DirStyle::Fish,
+                max_depth: Some(3),
+            }
+        );
+        assert_eq!(
+            cfg.git,
+            GitConfig {
+                show_status: true,
+                show_ahead_behind: false,
+                show_untracked: false,
+                show_worktree: true,
+                max_branch_len: Some(24),
+            }
+        );
+
+        let serialized = serde_json::to_value(&cfg).expect("serialize multi-row config");
+        let reparsed: StatusLineConfig =
+            serde_json::from_value(serialized).expect("reparse multi-row config");
+        assert_eq!(reparsed, cfg);
+
+        // Partial single-row shorthand fills the omitted side from single-row defaults.
+        let left_only: StatusLineConfig =
+            serde_json::from_value(json!({ "left": ["model"] })).expect("left-only config");
+        assert_eq!(
+            left_only.resolved_rows(),
+            vec![StatusLineRow::new(
+                vec![StatusSegment::model()],
+                vec![StatusSegment::expanded()],
+            )]
+        );
+        let right_only: StatusLineConfig =
+            serde_json::from_value(json!({ "right": ["status"] })).expect("right-only config");
+        assert_eq!(
+            right_only.resolved_rows(),
+            vec![StatusLineRow::new(
+                vec![StatusSegment::model(), StatusSegment::context()],
+                vec![StatusSegment::status()],
+            )]
+        );
+    }
+
+    #[test]
     fn status_segment_rejects_invalid_and_ambiguous_objects() {
         for raw in [
             json!({ "left": ["unknown"] }),
             json!({ "left": [{ "segment": "unknown", "fg": "red" }] }),
             json!({ "left": [{ "segment": "model", "command": ["echo", "hi"] }] }),
             json!({ "left": [{ "fg": "#ffffff" }] }),
+            json!({ "left": ["model"], "rows": [{ "left": ["dir"] }] }),
+            json!({ "right": ["expanded"], "rows": [{ "left": ["dir"] }] }),
+            json!({
+                "rows": [
+                    { "left": ["dir"] },
+                    { "left": ["git"] },
+                    { "left": ["model"] },
+                    { "left": ["context"] },
+                    { "left": ["cost"] },
+                ]
+            }),
         ] {
             let result = serde_json::from_value::<StatusLineConfig>(raw.clone());
             assert!(result.is_err(), "expected error for {raw}");

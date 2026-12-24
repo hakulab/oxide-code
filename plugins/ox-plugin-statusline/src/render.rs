@@ -6,6 +6,9 @@ mod powerline;
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::time::Duration;
 
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
@@ -15,7 +18,12 @@ use crate::color::{
 };
 use crate::commands::CommandCache;
 use crate::config::{
-    ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment, StatusSegmentKind,
+    ContextThresholds, DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow,
+    StatusLineStyle, StatusSegment, StatusSegmentKind,
+};
+use crate::dir::{current_home_dir, format_dir};
+use crate::git::{
+    DEFAULT_GIT_COLD_WAIT, GitCache, GitInfo, GitState, ONCE_GIT_COLD_WAIT, find_git_repo,
 };
 use crate::protocol::{
     HitRegionAction, ResolvedTheme, SessionMode, StatusLineInput, StatusLineOutput,
@@ -23,44 +31,111 @@ use crate::protocol::{
 };
 
 const YOLO_MODE_PRIORITY: i32 = 110;
+const DIR_NERD_ICON: &str = "\u{f024b}";
+const GIT_NERD_ICON: &str = "\u{e0a0}";
 
-/// Stateful statusline engine owning the shared [`CommandCache`].
-#[derive(Debug, Default, Clone)]
+/// Stateful statusline engine owning the shared [`CommandCache`] and Git status cache.
+#[derive(Debug, Clone)]
 pub struct StatuslineEngine {
     cache: CommandCache,
+    git_cache: GitCache,
+    git_cold_wait: Duration,
+}
+
+impl Default for StatuslineEngine {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StatuslineEngine {
-    /// Creates a new engine with default command cache settings.
+    /// Creates a new engine with default cache settings for daemon / stdio modes.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            cache: CommandCache::new(),
+            git_cache: GitCache::new(),
+            git_cold_wait: DEFAULT_GIT_COLD_WAIT,
+        }
+    }
+
+    /// Creates a new engine tuned for one-shot `--once` CLI invocations.
+    pub fn for_once() -> Self {
+        Self {
+            cache: CommandCache::new(),
+            git_cache: GitCache::new(),
+            git_cold_wait: ONCE_GIT_COLD_WAIT,
+        }
     }
 
     /// Creates a new engine backed by `cache`.
-    pub const fn with_cache(cache: CommandCache) -> Self {
-        Self { cache }
+    pub fn with_cache(cache: CommandCache) -> Self {
+        Self {
+            cache,
+            git_cache: GitCache::new(),
+            git_cold_wait: DEFAULT_GIT_COLD_WAIT,
+        }
     }
 
     /// Renders `input` into ANSI SGR lines and clickable regions, resolving any configured command
-    /// segments via the shared TTL cache.
+    /// and Git segments via the shared caches.
     pub async fn render(&self, input: &StatusLineInput) -> Result<StatusLineOutput, String> {
         let config = crate::protocol::parse_statusline_config(input)
             .map_err(|err| format!("invalid statusline config: {err}"))?;
+        let rows = config.resolved_rows();
 
-        let commands: Vec<&[String]> = config
-            .left
+        let mut commands = Vec::new();
+        let mut needs_git = false;
+        let mut needs_dir = false;
+        for seg in rows
             .iter()
-            .chain(config.right.iter())
-            .filter_map(StatusSegment::command)
-            .collect();
+            .flat_map(|row| row.left.iter().chain(row.right.iter()))
+        {
+            match &seg.kind {
+                StatusSegmentKind::Command(cmd) => commands.push(cmd.as_slice()),
+                StatusSegmentKind::Git => needs_git = true,
+                StatusSegmentKind::Dir => needs_dir = true,
+                StatusSegmentKind::Model
+                | StatusSegmentKind::Mode
+                | StatusSegmentKind::Context
+                | StatusSegmentKind::Cost
+                | StatusSegmentKind::Expanded
+                | StatusSegmentKind::Status => {}
+            }
+        }
+        let needs_git_root = needs_dir && config.dir.style == DirStyle::RelativeToGit;
 
-        let command_outputs = self.cache.resolve_commands(&input.cwd, &commands).await;
+        let repo_loc = (needs_git || needs_git_root)
+            .then(|| find_git_repo(Path::new(&input.cwd)))
+            .flatten();
+        let (command_outputs, git_info) =
+            tokio::join!(self.cache.resolve_commands(&input.cwd, &commands), async {
+                if needs_git && let Some(loc) = repo_loc.as_ref() {
+                    self.git_cache
+                        .resolve_repo(loc, config.git.show_untracked, self.git_cold_wait)
+                        .await
+                } else {
+                    None
+                }
+            });
 
-        Ok(render_statusline_output(&config, input, &command_outputs))
+        let git_root = needs_git_root
+            .then(|| repo_loc.as_ref().map(|loc| loc.repo_root.as_path()))
+            .flatten();
+        let home = current_home_dir();
+
+        Ok(render_rows_with_env(
+            &config,
+            &rows,
+            input,
+            &command_outputs,
+            git_info.as_ref(),
+            home.as_deref(),
+            git_root,
+        ))
     }
 }
 
-/// Renders a single ANSI SGR statusline string from already-resolved command outputs.
+/// Renders the first ANSI SGR statusline string from already-resolved command outputs.
 pub fn render_statusline_line(
     config: &StatusLineConfig,
     input: &StatusLineInput,
@@ -73,12 +148,61 @@ pub fn render_statusline_line(
         .unwrap_or_default()
 }
 
-/// Renders a single ANSI SGR statusline string and its clickable regions from already-resolved
-/// command outputs.
+/// Renders ANSI SGR statusline rows and clickable regions from already-resolved command outputs.
 pub fn render_statusline_output(
     config: &StatusLineConfig,
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
+) -> StatusLineOutput {
+    render_statusline_output_with_git(config, input, command_outputs, None)
+}
+
+/// Renders ANSI SGR statusline rows and clickable regions with pre-resolved command and Git data.
+pub fn render_statusline_output_with_git(
+    config: &StatusLineConfig,
+    input: &StatusLineInput,
+    command_outputs: &BTreeMap<Vec<String>, String>,
+    git_info: Option<&GitInfo>,
+) -> StatusLineOutput {
+    let home = current_home_dir();
+    render_statusline_output_with_env(
+        config,
+        input,
+        command_outputs,
+        git_info,
+        home.as_deref(),
+        None,
+    )
+}
+
+pub(crate) fn render_statusline_output_with_env(
+    config: &StatusLineConfig,
+    input: &StatusLineInput,
+    command_outputs: &BTreeMap<Vec<String>, String>,
+    git_info: Option<&GitInfo>,
+    home: Option<&Path>,
+    git_root: Option<&Path>,
+) -> StatusLineOutput {
+    let rows = config.resolved_rows();
+    render_rows_with_env(
+        config,
+        &rows,
+        input,
+        command_outputs,
+        git_info,
+        home,
+        git_root,
+    )
+}
+
+fn render_rows_with_env(
+    config: &StatusLineConfig,
+    rows: &[StatusLineRow],
+    input: &StatusLineInput,
+    command_outputs: &BTreeMap<Vec<String>, String>,
+    git_info: Option<&GitInfo>,
+    home: Option<&Path>,
+    git_root: Option<&Path>,
 ) -> StatusLineOutput {
     let theme = crate::protocol::resolve_theme(&input.theme);
     let model_display = sanitize_plain_text(input.model_display());
@@ -86,10 +210,15 @@ pub fn render_statusline_output(
     let status = ParsedStatus::parse(&raw_status);
     let separator = sanitize_plain_text(&input.glyphs.status_separator);
     let ctx = RenderContext {
+        cwd: &input.cwd,
+        home,
+        git_root,
+        git_info,
         model_display: &model_display,
         session_mode: input.session_mode,
         used_tokens: input.context.used_tokens,
         context_window: input.context.window_size,
+        cost_usd: input.cost_usd,
         status,
         expanded: input.expanded,
         width: input.width,
@@ -99,16 +228,29 @@ pub fn render_statusline_output(
         command_outputs,
     };
 
-    let rendered = match config.style {
-        StatusLineStyle::Pill => pill::render_pill_bar(config, &ctx, &theme),
-        StatusLineStyle::Plain => plain::render_plain_bar(config, &ctx, &theme),
-        StatusLineStyle::Powerline => powerline::render_powerline_bar(config, &ctx, &theme),
-    };
+    let mut lines = Vec::new();
+    let mut regions = Vec::new();
 
-    StatusLineOutput {
-        lines: vec![render_ansi_line(&rendered.spans)],
-        regions: rendered.regions,
+    for row in rows {
+        let rendered = match config.style {
+            StatusLineStyle::Pill => pill::render_pill_bar(config, row, &ctx, &theme),
+            StatusLineStyle::Plain => plain::render_plain_bar(config, row, &ctx, &theme),
+            StatusLineStyle::Powerline => {
+                powerline::render_powerline_bar(config, row, &ctx, &theme)
+            }
+        };
+        if rendered.spans.is_empty() {
+            continue;
+        }
+        let emitted_row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        lines.push(render_ansi_line(&rendered.spans));
+        for mut region in rendered.regions {
+            region.row = emitted_row;
+            regions.push(region);
+        }
     }
+
+    StatusLineOutput { lines, regions }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,10 +273,15 @@ impl<'a> ParsedStatus<'a> {
 }
 
 struct RenderContext<'a> {
+    cwd: &'a str,
+    home: Option<&'a Path>,
+    git_root: Option<&'a Path>,
+    git_info: Option<&'a GitInfo>,
     model_display: &'a str,
     session_mode: Option<SessionMode>,
     used_tokens: u64,
     context_window: Option<u64>,
+    cost_usd: Option<f64>,
     status: ParsedStatus<'a>,
     expanded: bool,
     width: u16,
@@ -258,7 +405,7 @@ struct RightAlignOpts {
 }
 
 fn render_bar<T>(
-    config: &StatusLineConfig,
+    row: &StatusLineRow,
     ctx: &RenderContext<'_>,
     layout: BarLayout,
     collect: impl Fn(&StatusSegment) -> Option<CollectedSlot<T>>,
@@ -274,8 +421,8 @@ fn render_bar<T>(
             payload: slot.payload,
         })
     };
-    let mut left_slots: Vec<_> = config.left.iter().filter_map(&collect_slot).collect();
-    let mut right_slots: Vec<_> = config.right.iter().filter_map(&collect_slot).collect();
+    let mut left_slots: Vec<_> = row.left.iter().filter_map(&collect_slot).collect();
+    let mut right_slots: Vec<_> = row.right.iter().filter_map(&collect_slot).collect();
     fit_status_segments(
         &mut left_slots,
         &mut right_slots,
@@ -290,11 +437,7 @@ fn render_bar<T>(
     let left = build(&left_slots, Side::Left);
     let right = build(&right_slots, Side::Right);
     if left.spans.is_empty() && right.spans.is_empty() {
-        let mut bar = RenderedBar::default();
-        if let Some(fill) = layout.pad_fill {
-            pad_to_width(&mut bar, ctx.width, fill);
-        }
-        return bar;
+        return RenderedBar::default();
     }
 
     let min_gap = if left.spans.is_empty() {
@@ -343,6 +486,9 @@ fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
         }),
         StatusSegmentKind::Model
         | StatusSegmentKind::Mode
+        | StatusSegmentKind::Dir
+        | StatusSegmentKind::Git
+        | StatusSegmentKind::Cost
         | StatusSegmentKind::Expanded
         | StatusSegmentKind::Status
         | StatusSegmentKind::Command(_) => None,
@@ -479,11 +625,18 @@ fn pad_to_width(bar: &mut RenderedBar, width: u16, fill_style: Style) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextGitMode {
+    MultiSpan,
+    SingleSpan,
+}
+
 fn render_text_segment(
     segment: &StatusSegment,
-    thresholds: ContextThresholds,
+    config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
+    git_mode: TextGitMode,
 ) -> Option<(String, RenderedSegment)> {
     let override_style = resolved_segment_override(segment, theme);
     let (label, default_style, ansi_spans, semantic_bg) = match &segment.kind {
@@ -507,14 +660,39 @@ fn render_text_segment(
             (label, style, Vec::new(), bg)
         }
 
-        StatusSegmentKind::Context => match resolve_context_usage(thresholds, ctx, theme) {
-            ContextUsage::Percent { pct, tier_style } => {
-                (format!("Ctx: {pct}%"), tier_style, Vec::new(), None)
+        StatusSegmentKind::Dir => {
+            let label = format_dir_label(ctx, config.dir)?;
+            (label, theme.status_bar, Vec::new(), None)
+        }
+
+        StatusSegmentKind::Git => {
+            let formatted = format_git_parts(ctx.git_info?, config.git, ctx)?;
+            let style = git_state_style(formatted.state, theme);
+            let label = formatted.label();
+            let spans = if git_mode == TextGitMode::MultiSpan && !has_explicit_color(override_style)
+            {
+                formatted.into_plain_spans(theme)
+            } else {
+                Vec::new()
+            };
+            (label, style, spans, None)
+        }
+
+        StatusSegmentKind::Context => {
+            match resolve_context_usage(config.context_thresholds, ctx, theme) {
+                ContextUsage::Percent { pct, tier_style } => {
+                    (format!("Ctx: {pct}%"), tier_style, Vec::new(), None)
+                }
+                ContextUsage::Tokens(used) => {
+                    (format!("Ctx: {used}"), theme.status_bar, Vec::new(), None)
+                }
             }
-            ContextUsage::Tokens(used) => {
-                (format!("Ctx: {used}"), theme.status_bar, Vec::new(), None)
-            }
-        },
+        }
+
+        StatusSegmentKind::Cost => {
+            let label = format_cost_label(ctx.cost_usd)?;
+            (label, theme.muted, Vec::new(), None)
+        }
 
         StatusSegmentKind::Expanded => {
             if !ctx.expanded {
@@ -557,7 +735,12 @@ fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> 
         StatusSegmentKind::Model => theme.model,
         StatusSegmentKind::Expanded => theme.expanded,
         StatusSegmentKind::Command(_) => theme.command,
-        StatusSegmentKind::Mode | StatusSegmentKind::Context | StatusSegmentKind::Status => None,
+        StatusSegmentKind::Mode
+        | StatusSegmentKind::Dir
+        | StatusSegmentKind::Git
+        | StatusSegmentKind::Context
+        | StatusSegmentKind::Cost
+        | StatusSegmentKind::Status => None,
     };
     let segment_override = segment
         .has_style_override()
@@ -591,6 +774,136 @@ const fn mode_accent_style(mode: SessionMode, theme: &ResolvedTheme) -> Option<S
         SessionMode::Plan => Some(theme.border_focused),
         SessionMode::Manual => Some(theme.tool_running),
         SessionMode::Yolo => Some(theme.tool_error),
+    }
+}
+
+fn format_dir_label(ctx: &RenderContext<'_>, config: DirConfig) -> Option<String> {
+    let path = format_dir(ctx.cwd, ctx.home, ctx.git_root, config, ctx.ascii)?;
+    if !ctx.ascii && ctx.nerd {
+        Some(format!("{DIR_NERD_ICON} {path}"))
+    } else {
+        Some(path)
+    }
+}
+
+struct FormattedGit {
+    branch_part: String,
+    has_conflicts: bool,
+    non_conflict_markers: String,
+    ab: String,
+    state: GitState,
+}
+
+impl FormattedGit {
+    fn label(&self) -> String {
+        let mut label = self.branch_part.clone();
+        if self.has_conflicts || !self.non_conflict_markers.is_empty() {
+            label.push(' ');
+            if self.has_conflicts {
+                label.push('=');
+            }
+            label.push_str(&self.non_conflict_markers);
+        }
+        if !self.ab.is_empty() {
+            label.push(' ');
+            label.push_str(&self.ab);
+        }
+        label
+    }
+
+    fn into_plain_spans(self, theme: &ResolvedTheme) -> Vec<StyledSpan> {
+        let branch_style = git_state_style(self.state, theme);
+        let mut spans = vec![StyledSpan::styled(self.branch_part, branch_style)];
+
+        if self.has_conflicts || !self.non_conflict_markers.is_empty() {
+            spans.push(StyledSpan::styled(" ", Style::default()));
+            if self.has_conflicts {
+                spans.push(StyledSpan::styled("=", theme.tool_error));
+            }
+            if !self.non_conflict_markers.is_empty() {
+                spans.push(StyledSpan::styled(
+                    self.non_conflict_markers,
+                    theme.tool_running,
+                ));
+            }
+        }
+
+        if !self.ab.is_empty() {
+            let ab = self.ab;
+            spans.push(StyledSpan::styled(format!(" {ab}"), theme.border_focused));
+        }
+
+        spans
+    }
+}
+
+fn format_git_parts(
+    info: &GitInfo,
+    config: GitConfig,
+    ctx: &RenderContext<'_>,
+) -> Option<FormattedGit> {
+    let mut branch = sanitize_plain_text(&info.branch).into_owned();
+    if branch.is_empty() {
+        return None;
+    }
+    if let Some(max_len) = config.max_branch_len {
+        branch = truncate_to_width(&branch, max_len.max(1), ctx.ascii);
+    }
+
+    let mut branch_part = if !ctx.ascii && ctx.nerd {
+        format!("{GIT_NERD_ICON} {branch}")
+    } else {
+        branch
+    };
+    if config.show_worktree && info.is_worktree {
+        branch_part.push_str(" [wt]");
+    }
+
+    let mut non_conflict_markers = String::new();
+    let has_conflicts = config.show_status && info.conflicts > 0;
+    if config.show_status {
+        if info.staged > 0 {
+            non_conflict_markers.push('+');
+        }
+        if info.modified > 0 {
+            non_conflict_markers.push('!');
+        }
+        if config.show_untracked && info.untracked > 0 {
+            non_conflict_markers.push('?');
+        }
+    }
+
+    let mut ab = String::new();
+    if config.show_ahead_behind {
+        let (up, down) = if ctx.ascii {
+            (">", "<")
+        } else {
+            ("↑", "↓")
+        };
+        let ahead = info.ahead;
+        if ahead > 0 {
+            _ = write!(ab, "{up}{ahead}");
+        }
+        let behind = info.behind;
+        if behind > 0 {
+            _ = write!(ab, "{down}{behind}");
+        }
+    }
+
+    Some(FormattedGit {
+        branch_part,
+        has_conflicts,
+        non_conflict_markers,
+        ab,
+        state: info.state(config.show_untracked),
+    })
+}
+
+const fn git_state_style(state: GitState, theme: &ResolvedTheme) -> Style {
+    match state {
+        GitState::Clean => theme.tool_ok,
+        GitState::Dirty => theme.tool_running,
+        GitState::Conflicts => theme.tool_error,
     }
 }
 
@@ -636,6 +949,11 @@ fn format_tokens_k(tokens: u64) -> String {
     } else {
         format!("{whole}.{tenths}k")
     }
+}
+
+fn format_cost_label(cost_usd: Option<f64>) -> Option<String> {
+    let usd = cost_usd.filter(|val| val.is_finite() && *val >= 0.005)?;
+    Some(format!("${usd:.2}"))
 }
 
 fn resolve_command_segment(
