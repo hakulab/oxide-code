@@ -82,6 +82,14 @@ let
         cp -r ${pkgs.lib.cleanSource ../packages/default} $out/share/ox/packages/default
       '';
 
+  runtimeDeps = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
+
+  wrapperArgs = [
+    "--prefix PATH : $out/bin"
+    "--prefix XDG_DATA_DIRS : $out/share"
+  ]
+  ++ pkgs.lib.optional (runtimeDeps != [ ]) "--suffix PATH : ${pkgs.lib.makeBinPath runtimeDeps}";
+
   oxWithPlugins = pkgs.symlinkJoin {
     name = "ox-${version}";
     paths = [
@@ -92,8 +100,7 @@ let
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
     postBuild = ''
       wrapProgram $out/bin/ox \
-        --prefix PATH : $out/bin \
-        --prefix XDG_DATA_DIRS : $out/share
+        ${pkgs.lib.concatStringsSep " \\\n  " wrapperArgs}
     '';
     meta = ox.meta // {
       description = "oxide-code with bundled official plugins and resources";
