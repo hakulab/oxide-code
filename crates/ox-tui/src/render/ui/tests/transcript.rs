@@ -1091,7 +1091,10 @@ fn render_recap_card_is_read_only_and_does_not_mutate_history() {
     _ = app.submit_user_message("audit cache invalidation".into(), Vec::new());
     let before = app.messages().to_vec();
 
-    app.push_recap_card("- Goal: audit cache invalidation\n- Next: verify TTL behavior");
+    app.push_recap_card(indoc! {"
+        - Goal: audit cache invalidation
+        - Next: verify TTL behavior"
+    });
 
     assert_eq!(app.messages(), before.as_slice());
     let screen = render_to_string(&app, 80, 14);

@@ -705,6 +705,14 @@ fn entry_viewer_renders_full_shell_and_tool_call_with_scroll_and_copy() {
     let top_view = render_to_string(&app, 80, 14);
     assert!(top_view.contains("!seq 250 (exit 0)") && top_view.contains("250 lines"));
     assert!(top_view.contains("shell-line-001") && top_view.contains("1-10/250"));
+    assert!(
+        top_view.contains("↑/↓ scroll") && top_view.contains("Home/End top/end"),
+        "expected arrow and Home/End hints in entry viewer footer:\n{top_view}"
+    );
+    assert!(
+        !top_view.contains("j/k scroll") && !top_view.contains("g/G top/end"),
+        "entry viewer footer should advertise arrow/Home/End ahead of Vim keys:\n{top_view}"
+    );
 
     app.handle_key(key('j'));
     app.handle_key(key(KeyCode::Down));

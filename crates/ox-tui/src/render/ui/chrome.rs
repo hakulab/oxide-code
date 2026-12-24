@@ -13,7 +13,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, fit_hint_bar, hint_separator};
 use super::primitives::format_session_mode_badge;
 use crate::app::{
-    App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label, format_elapsed_compact,
+    App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, YOLO_MODE_NOTICE_KEY,
+    format_attachment_label, format_elapsed_compact,
 };
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
@@ -76,7 +77,7 @@ pub(super) fn render_header(
                 }
             } else {
                 app.side_chat().map(|side| {
-                    if side.streaming {
+                    if side.is_streaming() {
                         let spinner = config.glyphs.spinner_frame(app.spinner_tick());
                         format!("{bullet}{spinner} Side")
                     } else {
@@ -133,7 +134,7 @@ pub(super) fn render_header(
         ));
     }
     if reserve_side && let Some(badge) = side_badge {
-        let badge_style = if app.side_chat().is_some_and(|side| side.streaming) {
+        let badge_style = if app.side_chat().is_some_and(SideChatState::is_streaming) {
             ctx.theme.tool.running
         } else {
             ctx.theme.overlay.title
@@ -275,7 +276,26 @@ pub(super) struct ActivityParts<'a> {
     detach_hint: Option<String>,
 }
 
-impl ActivityParts<'_> {
+impl<'a> ActivityParts<'a> {
+    fn new(
+        spinner: &'a str,
+        label: String,
+        elapsed_secs: Option<u64>,
+        detach_hint: Option<String>,
+    ) -> Self {
+        let elapsed = elapsed_secs.map(|secs| {
+            let formatted = format_elapsed_compact(Duration::from_secs(secs));
+            format!(" ({formatted})")
+        });
+        Self {
+            spinner,
+            spinner_prefix: format!("{spinner} "),
+            label,
+            elapsed,
+            detach_hint,
+        }
+    }
+
     fn natural_width(&self) -> usize {
         self.spinner_prefix.width()
             + self.label.width()
@@ -291,10 +311,7 @@ pub(super) fn build_activity_parts<'a>(
     let label = match app.status() {
         AppStatus::Idle => return None,
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
-        AppStatus::RunningTool(name) => {
-            let name = crate::sanitize_body_line(name);
-            format!("Running {name}...")
-        }
+        AppStatus::RunningTool(name) => running_tool_label(name),
         AppStatus::Compacting {
             attempt,
             max_attempts,
@@ -308,10 +325,6 @@ pub(super) fn build_activity_parts<'a>(
         }
     };
     let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-    let elapsed = app.elapsed_turn_secs().map(|secs| {
-        let formatted = format_elapsed_compact(Duration::from_secs(secs));
-        format!(" ({formatted})")
-    });
     let sep = &config.glyphs.status_separator;
     let detach_hint = (app.can_detach_running_task() && !app.is_detach_confirm_pending())
         .then(|| {
@@ -322,13 +335,45 @@ pub(super) fn build_activity_parts<'a>(
                 .map(|seq| format!("{sep}{seq} background"))
         })
         .flatten();
-    Some(ActivityParts {
+    Some(ActivityParts::new(
         spinner,
-        spinner_prefix: format!("{spinner} "),
         label,
-        elapsed,
+        app.elapsed_turn_secs(),
         detach_hint,
-    })
+    ))
+}
+
+pub(super) fn build_side_chat_activity_parts<'a>(
+    app: &App,
+    side: &SideChatState,
+    config: &'a TuiConfig,
+) -> ActivityParts<'a> {
+    let label = side
+        .entries
+        .iter()
+        .rev()
+        .take_while(|entry| !matches!(entry, TranscriptEntry::User(_)))
+        .find_map(|entry| match entry {
+            TranscriptEntry::ToolCall {
+                name,
+                status: ToolCallStatus::Running(_),
+                ..
+            } => Some(running_tool_label(name)),
+            _ => None,
+        })
+        .unwrap_or_else(|| "Thinking...".to_owned());
+    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+    ActivityParts::new(
+        spinner,
+        label,
+        side.elapsed_turn_secs(app.task_clock_now()),
+        None,
+    )
+}
+
+fn running_tool_label(name: &str) -> String {
+    let name = crate::sanitize_body_line(name);
+    format!("Running {name}...")
 }
 
 pub(super) fn resolve_activity_notice_layout(
@@ -628,12 +673,12 @@ fn notice_indicator_and_styles<'a>(
     ascii: bool,
 ) -> (&'a str, Style, Style) {
     let message_style = match notice.severity {
-        NoticeSeverity::Error if notice.key == YOLO_MODE_NOTICE_KEY => ctx
+        NoticeSeverity::Error => ctx.theme.tool.error,
+        NoticeSeverity::Warn if notice.key == YOLO_MODE_NOTICE_KEY => ctx
             .theme
             .tool
             .error
             .add_modifier(Modifier::BOLD | Modifier::REVERSED),
-        NoticeSeverity::Error => ctx.theme.tool.error,
         NoticeSeverity::Warn => ctx.theme.tool.running,
         NoticeSeverity::Info if notice.spinner => ctx.theme.overlay.title,
         NoticeSeverity::Info => ctx.theme.chrome.muted,

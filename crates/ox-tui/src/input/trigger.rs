@@ -1,5 +1,6 @@
 //! Unified configurable trigger router for slash commands, skills, and workspace files.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -294,8 +295,11 @@ fn command_candidates(
             ))
         })
         .collect();
-    ranked
-        .sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| a.label.cmp(&b.label)));
+    ranked.sort_by(|(a_rank, a), (b_rank, b)| {
+        a_rank
+            .cmp(b_rank)
+            .then_with(|| cmp_label_case_insensitive(&a.label, &b.label))
+    });
     ranked.into_iter().map(|(_, candidate)| candidate).collect()
 }
 
@@ -410,8 +414,17 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
             .as_bytes()
             .get(..needle_bytes.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle_bytes));
-        b_starts.cmp(&a_starts).then_with(|| a.label.cmp(&b.label))
+        b_starts
+            .cmp(&a_starts)
+            .then_with(|| cmp_label_case_insensitive(&a.label, &b.label))
     });
+}
+
+fn cmp_label_case_insensitive(a: &str, b: &str) -> Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+        .then_with(|| a.cmp(b))
 }
 
 /// Collects `<skill>` blocks and loaded skill names for unique `user_invocable` `<trigger><name>`
@@ -707,6 +720,37 @@ mod tests {
             .expect("stats trigger");
         assert_eq!(stats_trigger.candidates[0].label, "beta:stats");
         assert_eq!(stats_trigger.candidates[1].label, "alpha:stats-all");
+    }
+
+    #[tokio::test]
+    async fn slash_completions_interleave_mixed_case_labels() {
+        let mut ws = TestWorkspace::new();
+        let plugin = mock_plugin(
+            "mcp",
+            vec![
+                plugin_cmd("Bifrost:search", "Search Bifrost"),
+                plugin_cmd("Exa:web", "Web search"),
+            ],
+        )
+        .await;
+        _ = ws.commands.register_plugin_commands(&[plugin]);
+        let trigger = ws.router.detect("/", 1, &ws.ctx()).expect("slash trigger");
+        let expected = ["Bifrost:search", "compact", "Exa:web"];
+        let labels: Vec<_> = trigger
+            .candidates
+            .iter()
+            .map(|c| c.label.as_str())
+            .filter(|label| expected.contains(label))
+            .collect();
+        assert_eq!(labels, expected);
+    }
+
+    #[test]
+    fn file_completions_break_case_insensitive_ties_by_original_label() {
+        let files = ["zeta", "beta", "alpha", "Beta"].map(String::from);
+        let candidates = super::file_candidates('@', "", Some(&files));
+        let labels: Vec<_> = candidates.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["alpha", "Beta", "beta", "zeta"]);
     }
 
     #[test]

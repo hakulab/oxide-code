@@ -2131,6 +2131,32 @@ fn copied_code_block_clears_across_surface_reset_rewind_side_chat_and_task_previ
 }
 
 #[test]
+fn clicking_session_recap_card_collapses_and_expands_body() {
+    let mut app = test_app();
+    app.push_recap_card("Verify TTL behavior");
+
+    let click_recap = |app: &mut App| {
+        let buf = render_buffer(app, 80, 14);
+        let (col, row) = find_text(&buf, "Session recap");
+        assert_eq!(app.click(left_click(col, row)), None);
+    };
+    let body_visible =
+        |app: &App| try_find_text(&render_buffer(app, 80, 14), "Verify TTL behavior").is_some();
+
+    assert!(body_visible(&app));
+    click_recap(&mut app);
+    assert!(!body_visible(&app));
+
+    app.handle_key(ctrl('o'));
+    assert!(app.expanded());
+    assert!(body_visible(&app));
+    click_recap(&mut app);
+    assert!(!body_visible(&app));
+    click_recap(&mut app);
+    assert!(body_visible(&app));
+}
+
+#[test]
 fn clicking_tool_call_toggles_only_clicked_entry_and_ctrl_o_clears_overrides() {
     let mut app = test_app();
     push_completed_tool_turn(&mut app, "turn 1", "alpha_tool", "alpha_secret_output");

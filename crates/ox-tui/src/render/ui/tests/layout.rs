@@ -1920,9 +1920,13 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
 
     app.set_session_mode(SessionMode::Auto);
     assert_solid_badge(&app, " AUTO ");
-    let auto_screen = render_to_string(&app, 80, 16);
+    let auto_screen = render_to_string(&app, 100, 16);
     assert!(!auto_screen.contains(" PLAN "));
     assert!(!auto_screen.contains("YOLO"));
+    assert!(
+        auto_screen.contains("Shift+Tab or /mode"),
+        "non-YOLO mode notice should include mode-switching hint:\n{auto_screen}"
+    );
 
     app.set_session_mode(SessionMode::Plan);
     assert_solid_badge(&app, " PLAN ");
@@ -1932,8 +1936,27 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
 
     app.set_session_mode(SessionMode::Yolo);
     assert_solid_badge(&app, " ⚠ YOLO ");
-    let yolo_screen = render_to_string(&app, 80, 16);
-    assert!(yolo_screen.contains("YOLO mode active"));
+    assert_eq!(
+        app.notices().primary().map(|notice| notice.severity),
+        Some(NoticeSeverity::Warn)
+    );
+    let buf = render_buffer(&app, 100, 16);
+    let yolo_screen = buffer_text(&buf);
+    assert!(
+        yolo_screen.contains("⚠ YOLO mode active"),
+        "YOLO notice should use warning icon matching composer badge:\n{yolo_screen}"
+    );
+    assert!(
+        !yolo_screen.contains("✗ YOLO mode active"),
+        "YOLO notice must not use error icon:\n{yolo_screen}"
+    );
+    let (x, y) = find_text(&buf, "⚠ YOLO mode active");
+    for offset in [0, 2] {
+        let cell = &buf[(x + offset, y)];
+        assert_eq!(cell.style().fg, app.theme().tool.error.fg);
+        assert!(cell.modifier.contains(Modifier::BOLD | Modifier::REVERSED));
+    }
+    assert!(yolo_screen.contains("Shift+Tab or /mode"));
 
     app.open_mode_picker();
     let picker_screen = render_to_string(&app, 80, 20);
@@ -1942,6 +1965,19 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
     assert!(picker_screen.contains("Run /doctor to inspect active hooks and guard rules."));
     assert!(!picker_screen.contains("Active hooks:"));
     assert!(!picker_screen.contains("Guard rules"));
+
+    let mut config = TuiConfig::default();
+    config.input.triggers.command = '!';
+    app = app.with_tui_config(config);
+    app.keymap_mut()
+        .unbind_command(crate::input::keymap::CommandId::CycleSessionMode);
+    app.set_session_mode(SessionMode::Manual);
+    assert_eq!(
+        app.notices()
+            .primary()
+            .and_then(|notice| notice.action_hint.as_deref()),
+        Some("!mode")
+    );
 }
 
 #[test]
