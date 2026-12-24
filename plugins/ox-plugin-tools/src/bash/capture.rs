@@ -20,7 +20,7 @@ pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
 #[derive(Debug, Default)]
 pub(crate) struct StreamCapture {
     pub(crate) bytes: Vec<u8>,
-    pub(crate) truncated: bool,
+    pub(super) truncated: bool,
     pub(crate) spill: Option<SpillFile>,
 }
 
@@ -304,7 +304,8 @@ async fn capture_stream<R: AsyncRead + Unpin>(
 
         match mode {
             CaptureMode::Head => {
-                // Retain one byte past MAX_OUTPUT_BYTES so format_bounded_output detects truncation.
+                // Retain one byte past MAX_OUTPUT_BYTES so format_bounded_output
+                // detects truncation.
                 let head_limit = MAX_OUTPUT_BYTES + 1;
                 if head_buf.len() < head_limit {
                     let to_copy = slice.len().min(head_limit - head_buf.len());

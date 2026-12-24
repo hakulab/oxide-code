@@ -126,7 +126,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     execute_with_default_timeout(ctx, args, Duration::from_secs(DEFAULT_TIMEOUT_SECS)).await
 }
 
-pub(crate) async fn execute_with_default_timeout(
+async fn execute_with_default_timeout(
     ctx: &ToolContext,
     args: Value,
     default_timeout: Duration,
