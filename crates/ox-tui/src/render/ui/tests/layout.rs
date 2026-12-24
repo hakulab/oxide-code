@@ -1898,11 +1898,10 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
                 row.find(badge).map(|byte_idx| (y, row[..byte_idx].width()))
             })
             .unwrap_or_else(|| panic!("expected {badge:?} badge in default layout"));
-        let cell = &buf[(u16::try_from(col).unwrap_or(0), row_idx)];
+        let modifier = buf[(u16::try_from(col).unwrap_or(0), row_idx)].modifier;
         assert!(
-            cell.modifier.contains(Modifier::BOLD | Modifier::REVERSED),
-            "expected {badge:?} badge to be BOLD | REVERSED, got {:?}",
-            cell.modifier
+            modifier.contains(Modifier::BOLD | Modifier::REVERSED),
+            "expected {badge:?} badge to be BOLD | REVERSED, got {modifier:?}"
         );
     };
 
@@ -2504,6 +2503,29 @@ fn startup_plugin_loading_hides_transient_manual_badge_until_loaded_or_user_sele
         borderless_screen.matches(" MANUAL ").count(),
         1,
         "borderless composer should render mode badge only in header:\n{borderless_screen}"
+    );
+
+    // Header-only layout (no Input slot) falls back to showing the mode badge in the header even
+    // when input.border is TopBottom.
+    let mut no_input_cfg = TuiConfig::default();
+    no_input_cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Statusline,
+    ];
+    let no_input_app = test_app()
+        .with_tui_config(no_input_cfg)
+        .with_session_mode(SessionMode::Manual);
+    let no_input_screen = render_to_string(&no_input_app, 90, 14);
+    let no_input_header = no_input_screen.lines().next().expect("header row");
+    assert!(
+        no_input_header.contains(" MANUAL "),
+        "header shows mode badge when layout omits Input slot:\n{no_input_screen}"
+    );
+    assert_eq!(
+        no_input_screen.matches(" MANUAL ").count(),
+        1,
+        "layout without Input slot should render mode badge once in header:\n{no_input_screen}"
     );
 }
 
