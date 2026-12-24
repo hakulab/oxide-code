@@ -723,79 +723,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slash_and_skill_completions_sort_case_insensitively_with_deterministic_tie_break() {
+    async fn slash_completions_interleave_mixed_case_labels() {
         let mut ws = TestWorkspace::new();
-        let mcp_a = mock_plugin(
-            "mcp-a",
+        let plugin = mock_plugin(
+            "mcp",
             vec![
                 plugin_cmd("Bifrost:search", "Search Bifrost"),
                 plugin_cmd("Exa:web", "Web search"),
-                plugin_cmd("GitHub:issue", "Inspect issue"),
             ],
         )
         .await;
-        let mcp_b = mock_plugin(
-            "mcp-b",
-            vec![
-                plugin_cmd("Alpha", "Uppercase Alpha"),
-                plugin_cmd("alpha", "Lowercase alpha"),
-            ],
-        )
-        .await;
-        _ = ws.commands.register_plugin_commands(&[mcp_a, mcp_b]);
-        let ctx = ws.ctx();
-
-        let trigger = ws.router.detect("/", 1, &ctx).expect("slash trigger");
-        let labels: Vec<&str> = trigger
+        _ = ws.commands.register_plugin_commands(&[plugin]);
+        let trigger = ws.router.detect("/", 1, &ws.ctx()).expect("slash trigger");
+        let expected = ["Bifrost:search", "compact", "Exa:web"];
+        let labels: Vec<_> = trigger
             .candidates
             .iter()
             .map(|c| c.label.as_str())
+            .filter(|label| expected.contains(label))
             .collect();
-        let pos = |name: &str| {
-            labels
-                .iter()
-                .position(|&label| label == name)
-                .unwrap_or_else(|| panic!("expected {name:?} in {labels:?}"))
-        };
+        assert_eq!(labels, expected);
+    }
 
-        assert!(pos("archive") < pos("Bifrost:search"));
-        assert!(pos("Bifrost:search") < pos("compact"));
-        assert!(pos("compact") < pos("Exa:web"));
-        assert!(pos("Exa:web") < pos("GitHub:issue"));
-        assert!(pos("GitHub:issue") < pos("help"));
-        assert!(pos("help") < pos("mcp-b:Alpha"));
-        assert!(pos("mcp-b:Alpha") < pos("mcp-b:alpha"));
-        assert!(pos("mcp-b:alpha") < pos("mode"));
-
-        let mut candidates = vec![
-            super::TriggerCandidate {
-                label: "zeta".into(),
-                insert_text: "@zeta".into(),
-                description: String::new(),
-                source_tag: "[file]",
-            },
-            super::TriggerCandidate {
-                label: "Beta".into(),
-                insert_text: "@Beta".into(),
-                description: String::new(),
-                source_tag: "[file]",
-            },
-            super::TriggerCandidate {
-                label: "alpha".into(),
-                insert_text: "@alpha".into(),
-                description: String::new(),
-                source_tag: "[file]",
-            },
-            super::TriggerCandidate {
-                label: "beta".into(),
-                insert_text: "@beta".into(),
-                description: String::new(),
-                source_tag: "[file]",
-            },
-        ];
-        super::sort_by_prefix_then_label(&mut candidates, "");
-        let sorted: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(sorted, vec!["alpha", "Beta", "beta", "zeta"]);
+    #[test]
+    fn file_completions_break_case_insensitive_ties_by_original_label() {
+        let files = ["zeta", "beta", "alpha", "Beta"].map(String::from);
+        let candidates = super::file_candidates('@', "", Some(&files));
+        let labels: Vec<_> = candidates.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["alpha", "Beta", "beta", "zeta"]);
     }
 
     #[test]

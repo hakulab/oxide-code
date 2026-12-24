@@ -1978,6 +1978,9 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
     assert!(!picker_screen.contains("Active hooks:"));
     assert!(!picker_screen.contains("Guard rules"));
 
+    let mut config = TuiConfig::default();
+    config.input.triggers.command = '!';
+    app = app.with_tui_config(config);
     app.keymap_mut()
         .unbind_command(crate::input::keymap::CommandId::CycleSessionMode);
     app.set_session_mode(SessionMode::Manual);
@@ -1985,7 +1988,7 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
         app.notices()
             .primary()
             .and_then(|notice| notice.action_hint.as_deref()),
-        Some("/mode")
+        Some("!mode")
     );
 }
 

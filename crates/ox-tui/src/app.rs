@@ -499,12 +499,16 @@ impl App {
     /// Updates the active [`SessionMode`] and queues a session-only mode-switch notice.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         self.session.session_mode = mode;
+        let prefix = self.command_prefix();
         let hint = self
             .keymap
             .sequences_for(CommandId::CycleSessionMode)
             .into_iter()
             .next()
-            .map_or_else(|| "/mode".to_owned(), |seq| format!("{seq} or /mode"));
+            .map_or_else(
+                || format!("{prefix}mode"),
+                |seq| format!("{seq} or {prefix}mode"),
+            );
         if mode == SessionMode::Yolo {
             self.remove_notice(SESSION_MODE_NOTICE_KEY);
             self.notify_session_only_switch(

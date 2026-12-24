@@ -350,6 +350,12 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
     assert!(!finished.contains("Running read..."));
     assert!(!finished.contains("Thinking..."));
     assert!(finished.contains("Ask a side question..."));
+
+    app.handle_paste("next question".into());
+    _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
+    let next = render_to_string(&app, 150, 24);
+    assert!(next.contains("Thinking... (0s)"));
+    assert!(!next.contains("Running read..."));
 }
 
 #[test]
