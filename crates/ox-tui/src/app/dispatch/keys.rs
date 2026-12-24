@@ -1,0 +1,574 @@
+//! Top-level keyboard routing, chord resolution, and command-ID dispatch for [`App`].
+
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use crate::app::types::DETACH_CONFIRM_WINDOW;
+use crate::app::{
+    App, AppAction, FocusTarget, FullscreenMode, NormalFocus, OverlayKind, PendingChord,
+    QuitConfirmKey,
+};
+use crate::hints::{HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT};
+use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
+use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::input::plain_char;
+
+pub(in crate::app) enum ChordStep {
+    Exact(CommandId),
+    ExactAndPrefix {
+        command: CommandId,
+        chords: Vec<KeyChord>,
+    },
+    Prefix,
+    Cancelled,
+    None {
+        had_pending: bool,
+        fallback: Option<CommandId>,
+    },
+}
+
+enum ChordDispatch {
+    Handled(Option<AppAction>),
+    Unmatched,
+}
+
+enum DismissOutcome {
+    Consumed(Option<AppAction>),
+    ContinueChord,
+}
+
+impl App {
+    pub fn handle_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        let now = self.task_clock_now();
+        self.handle_key_at(key, now)
+    }
+
+    pub fn handle_key_at(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
+        if key.kind != KeyEventKind::Press {
+            return None;
+        }
+        self.last_click = None;
+        let was_selecting = self.is_selecting_text();
+        self.cancel_mouse_gesture();
+        if was_selecting && key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
+            return None;
+        }
+
+        if let Some(action) = self.expire_pending_chord(now) {
+            return Some(action);
+        }
+        self.expire_pending_quit(now);
+
+        match self.keymap.resolve(&key) {
+            Some(CommandId::Quit) => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                return self.request_quit();
+            }
+            Some(CommandId::Interrupt) => {
+                self.clear_pending_chord_at(now);
+                return self.handle_interrupt_key(now);
+            }
+            Some(CommandId::Suspend) => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                return Some(AppAction::Suspend);
+            }
+            Some(CommandId::ToggleMouseCapture) if !self.continues_pending_chord(&key) => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                return Some(AppAction::SetMouseCapture(!self.mouse_capture()));
+            }
+            _ => {}
+        }
+
+        match self.focus_target() {
+            FocusTarget::Fullscreen => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                return self.handle_fullscreen_key(key, now);
+            }
+            FocusTarget::Overlay => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                return self.handle_overlay_key(key, now);
+            }
+            FocusTarget::Normal(NormalFocus::SideChat) => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                return self.handle_side_chat_key(key, now);
+            }
+            FocusTarget::Normal(NormalFocus::DiffPane) => {
+                _ = self.clear_pending_quit_at(now);
+                return self.handle_diff_pane_key(key, now);
+            }
+            FocusTarget::Normal(NormalFocus::TaskStrip) => {
+                self.clear_pending_chord_at(now);
+                _ = self.clear_pending_quit_at(now);
+                return self.handle_task_strip_key(key);
+            }
+            FocusTarget::Normal(NormalFocus::Composer) => {}
+        }
+
+        if self.composer.active_trigger.is_some() {
+            self.clear_pending_chord_at(now);
+            _ = self.clear_pending_quit_at(now);
+            if self.handle_trigger_key(key, now) {
+                return None;
+            }
+        }
+
+        if let ChordDispatch::Handled(action) = self.dispatch_chord_or_prefix(key, now) {
+            return action;
+        }
+
+        _ = self.clear_pending_quit_at(now);
+        self.insert_plain_char(key, now);
+        None
+    }
+
+    fn expire_pending_chord(&mut self, now: Instant) -> Option<AppAction> {
+        let expired = self.pending_chord.as_ref().is_some_and(|pending| {
+            now.saturating_duration_since(pending.started_at) >= pending.timeout
+        });
+        if !expired {
+            return None;
+        }
+        let pending = self.pending_chord.take()?;
+        if pending.is_detach_confirm {
+            _ = self.clear_pending_detach_notice_at(now);
+        }
+        let fallback = pending.fallback?;
+        let action = self.execute_command_id(fallback, now);
+        self.refresh_trigger();
+        action
+    }
+
+    pub(super) fn request_quit(&mut self) -> Option<AppAction> {
+        let active_tasks = self.active_task_count();
+        if active_tasks == 0 {
+            self.should_quit = true;
+            return Some(AppAction::Quit);
+        }
+        let (noun, pronoun) = if active_tasks == 1 {
+            ("task", "it")
+        } else {
+            ("tasks", "them")
+        };
+        let title =
+            format!("{active_tasks} background {noun} still running. Cancel {pronoun} and exit?");
+        self.open_overlay_with_kind(
+            Overlay::select(title, vec!["Cancel & exit".to_owned(), "Stay".to_owned()]),
+            OverlayKind::QuitRunningTasksConfirm,
+        );
+        None
+    }
+
+    fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
+        match self.focus_target() {
+            FocusTarget::Fullscreen => {
+                _ = self.clear_pending_quit_at(now);
+                match self.fullscreen.as_mut() {
+                    Some(
+                        FullscreenMode::Rewind(_)
+                        | FullscreenMode::Resume(_)
+                        | FullscreenMode::PluginView(_),
+                    ) => {
+                        _ = self.take_fullscreen();
+                        self.last_click = None;
+                    }
+                    Some(FullscreenMode::TaskPreview(state)) => {
+                        if state.message_draft.is_some() {
+                            state.message_draft = None;
+                            state.message_cursor = 0;
+                        } else {
+                            self.close_task_preview();
+                        }
+                    }
+                    Some(FullscreenMode::EntryViewer(_)) => self.close_entry_viewer(),
+                    None => {}
+                }
+                return None;
+            }
+            FocusTarget::Overlay => {
+                _ = self.clear_pending_quit_at(now);
+                return self.complete_overlay(&OverlayOutcome::Dismissed, now);
+            }
+            FocusTarget::Normal(NormalFocus::SideChat) => {
+                _ = self.clear_pending_quit_at(now);
+                return self.handle_side_chat_interrupt();
+            }
+            FocusTarget::Normal(NormalFocus::DiffPane) => {
+                _ = self.clear_pending_quit_at(now);
+                return self.handle_diff_pane_interrupt();
+            }
+            FocusTarget::Normal(NormalFocus::TaskStrip) => {
+                _ = self.clear_pending_quit_at(now);
+                self.unfocus_task_strip();
+                return None;
+            }
+            FocusTarget::Normal(NormalFocus::Composer) => {}
+        }
+
+        if self.composer.active_trigger.is_some() {
+            _ = self.clear_pending_quit_at(now);
+            self.composer.clear_trigger();
+            return None;
+        }
+
+        if self.is_busy() {
+            _ = self.clear_pending_quit_at(now);
+            self.interrupt_active_turn();
+            return Some(AppAction::InterruptTurn);
+        }
+
+        if self.cancel_pending_submit() {
+            _ = self.clear_pending_quit_at(now);
+            return None;
+        }
+
+        if !self.composer.is_empty() {
+            _ = self.clear_pending_quit_at(now);
+            self.composer.clear_all();
+            return None;
+        }
+
+        self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, now)
+    }
+
+    fn confirm_or_arm_quit(&mut self, key: QuitConfirmKey, now: Instant) -> Option<AppAction> {
+        if let Some(pending) = self.pending_quit
+            && pending.key == key
+        {
+            _ = self.clear_pending_quit_at(now);
+            self.should_quit = true;
+            return Some(AppAction::Quit);
+        }
+        self.arm_pending_quit(key, now);
+        None
+    }
+
+    fn continues_pending_chord(&self, key: &KeyEvent) -> bool {
+        let consumes_chords = matches!(
+            self.focus_target(),
+            FocusTarget::Normal(NormalFocus::DiffPane)
+        ) || (self.focus_target()
+            == FocusTarget::Normal(NormalFocus::Composer)
+            && self.composer.active_trigger.is_none());
+        if !consumes_chords {
+            return false;
+        }
+        let Some(pending) = &self.pending_chord else {
+            return false;
+        };
+        let mut candidate = Vec::with_capacity(pending.chords.len() + 1);
+        candidate.extend_from_slice(&pending.chords);
+        candidate.push(KeyChord::from(key));
+        self.keymap.resolve_sequence(&candidate) != KeyMatch::None
+    }
+
+    fn handle_fullscreen_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
+        if !self.has_fullscreen_inline_prompt() {
+            self.clear_fullscreen_notice();
+        }
+        match self.fullscreen {
+            Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
+            Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key, now),
+            Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
+            Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key, now),
+            Some(FullscreenMode::EntryViewer(_)) => self.handle_entry_viewer_key(key),
+            None => None,
+        }
+    }
+
+    const fn has_fullscreen_inline_prompt(&self) -> bool {
+        match &self.fullscreen {
+            Some(FullscreenMode::Resume(state)) => {
+                state.confirm_delete.is_some() || state.renaming.is_some()
+            }
+            Some(FullscreenMode::TaskPreview(state)) => state.message_draft.is_some(),
+            Some(
+                FullscreenMode::Rewind(_)
+                | FullscreenMode::PluginView(_)
+                | FullscreenMode::EntryViewer(_),
+            )
+            | None => false,
+        }
+    }
+
+    fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
+        match self.resolve_chord_step(key, now) {
+            ChordStep::Exact(command) => {
+                if !matches!(command, CommandId::Interrupt | CommandId::DeleteOrEof) {
+                    _ = self.clear_pending_quit_at(now);
+                }
+                let action = self.execute_command_id(command, now);
+                self.refresh_trigger();
+                ChordDispatch::Handled(action)
+            }
+            ChordStep::ExactAndPrefix {
+                command: CommandId::DismissOverlay,
+                chords,
+            } => {
+                _ = self.clear_pending_quit_at(now);
+                match self.handle_dismiss_overlay() {
+                    DismissOutcome::Consumed(action) => ChordDispatch::Handled(action),
+                    DismissOutcome::ContinueChord => {
+                        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
+                        self.pending_chord = Some(PendingChord {
+                            chords,
+                            started_at: now,
+                            timeout,
+                            fallback: None,
+                            is_detach_confirm: false,
+                        });
+                        ChordDispatch::Handled(None)
+                    }
+                }
+            }
+            ChordStep::ExactAndPrefix { command, chords } => {
+                _ = self.clear_pending_quit_at(now);
+                let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
+                self.pending_chord = Some(PendingChord {
+                    chords,
+                    started_at: now,
+                    timeout,
+                    fallback: Some(command),
+                    is_detach_confirm: false,
+                });
+                ChordDispatch::Handled(None)
+            }
+            ChordStep::Prefix | ChordStep::Cancelled => {
+                _ = self.clear_pending_quit_at(now);
+                ChordDispatch::Handled(None)
+            }
+            ChordStep::None {
+                had_pending: true,
+                fallback,
+            } => {
+                _ = self.clear_pending_quit_at(now);
+                if let Some(command) = fallback {
+                    let action = self.execute_command_id(command, now);
+                    self.refresh_trigger();
+                    if action.is_some() {
+                        return ChordDispatch::Handled(action);
+                    }
+                }
+                ChordDispatch::Handled(self.handle_key_at(key, now))
+            }
+            ChordStep::None {
+                had_pending: false, ..
+            } => ChordDispatch::Unmatched,
+        }
+    }
+
+    pub(in crate::app) fn resolve_chord_step(&mut self, key: KeyEvent, now: Instant) -> ChordStep {
+        let chord = KeyChord::from(&key);
+        let (had_pending, was_detach_confirm, fallback, mut candidate) =
+            match self.pending_chord.take() {
+                Some(pending) => {
+                    if pending.is_detach_confirm {
+                        _ = self.clear_pending_detach_notice_at(now);
+                    }
+                    (
+                        true,
+                        pending.is_detach_confirm,
+                        pending.fallback,
+                        pending.chords,
+                    )
+                }
+                None => (false, false, None, Vec::new()),
+            };
+        candidate.push(chord);
+
+        match self.keymap.resolve_sequence(&candidate) {
+            KeyMatch::Exact(command) => ChordStep::Exact(command),
+            KeyMatch::ExactAndPrefix(command) => ChordStep::ExactAndPrefix {
+                command,
+                chords: candidate,
+            },
+            KeyMatch::Prefix => {
+                let next_detach_chord = self
+                    .can_detach_running_task()
+                    .then(|| {
+                        self.keymap
+                            .next_chord_for_prefix(&candidate, CommandId::DetachTask)
+                    })
+                    .flatten();
+                let is_detach_confirm = next_detach_chord.is_some();
+                let timeout = if let Some(next_chord) = next_detach_chord {
+                    let mut esc_probe = candidate.clone();
+                    esc_probe.push(KeyChord::plain(KeyCode::Esc));
+                    let esc_cancels =
+                        matches!(self.keymap.resolve_sequence(&esc_probe), KeyMatch::None);
+                    self.arm_pending_detach_notice(chord, next_chord, esc_cancels, now);
+                    DETACH_CONFIRM_WINDOW
+                } else {
+                    Duration::from_millis(self.tui_config.input.chord_timeout_ms)
+                };
+                self.pending_chord = Some(PendingChord {
+                    chords: candidate,
+                    started_at: now,
+                    timeout,
+                    fallback: None,
+                    is_detach_confirm,
+                });
+                ChordStep::Prefix
+            }
+            KeyMatch::None if was_detach_confirm && chord == KeyChord::plain(KeyCode::Esc) => {
+                ChordStep::Cancelled
+            }
+            KeyMatch::None => ChordStep::None {
+                had_pending,
+                fallback,
+            },
+        }
+    }
+
+    fn insert_plain_char(&mut self, key: KeyEvent, now: Instant) {
+        if let Some(ch) = plain_char(key) {
+            self.composer.input.insert_char(ch);
+            self.composer.reset_history_browsing();
+            self.activity.record_typing(now);
+            self.refresh_trigger();
+        }
+    }
+
+    pub(super) fn execute_command_id(
+        &mut self,
+        command: CommandId,
+        now: Instant,
+    ) -> Option<AppAction> {
+        match command {
+            CommandId::Suspend => Some(AppAction::Suspend),
+            CommandId::Interrupt => self.handle_interrupt_key(now),
+            CommandId::DeleteOrEof => self.handle_delete_or_eof_key(now),
+            CommandId::Quit => self.request_quit(),
+            CommandId::DetachTask => self
+                .can_detach_running_task()
+                .then_some(AppAction::DetachRunningTask),
+            CommandId::DismissOverlay => match self.handle_dismiss_overlay() {
+                DismissOutcome::Consumed(action) => action,
+                DismissOutcome::ContinueChord => None,
+            },
+            CommandId::ToggleExpand
+            | CommandId::ScrollUp
+            | CommandId::ScrollDown
+            | CommandId::PageUp
+            | CommandId::PageDown => {
+                _ = self.execute_transcript_viewport_command(command);
+                None
+            }
+            CommandId::ClearScreen => {
+                self.clear_screen(None);
+                Some(AppAction::ClearScreen)
+            }
+            CommandId::Submit => self.handle_submit(),
+            CommandId::SteerInterrupt => self.handle_steer_interrupt(),
+            CommandId::OpenPalette => {
+                self.open_palette();
+                None
+            }
+            CommandId::OpenEditor => {
+                if self.is_busy() {
+                    None
+                } else {
+                    self.mark_hint_feature_used(HINT_ID_LONG_INPUT);
+                    Some(AppAction::OpenEditor)
+                }
+            }
+            CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
+            CommandId::OpenRewind => {
+                self.open_rewind_picker(true);
+                None
+            }
+            CommandId::ToggleSideChat => self.toggle_side_chat(),
+            CommandId::ToggleDiffPane => self.toggle_diff_pane(),
+            CommandId::ToggleMouseCapture => {
+                Some(AppAction::SetMouseCapture(!self.mouse_capture()))
+            }
+            CommandId::SelectModel => {
+                self.open_model_picker();
+                None
+            }
+            CommandId::CycleEffort => self.cycle_reasoning_effort(),
+            CommandId::CycleSessionMode => {
+                let next = self
+                    .session
+                    .session_mode
+                    .next_for_classifier(self.session.has_permission_classifier);
+                Some(self.select_session_mode(next))
+            }
+            other => {
+                self.execute_input_command_at(other, now);
+                None
+            }
+        }
+    }
+
+    fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
+        if !self.composer.input.is_empty() {
+            _ = self.clear_pending_quit_at(now);
+            self.composer.delete_at_cursor();
+            self.composer.reset_history_browsing();
+            self.activity.record_typing(now);
+            return None;
+        }
+
+        if self.is_busy() {
+            _ = self.clear_pending_quit_at(now);
+            return None;
+        }
+
+        self.confirm_or_arm_quit(QuitConfirmKey::CtrlD, now)
+    }
+
+    fn handle_dismiss_overlay(&mut self) -> DismissOutcome {
+        if self.is_manual_compacting() {
+            self.interrupt_active_turn();
+            return DismissOutcome::Consumed(Some(AppAction::InterruptTurn));
+        }
+        if self.cancel_pending_submit() || self.cancel_pending_compact() {
+            return DismissOutcome::Consumed(None);
+        }
+        _ = self.dismiss_active_hint();
+        DismissOutcome::ContinueChord
+    }
+
+    pub(in crate::app) fn execute_transcript_viewport_command(
+        &mut self,
+        command: CommandId,
+    ) -> bool {
+        match command {
+            CommandId::ToggleExpand => {
+                self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
+                if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut() {
+                    state.expand.toggle_all();
+                } else {
+                    self.set_expanded(!self.expanded());
+                }
+            }
+            CommandId::ScrollUp => self.adjust_active_transcript_scroll(1, true),
+            CommandId::ScrollDown => self.adjust_active_transcript_scroll(1, false),
+            CommandId::PageUp => {
+                let step = self.page_scroll_step();
+                self.adjust_active_transcript_scroll(step, true);
+            }
+            CommandId::PageDown => {
+                let step = self.page_scroll_step();
+                self.adjust_active_transcript_scroll(step, false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn adjust_active_transcript_scroll(&mut self, lines: u16, up: bool) {
+        if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
+            state.scroll_by(lines, up);
+        } else {
+            self.transcript.scroll_by(lines, up);
+        }
+    }
+}
