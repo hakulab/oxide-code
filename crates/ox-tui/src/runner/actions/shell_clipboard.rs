@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::Result;
 use ox_core::agent::CancellationToken;
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -171,27 +172,6 @@ pub(super) fn copy_and_report(app: &mut App, text: &str, copied_block: Option<Co
     }
 }
 
-// Serialize local clipboard writes and drop superseded ones so a slower PowerShell write for an
-// earlier copy cannot overwrite a newer fast copy.
-fn write_local_clipboard_if_current(
-    current_gen: &AtomicU64,
-    lock: &Mutex<()>,
-    generation: u64,
-    write: impl FnOnce(),
-) -> bool {
-    if current_gen.load(Ordering::Acquire) != generation {
-        return false;
-    }
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if current_gen.load(Ordering::Acquire) != generation {
-        return false;
-    }
-    write();
-    true
-}
-
 pub(in crate::runner) fn copy_and_report_to<W: io::Write>(
     app: &mut App,
     writer: &mut W,
@@ -228,6 +208,22 @@ pub(in crate::runner) fn copy_and_report_to<W: io::Write>(
             .with_default_action_hint()
             .queued_for(CLIPBOARD_NOTICE_TTL),
     );
+}
+
+// Serialize local clipboard writes and drop superseded ones so a slower PowerShell write for an
+// earlier copy cannot overwrite a newer fast copy.
+fn write_local_clipboard_if_current(
+    current_gen: &AtomicU64,
+    lock: &Mutex<()>,
+    generation: u64,
+    write: impl FnOnce(),
+) -> bool {
+    let _guard = lock_unpoisoned(lock);
+    if current_gen.load(Ordering::Acquire) != generation {
+        return false;
+    }
+    write();
+    true
 }
 
 pub(super) fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<BackgroundEvent>) {
@@ -360,7 +356,6 @@ mod tests {
 
         entered_rx.recv().expect("holder acquired lock");
 
-        // A second copy arrives while the first holds the lock, then a third supersedes it.
         current_gen.store(2, Ordering::Release);
         let gen_stale = Arc::clone(&current_gen);
         let lock_stale = Arc::clone(&lock);
@@ -372,8 +367,6 @@ mod tests {
             })
         });
 
-        // Advance generation to 3 before releasing the lock so generation 2 is superseded while
-        // queued on the mutex.
         current_gen.store(3, Ordering::Release);
         release_tx.send(()).expect("release holder");
 

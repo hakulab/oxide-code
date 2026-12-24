@@ -4,15 +4,20 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-#[cfg(not(target_os = "macos"))]
-use super::run_cli_capture;
+use super::unix::{
+    UnixClipboardEnv, pick_preferred_image_mime, read_with as read_unix_clipboard_with,
+    write_with as write_unix_clipboard_with,
+};
+use super::wsl::{
+    IMAGE_SCRIPT as WSL_CLIPBOARD_IMAGE_SCRIPT, READ_SCRIPT as WSL_CLIPBOARD_READ_SCRIPT,
+    WRITE_SCRIPT as WSL_CLIPBOARD_WRITE_SCRIPT, read_with as read_powershell_clipboard_with,
+    write_with as write_wsl_clipboard_with,
+};
 use super::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
-    UnixClipboardEnv, WSL_CLIPBOARD_READ_SCRIPT, WSL_CLIPBOARD_WRITE_SCRIPT, copy_to_clipboard,
-    decode_clipboard_image, detect_multiplexer_from, format_osc52_for, is_remote_session_from,
-    is_ssh_session_from, pick_preferred_image_mime, read_clipboard_with,
-    read_powershell_clipboard_with, read_unix_clipboard_with, run_cli_capture_with_timeout,
-    run_cli_stdin, run_cli_stdin_with_timeout, write_unix_clipboard_with, write_wsl_clipboard_with,
+    copy_to_clipboard, decode_clipboard_image, detect_multiplexer_from, format_osc52_for,
+    is_remote_session_from, is_ssh_session_from, read_clipboard_with, run_cli_capture,
+    run_cli_capture_with_timeout, run_cli_stdin, run_cli_stdin_with_timeout,
 };
 
 #[test]
@@ -156,8 +161,9 @@ fn run_cli_stdin_handles_success_failure_and_missing_binary() {
 
 #[test]
 fn run_cli_stdin_times_out_and_kills_stalled_child() {
+    let payload = vec![b'x'; 256 * 1024];
     let start = Instant::now();
-    let ok = run_cli_stdin_with_timeout("sleep", &["5"], b"", Duration::from_millis(50));
+    let ok = run_cli_stdin_with_timeout("sleep", &["5"], &payload, Duration::from_millis(50));
 
     assert!(!ok);
     assert!(start.elapsed() < Duration::from_secs(2));
@@ -559,7 +565,7 @@ fn read_unix_clipboard_reads_wsl_powershell_image_and_text() {
     let mut wsl_txt = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
         assert_eq!(prog, "powershell.exe");
         if args.last() == Some(&WSL_CLIPBOARD_READ_SCRIPT) {
-            Ok((true, "只修改之前已合入的记录， 🚀\r\n".as_bytes().to_vec()))
+            Ok((true, "只修改之前已合入的记录， 🚀\n".as_bytes().to_vec()))
         } else {
             Ok((true, Vec::new()))
         }
@@ -567,7 +573,7 @@ fn read_unix_clipboard_reads_wsl_powershell_image_and_text() {
     assert_eq!(
         read_unix_clipboard_with(None, None, None, Some("/run/WSL/1"), &mut wsl_txt)
             .expect("wsl utf8 text"),
-        ClipboardContent::Text("只修改之前已合入的记录， 🚀".into())
+        ClipboardContent::Text("只修改之前已合入的记录， 🚀\n".into())
     );
 }
 
@@ -593,11 +599,28 @@ fn read_powershell_clipboard_falls_back_from_powershell_exe_to_pwsh_exe() {
         .expect("pwsh fallback should succeed")
         .expect("clipboard text");
     assert_eq!(content, ClipboardContent::Text("中文剪贴板内容".into()));
-    assert!(missing_ps_calls.iter().any(|(prog, _)| prog == "pwsh.exe"));
+    assert_eq!(
+        missing_ps_calls,
+        vec![
+            (
+                "powershell.exe".into(),
+                WSL_CLIPBOARD_IMAGE_SCRIPT.to_owned()
+            ),
+            ("pwsh.exe".into(), WSL_CLIPBOARD_IMAGE_SCRIPT.to_owned()),
+            (
+                "powershell.exe".into(),
+                WSL_CLIPBOARD_READ_SCRIPT.to_owned()
+            ),
+            ("pwsh.exe".into(), WSL_CLIPBOARD_READ_SCRIPT.to_owned()),
+        ]
+    );
 
     let mut failing_ps_calls = Vec::new();
     let mut failing_ps = |prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
-        failing_ps_calls.push(prog.to_owned());
+        failing_ps_calls.push((
+            prog.to_owned(),
+            args.last().copied().unwrap_or("").to_owned(),
+        ));
         if prog == "powershell.exe" {
             return Ok((false, Vec::new()));
         }
@@ -612,7 +635,21 @@ fn read_powershell_clipboard_falls_back_from_powershell_exe_to_pwsh_exe() {
         .expect("pwsh fallback after powershell failure should succeed")
         .expect("clipboard text");
     assert_eq!(content, ClipboardContent::Text("fallback 🚀".into()));
-    assert!(failing_ps_calls.iter().any(|prog| prog == "pwsh.exe"));
+    assert_eq!(
+        failing_ps_calls,
+        vec![
+            (
+                "powershell.exe".into(),
+                WSL_CLIPBOARD_IMAGE_SCRIPT.to_owned()
+            ),
+            ("pwsh.exe".into(), WSL_CLIPBOARD_IMAGE_SCRIPT.to_owned()),
+            (
+                "powershell.exe".into(),
+                WSL_CLIPBOARD_READ_SCRIPT.to_owned()
+            ),
+            ("pwsh.exe".into(), WSL_CLIPBOARD_READ_SCRIPT.to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -634,9 +671,8 @@ fn read_powershell_clipboard_distinguishes_missing_tool_from_errors() {
             .contains("non-zero")
     );
 
-    let mut wsl_empty = |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
-        Ok((true, b"\r\n".to_vec()))
-    };
+    let mut wsl_empty =
+        |_prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> { Ok((true, Vec::new())) };
     let empty_err = read_unix_clipboard_with(None, None, Some("Ubuntu"), None, &mut wsl_empty)
         .expect_err("empty WSL clipboard must propagate error");
     assert!(
@@ -656,6 +692,35 @@ fn read_powershell_clipboard_distinguishes_missing_tool_from_errors() {
     assert!(
         decode_err.to_string().contains("invalid base64 image"),
         "expected base64 decode error, got: {decode_err}"
+    );
+
+    let mut timeout_calls = Vec::new();
+    let mut wsl_timeout = |prog: &str, _args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        timeout_calls.push(prog.to_owned());
+        Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"))
+    };
+    let timeout_err = read_powershell_clipboard_with(&mut wsl_timeout)
+        .expect_err("non-NotFound I/O error must propagate immediately");
+    assert!(
+        timeout_err
+            .to_string()
+            .contains("failed to invoke `powershell.exe`"),
+        "expected invoke error, got: {timeout_err}"
+    );
+    assert_eq!(timeout_calls, vec!["powershell.exe".to_owned()]);
+
+    let mut wsl_invalid_utf8 = |_prog: &str, args: &[&str]| -> io::Result<(bool, Vec<u8>)> {
+        if args.last() == Some(&WSL_CLIPBOARD_READ_SCRIPT) {
+            Ok((true, vec![0xff, 0xfe]))
+        } else {
+            Ok((true, Vec::new()))
+        }
+    };
+    let utf8_err = read_powershell_clipboard_with(&mut wsl_invalid_utf8)
+        .expect_err("invalid UTF-8 bytes must error");
+    assert!(
+        utf8_err.to_string().contains("not valid UTF-8"),
+        "expected UTF-8 error, got: {utf8_err}"
     );
 }
 
@@ -730,17 +795,6 @@ fn read_unix_clipboard_distinguishes_empty_clipboard_from_missing_tool() {
 }
 
 #[test]
-fn run_cli_capture_with_timeout_kills_stalled_child() {
-    let start = Instant::now();
-    let err = run_cli_capture_with_timeout("sleep", &["5"], Duration::from_millis(50))
-        .expect_err("stalled child should time out");
-
-    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-    assert!(start.elapsed() < Duration::from_secs(2));
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
 fn run_cli_capture_captures_stdout_status_and_spawn_errors() {
     assert_eq!(
         run_cli_capture("printf", &["ok"]).expect("printf succeeds"),
@@ -751,4 +805,14 @@ fn run_cli_capture_captures_stdout_status_and_spawn_errors() {
         (false, Vec::new())
     );
     assert!(run_cli_capture("ox-nonexistent-clipboard-cli", &[]).is_err());
+}
+
+#[test]
+fn run_cli_capture_with_timeout_kills_stalled_child() {
+    let start = Instant::now();
+    let err = run_cli_capture_with_timeout("sleep", &["5"], Duration::from_millis(50))
+        .expect_err("stalled child should time out");
+
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(start.elapsed() < Duration::from_secs(2));
 }

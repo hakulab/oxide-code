@@ -1,6 +1,8 @@
+$ErrorActionPreference = 'Stop'
 $reader = [System.IO.StreamReader]::new(
     [Console]::OpenStandardInput(),
-    [System.Text.UTF8Encoding]::new($false)
+    [System.Text.UTF8Encoding]::new($false),
+    $false
 )
 try {
     $text = $reader.ReadToEnd()
