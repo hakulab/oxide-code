@@ -1070,13 +1070,6 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
     assert!(app.active_hint().is_none());
 }
 
-fn test_app_no_hint_cooldown() -> App {
-    let mut cfg = TuiConfig::default();
-    cfg.hints.cooldown_secs = 0;
-    cfg.hints.min_interval_secs = 0;
-    test_app().with_tui_config(cfg)
-}
-
 #[test]
 fn shell_and_expand_actions_retire_matching_builtin_hints() {
     let mut shell_app = test_app_no_hint_cooldown();
@@ -2784,4 +2777,11 @@ fn clear_input_while_busy_clears_buffer_without_interrupting_turn() {
     assert_eq!(app.input(), "");
     assert!(app.is_busy());
     assert_eq!(app.quit_confirm_hint(), None);
+}
+
+fn test_app_no_hint_cooldown() -> App {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.cooldown_secs = 0;
+    cfg.hints.min_interval_secs = 0;
+    test_app().with_tui_config(cfg)
 }
