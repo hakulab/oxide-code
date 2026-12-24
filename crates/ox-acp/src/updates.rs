@@ -209,6 +209,7 @@ fn build_structured_team_update(event: &TeamEvent) -> Option<Value> {
 
         TeamEvent::StateChanged {
             name,
+            model,
             state,
             turns,
             session_id,
@@ -218,6 +219,7 @@ fn build_structured_team_update(event: &TeamEvent) -> Option<Value> {
                 "sessionUpdate": "team_update",
                 "event": "state_changed",
                 "name": name,
+                "model": model,
                 "state": state_str,
                 "turns": turns,
             });
@@ -733,6 +735,7 @@ mod tests {
 
         let failed = TeamEvent::StateChanged {
             name: "audit-1".to_owned(),
+            model: TEST_MODEL.to_owned(),
             state: TeammateState::Failed("timeout".to_owned()),
             turns: 2,
             session_id: None,
@@ -743,6 +746,7 @@ mod tests {
                 "sessionUpdate": "team_update",
                 "event": "state_changed",
                 "name": "audit-1",
+                "model": TEST_MODEL,
                 "state": "failed",
                 "turns": 2,
                 "error": "timeout",
@@ -897,6 +901,7 @@ mod tests {
 
         let completed = TeamEvent::StateChanged {
             name: "worker-1".to_owned(),
+            model: TEST_MODEL.to_owned(),
             state: TeammateState::Completed,
             turns: 1,
             session_id: None,

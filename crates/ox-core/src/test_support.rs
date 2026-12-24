@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -828,6 +828,7 @@ pub struct StubTool {
     deferred: bool,
     read_only: bool,
     subagent_only: bool,
+    available: AtomicBool,
     calls: AtomicUsize,
 }
 
@@ -841,6 +842,7 @@ impl StubTool {
             deferred: false,
             read_only: false,
             subagent_only: false,
+            available: AtomicBool::new(true),
             calls: AtomicUsize::new(0),
         }
     }
@@ -880,6 +882,11 @@ impl StubTool {
         self
     }
 
+    /// Sets whether the tool is currently available to the agent.
+    pub fn set_available(&self, available: bool) {
+        self.available.store(available, Ordering::Relaxed);
+    }
+
     /// Returns the number of times [`Tool::execute`] has been called on this stub.
     pub fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -899,6 +906,10 @@ impl Tool for StubTool {
             subagent_only: self.subagent_only,
             display_arg: None,
         }
+    }
+
+    fn is_available(&self) -> bool {
+        self.available.load(Ordering::Relaxed)
     }
 
     async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {

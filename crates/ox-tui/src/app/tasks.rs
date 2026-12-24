@@ -272,6 +272,7 @@ impl BackgroundTaskRecord {
 
     fn apply_state_change(
         &mut self,
+        model: String,
         state: TeammateState,
         turns: usize,
         session_id: Option<String>,
@@ -279,11 +280,13 @@ impl BackgroundTaskRecord {
     ) {
         self.state = map_teammate_state(state);
         if let TaskKind::Subagent {
+            model: cur_model,
             turns: cur_turns,
             session_id: cur_session_id,
             ..
         } = &mut self.kind
         {
+            *cur_model = model;
             *cur_turns = turns;
             if session_id.is_some() {
                 *cur_session_id = session_id;
@@ -641,6 +644,7 @@ impl BackgroundTaskStripState {
 
             TeamEvent::StateChanged {
                 name,
+                model,
                 state,
                 turns,
                 session_id,
@@ -648,7 +652,7 @@ impl BackgroundTaskStripState {
                 let prev = self.capture_selection();
                 let target_id = TaskId::Subagent(name);
                 let idx = self.records.iter().position(|r| r.id == target_id)?;
-                self.records[idx].apply_state_change(state, turns, session_id, now);
+                self.records[idx].apply_state_change(model, state, turns, session_id, now);
                 if self.records[idx].is_finished() {
                     if self.records[idx].finished_seq.is_none() {
                         self.records[idx].finished_seq = Some(self.take_finished_seq());

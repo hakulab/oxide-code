@@ -197,6 +197,9 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(StubTool::new("search").deferred().read_only()));
         tools.register(Arc::new(StubTool::new("write")));
+        let lookup = Arc::new(StubTool::new("lookup").read_only());
+        lookup.set_available(false);
+        tools.register(lookup.clone());
         let team = TeamHandle::new(
             AgentSpawner::new(initial_wire, Arc::new(tools), TEST_MODEL)
                 .with_model_resolver(resolver.clone()),
@@ -210,6 +213,7 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
             s.state == TeammateState::Waiting && s.turns == 1
         })
         .await;
+        lookup.set_available(true);
         resolver.set_default_target(test_target(
             &next_wire,
             TEST_MODEL_ALT,
@@ -219,7 +223,7 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
         team.mailbox()
             .send("coordinator", "worker", "follow up")
             .unwrap();
-        _ = wait_for_snapshot(&team, "worker", |s| {
+        let snapshot = wait_for_snapshot(&team, "worker", |s| {
             s.state == TeammateState::Waiting && s.turns == 2
         })
         .await;
@@ -228,6 +232,10 @@ async fn persistent_teammate_keeps_its_prompt_and_follows_model_switches_on_wake
         let next = &switched.recorded_requests()[0];
         assert_eq!(initial.model, TEST_MODEL);
         assert_eq!(next.model, TEST_MODEL_ALT);
+        assert_eq!(snapshot.model, TEST_MODEL_ALT);
+        assert!(!initial.tools.iter().any(|tool| tool.name == "lookup"));
+        assert!(next.tools.iter().any(|tool| tool.name == "lookup"));
+        assert!(!next.tools.iter().any(|tool| tool.name == "write"));
         assert!(initial.system.as_deref().unwrap().contains(heading));
         assert_eq!(initial.system, next.system);
         _ = team.shutdown().await;

@@ -72,10 +72,12 @@ pub struct TeammateSnapshot {
 pub enum TeamEvent {
     /// A new background subagent or teammate was spawned.
     Spawned(TeammateSnapshot),
-    /// An agent's lifecycle state, turn count, or session identifier changed.
+    /// An agent's lifecycle state, model, turn count, or session identifier changed.
     StateChanged {
         /// Agent name.
         name: String,
+        /// Current resolved model display name.
+        model: String,
         /// Updated lifecycle state.
         state: TeammateState,
         /// Cumulative model turns completed so far.
@@ -1302,7 +1304,11 @@ async fn next_persistent_run(
     let target = ctx.spawner.resolve_model_target(&ctx.base_spec)?;
     agent.apply_model_target_with_resolver(&target, ctx.spawner.attachment_resolver_for(&target));
 
-    set_state(ctx, TeammateState::Running);
+    agent.set_tools(
+        ctx.spawner
+            .build_child_registry(&ctx.base_spec, ctx.base_spec.read_only),
+    );
+    set_state(ctx, TeammateState::Running, Some(target.display_model()));
 
     let cancelled_messages = Arc::new(Mutex::new(None));
     let options = RunOptions::default()
@@ -1314,7 +1320,7 @@ async fn next_persistent_run(
 }
 
 async fn wait_for_mail(ctx: &AgentTaskContext) -> Option<Vec<PeerMessage>> {
-    set_state(ctx, TeammateState::Waiting);
+    set_state(ctx, TeammateState::Waiting, None);
 
     loop {
         tokio::select! {
@@ -1446,17 +1452,21 @@ fn finish_foreground_agent(ctx: &AgentTaskContext) {
 
 fn finish_teammate(ctx: &AgentTaskContext, final_state: TeammateState) {
     ctx.mailbox.unregister(&ctx.name);
-    set_state(ctx, final_state);
+    set_state(ctx, final_state, None);
 }
 
-fn set_state(ctx: &AgentTaskContext, state: TeammateState) {
+fn set_state(ctx: &AgentTaskContext, state: TeammateState, model: Option<&str>) {
     let mut agents = lock_unpoisoned(&ctx.agents);
     if let Some(entry) = agents.get_mut(&ctx.name) {
+        if let Some(model) = model {
+            model.clone_into(&mut entry.snapshot.model);
+        }
         entry.snapshot.state = state;
         emit_event(
             ctx.event_tx.as_ref(),
             TeamEvent::StateChanged {
                 name: ctx.name.clone(),
+                model: entry.snapshot.model.clone(),
                 state: entry.snapshot.state.clone(),
                 turns: entry.snapshot.turns,
                 session_id: entry.snapshot.session_id.clone(),

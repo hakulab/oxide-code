@@ -1088,6 +1088,7 @@ fn entry_viewer_task_preview_eviction_opens_and_resyncs_on_close() {
 
     tp_app.apply_team_event(TeamEvent::StateChanged {
         name: "worker".into(),
+        model: TEST_MODEL.to_owned(),
         state: TeammateState::Completed,
         turns: 1,
         session_id: None,

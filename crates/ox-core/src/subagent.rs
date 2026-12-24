@@ -475,12 +475,7 @@ impl AgentSpawner {
         let child_read_only = spec.read_only
             || (spec.lifecycle != SpawnLifecycle::Persistent
                 && effective_mode == SessionMode::Plan);
-        let child_tools = self.build_child_registry(
-            spec.allowed_tools.as_deref(),
-            child_read_only,
-            spec.lifecycle == SpawnLifecycle::Persistent,
-            max_depth,
-        );
+        let child_tools = self.build_child_registry(spec, child_read_only);
         self.append_spawn_tool_context(
             &mut config.system,
             &spec.context,
@@ -521,22 +516,6 @@ impl AgentSpawner {
         let prompt = std::mem::take(&mut spec.prompt);
         let run = SpawnRun::start(&agent, target, messages, prompt, options);
         Ok((agent, run))
-    }
-
-    fn attachment_resolver_for(
-        &self,
-        target: &ResolvedModelTarget,
-    ) -> Option<Arc<AttachmentResolver>> {
-        let resolver = self.attachment_resolver.as_ref()?;
-        if target.catalog_model.is_none()
-            && (target.model == resolver.model().id
-                || (self.model_resolver.is_none() && target.model == self.default_model))
-        {
-            return Some(Arc::clone(resolver));
-        }
-        resolver
-            .for_optional_model(target.catalog_model.as_ref())
-            .map(Arc::new)
     }
 
     /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child
@@ -793,16 +772,11 @@ impl AgentSpawner {
         config
     }
 
-    fn build_child_registry(
-        &self,
-        allowed_tools: Option<&[String]>,
-        read_only: bool,
-        keep_send_message: bool,
-        max_depth: usize,
-    ) -> Arc<ToolRegistry> {
+    fn build_child_registry(&self, spec: &SpawnSpec, read_only: bool) -> Arc<ToolRegistry> {
+        let allowed_tools = spec.allowed_tools.as_deref();
         let mut child = filter_tool_registry(&self.tools, allowed_tools, read_only);
 
-        if keep_send_message {
+        if spec.lifecycle == SpawnLifecycle::Persistent {
             if child.get(SEND_MESSAGE_TOOL_NAME).is_none()
                 && allowed_tools
                     .is_none_or(|list| list.iter().any(|name| name == SEND_MESSAGE_TOOL_NAME))
@@ -818,7 +792,7 @@ impl AgentSpawner {
             let mut child_spawner = self
                 .clone()
                 .with_depth(self.current_depth + 1)
-                .with_max_depth(max_depth);
+                .with_max_depth(spec.max_depth.unwrap_or(self.default_max_depth));
             child_spawner.tools = Arc::new(child.clone());
             child_spawner.send_message_rebound = false;
             let child_tool = match self.team.as_ref().and_then(Weak::upgrade) {
@@ -853,6 +827,22 @@ impl AgentSpawner {
                 }
             }
         }
+    }
+
+    fn attachment_resolver_for(
+        &self,
+        target: &ResolvedModelTarget,
+    ) -> Option<Arc<AttachmentResolver>> {
+        let resolver = self.attachment_resolver.as_ref()?;
+        if target.catalog_model.is_none()
+            && (target.model == resolver.model().id
+                || (self.model_resolver.is_none() && target.model == self.default_model))
+        {
+            return Some(Arc::clone(resolver));
+        }
+        resolver
+            .for_optional_model(target.catalog_model.as_ref())
+            .map(Arc::new)
     }
 }
 
