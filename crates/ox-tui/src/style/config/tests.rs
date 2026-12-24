@@ -484,6 +484,22 @@ fn recap_config_defaults_aliases_and_rejects_model_with_profile() {
     assert!(err.to_string().contains("cannot specify both"));
 }
 
+#[test]
+fn show_welcome_defaults_overrides_and_serializes_before_tables() {
+    let default_cfg = TuiConfig::default();
+    assert!(default_cfg.show_welcome);
+
+    let serialized =
+        toml::to_string(&default_cfg).expect("TuiConfig::default() must serialize cleanly to TOML");
+    let round_tripped: TuiConfig =
+        toml::from_str(&serialized).expect("serialized TuiConfig must deserialize cleanly");
+    assert_eq!(round_tripped, default_cfg);
+
+    let disabled: toml::Table = toml::from_str("show_welcome = false\n").expect("parse override");
+    let resolved = resolve_tui_config(None, None, &disabled).expect("resolve show_welcome = false");
+    assert!(!resolved.show_welcome);
+}
+
 fn write_base_preset(dir: &Path) -> PathBuf {
     let base_path = dir.join("base.toml");
     std::fs::write(

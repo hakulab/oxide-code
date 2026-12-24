@@ -468,6 +468,19 @@ pub(super) fn render_notice_footer_message(
     frame.render_widget(Paragraph::new(line), area);
 }
 
+pub(super) fn format_relative_age(now_ms: i64, updated_at_ms: i64) -> String {
+    let diff_secs = now_ms.saturating_sub(updated_at_ms) / 1_000;
+    if diff_secs < 60 {
+        "just now".to_owned()
+    } else if diff_secs < 3_600 {
+        format!("{}m ago", diff_secs / 60)
+    } else if diff_secs < 86_400 {
+        format!("{}h ago", diff_secs / 3_600)
+    } else {
+        format!("{}d ago", diff_secs / 86_400)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::slice_horizontal_input_window;

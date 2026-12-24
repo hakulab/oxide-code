@@ -309,6 +309,7 @@ fn build_chat_app(
             .with_keymap(parsed_tui.keymap)
             .with_cwd(ws.workdir.display().to_string())
             .with_workspace_trust(ws.trust == TrustDecision::Allowed)
+            .with_sandbox_enabled(ws.runtime.extensions.sandbox.enabled)
             .with_statusline(parsed_tui.statusline)
             .with_plugins(plugins)
             .with_plugin_hint_receiver(receivers.hint)

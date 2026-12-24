@@ -108,7 +108,10 @@ fn render_layout_slot_combinations() {
     let mut sections: Vec<(&str, String)> = cases
         .iter()
         .map(|&(name, slots, cwd)| {
-            let mut cfg = TuiConfig::default();
+            let mut cfg = TuiConfig {
+                show_welcome: false,
+                ..TuiConfig::default()
+            };
             cfg.layout.slots = slots.to_vec();
 
             let mut app = test_app().with_tui_config(cfg);
@@ -120,7 +123,10 @@ fn render_layout_slot_combinations() {
         })
         .collect();
 
-    let mut cfg = TuiConfig::default();
+    let mut cfg = TuiConfig {
+        show_welcome: false,
+        ..TuiConfig::default()
+    };
     cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Statusline];
     let mut app = test_app().with_tui_config(cfg);
     app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
@@ -272,7 +278,10 @@ fn render_input_border_styles_and_cursor_positioning() {
     let sections = cases
         .into_iter()
         .map(|(name, border, prompt, base_x, expected_y)| {
-            let mut cfg = TuiConfig::default();
+            let mut cfg = TuiConfig {
+                show_welcome: false,
+                ..TuiConfig::default()
+            };
             cfg.input.border = border;
             cfg.input.prompt = prompt.to_owned();
 
@@ -409,6 +418,7 @@ fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints()
     let default_screen = render_snapshot(&app, 90, 12);
 
     let mut ascii_cfg = preset_config("ascii");
+    ascii_cfg.show_welcome = false;
     ascii_cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
 
     let ascii_app = test_app().with_tui_config(ascii_cfg);
@@ -1308,7 +1318,10 @@ fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
 
 #[test]
 fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
-    let mut config = TuiConfig::default();
+    let mut config = TuiConfig {
+        show_welcome: false,
+        ..TuiConfig::default()
+    };
     config.layout.slots = vec![
         LayoutSlot::Transcript,
         LayoutSlot::Input,

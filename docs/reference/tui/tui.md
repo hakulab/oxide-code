@@ -38,11 +38,21 @@ At startup, `ox` looks up a preset name in the configuration root, then in expli
 | `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`][preset-ascii]     |
 | `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`][preset-nerd]       |
 
-Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, `[hints]`, `[tasks]`, and `[recap]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
+Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `show_welcome`, `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, `[hints]`, `[tasks]`, and `[recap]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
 ## Configuration Schema
 
 Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][preset-ascii] and [`nerd.toml`][preset-nerd] for preset overrides.
+
+### `[tui]`
+
+| Field          | Type      | Default | Description                                                                                 |
+| -------------- | --------- | ------- | ------------------------------------------------------------------------------------------- |
+| `show_welcome` | `boolean` | `true`  | Render the ephemeral startup welcome screen in the transcript pane before the first message |
+
+When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane. It adapts to narrow or short terminals, lets you click recent sessions in the current directory to resume them, disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
+
+![Ephemeral startup welcome screen](../../assets/tui/welcome.webp)
 
 ### `[tui.layout]`
 

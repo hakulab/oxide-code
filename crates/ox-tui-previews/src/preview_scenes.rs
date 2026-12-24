@@ -1,15 +1,17 @@
 //! Shared deterministic SVG scene generator for static `ox-tui` theme and feature WebP previews.
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, SessionMode};
-use ox_core::client::{StopReason, Usage};
+use ox_core::client::{ReasoningEffort, StopReason, Usage};
 use ox_core::message::Message;
-use ox_core::session::{SessionStore, SessionSummary};
+use ox_core::session::{SessionRecord, SessionStore, SessionSummary};
+use ox_core::skills::{Skill, SkillActivation, SkillMatchMode, SkillRegistry};
 use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
     StatsReport, UsageSummary, build_stats_view,
@@ -81,6 +83,7 @@ const FEATURE_SCENES: &[FeatureSceneBuilder] = &[
     ("tui/rewind-picker", build_rewind_picker_svg),
     ("tui/side-chat", build_side_chat_svg),
     ("tui/trigger-completion", build_trigger_completion_svg),
+    ("tui/welcome", build_welcome_svg),
 ];
 
 #[must_use]
@@ -1015,6 +1018,52 @@ fn build_trigger_completion_svg() -> String {
     )
 }
 
+fn build_welcome_svg() -> String {
+    let mut registry = SkillRegistry::new();
+    for name in ["benchmarks", "code-layout", "rust", "tui-previews"] {
+        _ = registry.register(Skill {
+            name: name.to_owned(),
+            description: format!("{name} skill"),
+            path: PathBuf::from(format!(".agents/skills/{name}/SKILL.md")),
+            activation: SkillActivation::OnDemand,
+            user_invocable: true,
+            on_files: Vec::new(),
+            on_tools: Vec::new(),
+            on_match: SkillMatchMode::Any,
+        });
+    }
+    let recent: Vec<SessionRecord> = preview_resume_summaries(PREVIEW_RESUME_NOW_MS)
+        .into_iter()
+        .map(|s| SessionRecord {
+            id: s.id,
+            title: s.title,
+            model: s.model,
+            working_dir: s.working_dir,
+            parent_session_id: s.parent_session_id,
+            forked_from_seq: None,
+            created_at: s.created_at,
+            updated_at: s.updated_at,
+            archived_at: s.archived_at,
+        })
+        .collect();
+    let mut app = base_app(mocha_theme(), false)
+        .with_provider("google")
+        .with_reasoning_effort(ReasoningEffort::Medium)
+        .with_sandbox_enabled(true)
+        .with_skills(&Arc::new(registry))
+        .with_recent_sessions(recent);
+    app.set_wall_clock_ms_override(Some(PREVIEW_RESUME_NOW_MS));
+    app.set_plugin_count_override(Some(3));
+
+    render_app_svg(
+        &mut app,
+        PREVIEW_COLS,
+        16,
+        "ox - welcome screen",
+        mocha_canvas(),
+    )
+}
+
 pub(crate) fn base_app(theme: Theme, hints_enabled: bool) -> App {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
     let mut tui_config = resolve_tui_config(None, Some(&nerd), &toml::Table::new())
@@ -1022,6 +1071,7 @@ pub(crate) fn base_app(theme: Theme, hints_enabled: bool) -> App {
     tui_config.hints.enabled = hints_enabled;
     let google = showcase_model(SHOWCASE_MODEL_GOOGLE);
     let mut app = App::new(&google.id)
+        .with_app_version("0.3.0")
         .with_model_display_name(google.display_name())
         .with_theme(theme)
         .with_tui_config(tui_config)

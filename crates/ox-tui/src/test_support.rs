@@ -22,6 +22,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::App;
 use crate::permissions::PendingPermissionRequest;
+use crate::style::config::TuiConfig;
 
 pub(crate) trait IntoKeyEvent {
     fn into_key_event(self) -> KeyEvent;
@@ -80,7 +81,11 @@ pub(crate) fn type_text(app: &mut App, text: &str) {
 pub(crate) const TEST_WALL_CLOCK_MS: i64 = 1_760_000_000_000;
 
 pub(crate) fn test_app() -> App {
-    let mut app = App::new(TEST_MODEL);
+    let cfg = TuiConfig {
+        show_welcome: false,
+        ..TuiConfig::default()
+    };
+    let mut app = App::new(TEST_MODEL).with_tui_config(cfg);
     app.set_task_clock_override(Some(Instant::now()));
     app
 }

@@ -8,6 +8,7 @@ mod plugin_view;
 mod side_chat;
 mod tool_call;
 mod transcript;
+mod welcome;
 
 use std::fmt::Display;
 

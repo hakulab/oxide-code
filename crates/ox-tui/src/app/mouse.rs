@@ -799,6 +799,17 @@ impl App {
         }
         self.focus_composer();
         match hit {
+            Some(HitTarget::WelcomeSession(idx))
+                if self.transcript.entries.is_empty()
+                    && self.transcript.hidden_turns() == 0
+                    && self.tui_config.show_welcome =>
+            {
+                return self
+                    .session
+                    .recent_sessions
+                    .get(idx)
+                    .map(|session| AppAction::SwitchSession(session.id.clone()));
+            }
             Some(HitTarget::CodeBlockCopy(idx)) => {
                 return self.copy_code_block_hit(idx);
             }

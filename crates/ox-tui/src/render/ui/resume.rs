@@ -11,10 +11,10 @@ use super::hint_bar::{
     HintItem, hint_separator, nav_horizontal_key, nav_vertical_key, render_interactive_hint_bar,
 };
 use super::primitives::{
-    InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, disclosure_chevron, list_item_prefix,
-    place_line_cursor, render_divider, render_fullscreen_notice_footer, render_inline_draft_footer,
-    render_notice_footer_message, search_icon_prefix, slice_sanitized_input_window,
-    split_fullscreen_content, visible_window,
+    InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, disclosure_chevron,
+    format_relative_age, list_item_prefix, place_line_cursor, render_divider,
+    render_fullscreen_notice_footer, render_inline_draft_footer, render_notice_footer_message,
+    search_icon_prefix, slice_sanitized_input_window, split_fullscreen_content, visible_window,
 };
 use super::transcript::render_preview_entries;
 use crate::app::{App, ResumeRow, ResumeState};
@@ -1044,19 +1044,6 @@ fn render_resume_delete_prompt(
     }
     let line = Line::from(Span::styled(rendered, view.render.theme.overlay.selected));
     frame.render_widget(Paragraph::new(line), inner);
-}
-
-fn format_relative_age(now_ms: i64, updated_at_ms: i64) -> String {
-    let diff_secs = now_ms.saturating_sub(updated_at_ms) / 1_000;
-    if diff_secs < 60 {
-        "just now".to_owned()
-    } else if diff_secs < 3_600 {
-        format!("{}m ago", diff_secs / 60)
-    } else if diff_secs < 86_400 {
-        format!("{}h ago", diff_secs / 3_600)
-    } else {
-        format!("{}d ago", diff_secs / 86_400)
-    }
 }
 
 fn shorten_path(path: &str, ascii: bool) -> String {
