@@ -730,11 +730,11 @@ async fn workspace_host_callback_complete_cancellable_honors_cancel_and_timeout_
         .await
         .expect_err("timed-out host/complete should return INTERNAL_ERROR");
     assert_eq!(timed_out.code, INTERNAL_ERROR);
+    let msg = &timed_out.message;
     assert!(
-        timed_out.message.contains("completion timed out after")
-            && timed_out.message.contains("budget=20ms")
-            && timed_out.message.contains("stage=connect"),
-        "unexpected timeout error: {}",
-        timed_out.message
+        msg.contains("completion timed out after")
+            && msg.contains("budget=20ms")
+            && msg.contains("stage=connect"),
+        "unexpected timeout error: {msg}"
     );
 }

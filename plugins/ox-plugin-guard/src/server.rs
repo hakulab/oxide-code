@@ -528,37 +528,6 @@ where
     }
 }
 
-fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) -> Result<Value> {
-    let mut args = Map::new();
-    args.insert("prompt".to_owned(), Value::String(prompt));
-    args.insert("system_prompt".to_owned(), Value::String(system));
-    args.insert(
-        "max_turns".to_owned(),
-        Value::from(rule.max_turns.unwrap_or(DEFAULT_AGENT_MAX_TURNS)),
-    );
-
-    if let Some(profile) = &rule.profile {
-        args.insert("profile".to_owned(), Value::String(profile.clone()));
-    }
-    if let Some(model) = &rule.model {
-        args.insert("model".to_owned(), Value::String(model.clone()));
-    }
-    if let Some(effort) = rule.reasoning_effort {
-        args.insert(
-            "reasoning_effort".to_owned(),
-            serde_json::to_value(effort).context("failed to serialize reasoning_effort")?,
-        );
-    }
-    if let Some(allowed_tools) = &rule.allowed_tools {
-        args.insert(
-            "allowed_tools".to_owned(),
-            serde_json::to_value(allowed_tools).context("failed to serialize allowed_tools")?,
-        );
-    }
-
-    Ok(Value::Object(args))
-}
-
 async fn request_host<R, W, P, T>(
     lines: &mut LineReader<R>,
     writer: &mut W,
@@ -591,6 +560,37 @@ where
             HostRpcError::Failed(anyhow!("`{method}` RPC error ({code}): {redacted}"))
         }
     })
+}
+
+fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) -> Result<Value> {
+    let mut args = Map::new();
+    args.insert("prompt".to_owned(), Value::String(prompt));
+    args.insert("system_prompt".to_owned(), Value::String(system));
+    args.insert(
+        "max_turns".to_owned(),
+        Value::from(rule.max_turns.unwrap_or(DEFAULT_AGENT_MAX_TURNS)),
+    );
+
+    if let Some(profile) = &rule.profile {
+        args.insert("profile".to_owned(), Value::String(profile.clone()));
+    }
+    if let Some(model) = &rule.model {
+        args.insert("model".to_owned(), Value::String(model.clone()));
+    }
+    if let Some(effort) = rule.reasoning_effort {
+        args.insert(
+            "reasoning_effort".to_owned(),
+            serde_json::to_value(effort).context("failed to serialize reasoning_effort")?,
+        );
+    }
+    if let Some(allowed_tools) = &rule.allowed_tools {
+        args.insert(
+            "allowed_tools".to_owned(),
+            serde_json::to_value(allowed_tools).context("failed to serialize allowed_tools")?,
+        );
+    }
+
+    Ok(Value::Object(args))
 }
 
 async fn send_cancel_callback<W>(writer: &mut W, callback_wire_id: &str)

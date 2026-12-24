@@ -1287,7 +1287,6 @@ async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_r
         Some(ox_protocol::plugin::PermissionDecision::Allow)
     );
 
-    // One fresh failure after recovery must keep the circuit closed (threshold is 2).
     expect_permission_timeout_failure(&mut host_out, &mut host_in, 6, perm_payload.clone()).await;
     send_json(&mut host_out, &Request::new(7, "hook/invoke", perm_payload)).await;
     let post_reset_cb: Request =
@@ -1445,7 +1444,6 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
     _ = read_log_message(&mut host_in).await;
     assert!(!read_hook_result(&mut host_in).await.block);
 
-    // Open circuit short-circuits with Allow (no host/complete) and logs Debug.
     send_json(
         &mut host_out,
         &Request::new(3, "hook/invoke", payload.clone()),
@@ -1456,7 +1454,6 @@ async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload()
     assert_eq!(debug_log.params.expect("params")["level"], "debug");
     assert!(!read_hook_result(&mut host_in).await.block);
 
-    // Re-initializing with inline config resets the open circuit immediately.
     send_json(
         &mut host_out,
         &Request::new(

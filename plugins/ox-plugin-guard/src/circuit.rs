@@ -32,7 +32,7 @@ impl CircuitKey {
 pub(crate) enum CircuitCheck {
     /// Circuit is closed or ready for a half-open probe so evaluation should proceed.
     Allow,
-    /// Circuit is open and cooling down so evaluation should short-circuit without calling the host.
+    /// Circuit is open and cooling down, short-circuiting without calling the host.
     Open {
         /// Remaining cooldown duration until the next half-open probe.
         remaining: Duration,
