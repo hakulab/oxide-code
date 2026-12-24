@@ -1,10 +1,13 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode, SteeringOrigin};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
-use ox_core::message::{AttachmentSource, ContentBlock, Message};
+use ox_core::message::{
+    AttachmentSource, BackgroundNotification, BackgroundTaskNotification, ContentBlock, Message,
+    MessageDisplay,
+};
 use ox_core::plugin::{
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
 };
@@ -243,7 +246,7 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
 }
 
 #[test]
-fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_count() {
+fn team_events_enforce_preview_bounds() {
     let mut app = test_app();
 
     app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
@@ -290,6 +293,41 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
         TaskState::Running(String::new())
     );
 
+    let task = BackgroundTaskNotification {
+        task_id: "bg-1".into(),
+        kind: "bash".into(),
+        label: "x".repeat(MAX_TASK_PREVIEW_BYTES),
+        status: TaskFinalState::Completed,
+        exit_code: Some(0),
+        duration_ms: None,
+        detail: "done".into(),
+        output_path: Some("/tmp/bg-1.log".into()),
+    };
+    let evicted = app.background_tasks()[0].evicted_entries();
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "agent-1".into(),
+        event: AgentEvent::SteeringInjected {
+            message: Message::user("done").with_display(MessageDisplay::BackgroundNotifications {
+                notifications: vec![BackgroundNotification::Task(task)],
+            }),
+            mode: SteeringMode::Queue,
+            origin: SteeringOrigin::PeerMail,
+        },
+    });
+    let preview = &app.background_tasks()[0];
+    assert!(preview.entries.is_empty());
+    assert_eq!(preview.preview_bytes(), 0);
+    assert_eq!(preview.evicted_entries(), evicted + 2);
+}
+
+#[test]
+fn team_events_enforce_finished_retention_and_active_statusline_count() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "agent-1",
+        "audit crate",
+        TeammateState::Running,
+    )));
     app.apply_team_event(TeamEvent::StateChanged {
         name: "agent-1".into(),
         model: TEST_MODEL_ALT.to_owned(),

@@ -703,11 +703,11 @@ pub(super) fn compaction_summary_entry(message: &Message) -> TranscriptEntry {
 }
 
 pub(super) fn user_message_to_transcript_entry(message: &Message) -> TranscriptEntry {
-    if let Some(MessageDisplay::SubagentNotifications { notifications }) =
+    if let Some(MessageDisplay::BackgroundNotifications { notifications }) =
         message.display_metadata()
         && !notifications.is_empty()
     {
-        return TranscriptEntry::SubagentNotification {
+        return TranscriptEntry::BackgroundNotification {
             notifications: notifications.clone(),
         };
     }

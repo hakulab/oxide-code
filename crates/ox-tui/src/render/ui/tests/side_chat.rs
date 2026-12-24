@@ -330,6 +330,9 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
         "busy side chat running a tool must show tool activity label:\n{wide_tool}"
     );
 
+    app.set_task_clock_override(Some(start + Duration::from_secs(7)));
+    assert!(render_to_string(&app, 150, 24).contains("Running read... (turn 7s)"));
+
     let mut config = app.tui_config().clone();
     config.chrome.activity_indicator = false;
     app = app.with_tui_config(config.clone());

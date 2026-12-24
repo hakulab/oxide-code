@@ -1,6 +1,7 @@
 //! Fullscreen entry viewer state, copy extraction, and keyboard dispatch for [`App`].
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::message::BackgroundNotification;
 use ox_protocol::display::DisplayBlock;
 
 use super::{
@@ -124,26 +125,8 @@ pub(crate) fn entry_viewer_copy_text(entry: &TranscriptEntry) -> Option<String> 
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
 
-        TranscriptEntry::SubagentNotification { notifications } => {
-            let parts: Vec<String> = notifications
-                .iter()
-                .filter_map(|item| {
-                    let body = if item.detail.trim().is_empty() {
-                        item.summary.trim()
-                    } else {
-                        item.detail.trim()
-                    };
-                    if body.is_empty() {
-                        None
-                    } else if notifications.len() > 1 {
-                        let name = &item.agent_name;
-                        Some(format!("[{name}]\n{body}"))
-                    } else {
-                        Some(body.to_owned())
-                    }
-                })
-                .collect();
-            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        TranscriptEntry::BackgroundNotification { notifications } => {
+            notification_copy_text(notifications)
         }
 
         TranscriptEntry::User(text)
@@ -152,6 +135,53 @@ pub(crate) fn entry_viewer_copy_text(entry: &TranscriptEntry) -> Option<String> 
         | TranscriptEntry::Markdown(text)
         | TranscriptEntry::Recap { content: text } => (!text.is_empty()).then(|| text.clone()),
     }
+}
+
+fn notification_copy_text(notifications: &[BackgroundNotification]) -> Option<String> {
+    let parts: Vec<String> = notifications
+        .iter()
+        .filter_map(|item| {
+            let (header, body) = match item {
+                BackgroundNotification::Subagent(n) => {
+                    let body = if n.detail.trim().is_empty() {
+                        n.summary.trim()
+                    } else {
+                        n.detail.trim()
+                    };
+                    (n.agent_name.as_str(), body.to_owned())
+                }
+                BackgroundNotification::Task(t) => {
+                    let mut lines = Vec::new();
+                    let text = t.detail.trim();
+                    if !text.is_empty() {
+                        lines.push(text.to_owned());
+                    }
+                    if let Some(path) = t
+                        .output_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                    {
+                        lines.push(format!("Output log: {path}"));
+                    }
+                    let name = if t.label.trim().is_empty() {
+                        t.task_id.as_str()
+                    } else {
+                        t.label.as_str()
+                    };
+                    (name, lines.join("\n"))
+                }
+            };
+            if body.is_empty() {
+                None
+            } else if notifications.len() > 1 {
+                Some(format!("[{header}]\n{body}"))
+            } else {
+                Some(body)
+            }
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 impl App {

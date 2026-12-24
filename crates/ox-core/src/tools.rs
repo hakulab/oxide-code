@@ -229,6 +229,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Returns a concise single-line summary for `arguments` shown in tool call headers and
+    /// permission prompts.
+    fn display_summary(&self, spec: &ToolSpec, arguments: &Value) -> Option<String> {
+        ox_protocol::display::extract_display_summary(spec.display_arg.as_deref(), arguments)
+    }
+
     /// Executes the tool with the given context and JSON arguments.
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError>;
 }
@@ -314,12 +320,13 @@ impl ToolRegistry {
 
     /// Returns a single-line summary for `name` and `arguments`, including built-in meta-tools.
     pub fn display_summary(&self, name: &str, arguments: &Value) -> Option<String> {
-        let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {
-            load_tool_schemas_spec().display_arg
-        } else if name == EXIT_PLAN_MODE_TOOL_NAME {
-            exit_plan_mode_spec().display_arg
-        } else {
-            self.get(name).and_then(|tool| tool.spec().display_arg)
+        let display_arg = match name {
+            LOAD_TOOL_SCHEMAS_NAME => load_tool_schemas_spec().display_arg,
+            EXIT_PLAN_MODE_TOOL_NAME => exit_plan_mode_spec().display_arg,
+            _ => {
+                let (tool, spec) = self.get_with_spec(name)?;
+                return tool.display_summary(&spec, arguments);
+            }
         };
         ox_protocol::display::extract_display_summary(display_arg.as_deref(), arguments)
     }

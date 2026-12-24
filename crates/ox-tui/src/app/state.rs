@@ -701,7 +701,7 @@ impl TranscriptState {
         let Some(entry_pos) = self.entries.iter().rposition(|entry| {
             matches!(
                 entry,
-                TranscriptEntry::User(_) | TranscriptEntry::SubagentNotification { .. }
+                TranscriptEntry::User(_) | TranscriptEntry::BackgroundNotification { .. }
             )
         }) else {
             return;

@@ -329,9 +329,9 @@ impl AgentSpawner {
         let SpawnRun {
             mut stream,
             session_id,
+            model,
             provider,
             resolution,
-            ..
         } = self.spawn_stream(spec, options)?;
 
         let mut progress = progress.map(SubagentProgressTracker::started);
@@ -355,9 +355,7 @@ impl AgentSpawner {
                     has_completed_turn = true;
                 }
 
-                AgentEvent::ToolResult { .. } => {
-                    has_completed_turn = true;
-                }
+                AgentEvent::ToolResult { .. } => has_completed_turn = true,
 
                 AgentEvent::Compacted { .. } => compacted = true,
 
@@ -375,6 +373,7 @@ impl AgentSpawner {
                             compacted,
                         )
                         .map(|()| SpawnResult {
+                            model,
                             text: extract_final_assistant_text(&messages).unwrap_or(fallback_text),
                             usage,
                             turns,

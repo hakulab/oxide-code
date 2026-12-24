@@ -1,5 +1,6 @@
 //! Wire-neutral conversation messages, content blocks, and tool specifications.
 
+use ox_protocol::plugin::TaskFinalState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -127,6 +128,53 @@ pub struct SubagentNotification {
     pub detail: String,
 }
 
+/// Display metadata for a background plugin task's final status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundTaskNotification {
+    /// Plugin-scoped task identifier.
+    pub task_id: String,
+    /// Task category reported by the plugin (for example `"shell"`).
+    pub kind: String,
+    /// Human-readable task label (for example the command string).
+    pub label: String,
+    /// Terminal outcome of the background task.
+    pub status: TaskFinalState,
+    /// Optional process exit code when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Elapsed runtime in milliseconds when observed by the host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    /// Full summary or error detail shown when expanded.
+    pub detail: String,
+    /// Optional path to the task's captured output log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+}
+
+impl BackgroundTaskNotification {
+    /// Formats the outcome with a process exit code when a failed task supplied one.
+    #[must_use]
+    pub fn status_label(&self) -> String {
+        match (self.status, self.exit_code) {
+            (TaskFinalState::Completed, _) => "completed".to_owned(),
+            (TaskFinalState::Failed, Some(code)) => format!("exit {code}"),
+            (TaskFinalState::Failed, None) => "failed".to_owned(),
+            (TaskFinalState::Cancelled, _) => "cancelled".to_owned(),
+        }
+    }
+}
+
+/// Unified structured display metadata for a background subagent or plugin task notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum BackgroundNotification {
+    /// Notification emitted by a background subagent.
+    Subagent(SubagentNotification),
+    /// Notification emitted by a background plugin task.
+    Task(BackgroundTaskNotification),
+}
+
 /// Host-tracked display metadata for rendering a [`Message`] in frontends without altering the
 /// wire content sent to model providers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,10 +185,10 @@ pub enum MessageDisplay {
         /// Unexpanded content blocks as entered by the user.
         content: Vec<ContentBlock>,
     },
-    /// Structured completion or failure notifications delivered from background subagents.
-    SubagentNotifications {
-        /// Ordered subagent notifications carried by this message.
-        notifications: Vec<SubagentNotification>,
+    /// Unified background subagent and plugin task notifications.
+    BackgroundNotifications {
+        /// Ordered background notifications carried by this message.
+        notifications: Vec<BackgroundNotification>,
     },
 }
 
@@ -150,7 +198,7 @@ impl MessageDisplay {
     pub fn as_user_prompt(&self) -> Option<&[ContentBlock]> {
         match self {
             Self::UserPrompt { content } => Some(content),
-            Self::SubagentNotifications { .. } => None,
+            Self::BackgroundNotifications { .. } => None,
         }
     }
 
@@ -159,7 +207,7 @@ impl MessageDisplay {
     pub fn into_user_prompt(self) -> Option<Vec<ContentBlock>> {
         match self {
             Self::UserPrompt { content } => Some(content),
-            Self::SubagentNotifications { .. } => None,
+            Self::BackgroundNotifications { .. } => None,
         }
     }
 }

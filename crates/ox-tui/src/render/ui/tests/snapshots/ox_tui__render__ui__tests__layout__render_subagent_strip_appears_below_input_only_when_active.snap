@@ -13,8 +13,8 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-  ⣾ reviewer 0s: checking diff
-  tester 0s (waiting)
+  ⣾ reviewer · checking diff                                                  0s
+  tester (waiting)                                                            0s
 
 === compact ===
 Type a prompt below and press Enter to begin (/help for commands).
@@ -27,5 +27,5 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-  ⣽ reviewer 0s
-  tester 0s (waiting)
+  ⣽ reviewer                                                                  0s
+  tester (waiting)                                                            0s

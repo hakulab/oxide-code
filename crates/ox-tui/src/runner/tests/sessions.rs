@@ -2733,7 +2733,7 @@ fn mailbox_turn_does_not_hijack_or_overwrite_session_title() {
         body: "Background build finished".into(),
         timestamp_ms: 0,
         sender_meta: None,
-        subagent_notification: None,
+        notification: None,
     };
 
     start_mailbox_turn(

@@ -23,7 +23,9 @@ use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
     ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME, SESSION_PEER_PREFIX, SendMessageTool,
 };
-use crate::message::{Message, SubagentNotification, SubagentNotificationStatus};
+use crate::message::{
+    BackgroundNotification, Message, SubagentNotification, SubagentNotificationStatus,
+};
 use crate::tools::ToolProgressSink;
 
 const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
@@ -128,6 +130,7 @@ pub enum PromoteOutcome {
 /// to completion or promoted to background execution.
 pub struct ForegroundSubagentHandle {
     name: String,
+    model: String,
     cancel: CancellationToken,
     agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
@@ -142,6 +145,12 @@ impl ForegroundSubagentHandle {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Returns the resolved display model name for this subagent.
+    #[must_use]
+    pub(super) fn model(&self) -> &str {
+        &self.model
     }
 
     /// Signals cancellation to the running foreground subagent.
@@ -175,7 +184,6 @@ impl ForegroundSubagentHandle {
             buffered_events,
             parent_session_id,
             title,
-            model,
             cwd,
             prompt,
         } = &mut bridge.mode
@@ -196,7 +204,7 @@ impl ForegroundSubagentHandle {
             };
             match self
                 .spawner
-                .resolve_session_id(&persistence, prompt, model, cwd)
+                .resolve_session_id(&persistence, prompt, &self.model, cwd)
             {
                 Ok(id) => id,
                 Err(err) => {
@@ -266,7 +274,6 @@ enum BridgeMode {
         buffered_events: VecDeque<AgentEvent>,
         parent_session_id: Option<String>,
         title: Option<String>,
-        model: String,
         cwd: PathBuf,
         prompt: String,
     },
@@ -390,7 +397,6 @@ impl TeamHandle {
                 buffered_events: VecDeque::new(),
                 parent_session_id,
                 title,
-                model: prepared.initial_run.model.clone(),
                 cwd: cwd_for_session,
                 prompt: prompt_for_title,
             },
@@ -399,6 +405,7 @@ impl TeamHandle {
         let (result_tx, result_rx) = oneshot::channel();
         let handle = ForegroundSubagentHandle {
             name: prepared.name.clone(),
+            model: prepared.initial_run.model.clone(),
             cancel: prepared.cancel.clone(),
             agents: Arc::clone(&self.agents),
             event_tx: self.event_tx.clone(),
@@ -680,6 +687,15 @@ impl TeamHandle {
         })
     }
 
+    /// Returns a point-in-time snapshot for `name`, excluding hidden foreground agents.
+    #[must_use]
+    pub(super) fn snapshot(&self, name: &str) -> Option<TeammateSnapshot> {
+        lock_unpoisoned(&self.agents)
+            .get(name)
+            .filter(|entry| !entry.is_foreground)
+            .map(|entry| entry.snapshot.clone())
+    }
+
     /// Returns a point-in-time snapshot of all agents in deterministic name order.
     #[must_use]
     pub fn snapshots(&self) -> Vec<TeammateSnapshot> {
@@ -826,6 +842,7 @@ impl Drop for TeammateTeardownGuard<'_> {
 
 enum TurnOutcome {
     Done {
+        model: String,
         reason: AgentStopReason,
         turns: usize,
         usage: Usage,
@@ -1020,6 +1037,7 @@ async fn complete_foreground_turn(
     let mut last_assistant_message = None;
     let spawn_result = match outcome {
         TurnOutcome::Done {
+            model,
             reason,
             turns,
             usage,
@@ -1032,6 +1050,7 @@ async fn complete_foreground_turn(
                 last_assistant_message = Some(text.clone());
             }
             Ok(SpawnResult {
+                model,
                 text,
                 usage,
                 turns,
@@ -1127,6 +1146,7 @@ async fn drive_turn_stream(
             } => {
                 return (
                     TurnOutcome::Done {
+                        model: run.model,
                         reason,
                         turns,
                         usage,
@@ -1398,9 +1418,12 @@ async fn finalize_agent(
                 (body, notification)
             }
         };
-        _ = ctx
-            .mailbox
-            .send_subagent_notification(name, peer, body, notification);
+        _ = ctx.mailbox.send_background_notification(
+            name,
+            peer,
+            body,
+            BackgroundNotification::Subagent(notification),
+        );
     }
     guard.finish(final_state);
 }

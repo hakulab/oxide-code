@@ -248,9 +248,18 @@ pub(super) fn render_tool_call_with_action(
         true,
     );
 
+    let is_error = matches!(call.status, ToolCallStatus::Error(_));
+    let gutter_ctx = GutterCtx::new(theme, marker, is_error, ctx.inner_width, ctx.ascii, None);
+    let (body_lines, pre_omitted) =
+        render_expanded_tool_body(call, target.as_deref(), args_overflow, &gutter_ctx);
+
+    let has_body = !body_lines.is_empty() || pre_omitted > 0;
+    let empty_marker = (!has_body).then(|| " ".repeat(ctx.glyphs.tool_expanded.width()));
+    let header_marker = empty_marker.as_deref().unwrap_or(marker);
+
     out.push(build_header_line(
         HeaderParts {
-            marker,
+            marker: header_marker,
             marker_style: theme.chrome.muted,
             icon,
             name: call.name,
@@ -265,10 +274,9 @@ pub(super) fn render_tool_call_with_action(
         ctx.ascii,
     ));
 
-    let is_error = matches!(call.status, ToolCallStatus::Error(_));
-    let gutter_ctx = GutterCtx::new(theme, marker, is_error, ctx.inner_width, ctx.ascii, None);
-    let (body_lines, pre_omitted) =
-        render_expanded_tool_body(call, target.as_deref(), args_overflow, &gutter_ctx);
+    if !has_body {
+        return None;
+    }
 
     let prefix_width = gutter_ctx.gutter.content.width();
     bound_inline_body_lines(
@@ -321,6 +329,16 @@ fn render_expanded_tool_body(
             }
             if let Some(json_value) = parse_inline_json_output(text, output_is_error) {
                 let block = build_json_code_block(None, &json_value, false);
+                pre_omitted += render_display_blocks(
+                    &mut body_lines,
+                    &[Cow::Owned(block)],
+                    target,
+                    gutter_ctx,
+                    true,
+                    None,
+                );
+            } else if !output_is_error && call.name == "invoke_subagent" {
+                let block = clamped_markdown_block(None, text);
                 pre_omitted += render_display_blocks(
                     &mut body_lines,
                     &[Cow::Owned(block)],
@@ -384,7 +402,7 @@ pub(super) fn render_tool_call_full(
 ) {
     let gutter_ctx = GutterCtx::plain(theme, width, ascii);
     let (target, args_overflow) = resolve_target_and_args_full(call, usize::from(width), ascii);
-    let explicit_blocks = collect_explicit_blocks(call.display, target.as_deref());
+    let explicit_blocks = viewer_blocks(call, target.as_deref());
 
     if !explicit_blocks.is_empty() {
         let mut blocks =
@@ -483,6 +501,43 @@ pub(super) fn render_tool_call_full(
             );
         },
     );
+}
+
+fn viewer_blocks<'a>(call: ToolCallView<'a>, target: Option<&str>) -> Vec<Cow<'a, DisplayBlock>> {
+    let blocks = collect_explicit_blocks(call.display, target);
+    let ToolCallStatus::Ok(text) = call.status else {
+        return blocks;
+    };
+    if call.name != "invoke_subagent" || text.trim().is_empty() {
+        return blocks;
+    }
+    match blocks.as_slice() {
+        [block] => {
+            let DisplayBlock::Markdown {
+                content,
+                truncated: true,
+                omitted_lines,
+                ..
+            } = block.as_ref()
+            else {
+                return blocks;
+            };
+            // Hooks can append model-only context. Wire clamping may strip a final blank line.
+            let (preview, _, omitted) =
+                truncate_display_text(text, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            if omitted != *omitted_lines || preview.trim_end() != content.trim_end() {
+                return blocks;
+            }
+        }
+        [] if parse_inline_json_output(text, false).is_none() => {}
+        _ => return blocks,
+    }
+    vec![Cow::Owned(DisplayBlock::Markdown {
+        title: None,
+        content: text.clone(),
+        truncated: false,
+        omitted_lines: None,
+    })]
 }
 
 fn finalize_viewer_cap(
@@ -610,7 +665,8 @@ fn resolve_badge(
         .filter(|text| {
             let tautology = if is_error { "error" } else { "ok" };
             !text.eq_ignore_ascii_case(tautology)
-        });
+        })
+        .map(|text| text.replace(" · ", &glyphs.status_separator));
 
     if let Some(stats) = collect_diff_stats(call.display) {
         if is_error
@@ -687,14 +743,7 @@ pub(crate) fn format_duration(duration: Duration) -> Option<String> {
         let tenths = duration.subsec_millis() / 100;
         return Some(format!("{secs}.{tenths}s"));
     }
-    if secs < 3600 {
-        let mins = secs / 60;
-        let rem_secs = secs % 60;
-        return Some(format!("{mins}m {rem_secs}s"));
-    }
-    let hours = secs / 3600;
-    let mins = (secs % 3600) / 60;
-    Some(format!("{hours}h {mins}m"))
+    Some(crate::app::format_elapsed_compact(duration))
 }
 
 fn resolve_target_and_args(
@@ -1147,6 +1196,17 @@ fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock
         lang: Some("json".to_owned()),
         title,
         start_line: None,
+        content: clamped,
+        truncated,
+        omitted_lines,
+    }
+}
+
+fn clamped_markdown_block(title: Option<String>, content: &str) -> DisplayBlock {
+    let (clamped, truncated, omitted_lines) =
+        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    DisplayBlock::Markdown {
+        title,
         content: clamped,
         truncated,
         omitted_lines,

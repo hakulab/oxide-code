@@ -71,6 +71,9 @@ impl<'a> PreparedToolCall<'a> {
     }
 
     fn display_summary(&self, arguments: &Value) -> Option<String> {
+        if let (Some(tool), Some(spec)) = (&self.tool, &self.spec) {
+            return tool.display_summary(spec, arguments);
+        }
         let display_arg = self
             .spec
             .as_ref()

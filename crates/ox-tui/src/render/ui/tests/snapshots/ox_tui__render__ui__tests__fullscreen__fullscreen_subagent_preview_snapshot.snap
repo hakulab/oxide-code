@@ -13,7 +13,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────── MANUAL 
 ❯ Ask anything... (/help)                                                       
 ────────────────────────────────────────────────────────────────────────────────
-  ⣾ reviewer (Test Display Model) 0s: Found no race conditions.                 
+  ⣾ reviewer · Test Display Model · Found no race conditions.                 0s
   ▸ 1 completed                                                                 
 
 

@@ -2,9 +2,13 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use ox_core::message::{SubagentNotification, SubagentNotificationStatus};
+use ox_core::message::{
+    BackgroundNotification, BackgroundTaskNotification, SubagentNotification,
+    SubagentNotificationStatus,
+};
+use ox_core::plugin::TaskFinalState;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -554,8 +558,8 @@ fn render_transcript_entry(
             );
             (true, show_all)
         }
-        TranscriptEntry::SubagentNotification { notifications } => {
-            let show_all = render_subagent_notification_entry(
+        TranscriptEntry::BackgroundNotification { notifications } => {
+            let show_all = render_background_notification_entry(
                 lines,
                 code_hits,
                 notifications,
@@ -1160,10 +1164,10 @@ fn render_expanded_compaction_body(
     action
 }
 
-fn render_subagent_notification_entry(
+fn render_background_notification_entry(
     out: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
-    notifications: &[SubagentNotification],
+    notifications: &[BackgroundNotification],
     entry_idx: usize,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
@@ -1175,52 +1179,24 @@ fn render_subagent_notification_entry(
     } else {
         glyphs.tool_collapsed.as_str()
     };
-    let any_failed = notifications
-        .iter()
-        .any(|n| n.status == SubagentNotificationStatus::Failed);
-    let icon = if any_failed {
+    let any_failed = notifications.iter().any(notification_is_failed);
+    let all_cancelled = !any_failed
+        && !notifications.is_empty()
+        && notifications.iter().all(notification_is_cancelled);
+    let icon = if any_failed || all_cancelled {
         glyphs.tool_error.as_str()
     } else {
         glyphs.tool_ok.as_str()
     };
     let header_style = if any_failed {
         theme.tool.error
+    } else if all_cancelled {
+        theme.chrome.muted
     } else {
         theme.tool.ok
     };
 
-    let (name, target, badge_text) = match notifications {
-        [single] => {
-            let name = super::tool_call::sanitize_body_line(&single.agent_name).into_owned();
-            let raw_target = if single.summary.trim().is_empty() {
-                single.description.as_str()
-            } else {
-                single.summary.as_str()
-            };
-            let target = (!raw_target.trim().is_empty())
-                .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
-            let badge = single.status.as_str().to_owned();
-            (name, target, badge)
-        }
-        many => {
-            let names: Vec<String> = many
-                .iter()
-                .map(|n| super::tool_call::sanitize_body_line(&n.agent_name).into_owned())
-                .collect();
-            let target = (!names.is_empty()).then(|| names.join(", "));
-            let failed_count = many
-                .iter()
-                .filter(|n| n.status == SubagentNotificationStatus::Failed)
-                .count();
-            let ok_count = many.len().saturating_sub(failed_count);
-            let badge = match (failed_count, ok_count) {
-                (0, n) => format!("{n} completed"),
-                (f, 0) => format!("{f} failed"),
-                (f, ok) => format!("{f} failed, {ok} completed"),
-            };
-            ("Subagents".to_owned(), target, badge)
-        }
-    };
+    let (name, target, badge_text, duration) = notification_header(notifications);
     let badge_style = if any_failed {
         theme.tool.error
     } else {
@@ -1236,11 +1212,11 @@ fn render_subagent_notification_entry(
             header_style,
             target: target.as_deref(),
             target_style: theme.tool.body,
-            badge: Some(super::tool_call::HeaderBadge::Text(
+            badge: (!badge_text.is_empty()).then_some(super::tool_call::HeaderBadge::Text(
                 Cow::Borrowed(&badge_text),
                 badge_style,
             )),
-            duration: None,
+            duration: duration.as_deref(),
         },
         theme,
         usize::from(ctx.inner_width),
@@ -1259,7 +1235,7 @@ fn render_subagent_notification_entry(
         ctx.ascii,
         None,
     );
-    render_expanded_subagent_notifications(
+    render_expanded_background_notifications(
         out,
         code_hits,
         notifications,
@@ -1270,10 +1246,116 @@ fn render_subagent_notification_entry(
     )
 }
 
-fn render_expanded_subagent_notifications(
+pub(super) fn notification_is_failed(item: &BackgroundNotification) -> bool {
+    match item {
+        BackgroundNotification::Subagent(n) => n.status == SubagentNotificationStatus::Failed,
+        BackgroundNotification::Task(t) => t.status == TaskFinalState::Failed,
+    }
+}
+
+pub(super) fn notification_is_cancelled(item: &BackgroundNotification) -> bool {
+    matches!(
+        item,
+        BackgroundNotification::Task(t) if t.status == TaskFinalState::Cancelled
+    )
+}
+
+fn notification_header(
+    notifications: &[BackgroundNotification],
+) -> (String, Option<String>, String, Option<String>) {
+    match notifications {
+        [BackgroundNotification::Subagent(single)] => {
+            let name = super::tool_call::sanitize_body_line(&single.agent_name).into_owned();
+            let raw_target = if single.summary.trim().is_empty() {
+                single.description.as_str()
+            } else {
+                single.summary.as_str()
+            };
+            let target = (!raw_target.trim().is_empty())
+                .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
+            let badge = single.status.as_str().to_owned();
+            (name, target, badge, None)
+        }
+        [BackgroundNotification::Task(single)] => {
+            let raw_name = if single.kind.trim().is_empty() {
+                "task"
+            } else {
+                single.kind.as_str()
+            };
+            let name = super::tool_call::sanitize_body_line(raw_name).into_owned();
+            let raw_target = if single.label.trim().is_empty() {
+                single.task_id.as_str()
+            } else {
+                single.label.as_str()
+            };
+            let target = (!raw_target.trim().is_empty())
+                .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
+            let badge = single.status_label();
+            let duration = single
+                .duration_ms
+                .and_then(|ms| super::tool_call::format_duration(Duration::from_millis(ms)));
+            (name, target, badge, duration)
+        }
+        many => {
+            let header_name = notification_group_label(many);
+            let names: Vec<String> = many.iter().map(notification_short_name).collect();
+            let target = (!names.is_empty()).then(|| names.join(", "));
+            let failed_count = many.iter().filter(|n| notification_is_failed(n)).count();
+            let cancelled_count = many.iter().filter(|n| notification_is_cancelled(n)).count();
+            let ok_count = many
+                .len()
+                .saturating_sub(failed_count.saturating_add(cancelled_count));
+            let mut parts = Vec::with_capacity(3);
+            if failed_count > 0 {
+                parts.push(format!("{failed_count} failed"));
+            }
+            if cancelled_count > 0 {
+                parts.push(format!("{cancelled_count} cancelled"));
+            }
+            if ok_count > 0 {
+                parts.push(format!("{ok_count} completed"));
+            }
+            (header_name.to_owned(), target, parts.join(", "), None)
+        }
+    }
+}
+
+pub(super) fn notification_group_label(items: &[BackgroundNotification]) -> &'static str {
+    if items
+        .iter()
+        .all(|item| matches!(item, BackgroundNotification::Subagent(_)))
+    {
+        "Subagents"
+    } else if items
+        .iter()
+        .all(|item| matches!(item, BackgroundNotification::Task(_)))
+    {
+        "Background tasks"
+    } else {
+        "Background"
+    }
+}
+
+fn notification_short_name(item: &BackgroundNotification) -> String {
+    match item {
+        BackgroundNotification::Subagent(n) => {
+            super::tool_call::sanitize_body_line(&n.agent_name).into_owned()
+        }
+        BackgroundNotification::Task(t) => {
+            let raw = if t.label.trim().is_empty() {
+                t.task_id.as_str()
+            } else {
+                t.label.as_str()
+            };
+            super::tool_call::sanitize_body_line(raw).into_owned()
+        }
+    }
+}
+
+fn render_expanded_background_notifications(
     out: &mut Vec<Line<'static>>,
     code_hits: &mut Vec<RawCodeBlockHit>,
-    notifications: &[SubagentNotification],
+    notifications: &[BackgroundNotification],
     entry_idx: usize,
     cache: &mut MarkdownCache,
     gutter_ctx: super::tool_call::GutterCtx<'_>,
@@ -1292,7 +1374,7 @@ fn render_expanded_subagent_notifications(
         if is_batched {
             super::tool_call::push_gutter_line(
                 &mut body_lines,
-                subagent_notification_subheader(item, theme),
+                background_notification_subheader(item, theme),
                 &gutter_ctx,
             );
         }
@@ -1308,7 +1390,23 @@ fn render_expanded_subagent_notifications(
             code_hits: &mut body_code_hits,
             code_block_offset: &mut code_block_offset,
         };
-        push_subagent_notification_body(item, entry_idx, active_cache, &gutter_ctx, ctx, &mut sink);
+        match item {
+            BackgroundNotification::Subagent(subagent) => {
+                push_subagent_notification_body(
+                    subagent,
+                    entry_idx,
+                    active_cache,
+                    &gutter_ctx,
+                    ctx,
+                    &mut sink,
+                );
+            }
+            BackgroundNotification::Task(task) => {
+                for line in task_notification_lines(task, theme) {
+                    super::tool_call::push_gutter_line(sink.lines, line, &gutter_ctx);
+                }
+            }
+        }
     }
 
     let prefix_width = gutter_ctx.gutter.content.width();
@@ -1330,20 +1428,68 @@ fn render_expanded_subagent_notifications(
     action
 }
 
-pub(super) fn subagent_notification_subheader(
-    item: &SubagentNotification,
+pub(super) fn background_notification_subheader(
+    item: &BackgroundNotification,
     theme: &Theme,
 ) -> Line<'static> {
-    let status_label = item.status.as_str();
-    let style = match item.status {
-        SubagentNotificationStatus::Completed => theme.tool.ok,
-        SubagentNotificationStatus::Failed => theme.tool.error,
+    let style = if notification_is_failed(item) {
+        theme.tool.error
+    } else if notification_is_cancelled(item) {
+        theme.chrome.muted
+    } else {
+        theme.tool.ok
     };
-    let clean_name = super::tool_call::sanitize_body_line(&item.agent_name);
-    Line::from(Span::styled(
-        format!("{clean_name} ({status_label})"),
-        style,
-    ))
+    Line::from(Span::styled(notification_label(item), style))
+}
+
+pub(super) fn notification_label(item: &BackgroundNotification) -> String {
+    let name = notification_short_name(item);
+    let badge = match item {
+        BackgroundNotification::Subagent(agent) => agent.status.as_str().to_owned(),
+        BackgroundNotification::Task(task) => task.status_label(),
+    };
+    format!("{name} ({badge})")
+}
+
+pub(super) fn task_notification_lines<'a>(
+    task: &'a BackgroundTaskNotification,
+    theme: &Theme,
+) -> impl Iterator<Item = Line<'static>> + 'a {
+    let failed = task.status == TaskFinalState::Failed;
+    let style = if failed {
+        theme.tool.error
+    } else {
+        theme.tool.body
+    };
+    let detail = task.detail.trim_end();
+    let path = task
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
+    let footer = if let Some(path) = path {
+        let clean = super::tool_call::sanitize_body_line(path);
+        Some(format!("Output log: {clean}"))
+    } else if detail.is_empty() {
+        Some(
+            if failed {
+                "(no error detail)"
+            } else {
+                "(no output)"
+            }
+            .to_owned(),
+        )
+    } else {
+        None
+    };
+    let footer = footer.map(|text| Line::from(Span::styled(text, theme.chrome.muted)));
+    detail
+        .lines()
+        .map(move |line| {
+            let clean = super::tool_call::sanitize_body_line(line);
+            Line::from(Span::styled(clean.into_owned(), style))
+        })
+        .chain(footer)
 }
 
 struct SubagentBodySink<'a> {

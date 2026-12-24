@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::message::BackgroundNotification;
 use ox_core::plugin::{PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskStartedParams};
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 
@@ -379,7 +380,14 @@ impl BackgroundTaskRecord {
                 transcript_entry_bytes(only)
             })
         {
-            total_bytes = new_bytes;
+            // The metadata alone may exceed the budget even after trimming the body.
+            if new_bytes > MAX_TASK_PREVIEW_BYTES {
+                _ = self.entries.remove(0);
+                self.evicted_entries = self.evicted_entries.saturating_add(1);
+                total_bytes = 0;
+            } else {
+                total_bytes = new_bytes;
+            }
         }
 
         self.preview_bytes = total_bytes;
@@ -1410,10 +1418,30 @@ fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
             archived_session_id,
             ..
         } => summary.len() + archived_session_id.as_deref().map_or(0, str::len),
-        TranscriptEntry::SubagentNotification { notifications } => notifications
+        TranscriptEntry::BackgroundNotification { notifications } => notifications
             .iter()
-            .map(|n| n.agent_name.len() + n.description.len() + n.summary.len() + n.detail.len())
+            .map(|item| {
+                let detail = match item {
+                    BackgroundNotification::Subagent(agent) => &agent.detail,
+                    BackgroundNotification::Task(task) => &task.detail,
+                };
+                notification_metadata_bytes(item) + detail.len()
+            })
             .sum(),
+    }
+}
+
+fn notification_metadata_bytes(item: &BackgroundNotification) -> usize {
+    match item {
+        BackgroundNotification::Subagent(agent) => {
+            agent.agent_name.len() + agent.description.len() + agent.summary.len()
+        }
+        BackgroundNotification::Task(task) => {
+            task.task_id.len()
+                + task.kind.len()
+                + task.label.len()
+                + task.output_path.as_deref().map_or(0, str::len)
+        }
     }
 }
 
@@ -1461,16 +1489,17 @@ fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
             let fixed = archived_session_id.as_deref().map_or(0, str::len);
             truncate_tail_utf8(summary, max_bytes.saturating_sub(fixed));
         }
-        TranscriptEntry::SubagentNotification { notifications } => {
-            let fixed: usize = notifications
-                .iter()
-                .map(|n| n.agent_name.len() + n.description.len() + n.summary.len())
-                .sum();
+        TranscriptEntry::BackgroundNotification { notifications } => {
+            let fixed: usize = notifications.iter().map(notification_metadata_bytes).sum();
             let mut remaining = max_bytes.saturating_sub(fixed);
-            for n in notifications {
-                let budget = remaining.min(n.detail.len());
-                truncate_head_utf8(&mut n.detail, budget);
-                remaining = remaining.saturating_sub(n.detail.len());
+            for item in notifications {
+                let detail = match item {
+                    BackgroundNotification::Subagent(n) => &mut n.detail,
+                    BackgroundNotification::Task(t) => &mut t.detail,
+                };
+                let budget = remaining.min(detail.len());
+                truncate_head_utf8(detail, budget);
+                remaining = remaining.saturating_sub(detail.len());
             }
         }
     }

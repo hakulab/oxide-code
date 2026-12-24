@@ -928,7 +928,7 @@ async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx, |text| {
-        text.contains("⣻ reviewer 0s: checking diff")
+        text.contains("⣻ reviewer · checking diff")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
@@ -2189,7 +2189,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
     let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
 
     let driver = tokio::spawn(async move {
-        let waiting = format!("worker-1 ({TEST_MODEL}) 0s (waiting)");
+        let waiting = format!("worker-1 · {TEST_MODEL} (waiting)");
         _ = wait_for_frame_containing(&mut frames_rx, &waiting).await;
 
         events_tx
@@ -2197,7 +2197,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
             .expect("send Down");
         events_tx.send(Ok(Event::Key(key('k')))).expect("send k");
 
-        let cancelled = format!("worker-1 ({TEST_MODEL}) 0s (cancelled)");
+        let cancelled = format!("worker-1 · {TEST_MODEL} (cancelled)");
         _ = wait_for_frame_containing(&mut frames_rx, &cancelled).await;
         drop(events_tx);
     });

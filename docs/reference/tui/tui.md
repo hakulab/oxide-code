@@ -188,20 +188,19 @@ Press `Esc` to dismiss the current tip permanently whenever no higher-priority o
 
 ### `[tui.tasks]`
 
-Controls the background task strip rendered below the composer, including visible row limit and optional metadata segments appended after each task's status icon and name.
+Controls the background task strip below the composer. The model and summary follow the task name in the configured order. When enabled, elapsed time stays at the right edge if space permits.
 
 ![Vertical background task strip scrolling with overflow hints and opening fullscreen task preview](../../assets/tui/task-strip.webp)
 
 ```toml title="config.toml"
 [tui.tasks]
-# Default segment order and visible row limit
 segments = ["model", "elapsed", "summary"]
 max_visible = 5
 ```
 
 | Field         | Type       | Default                           | Description                                                                                                 |
 | ------------- | ---------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `segments`    | `string[]` | `["model", "elapsed", "summary"]` | Ordered metadata segments appended to each task row                                                         |
+| `segments`    | `string[]` | `["model", "elapsed", "summary"]` | Metadata segments shown in each task row                                                                    |
 | `max_visible` | `integer`  | `5`                               | Maximum strip rows shown at once before scrolling with `↑ N more` / `↓ N more` overflow hints (minimum `1`) |
 
 | Segment   | Description                                                                                               |

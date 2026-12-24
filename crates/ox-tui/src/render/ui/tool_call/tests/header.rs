@@ -275,15 +275,15 @@ fn tab_expansion_ansi_stripping_and_duration_formatting_work_cleanly() {
     );
     assert_eq!(
         format_duration(Duration::from_secs(60)).as_deref(),
-        Some("1m 0s")
+        Some("1m")
     );
     assert_eq!(
         format_duration(Duration::from_secs(72)).as_deref(),
-        Some("1m 12s")
+        Some("1m12s")
     );
     assert_eq!(
         format_duration(Duration::from_secs(3600)).as_deref(),
-        Some("1h 0m")
+        Some("1h")
     );
 }
 

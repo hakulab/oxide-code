@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use ox_core::agent::steering_channel;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
+use ox_core::message::BackgroundNotification;
 use ox_core::plugin::{
     HostCallback as _, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
@@ -29,7 +30,7 @@ async fn workspace_host_callback_tracks_plugin_tasks_and_delivers_completions() 
         label: "cargo test".into(),
         description: Some("Run tests".into()),
         output_path: Some("/tmp/bg-1.log".into()),
-        agent_id: Some("worker-1".into()),
+        agent_id: Some("teammate:worker-1".into()),
     };
     let output = TaskOutputParams {
         task_id: "bg-1".into(),
@@ -86,6 +87,19 @@ async fn workspace_host_callback_tracks_plugin_tasks_and_delivers_completions() 
     assert!(worker_inbox[0].body.contains("completed (exit code 0)"));
     assert!(worker_inbox[0].body.contains("Summary: all passed"));
     assert!(worker_inbox[0].body.contains("Output log: /tmp/bg-1.log"));
+    match &worker_inbox[0].notification {
+        Some(BackgroundNotification::Task(task_note)) => {
+            assert_eq!(task_note.task_id, "bg-1");
+            assert_eq!(task_note.kind, "bash");
+            assert_eq!(task_note.label, "cargo test");
+            assert_eq!(task_note.status, TaskFinalState::Completed);
+            assert_eq!(task_note.exit_code, Some(0));
+            assert!(task_note.duration_ms.is_some());
+            assert_eq!(task_note.detail, "all passed");
+            assert_eq!(task_note.output_path.as_deref(), Some("/tmp/bg-1.log"));
+        }
+        other => panic!("expected structured Task notification, got {other:?}"),
+    }
     assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
 
     scoped
@@ -121,7 +135,7 @@ async fn workspace_host_callback_falls_back_to_root_when_originating_agent_unreg
                 "task_id": "bg-orphan",
                 "kind": "bash",
                 "label": "long build",
-                "agent_id": "worker-1",
+                "agent_id": "subagent:worker-1",
             }),
         )
         .await;
@@ -143,7 +157,10 @@ async fn workspace_host_callback_falls_back_to_root_when_originating_agent_unreg
     let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
     assert_eq!(root_inbox.len(), 1);
     assert_eq!(root_inbox[0].from, "plugin:tools");
-    assert!(root_inbox[0].body.contains("bg-orphan"));
+    assert!(matches!(
+        &root_inbox[0].notification,
+        Some(BackgroundNotification::Task(task)) if task.task_id == "bg-orphan"
+    ));
     assert!(root_inbox[0].body.contains("completed (exit code 0)"));
 }
 
@@ -174,6 +191,7 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
                 "task_id": "t-2",
                 "kind": "build",
                 "label": "cargo watch",
+                "agent_id": "subagent:worker-1",
             }),
         )
         .await;
@@ -223,10 +241,10 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
         } if msg == "plugin reloaded"
     ));
 
-    let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
-    assert_eq!(root_inbox.len(), 1);
-    assert!(root_inbox[0].body.contains("t-2"));
-    assert!(root_inbox[0].body.contains("plugin reloaded"));
+    let worker_inbox = mailbox.drain_inbox("worker-1");
+    assert_eq!(worker_inbox.len(), 1);
+    assert!(worker_inbox[0].body.contains("t-2"));
+    assert!(worker_inbox[0].body.contains("plugin reloaded"));
 
     builder_scoped.handle_disconnect().await;
     assert!(task_rx.try_recv().is_err());

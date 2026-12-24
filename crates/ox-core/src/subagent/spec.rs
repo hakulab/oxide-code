@@ -226,6 +226,8 @@ pub enum SpawnError {
 /// Outcome of a completed subagent run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnResult {
+    /// Resolved display name of the model that ran this subagent.
+    pub model: String,
     /// Final assistant text produced by the spawned agent.
     pub text: String,
     /// Total token usage summed across all turns of the run.

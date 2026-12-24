@@ -14,7 +14,7 @@ use thiserror::Error;
 use tokio::sync::Notify;
 
 use crate::agent::{SteeringMessage, SteeringMode, SteeringSender};
-use crate::message::{Message, MessageDisplay, SubagentNotification};
+use crate::message::{BackgroundNotification, Message, MessageDisplay};
 
 pub use self::ipc::{
     PeerBridge, PeerList, PeerRegistry, PeerSenderMeta, PeerSessionHandle, PeerSessionRecord,
@@ -30,6 +30,15 @@ pub const SESSION_PEER_PREFIX: &str = "session:";
 
 /// Peer identifier used by the root agent within a process mailbox.
 pub const ROOT_PEER_ID: &str = "root";
+
+/// Returns the registered mailbox name embedded in a teammate or subagent ID.
+#[must_use]
+pub fn peer_name_from_agent_id(agent_id: &str) -> Option<&str> {
+    agent_id
+        .strip_prefix("teammate:")
+        .or_else(|| agent_id.strip_prefix("subagent:"))
+        .filter(|name| !name.is_empty())
+}
 
 /// Message exchanged between two registered peers in an [`AgentMailbox`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,9 +56,9 @@ pub struct PeerMessage {
     /// Sender session metadata attached to cross-process peer messages.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_meta: Option<PeerSenderMeta>,
-    /// Structured display metadata for background subagent completion or failure notifications.
+    /// Structured display metadata for background subagent or plugin task notifications.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub subagent_notification: Option<SubagentNotification>,
+    pub notification: Option<BackgroundNotification>,
 }
 
 impl PeerMessage {
@@ -75,31 +84,31 @@ impl PeerMessage {
     }
 
     /// Converts this peer message into a mid-stream [`SteeringMessage`], preserving any attached
-    /// structured subagent notification metadata.
+    /// structured background notification metadata.
     #[must_use]
     pub fn to_steering_message(&self) -> SteeringMessage {
         let mut msg = SteeringMessage::peer_mail(self.format_for_agent());
-        if let Some(notification) = &self.subagent_notification {
-            msg = msg.with_display(MessageDisplay::SubagentNotifications {
+        if let Some(notification) = &self.notification {
+            msg = msg.with_display(MessageDisplay::BackgroundNotifications {
                 notifications: vec![notification.clone()],
             });
         }
         msg
     }
 
-    /// Formats a batch of peer messages into a user [`Message`], attaching
-    /// [`MessageDisplay::SubagentNotifications`] when `messages` is non-empty and every entry
-    /// carries structured subagent notification metadata.
+    /// Formats a batch of peer messages into a user [`Message`], attaching structured notification
+    /// display metadata when `messages` is non-empty and every entry carries a notification.
     #[must_use]
     pub fn to_user_message(messages: &[Self]) -> Message {
         let mut message = Message::user(Self::format_messages_for_agent(messages));
         if !messages.is_empty()
             && let Some(notifications) = messages
                 .iter()
-                .map(|msg| msg.subagent_notification.clone())
+                .map(|msg| msg.notification.clone())
                 .collect::<Option<Vec<_>>>()
         {
-            message = message.with_display(MessageDisplay::SubagentNotifications { notifications });
+            message =
+                message.with_display(MessageDisplay::BackgroundNotifications { notifications });
         }
         message
     }
@@ -263,14 +272,13 @@ impl AgentMailbox {
         self.send_with_notification(from.into(), to.into(), body.into(), None)
     }
 
-    /// Delivers a background subagent notification `body` with structured display metadata from
-    /// `from` to registered peer `to`.
-    pub fn send_subagent_notification(
+    /// Delivers a background notification with structured display metadata to a registered peer.
+    pub fn send_background_notification(
         &self,
         from: impl Into<String>,
         to: impl Into<String>,
         body: impl Into<String>,
-        notification: SubagentNotification,
+        notification: BackgroundNotification,
     ) -> Result<PeerMessage, MailboxError> {
         self.send_with_notification(from.into(), to.into(), body.into(), Some(notification))
     }
@@ -280,7 +288,7 @@ impl AgentMailbox {
         from: String,
         to: String,
         body: String,
-        subagent_notification: Option<SubagentNotification>,
+        notification: Option<BackgroundNotification>,
     ) -> Result<PeerMessage, MailboxError> {
         if body.trim().is_empty() {
             return Err(MailboxError::EmptyBody);
@@ -300,7 +308,7 @@ impl AgentMailbox {
             body,
             timestamp_ms: crate::sqlite::now_millis(),
             sender_meta: None,
-            subagent_notification,
+            notification,
         };
         deliver_to_slot(slot, &msg);
         Ok(msg)
@@ -334,7 +342,7 @@ impl AgentMailbox {
             body,
             timestamp_ms: crate::sqlite::now_millis(),
             sender_meta: Some(sender),
-            subagent_notification: None,
+            notification: None,
         };
         deliver_to_slot(slot, &msg);
         Ok(msg)
@@ -365,7 +373,7 @@ impl AgentMailbox {
                 body: body.clone(),
                 timestamp_ms,
                 sender_meta: None,
-                subagent_notification: None,
+                notification: None,
             };
             deliver_to_slot(slot, &msg);
             delivered.push(msg);
@@ -404,7 +412,7 @@ impl AgentMailbox {
                 body,
                 timestamp_ms: crate::sqlite::now_millis(),
                 sender_meta: Some(bridge.local_sender().clone()),
-                subagent_notification: None,
+                notification: None,
             }]);
         }
 

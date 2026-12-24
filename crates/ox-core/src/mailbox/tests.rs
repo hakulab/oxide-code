@@ -961,7 +961,7 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
         body: "ping".to_owned(),
         timestamp_ms: 1,
         sender_meta: Some(meta_no_repo),
-        subagent_notification: None,
+        notification: None,
     };
     assert_eq!(
         msg.format_for_agent(),
@@ -996,7 +996,7 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
             body: "first".to_owned(),
             timestamp_ms: 2,
             sender_meta: None,
-            subagent_notification: None,
+            notification: None,
         },
         PeerMessage {
             id: 3,
@@ -1005,7 +1005,7 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
             body: "second".to_owned(),
             timestamp_ms: 3,
             sender_meta: None,
-            subagent_notification: None,
+            notification: None,
         },
     ];
     assert_eq!(
@@ -1118,34 +1118,34 @@ fn send_subagent_notification_propagates_metadata_to_steering_rebind_and_user_me
     };
 
     let msg1 = mailbox
-        .send_subagent_notification(
+        .send_background_notification(
             "researcher-1",
             ROOT_PEER_ID,
             "Background subagent `researcher-1` completed:\n\nFound 2 issues",
-            ok_note.clone(),
+            BackgroundNotification::Subagent(ok_note.clone()),
         )
         .expect("send ok notification");
     let msg2 = mailbox
-        .send_subagent_notification(
+        .send_background_notification(
             "worker-2",
             ROOT_PEER_ID,
             "Background subagent `worker-2` failed: rate limited",
-            err_note.clone(),
+            BackgroundNotification::Subagent(err_note.clone()),
         )
         .expect("send failed notification");
 
     let (steered1, _) = rx1.try_recv().expect("first steering");
     assert_eq!(
         steered1.display_metadata(),
-        Some(&crate::message::MessageDisplay::SubagentNotifications {
-            notifications: vec![ok_note.clone()],
+        Some(&crate::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![BackgroundNotification::Subagent(ok_note.clone())],
         })
     );
     let (steered2, _) = rx1.try_recv().expect("second steering");
     assert_eq!(
         steered2.display_metadata(),
-        Some(&crate::message::MessageDisplay::SubagentNotifications {
-            notifications: vec![err_note.clone()],
+        Some(&crate::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![BackgroundNotification::Subagent(err_note.clone())],
         })
     );
 
@@ -1155,22 +1155,91 @@ fn send_subagent_notification_propagates_metadata_to_steering_rebind_and_user_me
     let (replayed1, _) = rx2.try_recv().expect("replayed first");
     assert_eq!(replayed1.display_metadata(), steered1.display_metadata());
 
-    // Batch of subagent notifications produces MessageDisplay::SubagentNotifications.
     let batched = PeerMessage::to_user_message(&[msg1.clone(), msg2]);
     assert_eq!(
         batched.display_metadata(),
-        Some(&crate::message::MessageDisplay::SubagentNotifications {
-            notifications: vec![ok_note, err_note],
+        Some(&crate::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![
+                BackgroundNotification::Subagent(ok_note),
+                BackgroundNotification::Subagent(err_note)
+            ],
         })
     );
 
-    // Mixed batch with plain peer mail falls back to normal user text (no SubagentNotifications).
     let plain = mailbox
         .send("peer", ROOT_PEER_ID, "manual note")
         .expect("send plain");
     let mixed = PeerMessage::to_user_message(&[msg1, plain]);
     assert_eq!(mixed.display_metadata(), None);
     assert_eq!(PeerMessage::to_user_message(&[]).display_metadata(), None);
+}
+
+#[test]
+fn send_task_notification_emits_background_notifications_for_single_and_mixed_batches() {
+    let mailbox = AgentMailbox::new();
+    let (tx, mut rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, tx);
+
+    let subagent = crate::message::SubagentNotification {
+        agent_name: "researcher-1".into(),
+        description: "Audit".into(),
+        status: crate::message::SubagentNotificationStatus::Completed,
+        summary: "Done".into(),
+        detail: "Full report".into(),
+    };
+    let task = crate::message::BackgroundTaskNotification {
+        task_id: "bg-1".into(),
+        kind: "bash".into(),
+        label: "cargo test".into(),
+        status: crate::plugin::TaskFinalState::Completed,
+        exit_code: Some(0),
+        duration_ms: Some(1500),
+        detail: "all green".into(),
+        output_path: Some("/tmp/bg-1.log".into()),
+    };
+
+    let sub_msg = mailbox
+        .send_background_notification(
+            "researcher-1",
+            ROOT_PEER_ID,
+            "done",
+            BackgroundNotification::Subagent(subagent.clone()),
+        )
+        .expect("send subagent");
+    let task_msg = mailbox
+        .send_background_notification(
+            "plugin:tools",
+            ROOT_PEER_ID,
+            "task done",
+            BackgroundNotification::Task(task.clone()),
+        )
+        .expect("send task");
+
+    let (steered_sub, _) = rx.try_recv().expect("subagent steering");
+    assert_eq!(
+        steered_sub.display_metadata(),
+        Some(&crate::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![BackgroundNotification::Subagent(subagent.clone())],
+        })
+    );
+    let (steered_task, _) = rx.try_recv().expect("task steering");
+    assert_eq!(
+        steered_task.display_metadata(),
+        Some(&crate::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![crate::message::BackgroundNotification::Task(task.clone())],
+        })
+    );
+
+    let mixed_batch = PeerMessage::to_user_message(&[sub_msg, task_msg]);
+    assert_eq!(
+        mixed_batch.display_metadata(),
+        Some(&crate::message::MessageDisplay::BackgroundNotifications {
+            notifications: vec![
+                crate::message::BackgroundNotification::Subagent(subagent),
+                crate::message::BackgroundNotification::Task(task),
+            ],
+        })
+    );
 }
 
 fn steering_text(msg: &SteeringMessage) -> &str {
