@@ -13,7 +13,7 @@ nix build '.#ox-plugin-statusline'
 
 By default, `ox-plugin-statusline` renders pill badges split into left and right groups:
 
-- **Left**: Active model display name (falling back to the wire model ID) and context usage as `<pct>%` when the window size is known or `<used>k` otherwise (both prefixed with `Ctx:` in `plain` and `powerline` styles). The context badge uses the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
+- **Left**: Active model display name (falling back to the wire model ID), active session mode (`Auto`, `Plan`, `Manual`, or `⚠ YOLO` / `! YOLO` in ASCII, omitted when suppressed during startup), and context usage as `<pct>%` when the window size is known or `<used>k` otherwise (both prefixed with `Ctx:` in `plain` and `powerline` styles). The context badge uses the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
 - **Right**: `expanded` when tool details are expanded (`Ctrl+O`). The optional `status` segment shows current agent activity. It is off by default because the TUI already shows a live activity spinner above the composer.
 
 All fields under `[statusline]` other than `enabled` and `command` are forwarded verbatim by the `ox` TUI inside the statusline JSON payload.
@@ -25,6 +25,7 @@ style = "pill"
 left = [
   # Inline tables accept optional style overrides and priority:
   { segment = "model", fg = "#1e1e2e", bg = "#cba6f7", bold = true },
+  "mode",
   "context",
   {
     command = ["git", "branch", "--show-current"],
@@ -53,13 +54,14 @@ To show turn status in the statusline instead of the inline spinner, add `"statu
 
 ### Segments
 
-| Segment    | Default priority | Description                                                                                      |
-| ---------- | ---------------- | ------------------------------------------------------------------------------------------------ |
-| `model`    | `100`            | Active model display name (or wire model identifier)                                             |
-| `status`   | `60`             | Current agent activity (hidden when idle)                                                        |
-| `context`  | `50`             | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`) |
-| `command`  | `40`             | First stdout line from an external command as one segment                                        |
-| `expanded` | `10`             | Shown as `expanded` when tool call details are expanded                                          |
+| Segment    | Default priority        | Description                                                                                                                                                                                                                                                                                                     |
+| ---------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`    | `100`                   | Active model display name (or wire model identifier)                                                                                                                                                                                                                                                            |
+| `mode`     | `80` (`110` for `YOLO`) | Active session mode (`Auto`, `Plan`, `Manual`, or `⚠ YOLO` / `! YOLO` in ASCII, alias `session_mode`). Styled neutrally for `Auto`, accented for `Plan`, warning for `Manual`, and bold error for `YOLO` (with an error pill background in `pill` and `powerline` styles). Hidden when omitted from the payload |
+| `status`   | `60`                    | Current agent activity (hidden when idle)                                                                                                                                                                                                                                                                       |
+| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                                                                                                                                                                                |
+| `command`  | `40`                    | First stdout line from an external command as one segment                                                                                                                                                                                                                                                       |
+| `expanded` | `10`                    | Shown as `expanded` when tool call details are expanded                                                                                                                                                                                                                                                         |
 
 Each entry in `left` or `right` is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 

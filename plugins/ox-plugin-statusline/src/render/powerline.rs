@@ -98,7 +98,12 @@ fn slot_pill_style(
     theme: &ResolvedTheme,
 ) -> Style {
     let mut pill = powerline_pill_style(index, theme);
-    if let Some(bg) = slot.payload.override_style.and_then(|s| s.bg) {
+    if let Some(bg) = slot
+        .payload
+        .override_style
+        .and_then(|s| s.bg)
+        .or(slot.payload.semantic_bg)
+    {
         pill = pill.bg(bg);
     }
     pill
@@ -148,9 +153,10 @@ fn resolve_powerline_content_style(
         None => payload.style,
     };
     let explicit_foreground = payload.override_style.is_some_and(|s| s.fg.is_some());
-    let explicit_background = payload.override_style.is_some_and(|s| s.bg.is_some());
+    let custom_background =
+        payload.override_style.is_some_and(|s| s.bg.is_some()) || payload.semantic_bg.is_some();
     if !explicit_foreground && let Some(bg) = pill_style.bg {
-        if explicit_background {
+        if custom_background {
             style = style.fg(contrast_fg_for(bg, None));
         } else if pill_style.bg == theme.selected.bg {
             style = style.fg(contrast_fg_for(bg, theme.selected.fg));

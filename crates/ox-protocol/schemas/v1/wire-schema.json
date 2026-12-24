@@ -4856,6 +4856,31 @@
         "required": ["id"],
         "type": "object"
       },
+      "SessionMode": {
+        "description": "Execution and approval posture for an agent session.\n\nTransitions are restricted to direct human input: the model cannot mutate [`SessionMode`]\ndirectly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user\nconfirmation.",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Classifier-driven posture: delegates mutating tool approvals to active permission\nclassifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no\ndecisive decision is returned.",
+            "type": "string"
+          },
+          {
+            "const": "plan",
+            "description": "Read-only planning posture: restricts available tools to `read_only` specs, injects\nplanning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.",
+            "type": "string"
+          },
+          {
+            "const": "manual",
+            "description": "Safe default when no permission classifier is active: allows read-only tools and prompts\nfor confirmation before executing mutating tools unless a `PermissionRequest` hook\nexplicitly allows or denies them.",
+            "type": "string"
+          },
+          {
+            "const": "yolo",
+            "description": "Unattended bypass posture: bypasses `PermissionRequest` checks while still running\n`PreToolUse` safety hooks.",
+            "type": "string"
+          }
+        ]
+      },
       "ThemeInput": {
         "description": "Semantic theme slots sent to `ox-plugin-statusline` and custom statusline commands.",
         "properties": {
@@ -5064,6 +5089,17 @@
       "reasoning_effort": {
         "description": "Active reasoning effort level (lowercase string), when configured.",
         "type": ["string", "null"]
+      },
+      "session_mode": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SessionMode"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Active session execution mode, omitted when suppressed (for example during startup)."
       },
       "status": {
         "default": "idle",

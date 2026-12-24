@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use crate::color::{
-    Effects, Style, StyledSpan, parse_ansi_spans, render_ansi_line, resolve_theme_style,
+    Color, Effects, Style, StyledSpan, parse_ansi_spans, render_ansi_line, resolve_theme_style,
     sanitize_plain_text,
 };
 use crate::commands::CommandCache;
@@ -18,8 +18,11 @@ use crate::config::{
     ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment, StatusSegmentKind,
 };
 use crate::protocol::{
-    HitRegionAction, ResolvedTheme, StatusLineInput, StatusLineOutput, SurfaceHitRegion,
+    HitRegionAction, ResolvedTheme, SessionMode, StatusLineInput, StatusLineOutput,
+    SurfaceHitRegion,
 };
+
+const YOLO_MODE_PRIORITY: i32 = 110;
 
 /// Stateful statusline engine owning the shared [`CommandCache`].
 #[derive(Debug, Default, Clone)]
@@ -84,6 +87,7 @@ pub fn render_statusline_output(
     let separator = sanitize_plain_text(&input.glyphs.status_separator);
     let ctx = RenderContext {
         model_display: &model_display,
+        session_mode: input.session_mode,
         used_tokens: input.context.used_tokens,
         context_window: input.context.window_size,
         status,
@@ -128,6 +132,7 @@ impl<'a> ParsedStatus<'a> {
 
 struct RenderContext<'a> {
     model_display: &'a str,
+    session_mode: Option<SessionMode>,
     used_tokens: u64,
     context_window: Option<u64>,
     status: ParsedStatus<'a>,
@@ -226,6 +231,7 @@ impl RenderedBar {
 
 struct RenderedSegment {
     style: Style,
+    semantic_bg: Option<Color>,
     override_style: Option<Style>,
     ansi_spans: Vec<StyledSpan>,
 }
@@ -263,7 +269,7 @@ fn render_bar<T>(
         Some(SegmentSlot {
             label: slot.label,
             overhead: slot.overhead,
-            priority: segment.effective_priority(),
+            priority: effective_slot_priority(segment, ctx),
             action: segment_action(&segment.kind),
             payload: slot.payload,
         })
@@ -319,12 +325,39 @@ fn render_bar<T>(
     bar
 }
 
+fn effective_slot_priority(segment: &StatusSegment, ctx: &RenderContext<'_>) -> i32 {
+    if segment.priority.is_none()
+        && segment.kind == StatusSegmentKind::Mode
+        && ctx.session_mode == Some(SessionMode::Yolo)
+    {
+        YOLO_MODE_PRIORITY
+    } else {
+        segment.effective_priority()
+    }
+}
+
+pub(super) const fn format_mode_label(mode: SessionMode, ascii: bool) -> &'static str {
+    match mode {
+        SessionMode::Auto => "Auto",
+        SessionMode::Plan => "Plan",
+        SessionMode::Manual => "Manual",
+        SessionMode::Yolo => {
+            if ascii {
+                "! YOLO"
+            } else {
+                "⚠ YOLO"
+            }
+        }
+    }
+}
+
 fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
     match kind {
         StatusSegmentKind::Context => Some(HitRegionAction::SlashCommand {
             command: "/context".to_owned(),
         }),
         StatusSegmentKind::Model
+        | StatusSegmentKind::Mode
         | StatusSegmentKind::Expanded
         | StatusSegmentKind::Status
         | StatusSegmentKind::Command(_) => None,
@@ -468,39 +501,58 @@ fn render_text_segment(
     theme: &ResolvedTheme,
 ) -> Option<(String, RenderedSegment)> {
     let override_style = resolved_segment_override(segment, theme);
-    let (label, default_style, ansi_spans) = match &segment.kind {
+    let (label, default_style, ansi_spans, semantic_bg) = match &segment.kind {
         StatusSegmentKind::Model => {
             let mut style = Style::default().add_effect(Effects::BOLD);
             if let Some(fg) = theme.border_focused.fg.or(theme.status_bar.fg) {
                 style = style.fg(fg);
             }
-            (ctx.model_display.to_owned(), style, Vec::new())
+            (ctx.model_display.to_owned(), style, Vec::new(), None)
+        }
+
+        StatusSegmentKind::Mode => {
+            let mode = ctx.session_mode?;
+            let label = format_mode_label(mode, ctx.ascii).to_owned();
+            let (style, bg) = match mode {
+                SessionMode::Yolo => (
+                    theme.tool_error.add_effect(Effects::BOLD),
+                    theme.tool_error.fg,
+                ),
+                SessionMode::Manual => (theme.tool_running, None),
+                SessionMode::Plan => (theme.border_focused, None),
+                SessionMode::Auto => (theme.muted, None),
+            };
+            (label, style, Vec::new(), bg)
         }
 
         StatusSegmentKind::Context => match resolve_context_usage(thresholds, ctx, theme) {
             ContextUsage::Percent { pct, tier_style } => {
-                (format!("Ctx: {pct}%"), tier_style, Vec::new())
+                (format!("Ctx: {pct}%"), tier_style, Vec::new(), None)
             }
-            ContextUsage::Tokens(used) => (format!("Ctx: {used}"), theme.status_bar, Vec::new()),
+            ContextUsage::Tokens(used) => {
+                (format!("Ctx: {used}"), theme.status_bar, Vec::new(), None)
+            }
         },
 
         StatusSegmentKind::Expanded => {
             if !ctx.expanded {
                 return None;
             }
-            ("expanded".to_owned(), theme.muted, Vec::new())
+            ("expanded".to_owned(), theme.muted, Vec::new(), None)
         }
 
         StatusSegmentKind::Status => match ctx.status {
             ParsedStatus::Idle => return None,
-            ParsedStatus::Thinking => ("thinking".to_owned(), theme.tool_running, Vec::new()),
-            ParsedStatus::Streaming => ("streaming".to_owned(), theme.tool_ok, Vec::new()),
-            ParsedStatus::RunningTool(name) => (name.to_owned(), theme.tool_running, Vec::new()),
+            ParsedStatus::Thinking => ("thinking".to_owned(), theme.tool_running, Vec::new(), None),
+            ParsedStatus::Streaming => ("streaming".to_owned(), theme.tool_ok, Vec::new(), None),
+            ParsedStatus::RunningTool(name) => {
+                (name.to_owned(), theme.tool_running, Vec::new(), None)
+            }
         },
 
         StatusSegmentKind::Command(cmd) => {
             let (plain, ansi_spans) = resolve_command_segment(cmd, ctx, override_style)?;
-            (plain, Style::default(), ansi_spans)
+            (plain, Style::default(), ansi_spans, None)
         }
     };
     let style = match override_style {
@@ -511,6 +563,7 @@ fn render_text_segment(
         label,
         RenderedSegment {
             style,
+            semantic_bg,
             override_style,
             ansi_spans,
         },
@@ -522,7 +575,7 @@ fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> 
         StatusSegmentKind::Model => theme.model,
         StatusSegmentKind::Expanded => theme.expanded,
         StatusSegmentKind::Command(_) => theme.command,
-        StatusSegmentKind::Context | StatusSegmentKind::Status => None,
+        StatusSegmentKind::Mode | StatusSegmentKind::Context | StatusSegmentKind::Status => None,
     };
     let segment_override = segment
         .has_style_override()

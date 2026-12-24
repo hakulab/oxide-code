@@ -179,6 +179,7 @@ fn is_width_only_change(prev: &StatusLineInput, next: &StatusLineInput) -> bool 
         cost_usd,
         output_tokens_per_sec,
         status,
+        session_mode,
         active_tasks,
         width,
         expanded,
@@ -194,6 +195,7 @@ fn is_width_only_change(prev: &StatusLineInput, next: &StatusLineInput) -> bool 
         && *cost_usd == next.cost_usd
         && *output_tokens_per_sec == next.output_tokens_per_sec
         && *status == next.status
+        && *session_mode == next.session_mode
         && *active_tasks == next.active_tasks
         && *expanded == next.expanded
         && *theme == next.theme

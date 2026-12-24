@@ -53,6 +53,8 @@ pub enum StatusLineStyle {
 pub enum StatusSegmentKind {
     /// Active model display name or wire model identifier.
     Model,
+    /// Active session execution mode (`Auto`, `Plan`, `Manual`, or `YOLO`).
+    Mode,
     /// Context token usage with configurable color thresholds.
     Context,
     /// Tool expansion indicator (shown only when expanded).
@@ -91,6 +93,11 @@ impl StatusSegment {
     /// Creates a built-in `model` segment.
     pub fn model() -> Self {
         Self::new(StatusSegmentKind::Model)
+    }
+
+    /// Creates a built-in `mode` segment.
+    pub fn mode() -> Self {
+        Self::new(StatusSegmentKind::Mode)
     }
 
     /// Creates a built-in `context` segment.
@@ -135,6 +142,7 @@ impl StatusSegment {
             Some(priority) => priority,
             None => match self.kind {
                 StatusSegmentKind::Model => 100,
+                StatusSegmentKind::Mode => 80,
                 StatusSegmentKind::Status => 60,
                 StatusSegmentKind::Context => 50,
                 StatusSegmentKind::Command(_) => 40,
@@ -148,6 +156,7 @@ impl StatusSegment {
         match &self.kind {
             StatusSegmentKind::Command(cmd) => Some(cmd.as_slice()),
             StatusSegmentKind::Model
+            | StatusSegmentKind::Mode
             | StatusSegmentKind::Context
             | StatusSegmentKind::Expanded
             | StatusSegmentKind::Status => None,
@@ -164,6 +173,8 @@ impl StatusSegment {
 #[serde(rename_all = "snake_case")]
 enum BuiltinSegmentName {
     Model,
+    #[serde(alias = "session_mode")]
+    Mode,
     Context,
     Expanded,
     Status,
@@ -173,6 +184,7 @@ impl BuiltinSegmentName {
     const fn into_kind(self) -> StatusSegmentKind {
         match self {
             Self::Model => StatusSegmentKind::Model,
+            Self::Mode => StatusSegmentKind::Mode,
             Self::Context => StatusSegmentKind::Context,
             Self::Expanded => StatusSegmentKind::Expanded,
             Self::Status => StatusSegmentKind::Status,
@@ -201,6 +213,7 @@ impl From<StatusSegment> for SegmentRepr {
         let is_bare = !seg.has_style_override() && seg.priority.is_none();
         let (segment, command) = match seg.kind {
             StatusSegmentKind::Model => (Some(BuiltinSegmentName::Model), None),
+            StatusSegmentKind::Mode => (Some(BuiltinSegmentName::Mode), None),
             StatusSegmentKind::Context => (Some(BuiltinSegmentName::Context), None),
             StatusSegmentKind::Expanded => (Some(BuiltinSegmentName::Expanded), None),
             StatusSegmentKind::Status => (Some(BuiltinSegmentName::Status), None),
@@ -307,7 +320,11 @@ impl StatusLineConfig {
 }
 
 fn default_left_segments() -> Vec<StatusSegment> {
-    vec![StatusSegment::model(), StatusSegment::context()]
+    vec![
+        StatusSegment::model(),
+        StatusSegment::mode(),
+        StatusSegment::context(),
+    ]
 }
 
 fn default_right_segments() -> Vec<StatusSegment> {
@@ -434,6 +451,49 @@ mod tests {
         let reparsed: StatusLineConfig =
             serde_json::from_value(serialized).expect("reparse statusline config");
         assert_eq!(reparsed, cfg);
+    }
+
+    #[test]
+    fn mode_segment_parses_canonical_name_and_session_mode_alias() {
+        let default_cfg = StatusLineConfig::default();
+        assert_eq!(
+            default_cfg.left,
+            vec![
+                StatusSegment::model(),
+                StatusSegment::mode(),
+                StatusSegment::context(),
+            ]
+        );
+        assert_eq!(StatusSegment::mode().effective_priority(), 80);
+
+        let raw = json!({
+            "left": [
+                "mode",
+                "session_mode",
+                { "segment": "session_mode", "priority": 95 },
+            ],
+            "right": [],
+        });
+        let cfg: StatusLineConfig = serde_json::from_value(raw).expect("parse mode segments");
+        assert_eq!(
+            cfg.left,
+            vec![
+                StatusSegment::mode(),
+                StatusSegment::mode(),
+                StatusSegment::mode().with_priority(95),
+            ]
+        );
+        assert_eq!(cfg.left[2].effective_priority(), 95);
+
+        let serialized = serde_json::to_value(&cfg).expect("serialize mode segments");
+        assert_eq!(
+            serialized["left"],
+            json!([
+                "mode",
+                "mode",
+                { "segment": "mode", "priority": 95 },
+            ])
+        );
     }
 
     #[test]
