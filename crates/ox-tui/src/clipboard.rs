@@ -13,8 +13,6 @@ use ox_core::attachments::infer_media_type;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(test)]
-mod tests;
 #[cfg(any(test, not(target_os = "macos")))]
 mod unix;
 #[cfg(any(test, not(target_os = "macos")))]
@@ -289,3 +287,6 @@ fn wait_child_with_timeout(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
