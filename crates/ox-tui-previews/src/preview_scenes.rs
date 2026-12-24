@@ -14,6 +14,7 @@ use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
     StatsReport, UsageSummary, build_stats_view,
 };
+use ox_plugin_statusline::git::GitInfo;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::preview_support::{
     ActiveTrigger, CachedPluginView, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
@@ -29,7 +30,7 @@ use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::cursor_backend::CursorTrackingBackend;
-use crate::statusline_helper::populate_statusline;
+use crate::statusline_helper::{populate_statusline, populate_statusline_with_git};
 use crate::{
     SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
 };
@@ -482,13 +483,20 @@ fn preview_stats_heatmap_days() -> Vec<DailyActivity> {
 
 fn build_statusline_styles_svg() -> String {
     let theme = mocha_theme();
+    let git = GitInfo {
+        branch: "main".to_owned(),
+        ahead: 2,
+        staged: 1,
+        modified: 1,
+        ..GitInfo::default()
+    };
     let rows = [
         ("pill (default)", "pill", 1_u16),
-        ("plain", "plain", 4_u16),
-        ("powerline", "powerline", 7_u16),
+        ("plain", "plain", 5_u16),
+        ("powerline", "powerline", 9_u16),
     ];
 
-    let backend = CursorTrackingBackend::new(PREVIEW_COLS, 10);
+    let backend = CursorTrackingBackend::new(PREVIEW_COLS, 13);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
         .draw(|frame| {
@@ -506,12 +514,12 @@ fn build_statusline_styles_svg() -> String {
                     cache_read_tokens: 0,
                     cache_write_tokens: 0,
                 }));
-                populate_statusline(&mut app, PREVIEW_COLS);
+                populate_statusline_with_git(&mut app, PREVIEW_COLS, Some(&git));
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(label, label_style))),
                     Rect::new(0, y, PREVIEW_COLS, 1),
                 );
-                render_statusline(&app, frame, Rect::new(0, y + 1, PREVIEW_COLS, 1));
+                render_statusline(&app, frame, Rect::new(0, y + 1, PREVIEW_COLS, 2));
             }
         })
         .expect("statusline comparison frame must render");

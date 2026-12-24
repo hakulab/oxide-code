@@ -18,7 +18,7 @@ The `ox` TUI reads these host-level fields under `[statusline]` in [`config.toml
 | `enabled` | `boolean`  | `true`  | Set to `false` to disable the statusline and collapse the bar to zero height             |
 | `command` | `string[]` | None    | Optional argv array for one-shot external command mode, replacing `ox-plugin-statusline` |
 
-All other fields under `[statusline]` are forwarded verbatim inside the payload's `config` object. See [Statusline Plugin][ox-plugin-statusline] for `ox-plugin-statusline`'s shared daemon lifecycle, layout styles, built-in and command segments, and narrow-terminal priority options.
+All other fields under `[statusline]` are forwarded verbatim inside the payload's `config` object. See [Statusline Plugin][ox-plugin-statusline] for `ox-plugin-statusline`'s shared daemon lifecycle, multi-row layout configuration, built-in and command segments, and narrow-terminal priority options.
 
 ## One-Shot External Command Mode
 

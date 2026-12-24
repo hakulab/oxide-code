@@ -127,7 +127,7 @@ where
                 .map_err(|err| format!("failed to read stdin: {err}"))?;
             let input: StatusLineInput = serde_json::from_str(&raw)
                 .map_err(|err| format!("invalid StatusLineInput JSON: {err}"))?;
-            let output = StatuslineEngine::new().render(&input).await?;
+            let output = StatuslineEngine::for_once().render(&input).await?;
             let mut payload = output.lines.join("\n");
             payload.push('\n');
             write_stdout(&mut stdout, payload.as_bytes()).await
@@ -241,6 +241,76 @@ mod tests {
         let rendered = String::from_utf8(stdout).expect("utf-8 stdout");
         assert!(rendered.ends_with('\n'));
         assert!(rendered.contains("Test Model"));
+        assert_eq!(String::from_utf8_lossy(&stderr), "");
+    }
+
+    #[tokio::test]
+    async fn execute_once_renders_two_rows_for_git_repo_subdirectory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("demo-repo");
+        let subdir = repo.join("sub");
+        std::fs::create_dir_all(&subdir).expect("create repo subdir");
+
+        for args in [
+            ["init", "-b", "main"].as_slice(),
+            ["config", "user.email", "test@example.com"].as_slice(),
+            ["config", "user.name", "Test User"].as_slice(),
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .args(args)
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?} failed");
+        }
+        std::fs::write(repo.join("README.md"), "hello\n").expect("write README");
+        for args in [
+            ["add", "README.md"].as_slice(),
+            ["commit", "-m", "initial"].as_slice(),
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .args(args)
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {args:?} failed");
+        }
+
+        let payload = json!({
+            "cwd": subdir.to_string_lossy(),
+            "model": { "id": "test-model", "display_name": "Test Model" },
+            "context": { "used_tokens": 5_000, "window_size": 100_000 },
+            "width": 60,
+            "glyphs": { "ascii": true },
+            "config": { "dir": { "style": "relative_to_git" } }
+        })
+        .to_string();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let code = execute(
+            ["--once".to_owned()],
+            payload.as_bytes(),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await;
+
+        assert_eq!(code, ExitCode::SUCCESS);
+        let rendered = String::from_utf8(stdout).expect("utf-8 stdout");
+        let lines: Vec<&str> = rendered.lines().collect();
+        assert_eq!(lines.len(), 2, "rendered={rendered:?}");
+        assert!(lines[0].contains("demo-repo/sub"), "row0={:?}", lines[0]);
+        assert!(lines[0].contains("main"), "row0={:?}", lines[0]);
+        assert!(lines[1].contains("Test Model"), "row1={:?}", lines[1]);
         assert_eq!(String::from_utf8_lossy(&stderr), "");
     }
 

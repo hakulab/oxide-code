@@ -11,10 +11,12 @@ nix build '.#ox-plugin-statusline'
 
 ## Configuration
 
-By default, `ox-plugin-statusline` renders pill badges split into left and right groups:
+By default, `ox-plugin-statusline` renders a 2-row pill layout (up to 4 rows via `[[statusline.rows]]`, collapsing any row that produces zero visible segments):
 
-- **Left**: Active model display name (falling back to the wire model ID), active [session mode][Permissions] (omitted when suppressed during startup), and context usage as `<pct>%` when the window size is known or `<used>k` otherwise (both prefixed with `Ctx:` in `plain` and `powerline` styles). The context badge uses the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
-- **Right**: `expanded` when tool details are expanded (`Ctrl+O`). The optional `status` segment shows current agent activity. It is off by default because the TUI already shows a live activity spinner above the composer.
+- **Row 0**: Current working directory (`dir`) and Git branch / working-tree status (`git`, omitted outside Git repositories) on the left.
+- **Row 1**: Active model display name (falling back to the wire model ID), context usage (`<pct>%` when the window size is known or `<used>k` otherwise, prefixed with `Ctx:` in `plain` and `powerline` styles), and estimated session cost (`cost`, omitted when unset or under `$0.005`) on the left, with `expanded` on the right when tool details are expanded (`Ctrl+O`). The context badge uses the warning color at `context_thresholds.warn_pct` (default `50`) and the error color at `context_thresholds.error_pct` (default `80`).
+
+The optional `mode` segment renders the active [session mode][Permissions], and `status` shows current agent activity. Both are omitted from the default layout because the TUI already displays the mode badge on the composer border and an activity spinner above the composer.
 
 All fields under `[statusline]` other than `enabled` and `command` are forwarded verbatim by the `ox` TUI inside the statusline JSON payload.
 
@@ -22,25 +24,36 @@ All fields under `[statusline]` other than `enabled` and `command` are forwarded
 [statusline]
 enabled = true
 style = "pill"
+
+[[statusline.rows]]
+left = ["dir", "git"]
+
+[[statusline.rows]]
 left = [
   # Inline tables accept optional style overrides and priority:
   { segment = "model", fg = "#1e1e2e", bg = "#cba6f7", bold = true },
-  "mode",
   "context",
-  {
-    command = ["git", "branch", "--show-current"],
-    bg = "#a6e3a1",
-    priority = 80,
-  },
+  "cost",
 ]
 right = ["expanded"]
+
+[statusline.dir]
+style = "basename" # "basename" | "fish" | "relative_to_git" | "full"
+# max_depth = 3
+
+[statusline.git]
+show_status = true
+show_ahead_behind = true
+show_untracked = true
+show_worktree = false
+# max_branch_len = 24
 
 [statusline.context_thresholds]
 warn_pct = 50
 error_pct = 80
 ```
 
-To show turn status in the statusline instead of the inline spinner, add `"status"` to `left` or `right` (for example `right = ["status", "expanded"]`) and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
+Top-level `left` and `right` provide a single-row shorthand and are mutually exclusive with `[[statusline.rows]]`. To show turn status in the statusline instead of the inline spinner, add `"status"` to a row's `left` or `right` list (for example `right = ["status", "expanded"]`) and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
 
 ### Layout Styles (`statusline.style`)
 
@@ -54,16 +67,21 @@ To show turn status in the statusline instead of the inline spinner, add `"statu
 
 ### Segments
 
-| Segment    | Default priority        | Description                                                                                      |
-| ---------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
-| `model`    | `100`                   | Active model display name (or wire model identifier)                                             |
-| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                  |
-| `status`   | `60`                    | Current agent activity (hidden when idle)                                                        |
-| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`) |
-| `command`  | `40`                    | First stdout line from an external command as one segment                                        |
-| `expanded` | `10`                    | Shown as `expanded` when tool call details are expanded                                          |
+| Segment    | Default priority        | Description                                                                                        |
+| ---------- | ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `model`    | `100`                   | Active model display name (or wire model identifier)                                               |
+| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                    |
+| `dir`      | `80`                    | Working directory formatted per `[statusline.dir]`                                                 |
+| `git`      | `70`                    | Git branch, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`) via cached `git status` |
+| `status`   | `60`                    | Current agent activity (hidden when idle)                                                          |
+| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)   |
+| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`)                       |
+| `command`  | `40`                    | First stdout line from an external command as one segment                                          |
+| `expanded` | `10`                    | Shown as `expanded` when tool call details are expanded                                            |
 
-Each entry in `left` or `right` is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
+Each entry in `left` or `right` (at top level or inside `[[statusline.rows]]`) is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
+
+The `git` segment skips non-repositories without spawning a subprocess, resolves linked worktrees and relative `gitdir:` files directly, and caches `git status --porcelain=v2 --branch` with a 2-second fresh TTL, 30-second stale-while-revalidate window, and immediate invalidation when `HEAD` or `index` modification times change.
 
 ### Segment Colors and Styling
 
@@ -75,7 +93,7 @@ Segment styles resolve from highest to lowest priority:
 
 In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
 
-The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
+The `git` segment uses `tool.ok` when clean, `tool.running` when dirty, and `tool.error` when conflicts exist in `pill` mode, and renders multi-span colors for the branch, status markers, and ahead / behind counts in `plain` mode. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
 
 ### Narrow-Terminal Priority
 
