@@ -214,6 +214,10 @@ pub struct Config {
     /// frontend.
     #[serde(default)]
     pub acp: toml::Table,
+    /// Opaque layered daemon configuration table (`[daemon]` in `config.toml`), decoded by
+    /// `ox-daemon`.
+    #[serde(default)]
+    pub daemon: toml::Table,
     /// Optional list of declarative package root directories contributing config, skills, prompts,
     /// hooks, plugins, themes, or instructions.
     #[serde(default)]

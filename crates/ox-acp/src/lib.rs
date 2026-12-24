@@ -3,10 +3,13 @@
 //! Speaks newline-delimited JSON-RPC 2.0 over stdio and bridges ACP sessions onto
 //! [`ox_core::agent::Agent`].
 
+mod capability_router;
+mod client_router;
 mod client_rpc;
 mod commands;
 mod config;
-mod elicitation;
+mod event_bus;
+mod host;
 mod permissions;
 mod prompt;
 mod proxy_fs;
@@ -38,7 +41,18 @@ use ox_protocol::display::ToolDisplay;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
-pub use config::AcpConfig;
+pub use capability_router::CapabilityRouter;
+pub use client_router::{AttachMode, DetachedPermissionPolicy, SessionActivityState};
+pub use config::{AcpConfig, CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL};
+pub use event_bus::{
+    ClientId, DEFAULT_EVENT_RING_MAX_BYTES, DEFAULT_EVENT_RING_MAX_FRAMES, ReplayMode,
+    SessionEventBus,
+};
+pub use host::{
+    AttachOutcome, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, LiveSessionSummary,
+    SessionFactory, SessionHost, SessionHostConfig,
+};
+pub use writer::{OutboundWriter, TrySendStatus, WriteStatus};
 
 pub(crate) const ACP_CANCEL_REQUEST_METHOD: &str = "$/cancel_request";
 
@@ -187,6 +201,10 @@ pub struct AcpSessionRequest {
     pub elicitation_handler: Option<Arc<dyn ElicitationHandler>>,
     /// Validated session-scoped MCP servers supplied by the ACP client.
     pub mcp_servers: Vec<AcpMcpServer>,
+    /// Per-session dynamic client capability router (`fs/*`, `terminal/*`). Factories can register
+    /// workspace fallback tools on this router so tool calls fall back to `ox-plugin-tools` when
+    /// no capable client is attached.
+    pub capability_router: Arc<CapabilityRouter>,
 }
 
 type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;
@@ -342,6 +360,12 @@ impl AcpSession {
             hook(&mut self.agent, plugin_name, refreshed_prompt_sections);
             self.on_plugin_manifest_refresh = Some(hook);
         }
+    }
+
+    /// Returns the attached [`TeamHandle`], if any.
+    #[must_use]
+    pub fn team(&self) -> Option<&Arc<TeamHandle>> {
+        self.team.as_ref()
     }
 
     pub(crate) const fn agent(&self) -> &Agent {

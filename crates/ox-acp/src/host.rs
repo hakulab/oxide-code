@@ -1,0 +1,2280 @@
+//! Multi-client ACP session host supporting concurrent attachments, event replay, permission
+//! arbitration, and dynamic client capability routing.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use async_trait::async_trait;
+use futures_util::future::join_all;
+use jiff::Timestamp;
+use ox_core::agent::{CancellationToken, SteeringMode};
+use ox_core::commands::HeadlessCommandCatalog;
+use ox_core::elicitation::ElicitationHandler;
+use ox_core::message::Message;
+use ox_core::session::{
+    ForkPoint, SessionArchiveFilter, SessionError, SessionLease, SessionListCursor, SessionRecord,
+    SessionStore, generate_session_id,
+};
+use ox_jsonrpc::{
+    CANCEL_REQUEST_METHOD, LineReader, Request as RpcRequest, Response as RpcResponse, RpcError,
+};
+use ox_sys::sync::lock_unpoisoned;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
+
+use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
+use crate::client_router::{
+    AttachMode, AttachedClientRouter, DetachedPermissionPolicy, ELICITATION_RPC_ID_PREFIX,
+    PERMISSION_RPC_ID_PREFIX, SessionActivityState, SessionElicitationHandler,
+};
+use crate::client_rpc::{CLIENT_RPC_ID_PREFIX, ClientRpcHandle, PendingClientRpcRegistry};
+use crate::commands::{AvailableCommand, build_session_commands};
+use crate::config::{build_config_options, build_mode_state};
+use crate::event_bus::{ClientId, ReplayMode, ReplayStrategy, SessionEventBus};
+use crate::permissions::{PendingAcpPermission, permission_channel};
+use crate::server::protocol::{
+    AcpClientCapabilities, InitializeParams, SessionCancelParams, SessionInfo, SessionListParams,
+    SessionListResult, SessionLoadParams, SessionNewParams, SessionPromptParams,
+    SessionSetConfigOptionParams, SessionSetModeParams, SessionSteeringParams, parse_mcp_servers,
+};
+use crate::server::replay::replay_session_history;
+use crate::session_worker::{
+    QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta, SessionWorkerInit,
+    spawn_session_worker,
+};
+use crate::writer::{OutboundWriter, WriteStatus, run_writer_loop};
+use crate::{ACP_CANCEL_REQUEST_METHOD, AcpMcpServer, AcpSession, AcpSessionRequest};
+
+const ACP_PROTOCOL_VERSION: u32 = 1;
+const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
+const DEFAULT_SESSION_LIST_PAGE_SIZE: usize = 50;
+
+/// Async factory constructing an [`AcpSession`] for each `session/new`, `session/load`,
+/// `session/resume`, or `session/fork` request.
+#[async_trait]
+pub trait SessionFactory: Send + Sync {
+    /// Creates a new [`AcpSession`] for `req`.
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession>;
+}
+
+/// Outcome returned by an [`ExtraMethodHandler`] for non-standard JSON-RPC methods (such as
+/// `daemon/*`).
+pub enum ExtraMethodOutcome {
+    /// Method was handled by the extension handler.
+    Handled,
+    /// Method is not owned by this handler. Fall through to `method_not_found`.
+    NotFound,
+    /// Method requested closing this client connection cleanly (optional response ID).
+    CloseConnection(Option<Value>),
+}
+
+/// Context passed to [`ExtraMethodHandler::handle_method`] for the active client connection.
+pub struct ConnectionContext<'a> {
+    /// Unique identifier for this connected client.
+    pub client_id: ClientId,
+    /// Outbound JSON-RPC writer for this client connection.
+    pub writer: &'a OutboundWriter,
+    /// Shared [`SessionHost`] hosting all live sessions.
+    pub host: &'a Arc<SessionHost>,
+    pub(crate) client_caps: AcpClientCapabilities,
+    pub(crate) client_rpc: &'a Arc<PendingClientRpcRegistry>,
+}
+
+impl ConnectionContext<'_> {
+    /// Attaches this client connection to a live session on the host with replay.
+    pub async fn attach_session(
+        &self,
+        session_id: &str,
+        mode: AttachMode,
+        replay: ReplayMode,
+    ) -> std::result::Result<AttachOutcome, RpcError> {
+        self.host
+            .attach_client(AttachClientArgs {
+                client_id: self.client_id,
+                session_id,
+                mode,
+                replay,
+                writer: self.writer,
+                caps: self.client_caps,
+                client_rpc: self.client_rpc,
+            })
+            .await
+    }
+
+    /// Detaches this client connection from a live session without closing it.
+    pub fn detach_session(&self, session_id: &str) -> std::result::Result<(), RpcError> {
+        self.host.detach_client(self.client_id, session_id)
+    }
+}
+
+/// Extension hook allowing frontends such as `ox-daemon` to serve custom JSON-RPC methods
+/// (`daemon/*`) on the same connection loop as ACP methods.
+#[async_trait]
+pub trait ExtraMethodHandler: Send + Sync {
+    /// Dispatches a JSON-RPC method not handled by the standard ACP method set.
+    async fn handle_method(
+        &self,
+        ctx: &ConnectionContext<'_>,
+        method: &str,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<ExtraMethodOutcome>;
+}
+
+/// Configuration for [`SessionHost`].
+pub struct SessionHostConfig {
+    /// Maximum decoded byte size allowed for inline or file-backed prompt attachments.
+    pub attachment_max_bytes: usize,
+    /// When `true`, route `fs/*` and `terminal/*` tools through attached client capabilities.
+    pub proxy_client_capabilities: bool,
+    /// Optional SQLite session store enabling persisted sessions and snapshot replay.
+    pub session_store: Option<Arc<Mutex<SessionStore>>>,
+    /// Policy when zero interactive clients are attached and a permission or elicitation arrives.
+    pub detached_permission_policy: DetachedPermissionPolicy,
+    /// When `true`, include `params._meta.seq` on every `session/update` notification.
+    pub emit_seq_meta: bool,
+    /// When `true` (standalone `serve_stdio`), shut down all sessions on connection EOF or
+    /// shutdown and use blocking single-client delivery.
+    pub single_connection_mode: bool,
+}
+
+impl SessionHostConfig {
+    /// Creates a multi-client daemon host configuration.
+    #[must_use]
+    pub fn daemon(attachment_max_bytes: usize) -> Self {
+        Self {
+            attachment_max_bytes,
+            proxy_client_capabilities: true,
+            session_store: None,
+            detached_permission_policy: DetachedPermissionPolicy::default(),
+            emit_seq_meta: true,
+            single_connection_mode: false,
+        }
+    }
+
+    /// Creates a single-connection stdio host configuration matching standalone `ox acp`.
+    #[must_use]
+    pub const fn stdio(attachment_max_bytes: usize) -> Self {
+        Self {
+            attachment_max_bytes,
+            proxy_client_capabilities: true,
+            session_store: None,
+            detached_permission_policy: DetachedPermissionPolicy::Deny,
+            emit_seq_meta: false,
+            single_connection_mode: true,
+        }
+    }
+}
+
+/// Snapshot summary of a live hosted session returned by [`SessionHost::list_live_sessions`].
+#[derive(Debug, Clone)]
+pub struct LiveSessionSummary {
+    /// Session identifier.
+    pub session_id: String,
+    /// Canonical working directory path.
+    pub cwd: String,
+    /// Optional session title.
+    pub title: Option<String>,
+    /// Active model identifier.
+    pub model: String,
+    /// Active session mode identifier.
+    pub mode: String,
+    /// Current activity state.
+    pub state: SessionActivityState,
+    /// Number of currently attached clients.
+    pub attached_clients: usize,
+    /// Latest `session/update` sequence number emitted on this session.
+    pub latest_seq: u64,
+    /// Creation timestamp in Unix milliseconds.
+    pub created_at_ms: i64,
+    /// Last update timestamp in Unix milliseconds.
+    pub updated_at_ms: i64,
+}
+
+/// Result returned by [`ConnectionContext::attach_session`] after replaying history or delta
+/// frames and promoting the client to live delivery.
+#[derive(Debug, Clone)]
+pub struct AttachOutcome {
+    /// Session identifier.
+    pub session_id: String,
+    /// Attachment mode.
+    pub mode: AttachMode,
+    /// Current session activity state.
+    pub state: SessionActivityState,
+    /// Latest sequence number at attach time.
+    pub latest_seq: u64,
+    /// Replay strategy name (`"delta"` or `"snapshot"`).
+    pub replayed_from: &'static str,
+    /// Current ACP `modes` JSON payload.
+    pub modes: Value,
+    /// Current ACP `configOptions` JSON payload.
+    pub config_options: Value,
+}
+
+struct HostedSession {
+    handle: SessionHandle,
+    event_bus: Arc<SessionEventBus>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
+    runtime_meta: Arc<Mutex<SessionRuntimeMeta>>,
+}
+
+struct HostState {
+    sessions: HashMap<String, HostedSession>,
+    closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
+    /// Maps each connected `ClientId` to the set of `session_id`s it is currently attached to.
+    client_attachments: HashMap<ClientId, HashSet<String>>,
+}
+
+pub(crate) struct AttachClientArgs<'a> {
+    pub(crate) client_id: ClientId,
+    pub(crate) session_id: &'a str,
+    pub(crate) mode: AttachMode,
+    pub(crate) replay: ReplayMode,
+    pub(crate) writer: &'a OutboundWriter,
+    pub(crate) caps: AcpClientCapabilities,
+    pub(crate) client_rpc: &'a Arc<PendingClientRpcRegistry>,
+}
+
+/// Multi-client ACP session host managing live `SessionWorker` tasks,
+/// per-session [`SessionEventBus`]es, `AttachedClientRouter`s, and [`CapabilityRouter`]s.
+pub struct SessionHost {
+    config: SessionHostConfig,
+    factory: Arc<dyn SessionFactory>,
+    state: Mutex<HostState>,
+    next_client_id: AtomicU64,
+    perm_id_counter: Arc<AtomicU64>,
+    elicit_id_counter: Arc<AtomicU64>,
+    session_closed_notify: Arc<Notify>,
+}
+
+impl SessionHost {
+    /// Creates a new [`SessionHost`] backed by `factory`.
+    pub fn new(config: SessionHostConfig, factory: Arc<dyn SessionFactory>) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            factory,
+            state: Mutex::new(HostState {
+                sessions: HashMap::new(),
+                closing_tasks: HashMap::new(),
+                client_attachments: HashMap::new(),
+            }),
+            next_client_id: AtomicU64::new(1),
+            perm_id_counter: Arc::new(AtomicU64::new(1)),
+            elicit_id_counter: Arc::new(AtomicU64::new(1)),
+            session_closed_notify: Arc::new(Notify::new()),
+        })
+    }
+
+    /// Returns a [`Notify`] woken whenever a live session worker exits.
+    pub fn session_closed_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.session_closed_notify)
+    }
+
+    /// Returns the number of currently live session workers.
+    pub fn live_session_count(&self) -> usize {
+        lock_unpoisoned(&self.state).sessions.len()
+    }
+
+    /// Returns the number of currently connected clients.
+    pub fn connected_client_count(&self) -> usize {
+        lock_unpoisoned(&self.state).client_attachments.len()
+    }
+
+    /// Lists summaries of all live sessions, optionally filtered by working directory.
+    pub fn list_live_sessions(&self, cwd_filter: Option<&Path>) -> Vec<LiveSessionSummary> {
+        let filter_str = cwd_filter.map(canonical_workdir);
+        let guard = lock_unpoisoned(&self.state);
+        let mut out = Vec::with_capacity(guard.sessions.len());
+        for (session_id, hosted) in &guard.sessions {
+            let meta = lock_unpoisoned(&hosted.runtime_meta);
+            let cwd = canonical_workdir(&meta.workdir);
+            if let Some(ref filter) = filter_str
+                && &cwd != filter
+            {
+                continue;
+            }
+            let state = hosted
+                .client_router
+                .waiting_state()
+                .unwrap_or(if meta.is_running {
+                    SessionActivityState::Running
+                } else {
+                    SessionActivityState::Idle
+                });
+            out.push(LiveSessionSummary {
+                session_id: session_id.clone(),
+                cwd,
+                title: meta.title.clone(),
+                model: meta.model.clone(),
+                mode: meta.mode.as_str().to_owned(),
+                state,
+                attached_clients: hosted.client_router.attached_client_count(),
+                latest_seq: hosted.event_bus.latest_seq(),
+                created_at_ms: meta.created_at_ms,
+                updated_at_ms: meta.updated_at_ms,
+            });
+        }
+        out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
+        out
+    }
+
+    /// Triggers a command catalog refresh on all live sessions (used after plugin restarts).
+    pub fn refresh_all_commands(&self) {
+        let guard = lock_unpoisoned(&self.state);
+        for hosted in guard.sessions.values() {
+            _ = hosted.handle.cmd_tx.send(SessionCommand::RefreshCommands);
+        }
+    }
+
+    /// Gracefully shuts down all live sessions and awaits their completion.
+    pub async fn shutdown_all(&self) {
+        self.shutdown_all_with_force(false).await;
+    }
+
+    /// Shuts down all live sessions. When `force` is `true`, active worker tasks are aborted
+    /// immediately after signalling shutdown. Otherwise workers drain gracefully.
+    pub async fn shutdown_all_with_force(&self, force: bool) {
+        let mut handles: Vec<JoinHandle<()>> = Vec::new();
+        {
+            let mut guard = lock_unpoisoned(&self.state);
+            for (_, hosted) in guard.sessions.drain() {
+                _ = hosted.handle.cmd_tx.send(SessionCommand::Shutdown);
+                if force {
+                    hosted.handle.join.abort();
+                }
+                handles.push(hosted.handle.join);
+            }
+            for (_, mut closing) in guard.closing_tasks.drain() {
+                if force {
+                    for task in &closing {
+                        task.abort();
+                    }
+                }
+                handles.append(&mut closing);
+            }
+        }
+        _ = join_all(handles).await;
+    }
+
+    /// Attaches `client_id` to an existing live session with subscribe-before-snapshot replay.
+    pub(crate) async fn attach_client(
+        &self,
+        args: AttachClientArgs<'_>,
+    ) -> std::result::Result<AttachOutcome, RpcError> {
+        let AttachClientArgs {
+            client_id,
+            session_id,
+            mode,
+            replay,
+            writer,
+            caps,
+            client_rpc,
+        } = args;
+        let (event_bus, client_router, capability_router, runtime_meta) = {
+            let guard = lock_unpoisoned(&self.state);
+            let Some(hosted) = guard.sessions.get(session_id) else {
+                return Err(RpcError::invalid_params(format!(
+                    "unknown live session `{session_id}`"
+                )));
+            };
+            (
+                Arc::clone(&hosted.event_bus),
+                Arc::clone(&hosted.client_router),
+                Arc::clone(&hosted.capability_router),
+                Arc::clone(&hosted.runtime_meta),
+            )
+        };
+
+        // Subscribe atomically before reading snapshot or delta frames.
+        let plan = event_bus.subscribe_and_plan_replay(client_id, replay);
+        let latest_seq = plan.latest_seq;
+        let replayed_from = self
+            .replay_attach_plan(
+                client_id,
+                session_id,
+                plan.strategy,
+                writer,
+                &event_bus,
+                &runtime_meta,
+            )
+            .await?;
+
+        let drop_on_full = !self.config.single_connection_mode;
+        if !event_bus
+            .finish_replay_and_promote(
+                client_id,
+                writer.clone(),
+                plan.live_rx,
+                latest_seq,
+                drop_on_full,
+            )
+            .await
+        {
+            return Err(RpcError::internal_error(
+                "client lagged or closed during attach promotion",
+            ));
+        }
+
+        self.record_attached_session(client_id, session_id, &event_bus)?;
+
+        if mode == AttachMode::Interactive {
+            let rpc = ClientRpcHandle::new(
+                session_id.to_owned(),
+                writer.clone(),
+                Arc::clone(client_rpc),
+            );
+            capability_router.attach_client(client_id, caps, rpc);
+        } else {
+            capability_router.detach_client(client_id);
+        }
+        client_router
+            .attach(client_id, mode, writer.clone(), caps)
+            .await;
+
+        let (state, modes, config_options) = {
+            let meta = lock_unpoisoned(&runtime_meta);
+            let state = client_router.waiting_state().unwrap_or(if meta.is_running {
+                SessionActivityState::Running
+            } else {
+                SessionActivityState::Idle
+            });
+            (
+                state,
+                meta.modes_json.clone(),
+                meta.config_options_json.clone(),
+            )
+        };
+
+        Ok(AttachOutcome {
+            session_id: session_id.to_owned(),
+            mode,
+            state,
+            latest_seq,
+            replayed_from,
+            modes,
+            config_options,
+        })
+    }
+
+    fn record_attached_session(
+        &self,
+        client_id: ClientId,
+        session_id: &str,
+        event_bus: &Arc<SessionEventBus>,
+    ) -> std::result::Result<(), RpcError> {
+        let mut guard = lock_unpoisoned(&self.state);
+        let still_live = guard
+            .sessions
+            .get(session_id)
+            .is_some_and(|hosted| Arc::ptr_eq(&hosted.event_bus, event_bus));
+        if !still_live {
+            event_bus.unsubscribe(client_id);
+            return Err(RpcError::invalid_params(format!(
+                "session `{session_id}` closed during attach"
+            )));
+        }
+        guard
+            .client_attachments
+            .entry(client_id)
+            .or_default()
+            .insert(session_id.to_owned());
+        Ok(())
+    }
+
+    async fn replay_attach_plan(
+        &self,
+        client_id: ClientId,
+        session_id: &str,
+        strategy: ReplayStrategy,
+        writer: &OutboundWriter,
+        event_bus: &SessionEventBus,
+        runtime_meta: &Mutex<SessionRuntimeMeta>,
+    ) -> std::result::Result<&'static str, RpcError> {
+        match strategy {
+            ReplayStrategy::Delta { frames } => {
+                for (_, frame) in frames {
+                    if writer.send_raw_line((*frame).clone()).await == WriteStatus::Closed {
+                        event_bus.unsubscribe(client_id);
+                        return Err(RpcError::internal_error(
+                            "client stream closed during replay",
+                        ));
+                    }
+                }
+                Ok("delta")
+            }
+            ReplayStrategy::Snapshot { in_flight_frames } => {
+                if let Some(store) = &self.config.session_store {
+                    let messages = lock_unpoisoned(store)
+                        .load_hydrated_active_messages(session_id)
+                        .unwrap_or_default();
+                    let (tools, workdir) = {
+                        let meta = lock_unpoisoned(runtime_meta);
+                        (Arc::clone(&meta.tools), meta.workdir.clone())
+                    };
+                    if let Ok(WriteStatus::Closed) =
+                        replay_session_history(writer, session_id, &tools, &workdir, &messages)
+                            .await
+                    {
+                        event_bus.unsubscribe(client_id);
+                        return Err(RpcError::internal_error(
+                            "client stream closed during snapshot replay",
+                        ));
+                    }
+                }
+                for (_, frame) in in_flight_frames {
+                    if writer.send_raw_line((*frame).clone()).await == WriteStatus::Closed {
+                        event_bus.unsubscribe(client_id);
+                        return Err(RpcError::internal_error(
+                            "client stream closed during in-flight replay",
+                        ));
+                    }
+                }
+                Ok("snapshot")
+            }
+        }
+    }
+
+    /// Detaches `client_id` from `session_id` without closing the session.
+    pub fn detach_client(
+        &self,
+        client_id: ClientId,
+        session_id: &str,
+    ) -> std::result::Result<(), RpcError> {
+        let (event_bus, client_router, capability_router) = {
+            let mut guard = lock_unpoisoned(&self.state);
+            if let Some(set) = guard.client_attachments.get_mut(&client_id) {
+                set.remove(session_id);
+            }
+            let Some(hosted) = guard.sessions.get(session_id) else {
+                return Err(RpcError::invalid_params(format!(
+                    "unknown live session `{session_id}`"
+                )));
+            };
+            (
+                Arc::clone(&hosted.event_bus),
+                Arc::clone(&hosted.client_router),
+                Arc::clone(&hosted.capability_router),
+            )
+        };
+
+        event_bus.unsubscribe(client_id);
+        capability_router.detach_client(client_id);
+        client_router.detach(client_id);
+        Ok(())
+    }
+
+    /// Detaches `client_id` from all sessions it was attached to (called on client disconnect).
+    pub fn detach_client_all(&self, client_id: ClientId) {
+        let targets: Vec<(
+            Arc<SessionEventBus>,
+            Arc<AttachedClientRouter>,
+            Arc<CapabilityRouter>,
+        )> = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let session_ids = guard
+                .client_attachments
+                .remove(&client_id)
+                .unwrap_or_default();
+            session_ids
+                .into_iter()
+                .filter_map(|sid| {
+                    guard.sessions.get(&sid).map(|hosted| {
+                        (
+                            Arc::clone(&hosted.event_bus),
+                            Arc::clone(&hosted.client_router),
+                            Arc::clone(&hosted.capability_router),
+                        )
+                    })
+                })
+                .collect()
+        };
+
+        for (bus, router, cap_router) in targets {
+            bus.unsubscribe(client_id);
+            cap_router.detach_client(client_id);
+            router.detach(client_id);
+        }
+    }
+
+    /// Runs a single client JSON-RPC 2.0 connection over `reader` and `writer` until `shutdown` or
+    /// EOF.
+    pub async fn serve_connection<R, W>(
+        self: &Arc<Self>,
+        reader: R,
+        writer: W,
+        extra_handler: Option<Arc<dyn ExtraMethodHandler>>,
+        plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<ox_core::plugin::PluginLifecycleEvent>>,
+    ) -> Result<()>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
+        lock_unpoisoned(&self.state)
+            .client_attachments
+            .insert(client_id, HashSet::new());
+
+        let (outbound, out_rx, output_closed) = OutboundWriter::channel();
+        let conn = ClientConnection {
+            client_id,
+            host: Arc::clone(self),
+            reader: LineReader::new(reader),
+            writer: outbound,
+            output_closed: output_closed.clone(),
+            client_rpc: Arc::new(PendingClientRpcRegistry::new()),
+            client_caps: AcpClientCapabilities::default(),
+            extra_handler,
+            plugin_lifecycle_rx,
+        };
+
+        let (conn_res, writer_res) =
+            tokio::join!(conn.run(), run_writer_loop(writer, out_rx, output_closed));
+        conn_res?;
+        writer_res
+    }
+
+    fn retire_task(&self, session_id: String, join: JoinHandle<()>) {
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.closing_tasks.retain(|_, handles| {
+            handles.retain(|handle| !handle.is_finished());
+            !handles.is_empty()
+        });
+        guard
+            .closing_tasks
+            .entry(session_id)
+            .or_default()
+            .push(join);
+    }
+
+    async fn shutdown_and_await_session(&self, session_id: &str) {
+        let old = lock_unpoisoned(&self.state).sessions.remove(session_id);
+        if let Some(old) = old {
+            _ = old.handle.cmd_tx.send(SessionCommand::Shutdown);
+            _ = old.handle.join.await;
+        }
+        self.await_closing_session(session_id).await;
+    }
+
+    async fn await_closing_session(&self, session_id: &str) {
+        let handles = lock_unpoisoned(&self.state)
+            .closing_tasks
+            .remove(session_id);
+        if let Some(handles) = handles {
+            _ = join_all(handles).await;
+        }
+    }
+}
+
+enum DispatchOutcome {
+    Continue,
+    CloseConnection(Option<Value>),
+}
+
+struct ClientConnection<R> {
+    client_id: ClientId,
+    host: Arc<SessionHost>,
+    reader: LineReader<R>,
+    writer: OutboundWriter,
+    output_closed: CancellationToken,
+    client_rpc: Arc<PendingClientRpcRegistry>,
+    client_caps: AcpClientCapabilities,
+    extra_handler: Option<Arc<dyn ExtraMethodHandler>>,
+    plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<ox_core::plugin::PluginLifecycleEvent>>,
+}
+
+impl<R: AsyncRead + Unpin> ClientConnection<R> {
+    async fn run(mut self) -> Result<()> {
+        let mut shutdown_id = None;
+        let loop_res = self.run_loop(&mut shutdown_id).await;
+
+        self.client_rpc.cancel_all();
+        if self.host.config.single_connection_mode {
+            self.host.shutdown_all().await;
+        }
+        self.host.detach_client_all(self.client_id);
+
+        let reply_res = if let Some(id) = shutdown_id {
+            _ = self.writer.send_result(id, json!({})).await?;
+            Ok(())
+        } else {
+            Ok(())
+        };
+
+        drop(self);
+        loop_res?;
+        reply_res
+    }
+
+    async fn run_loop(&mut self, shutdown_id: &mut Option<Value>) -> Result<()> {
+        loop {
+            let line = tokio::select! {
+                biased;
+                () = self.output_closed.cancelled() => break,
+                event = recv_plugin_lifecycle(&mut self.plugin_lifecycle_rx) => {
+                    match event {
+                        Some(ox_core::plugin::PluginLifecycleEvent::Restarted { .. }) => {
+                            self.host.refresh_all_commands();
+                        }
+                        Some(_) => {}
+                        None => {
+                            self.plugin_lifecycle_rx = None;
+                        }
+                    }
+                    continue;
+                }
+                line = self.reader.read_line() => match line? {
+                    Some(line) => line,
+                    None => break,
+                },
+            };
+
+            match self.handle_line(&line).await? {
+                DispatchOutcome::Continue => {
+                    if self.output_closed.is_cancelled() {
+                        break;
+                    }
+                }
+                DispatchOutcome::CloseConnection(id) => {
+                    *shutdown_id = id;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_line(&mut self, line: &str) -> Result<DispatchOutcome> {
+        if ox_jsonrpc::is_response_frame(line) {
+            self.handle_client_response(line).await;
+            return Ok(DispatchOutcome::Continue);
+        }
+
+        let Some(req) = self.parse_request(line).await? else {
+            return Ok(DispatchOutcome::Continue);
+        };
+
+        match req.method.as_str() {
+            "initialize" => self.handle_initialize(req.id, req.params).await?,
+            "session/new" => self.handle_session_new(req.id, req.params).await?,
+            "session/list" => self.handle_session_list(req.id, req.params).await?,
+            "session/load" => self.handle_session_load(req.id, req.params).await?,
+            "session/resume" => self.handle_session_resume(req.id, req.params).await?,
+            "session/fork" => self.handle_session_fork(req.id, req.params).await?,
+            "session/close" => self.handle_session_close(req.id, req.params).await?,
+            "session/set_mode" => self.handle_session_set_mode(req.id, req.params).await?,
+            "session/set_config_option" => {
+                self.handle_session_set_config_option(req.id, req.params)
+                    .await?;
+            }
+            "session/prompt" => self.handle_session_prompt(req.id, req.params).await?,
+            "_session/steering" => self.handle_session_steering(req.id, req.params).await?,
+            "session/cancel" => self.handle_session_cancel(req.id, req.params).await?,
+            ACP_CANCEL_REQUEST_METHOD | CANCEL_REQUEST_METHOD => {
+                self.handle_cancel_request(&req.method, req.id, req.params)
+                    .await?;
+            }
+            "shutdown" => return Ok(DispatchOutcome::CloseConnection(req.id)),
+            other => {
+                if let Some(handler) = &self.extra_handler {
+                    let ctx = ConnectionContext {
+                        client_id: self.client_id,
+                        writer: &self.writer,
+                        client_caps: self.client_caps,
+                        client_rpc: &self.client_rpc,
+                        host: &self.host,
+                    };
+                    match handler
+                        .handle_method(&ctx, other, req.id.clone(), req.params)
+                        .await?
+                    {
+                        ExtraMethodOutcome::Handled => return Ok(DispatchOutcome::Continue),
+                        ExtraMethodOutcome::CloseConnection(id) => {
+                            return Ok(DispatchOutcome::CloseConnection(id));
+                        }
+                        ExtraMethodOutcome::NotFound => {}
+                    }
+                }
+                _ = self
+                    .writer
+                    .send_error(req.id, RpcError::method_not_found(other))
+                    .await?;
+            }
+        }
+        Ok(DispatchOutcome::Continue)
+    }
+
+    async fn handle_client_response(&self, line: &str) {
+        match serde_json::from_str::<RpcResponse>(line) {
+            Ok(resp) => {
+                if resp
+                    .id
+                    .as_str()
+                    .is_some_and(|id_str| id_str.starts_with(CLIENT_RPC_ID_PREFIX))
+                {
+                    let id = resp.id.clone();
+                    if !self.client_rpc.resolve(resp) {
+                        tracing::debug!(id = %id, "ignoring unmatched client RPC response");
+                    }
+                    return;
+                }
+                if resp
+                    .id
+                    .as_str()
+                    .is_some_and(|id_str| id_str.starts_with(PERMISSION_RPC_ID_PREFIX))
+                {
+                    let routers = self.attached_client_routers();
+                    for router in routers {
+                        if router
+                            .resolve_permission_response(self.client_id, &resp)
+                            .await
+                        {
+                            return;
+                        }
+                    }
+                    tracing::debug!(id = %resp.id, "ignoring unmatched permission response");
+                    return;
+                }
+                if resp
+                    .id
+                    .as_str()
+                    .is_some_and(|id_str| id_str.starts_with(ELICITATION_RPC_ID_PREFIX))
+                {
+                    let routers = self.attached_client_routers();
+                    for router in routers {
+                        if router
+                            .resolve_elicitation_response(self.client_id, &resp)
+                            .await
+                        {
+                            return;
+                        }
+                    }
+                    tracing::debug!(id = %resp.id, "ignoring unmatched elicitation response");
+                    return;
+                }
+                tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
+            }
+        }
+    }
+
+    fn attached_client_routers(&self) -> Vec<Arc<AttachedClientRouter>> {
+        let guard = lock_unpoisoned(&self.host.state);
+        let Some(attached) = guard.client_attachments.get(&self.client_id) else {
+            return Vec::new();
+        };
+        attached
+            .iter()
+            .filter_map(|sid| {
+                guard
+                    .sessions
+                    .get(sid)
+                    .map(|s| Arc::clone(&s.client_router))
+            })
+            .collect()
+    }
+
+    async fn handle_initialize(&mut self, id: Option<Value>, params: Option<Value>) -> Result<()> {
+        if let Some(raw_params) = params
+            && !raw_params.is_null()
+            && let Ok(parsed) = serde_json::from_value::<InitializeParams>(raw_params)
+            && let Some(caps) = parsed.client_capabilities
+        {
+            self.client_caps = AcpClientCapabilities::from_raw(&caps);
+        }
+
+        if let Some(id) = id {
+            let has_store = self.host.config.session_store.is_some();
+            let session_capabilities = if has_store {
+                json!({
+                    "list": {},
+                    "resume": {},
+                    "fork": {},
+                    "close": {},
+                })
+            } else {
+                json!({
+                    "close": {},
+                })
+            };
+            let result = json!({
+                "protocolVersion": ACP_PROTOCOL_VERSION,
+                "agentInfo": {
+                    "name": "ox",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "agentCapabilities": {
+                    "loadSession": has_store,
+                    "sessionCapabilities": session_capabilities,
+                    "mcpCapabilities": {
+                        "http": true,
+                        "sse": false,
+                    },
+                    "promptCapabilities": {
+                        "embeddedContext": true,
+                        "image": true,
+                        "audio": true,
+                    },
+                    "_meta": {
+                        "steering": true,
+                    },
+                },
+                "authMethods": [],
+            });
+            _ = self.writer.send_result(id, result).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_new(&mut self, id: Option<Value>, params: Option<Value>) -> Result<()> {
+        let parsed: SessionNewParams =
+            match ox_jsonrpc::parse_optional_params("session/new", params.unwrap_or(Value::Null)) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    _ = self.writer.send_error(id, err).await?;
+                    return Ok(());
+                }
+            };
+
+        if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
+            _ = self.writer.send_error(id, err).await?;
+            return Ok(());
+        }
+        let mcp_servers = match parse_mcp_servers(parsed.mcp_servers) {
+            Ok(servers) => servers,
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
+        };
+
+        let session_id = generate_session_id();
+        let built = self
+            .build_session_request(session_id.clone(), parsed.cwd, mcp_servers)
+            .await;
+        let mut session = match self.host.factory.create_session(built.req).await {
+            Ok(session) => session,
+            Err(err) => {
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        crate::internal_error(format!("failed to create agent: {err:#}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+        attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
+
+        let session_lease = if let Some(store) = self.host.config.session_store.clone() {
+            let model = session.agent().config().model.clone();
+            let workdir = canonical_workdir(session.agent().workdir());
+            let created = lock_unpoisoned(&store).create_session(
+                &session_id,
+                DEFAULT_ACP_SESSION_TITLE,
+                &model,
+                &workdir,
+            );
+            if let Err(err) = created {
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        crate::internal_error(format!("failed to persist session: {err}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+            let Some(lease) = self
+                .acquire_session_lease(&store, &session_id, id.clone(), true)
+                .await?
+            else {
+                return Ok(());
+            };
+            session.agent_mut().set_session(store, &session_id);
+            lease
+        } else {
+            session.agent_mut().set_session_id(&session_id);
+            None
+        };
+
+        self.finalize_and_register_session(
+            id,
+            SessionRegistration {
+                session_id,
+                session,
+                messages: Vec::new(),
+                permission_rx: built.permission_rx,
+                client_router: built.client_router,
+                capability_router: built.capability_router,
+                needs_title_update: true,
+                title: None,
+                session_lease,
+            },
+            true,
+        )
+        .await
+    }
+
+    async fn handle_session_list(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(store) = self.host.config.session_store.clone() else {
+            _ = self
+                .writer
+                .send_error(id, RpcError::method_not_found("session/list"))
+                .await?;
+            return Ok(());
+        };
+
+        let parsed: SessionListParams = match ox_jsonrpc::parse_optional_params(
+            "session/list",
+            params.unwrap_or(Value::Null),
+        ) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
+        };
+
+        let cursor = if let Some(token) = parsed.cursor.as_deref() {
+            let Some(decoded) = SessionListCursor::decode(token) else {
+                _ = self
+                    .writer
+                    .send_error(id, RpcError::invalid_params("invalid session list cursor"))
+                    .await?;
+                return Ok(());
+            };
+            Some(decoded)
+        } else {
+            None
+        };
+
+        let cwd_filter = parsed.cwd.map(|dir| dir.display().to_string());
+        let listed = lock_unpoisoned(&store).list_sessions_page(
+            cwd_filter.as_deref(),
+            cursor.as_ref(),
+            DEFAULT_SESSION_LIST_PAGE_SIZE,
+            SessionArchiveFilter::Active,
+        );
+        let page = match listed {
+            Ok(page) => page,
+            Err(err) => {
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        crate::internal_error(format!("failed to list sessions: {err}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        if let Some(id) = id {
+            let result = SessionListResult {
+                sessions: page
+                    .sessions
+                    .into_iter()
+                    .map(|record| SessionInfo {
+                        session_id: record.id,
+                        cwd: record.working_dir,
+                        title: (!record.title.is_empty()).then_some(record.title),
+                        updated_at: Timestamp::from_millisecond(record.updated_at)
+                            .ok()
+                            .map(|ts| ts.to_string()),
+                    })
+                    .collect(),
+                next_cursor: page.next_cursor.map(|cursor| cursor.encode()),
+            };
+            let value = serde_json::to_value(result)?;
+            _ = self.writer.send_result(id, value).await?;
+        }
+        Ok(())
+    }
+
+    async fn handle_session_load(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        self.open_persisted_session("session/load", id, params, true)
+            .await
+    }
+
+    async fn handle_session_resume(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        self.open_persisted_session("session/resume", id, params, false)
+            .await
+    }
+
+    async fn handle_session_fork(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(store) = self.host.config.session_store.clone() else {
+            _ = self
+                .writer
+                .send_error(id, RpcError::method_not_found("session/fork"))
+                .await?;
+            return Ok(());
+        };
+
+        let Some(parsed) = self
+            .parse_params::<SessionLoadParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        if let Err(err) = validate_cwd_param(parsed.cwd.as_deref()) {
+            _ = self.writer.send_error(id, err).await?;
+            return Ok(());
+        }
+        let mcp_servers = match parse_mcp_servers(parsed.mcp_servers) {
+            Ok(servers) => servers,
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
+        };
+
+        self.host.await_closing_session(&parsed.session_id).await;
+
+        let (forked, messages) = match fork_persisted_session(&store, &parsed.session_id) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
+        };
+
+        let cwd_override = parsed.cwd.is_some();
+        let cwd = parsed.cwd.or_else(|| {
+            let persisted = PathBuf::from(&forked.working_dir);
+            persisted.is_dir().then_some(persisted)
+        });
+        let built = self
+            .build_session_request(forked.id.clone(), cwd, mcp_servers)
+            .await;
+        let mut session = match self.host.factory.create_session(built.req).await {
+            Ok(session) => session,
+            Err(err) => {
+                if let Err(del_err) = lock_unpoisoned(&store).delete_session(&forked.id) {
+                    tracing::warn!(
+                        session_id = %forked.id,
+                        error = %del_err,
+                        "failed to roll back forked ACP session after factory error"
+                    );
+                }
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        crate::internal_error(format!("failed to create agent: {err:#}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+        attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
+
+        if cwd_override {
+            update_forked_working_dir(&store, &forked, session.agent().workdir());
+        }
+
+        let Some(session_lease) = self
+            .acquire_session_lease(&store, &forked.id, id.clone(), true)
+            .await?
+        else {
+            return Ok(());
+        };
+        session
+            .agent_mut()
+            .set_session(Arc::clone(&store), &forked.id);
+        let needs_title_update = forked.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
+        let title = (!forked.title.is_empty()).then_some(forked.title);
+        self.finalize_and_register_session(
+            id,
+            SessionRegistration {
+                session_id: forked.id,
+                session,
+                messages,
+                permission_rx: built.permission_rx,
+                client_router: built.client_router,
+                capability_router: built.capability_router,
+                needs_title_update,
+                title,
+                session_lease,
+            },
+            true,
+        )
+        .await
+    }
+
+    async fn handle_session_close(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let hosted = {
+            let mut guard = lock_unpoisoned(&self.host.state);
+            let hosted = guard.sessions.remove(&parsed.session_id);
+            for set in guard.client_attachments.values_mut() {
+                set.remove(&parsed.session_id);
+            }
+            hosted
+        };
+
+        let Some(hosted) = hosted else {
+            let session_id = &parsed.session_id;
+            _ = self
+                .writer
+                .send_error(
+                    id,
+                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                )
+                .await?;
+            return Ok(());
+        };
+
+        let cmd = SessionCommand::Close {
+            id,
+            reply_to: self.writer.clone(),
+        };
+        if let Err(mpsc::error::SendError(SessionCommand::Close { id, .. })) =
+            hosted.handle.cmd_tx.send(cmd)
+        {
+            let session_id = &parsed.session_id;
+            tracing::debug!(session_id = %session_id, "session worker exited before close");
+            if !self.output_closed.is_cancelled() {
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                    )
+                    .await?;
+            }
+        }
+        self.host.retire_task(parsed.session_id, hosted.handle.join);
+        Ok(())
+    }
+
+    async fn attach_existing_live_session(
+        &self,
+        session_id: &str,
+        id: Option<Value>,
+        replay_history: bool,
+    ) -> Result<()> {
+        let replay = if replay_history {
+            ReplayMode::Snapshot
+        } else {
+            ReplayMode::None
+        };
+        match self
+            .host
+            .attach_client(AttachClientArgs {
+                client_id: self.client_id,
+                session_id,
+                mode: AttachMode::Interactive,
+                replay,
+                writer: &self.writer,
+                caps: self.client_caps,
+                client_rpc: &self.client_rpc,
+            })
+            .await
+        {
+            Ok(outcome) => {
+                if let Some(id) = id {
+                    _ = self
+                        .writer
+                        .send_result(
+                            id,
+                            json!({
+                                "modes": outcome.modes,
+                                "configOptions": outcome.config_options,
+                            }),
+                        )
+                        .await?;
+                }
+            }
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn open_persisted_session(
+        &mut self,
+        method: &str,
+        id: Option<Value>,
+        params: Option<Value>,
+        replay_history: bool,
+    ) -> Result<()> {
+        let Some(store) = self.host.config.session_store.clone() else {
+            return self
+                .writer
+                .send_error(id, RpcError::method_not_found(method))
+                .await
+                .map(|_| ());
+        };
+
+        let Some(parsed) = self
+            .parse_params::<SessionLoadParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let mcp_servers = match validate_cwd_param(parsed.cwd.as_deref())
+            .and_then(|()| parse_mcp_servers(parsed.mcp_servers))
+            .and_then(|servers| {
+                ensure_persisted_session_exists(&store, &parsed.session_id).map(|()| servers)
+            }) {
+            Ok(servers) => servers,
+            Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
+        };
+
+        // In multi-client daemon mode, if the session is already live, attach to it instead of
+        // tearing down the running worker.
+        if !self.host.config.single_connection_mode
+            && lock_unpoisoned(&self.host.state)
+                .sessions
+                .contains_key(&parsed.session_id)
+        {
+            return self
+                .attach_existing_live_session(&parsed.session_id, id, replay_history)
+                .await;
+        }
+
+        self.client_rpc.close_session(&parsed.session_id);
+        self.host
+            .shutdown_and_await_session(&parsed.session_id)
+            .await;
+
+        let (record, messages) = match load_persisted_session(&store, &parsed.session_id) {
+            Ok(loaded) => loaded,
+            Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
+        };
+
+        let cwd = parsed.cwd.or_else(|| {
+            let persisted = PathBuf::from(&record.working_dir);
+            persisted.is_dir().then_some(persisted)
+        });
+        let built = self
+            .build_session_request(parsed.session_id.clone(), cwd, mcp_servers)
+            .await;
+        let mut session = match self.host.factory.create_session(built.req).await {
+            Ok(session) => session,
+            Err(err) => {
+                let err = crate::internal_error(format!("failed to create agent: {err:#}"));
+                return self.writer.send_error(id, err).await.map(|_| ());
+            }
+        };
+        attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
+
+        let Some(session_lease) = self
+            .acquire_session_lease(&store, &parsed.session_id, id.clone(), false)
+            .await?
+        else {
+            return Ok(());
+        };
+        session
+            .agent_mut()
+            .set_session(Arc::clone(&store), &parsed.session_id);
+
+        if replay_history {
+            let tools = Arc::clone(session.agent().tools());
+            let workdir = session.agent().workdir().to_path_buf();
+            if replay_session_history(
+                &self.writer,
+                &parsed.session_id,
+                &tools,
+                &workdir,
+                &messages,
+            )
+            .await?
+                == WriteStatus::Closed
+            {
+                return Ok(());
+            }
+        }
+
+        let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
+        let title = (!record.title.is_empty()).then_some(record.title);
+        self.finalize_and_register_session(
+            id,
+            SessionRegistration {
+                session_id: parsed.session_id,
+                session,
+                messages,
+                permission_rx: built.permission_rx,
+                client_router: built.client_router,
+                capability_router: built.capability_router,
+                needs_title_update,
+                title,
+                session_lease,
+            },
+            false,
+        )
+        .await
+    }
+
+    async fn acquire_session_lease(
+        &mut self,
+        store: &Mutex<SessionStore>,
+        session_id: &str,
+        id: Option<Value>,
+        delete_on_err: bool,
+    ) -> Result<Option<Option<SessionLease>>> {
+        let acquired = lock_unpoisoned(store).acquire_lease(session_id);
+        match acquired {
+            Ok(lease) => Ok(Some(lease)),
+            Err(err) => {
+                if delete_on_err {
+                    _ = lock_unpoisoned(store).delete_session(session_id);
+                }
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        crate::internal_error(format!("failed to acquire session lease: {err}")),
+                    )
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn finalize_and_register_session(
+        &mut self,
+        id: Option<Value>,
+        reg: SessionRegistration,
+        include_session_id: bool,
+    ) -> Result<()> {
+        let session_id = reg.session_id.clone();
+        let modes = build_mode_state(reg.session.agent());
+        let config_options = build_config_options(&reg.session);
+        let modes_json = serde_json::to_value(&modes)?;
+        let config_options_json = serde_json::to_value(&config_options)?;
+        let (command_catalog, available_commands) = build_session_commands(&reg.session).await;
+
+        let event_bus = self.register_session(
+            reg,
+            command_catalog,
+            modes_json.clone(),
+            config_options_json.clone(),
+        );
+
+        if let Some(id) = id {
+            let result = if include_session_id {
+                json!({
+                    "sessionId": session_id,
+                    "modes": modes_json,
+                    "configOptions": config_options_json,
+                })
+            } else {
+                json!({
+                    "modes": modes_json,
+                    "configOptions": config_options_json,
+                })
+            };
+            _ = self.writer.send_result(id, result).await?;
+        }
+        self.send_available_commands_update(&event_bus, &session_id, &available_commands)
+            .await;
+        Ok(())
+    }
+
+    fn register_session(
+        &mut self,
+        reg: SessionRegistration,
+        command_catalog: HeadlessCommandCatalog,
+        modes_json: Value,
+        config_options_json: Value,
+    ) -> Arc<SessionEventBus> {
+        let SessionRegistration {
+            session_id,
+            mut session,
+            messages,
+            permission_rx,
+            client_router,
+            capability_router,
+            needs_title_update,
+            title,
+            session_lease,
+        } = reg;
+
+        let event_bus = Arc::new(SessionEventBus::new(
+            self.host.config.emit_seq_meta,
+            self.host.config.single_connection_mode,
+        ));
+        let drop_on_full = !self.host.config.single_connection_mode;
+        event_bus.subscribe_live(self.client_id, self.writer.clone(), drop_on_full);
+
+        let now_ms = Timestamp::now().as_millisecond();
+        let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
+            workdir: session.agent().workdir().to_path_buf(),
+            tools: Arc::clone(session.agent().tools()),
+            title,
+            model: session.agent().config().model.clone(),
+            mode: session.agent().session_mode(),
+            is_running: false,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            modes_json,
+            config_options_json,
+        }));
+
+        let (team, team_event_rx) = session.take_team();
+        let output_closed = self
+            .host
+            .config
+            .single_connection_mode
+            .then(|| self.writer.closed_token());
+        let client_rpc = self
+            .host
+            .config
+            .single_connection_mode
+            .then(|| Arc::clone(&self.client_rpc));
+
+        let on_exit =
+            make_session_exit_hook(&self.host, session_id.clone(), Arc::clone(&event_bus));
+
+        let handle = spawn_session_worker(SessionWorkerInit {
+            session_id: session_id.clone(),
+            session,
+            messages,
+            permission_rx,
+            team,
+            team_event_rx,
+            needs_title_update,
+            command_catalog,
+            event_bus: Arc::clone(&event_bus),
+            client_router: Arc::clone(&client_router),
+            output_closed,
+            runtime_meta: Arc::clone(&runtime_meta),
+            client_rpc,
+            session_store: self.host.config.session_store.clone(),
+            session_lease,
+            client_session_caps: self.client_caps.session,
+            on_exit: Some(on_exit),
+        });
+
+        let old = {
+            let mut guard = lock_unpoisoned(&self.host.state);
+            guard
+                .client_attachments
+                .entry(self.client_id)
+                .or_default()
+                .insert(session_id.clone());
+            guard.sessions.insert(
+                session_id.clone(),
+                HostedSession {
+                    handle,
+                    event_bus: Arc::clone(&event_bus),
+                    client_router,
+                    capability_router,
+                    runtime_meta,
+                },
+            )
+        };
+        if let Some(old) = old {
+            _ = old.handle.cmd_tx.send(SessionCommand::Shutdown);
+            self.host.retire_task(session_id, old.handle.join);
+        }
+
+        event_bus
+    }
+
+    async fn build_session_request(
+        &self,
+        session_id: String,
+        cwd: Option<PathBuf>,
+        mcp_servers: Vec<AcpMcpServer>,
+    ) -> BuiltSessionRequest {
+        self.client_rpc.reopen_session(&session_id);
+        let (permission_handler, permission_rx) = permission_channel();
+        let subagent_permission_handler = permission_handler.for_subagent();
+
+        let client_router = Arc::new(
+            AttachedClientRouter::new(
+                session_id.clone(),
+                self.host.config.detached_permission_policy,
+                Arc::clone(&self.host.perm_id_counter),
+                Arc::clone(&self.host.elicit_id_counter),
+            )
+            .with_cancel_on_deny(!self.host.config.single_connection_mode),
+        );
+        client_router
+            .attach(
+                self.client_id,
+                AttachMode::Interactive,
+                self.writer.clone(),
+                self.client_caps,
+            )
+            .await;
+
+        let capability_router = Arc::new(CapabilityRouter::new(
+            session_id.clone(),
+            self.host.config.proxy_client_capabilities,
+        ));
+        let rpc = ClientRpcHandle::new(
+            session_id.clone(),
+            self.writer.clone(),
+            Arc::clone(&self.client_rpc),
+        );
+        capability_router.attach_client(self.client_id, self.client_caps, rpc);
+
+        let effective = self
+            .client_caps
+            .effective_for_proxying(self.host.config.proxy_client_capabilities);
+        let mask = if !self.host.config.single_connection_mode
+            && self.host.config.proxy_client_capabilities
+        {
+            // In multi-client daemon mode, always register dynamic capability tools with
+            // fallback to workspace `ox-plugin-tools` so clients attaching later can take over.
+            DynamicToolsMask::ALL
+        } else {
+            DynamicToolsMask::from_capabilities(effective)
+        };
+        let (tool_overrides, _terminal_registry) = capability_router.build_dynamic_tools(mask);
+
+        let elicitation_handler: Option<Arc<dyn ElicitationHandler>> =
+            if effective.elicitation.form || effective.elicitation.url {
+                Some(Arc::new(SessionElicitationHandler::new(
+                    Arc::clone(&client_router),
+                    effective.elicitation.form,
+                    effective.elicitation.url,
+                )))
+            } else if !self.host.config.single_connection_mode {
+                Some(Arc::new(SessionElicitationHandler::new(
+                    Arc::clone(&client_router),
+                    false,
+                    false,
+                )))
+            } else {
+                None
+            };
+
+        let req = AcpSessionRequest {
+            session_id,
+            cwd,
+            permission_handler,
+            subagent_permission_handler,
+            tool_overrides,
+            elicitation_handler,
+            mcp_servers,
+            capability_router: Arc::clone(&capability_router),
+        };
+        BuiltSessionRequest {
+            req,
+            permission_rx,
+            client_router,
+            capability_router,
+        }
+    }
+
+    async fn handle_session_set_mode(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionSetModeParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let cmd = SessionCommand::SetMode {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            mode_id: parsed.mode_id,
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_session_set_config_option(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionSetConfigOptionParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let cmd = SessionCommand::SetConfigOption {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            config_id: parsed.config_id,
+            value: parsed.value,
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_session_prompt(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionPromptParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        if !lock_unpoisoned(&self.host.state)
+            .sessions
+            .contains_key(&parsed.session_id)
+        {
+            let session_id = &parsed.session_id;
+            _ = self
+                .writer
+                .send_error(
+                    id,
+                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                )
+                .await?;
+            return Ok(());
+        }
+
+        let content = match parsed
+            .prompt
+            .into_content_blocks(self.host.config.attachment_max_bytes)
+        {
+            Ok(content) => content,
+            Err(err) => {
+                _ = self
+                    .writer
+                    .send_error(id, RpcError::invalid_params(err))
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        let cmd = SessionCommand::Prompt(QueuedPrompt {
+            client_id: self.client_id,
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            user_message: Message::user_blocks(content),
+        });
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_session_steering(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionSteeringParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let mode = match parsed.mode.as_deref() {
+            None | Some("queue") => SteeringMode::Queue,
+            Some("interrupt") => SteeringMode::Interrupt,
+            Some(other) => {
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        RpcError::invalid_params(format!(
+                            "invalid steering mode `{other}`: expected `queue` or `interrupt`"
+                        )),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        let message = match parsed
+            .prompt
+            .into_steering_message(self.host.config.attachment_max_bytes)
+        {
+            Ok(message) => message,
+            Err(err) => {
+                _ = self
+                    .writer
+                    .send_error(id, RpcError::invalid_params(err))
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        let cmd = SessionCommand::Steer {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            message,
+            mode,
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_request)
+            .await
+    }
+
+    async fn handle_session_cancel(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionCancelParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let cmd = SessionCommand::CancelSession {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_cancel_request(
+        &mut self,
+        method: &str,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        if let Some(id) = id {
+            _ = self.writer.send_result(id, json!({})).await?;
+        }
+        let target_field = if method == ACP_CANCEL_REQUEST_METHOD {
+            "requestId"
+        } else {
+            "id"
+        };
+        let Some(target_id) = params.as_ref().and_then(|v| v.get(target_field)).cloned() else {
+            return Ok(());
+        };
+        let guard = lock_unpoisoned(&self.host.state);
+        if let Some(attached) = guard.client_attachments.get(&self.client_id) {
+            for sid in attached {
+                if let Some(hosted) = guard.sessions.get(sid) {
+                    _ = hosted.handle.cmd_tx.send(SessionCommand::CancelRequest {
+                        client_id: self.client_id,
+                        target_id: target_id.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_session_command(
+        &mut self,
+        session_id: &str,
+        id: Option<Value>,
+        cmd: SessionCommand,
+        unknown_err: fn(String) -> RpcError,
+    ) -> Result<()> {
+        let sent = {
+            let guard = lock_unpoisoned(&self.host.state);
+            guard
+                .sessions
+                .get(session_id)
+                .is_some_and(|hosted| hosted.handle.cmd_tx.send(cmd).is_ok())
+        };
+        if sent {
+            return Ok(());
+        }
+        _ = self
+            .writer
+            .send_error(id, unknown_err(format!("unknown session `{session_id}`")))
+            .await?;
+        Ok(())
+    }
+
+    async fn send_available_commands_update(
+        &self,
+        event_bus: &SessionEventBus,
+        session_id: &str,
+        available_commands: &[AvailableCommand],
+    ) {
+        _ = event_bus
+            .publish_update(
+                session_id,
+                json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": available_commands,
+                }),
+            )
+            .await;
+    }
+
+    async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
+        match ox_jsonrpc::parse_request(line) {
+            Ok(req) => Ok(Some(req)),
+            Err(err_resp) => {
+                _ = self.writer.send_wire(&err_resp).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn parse_params<T: DeserializeOwned>(
+        &mut self,
+        id: Option<&Value>,
+        params: Option<Value>,
+    ) -> Result<Option<T>> {
+        let Some(value) = params else {
+            _ = self
+                .writer
+                .send_error(id.cloned(), RpcError::invalid_params("missing params"))
+                .await?;
+            return Ok(None);
+        };
+
+        match serde_json::from_value(value) {
+            Ok(parsed) => Ok(Some(parsed)),
+            Err(err) => {
+                _ = self
+                    .writer
+                    .send_error(
+                        id.cloned(),
+                        RpcError::invalid_params(format!("invalid params: {err}")),
+                    )
+                    .await?;
+                Ok(None)
+            }
+        }
+    }
+}
+
+struct BuiltSessionRequest {
+    req: AcpSessionRequest,
+    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
+}
+
+struct SessionRegistration {
+    session_id: String,
+    session: AcpSession,
+    messages: Vec<Message>,
+    permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
+    client_router: Arc<AttachedClientRouter>,
+    capability_router: Arc<CapabilityRouter>,
+    needs_title_update: bool,
+    title: Option<String>,
+    session_lease: Option<SessionLease>,
+}
+
+fn attach_terminal_shutdown(session: &mut AcpSession, capability_router: Arc<CapabilityRouter>) {
+    session.push_on_shutdown(move || async move {
+        capability_router.release_all_terminals().await;
+    });
+}
+
+async fn recv_plugin_lifecycle(
+    rx: &mut Option<mpsc::UnboundedReceiver<ox_core::plugin::PluginLifecycleEvent>>,
+) -> Option<ox_core::plugin::PluginLifecycleEvent> {
+    match rx.as_mut() {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
+    if let Some(dir) = cwd
+        && !dir.is_dir()
+    {
+        return Err(RpcError::invalid_params(format!(
+            "working directory does not exist or is not a directory: {}",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+fn canonical_workdir(path: &Path) -> String {
+    SessionStore::normalize_working_dir(&path.display().to_string())
+}
+
+fn ensure_persisted_session_exists(
+    store: &Mutex<SessionStore>,
+    session_id: &str,
+) -> std::result::Result<(), RpcError> {
+    match lock_unpoisoned(store).get_session(session_id) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(RpcError::invalid_params(format!(
+            "unknown session `{session_id}`"
+        ))),
+        Err(err) => Err(crate::internal_error(format!(
+            "failed to load session `{session_id}`: {err}"
+        ))),
+    }
+}
+
+fn load_persisted_session(
+    store: &Mutex<SessionStore>,
+    session_id: &str,
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
+    let guard = lock_unpoisoned(store);
+    match guard.get_session(session_id) {
+        Ok(Some(record)) => guard
+            .load_hydrated_active_messages(session_id)
+            .map(|messages| (record, messages))
+            .map_err(|err| {
+                crate::internal_error(format!(
+                    "failed to load messages for session `{session_id}`: {err}"
+                ))
+            }),
+        Ok(None) => Err(RpcError::invalid_params(format!(
+            "unknown session `{session_id}`"
+        ))),
+        Err(err) => Err(crate::internal_error(format!(
+            "failed to load session `{session_id}`: {err}"
+        ))),
+    }
+}
+
+fn fork_persisted_session(
+    store: &Mutex<SessionStore>,
+    source_id: &str,
+) -> std::result::Result<(SessionRecord, Vec<Message>), RpcError> {
+    let guard = lock_unpoisoned(store);
+    let forked = match guard.fork_session(source_id, ForkPoint::Head) {
+        Ok(record) => record,
+        Err(SessionError::NotFound { .. }) => {
+            return Err(RpcError::invalid_params(format!(
+                "unknown session `{source_id}`"
+            )));
+        }
+        Err(err) => {
+            return Err(crate::internal_error(format!(
+                "failed to fork session `{source_id}`: {err}"
+            )));
+        }
+    };
+    let messages = match guard.load_hydrated_active_messages(&forked.id) {
+        Ok(messages) => messages,
+        Err(err) => {
+            _ = guard.delete_session(&forked.id);
+            return Err(crate::internal_error(format!(
+                "failed to load messages for forked session `{}`: {err}",
+                forked.id
+            )));
+        }
+    };
+    Ok((forked, messages))
+}
+
+fn make_session_exit_hook(
+    host: &Arc<SessionHost>,
+    exit_session_id: String,
+    exit_bus: Arc<SessionEventBus>,
+) -> Box<dyn FnOnce() + Send> {
+    let host_weak = Arc::downgrade(host);
+    Box::new(move || {
+        if let Some(host) = host_weak.upgrade() {
+            let removed = {
+                let mut guard = lock_unpoisoned(&host.state);
+                let is_same_worker = guard
+                    .sessions
+                    .get(&exit_session_id)
+                    .is_some_and(|hosted| Arc::ptr_eq(&hosted.event_bus, &exit_bus));
+                if is_same_worker {
+                    guard.sessions.remove(&exit_session_id);
+                    for set in guard.client_attachments.values_mut() {
+                        set.remove(&exit_session_id);
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
+            if removed {
+                host.session_closed_notify.notify_waiters();
+            }
+        }
+    })
+}
+
+fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord, workdir: &Path) {
+    let normalized = canonical_workdir(workdir);
+    if normalized != forked.working_dir
+        && let Err(err) = lock_unpoisoned(store).update_working_dir(&forked.id, &normalized)
+    {
+        tracing::warn!(
+            session_id = %forked.id,
+            error = %err,
+            "failed to update forked ACP session working directory"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use anyhow::Result;
+    use async_trait::async_trait;
+    use ox_core::session::SessionStore;
+    use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    use super::{SessionFactory, SessionHost, SessionHostConfig};
+    use crate::{AcpSession, AcpSessionRequest};
+
+    struct SimpleFactory {
+        workdir: PathBuf,
+    }
+
+    #[async_trait]
+    impl SessionFactory for SimpleFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }
+    }
+
+    #[tokio::test]
+    async fn session_new_rejects_nonexistent_cwd_and_pipelined_close_resume_cleans_up() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        let mut cfg = SessionHostConfig::stdio(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(&store));
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(SimpleFactory {
+                workdir: dir.path().to_path_buf(),
+            }),
+        );
+
+        let (client_in, server_in) = tokio::io::duplex(64 * 1024);
+        let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+        let host_task = tokio::spawn({
+            let host = Arc::clone(&host);
+            async move {
+                host.serve_connection(server_in, server_out, None, None)
+                    .await
+            }
+        });
+
+        let mut writer = client_in;
+        let mut reader = BufReader::new(client_out);
+
+        let mut send_and_read = async |req: Value| -> Value {
+            let mut line = serde_json::to_string(&req).expect("json");
+            line.push('\n');
+            writer.write_all(line.as_bytes()).await.expect("write");
+            writer.flush().await.expect("flush");
+            let mut resp = String::new();
+            loop {
+                resp.clear();
+                let n = reader.read_line(&mut resp).await.expect("read");
+                assert!(n > 0, "unexpected EOF");
+                let v: Value = serde_json::from_str(&resp).expect("parse");
+                if v.get("id").is_some() {
+                    return v;
+                }
+            }
+        };
+
+        let init = send_and_read(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 }
+        }))
+        .await;
+        assert!(init.get("result").is_some());
+
+        let missing_cwd = dir.path().join("does-not-exist");
+        let bad = send_and_read(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": missing_cwd.display().to_string() }
+        }))
+        .await;
+        assert!(bad.get("error").is_some(), "expected error for missing cwd");
+
+        // Seed a persisted session, resume it, close it, and immediately resume again.
+        store
+            .lock()
+            .expect("lock")
+            .create_session(
+                "persisted-1",
+                "test",
+                TEST_MODEL,
+                &dir.path().display().to_string(),
+            )
+            .expect("create");
+        let r1 = send_and_read(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/resume",
+            "params": { "sessionId": "persisted-1", "cwd": dir.path().display().to_string() }
+        }))
+        .await;
+        assert!(r1.get("result").is_some(), "first resume failed: {r1}");
+
+        let closed = send_and_read(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "session/close",
+            "params": { "sessionId": "persisted-1" }
+        }))
+        .await;
+        assert!(closed.get("result").is_some(), "close failed: {closed}");
+
+        let r2 = send_and_read(json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "session/resume",
+            "params": { "sessionId": "persisted-1", "cwd": dir.path().display().to_string() }
+        }))
+        .await;
+        assert!(r2.get("result").is_some(), "second resume failed: {r2}");
+
+        drop(writer);
+        host_task.await.expect("join").expect("serve ok");
+        assert_eq!(host.live_session_count(), 0);
+    }
+}

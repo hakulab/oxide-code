@@ -16,22 +16,43 @@ const OUTBOUND_CHANNEL_CAPACITY: usize = 256;
 
 /// Result of queuing a serialized JSON-RPC frame onto the outbound stdio writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WriteStatus {
+pub enum WriteStatus {
+    /// Frame was accepted by the outbound writer queue.
     Written,
+    /// Outbound writer stream is closed.
+    Closed,
+}
+
+/// Non-blocking result of attempting to enqueue a serialized JSON-RPC line onto an
+/// [`OutboundWriter`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrySendStatus {
+    /// Frame was accepted without blocking.
+    Sent,
+    /// Outbound queue is full (slow client).
+    Full,
+    /// Outbound writer stream is closed.
     Closed,
 }
 
 /// Cloneable handle for queuing newline-delimited JSON-RPC frames to the writer task.
 #[derive(Clone)]
-pub(crate) struct OutboundWriter {
+pub struct OutboundWriter {
     tx: mpsc::Sender<String>,
     output_closed: CancellationToken,
 }
 
 impl OutboundWriter {
     /// Creates a paired [`OutboundWriter`], frame receiver, and output-closed token.
-    pub(crate) fn channel() -> (Self, mpsc::Receiver<String>, CancellationToken) {
-        let (tx, rx) = mpsc::channel(OUTBOUND_CHANNEL_CAPACITY);
+    pub fn channel() -> (Self, mpsc::Receiver<String>, CancellationToken) {
+        Self::channel_with_capacity(OUTBOUND_CHANNEL_CAPACITY)
+    }
+
+    /// Creates a paired [`OutboundWriter`] with an explicit bounded channel capacity.
+    pub fn channel_with_capacity(
+        capacity: usize,
+    ) -> (Self, mpsc::Receiver<String>, CancellationToken) {
+        let (tx, rx) = mpsc::channel(capacity.max(1));
         let output_closed = CancellationToken::new();
         let writer = Self {
             tx,
@@ -41,47 +62,60 @@ impl OutboundWriter {
     }
 
     /// Returns `true` when the writer loop has exited or encountered a closed pipe.
-    pub(crate) fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         self.output_closed.is_cancelled() || self.tx.is_closed()
     }
 
     /// Returns a clone of the token cancelled when the outbound stream closes.
-    pub(crate) fn closed_token(&self) -> CancellationToken {
+    pub fn closed_token(&self) -> CancellationToken {
         self.output_closed.clone()
     }
 
+    /// Attempts to enqueue a pre-serialized JSON line without blocking.
+    pub fn try_send_line(&self, line: String) -> TrySendStatus {
+        if self.is_closed() {
+            return TrySendStatus::Closed;
+        }
+        match self.tx.try_send(line) {
+            Ok(()) => TrySendStatus::Sent,
+            Err(mpsc::error::TrySendError::Full(_)) => TrySendStatus::Full,
+            Err(mpsc::error::TrySendError::Closed(_)) => TrySendStatus::Closed,
+        }
+    }
+
+    /// Enqueues a pre-serialized JSON line, awaiting capacity if the channel is full.
+    pub async fn send_raw_line(&self, line: String) -> WriteStatus {
+        if self.is_closed() {
+            return WriteStatus::Closed;
+        }
+        tokio::select! {
+            biased;
+            () = self.output_closed.cancelled() => WriteStatus::Closed,
+            res = self.tx.send(line) => if res.is_ok() {
+                WriteStatus::Written
+            } else {
+                WriteStatus::Closed
+            },
+        }
+    }
+
     /// Serializes `payload` on the caller task and enqueues the JSON line for writing.
-    pub(crate) async fn send_wire<T: Serialize + ?Sized>(
-        &self,
-        payload: &T,
-    ) -> Result<WriteStatus> {
+    pub async fn send_wire<T: Serialize + ?Sized>(&self, payload: &T) -> Result<WriteStatus> {
         if self.is_closed() {
             return Ok(WriteStatus::Closed);
         }
         let line = serde_json::to_string(payload)?;
-        tokio::select! {
-            biased;
-            () = self.output_closed.cancelled() => Ok(WriteStatus::Closed),
-            res = self.tx.send(line) => Ok(if res.is_ok() {
-                WriteStatus::Written
-            } else {
-                WriteStatus::Closed
-            }),
-        }
+        Ok(self.send_raw_line(line).await)
     }
 
     /// Sends a JSON-RPC success response for `id`.
-    pub(crate) async fn send_result(&self, id: Value, result: Value) -> Result<WriteStatus> {
+    pub async fn send_result(&self, id: Value, result: Value) -> Result<WriteStatus> {
         let response = RpcResponse::ok(id, result);
         self.send_wire(&response).await
     }
 
     /// Sends a JSON-RPC error response when `id` is present, and ignores notifications.
-    pub(crate) async fn send_error(
-        &self,
-        id: Option<Value>,
-        error: RpcError,
-    ) -> Result<WriteStatus> {
+    pub async fn send_error(&self, id: Option<Value>, error: RpcError) -> Result<WriteStatus> {
         let Some(id) = id else {
             return Ok(if self.is_closed() {
                 WriteStatus::Closed
@@ -94,7 +128,7 @@ impl OutboundWriter {
     }
 
     /// Sends a `session/update` notification for `session_id`.
-    pub(crate) async fn send_session_update(
+    pub async fn send_session_update(
         &self,
         session_id: &str,
         update: Value,
@@ -110,7 +144,7 @@ impl OutboundWriter {
     }
 
     /// Sends a server-to-client JSON-RPC request.
-    pub(crate) async fn send_request(&self, request: &RpcRequest) -> Result<WriteStatus> {
+    pub async fn send_request(&self, request: &RpcRequest) -> Result<WriteStatus> {
         self.send_wire(request).await
     }
 }
@@ -119,7 +153,7 @@ impl OutboundWriter {
 ///
 /// Treats [`io::ErrorKind::BrokenPipe`] and [`io::ErrorKind::ConnectionReset`] as a clean shutdown,
 /// cancelling `output_closed` and dropping `rx` so callers stop promptly.
-pub(crate) async fn run_writer_loop<W: AsyncWrite + Unpin>(
+pub async fn run_writer_loop<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut rx: mpsc::Receiver<String>,
     output_closed: CancellationToken,

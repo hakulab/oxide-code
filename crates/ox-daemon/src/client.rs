@@ -1,0 +1,392 @@
+//! Lightweight async NDJSON-RPC 2.0 Unix-socket client and transparent auto-start helper for
+//! `ox daemon`.
+
+use std::collections::VecDeque;
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+// ast-grep-ignore: ox-no-std-command
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use ox_jsonrpc::unix::verify_peer_uid;
+use ox_jsonrpc::{
+    LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
+    RpcError, write_message,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+use crate::protocol::{
+    DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
+    DAEMON_SHUTDOWN_METHOD, DAEMON_STATUS_METHOD, DaemonAttachMode, DaemonAttachParams,
+    DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
+    DaemonShutdownParams, DaemonStatusResult,
+};
+use crate::socket::default_log_path;
+
+const AUTOSTART_INITIAL_BACKOFF: Duration = Duration::from_millis(10);
+const AUTOSTART_MAX_BACKOFF: Duration = Duration::from_millis(200);
+const AUTOSTART_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// A decoded JSON-RPC 2.0 frame received from the daemon.
+#[derive(Debug, Clone)]
+pub enum DaemonFrame {
+    /// Response to an earlier client request.
+    Response(RpcResponse),
+    /// Server-to-client request (such as `session/request_permission` or `elicitation/create`).
+    Request(RpcRequest),
+    /// Server-to-client notification (such as `session/update` or `$/cancel_request`).
+    Notification(RpcNotification),
+}
+
+/// Async NDJSON-RPC 2.0 client connected to a local `ox daemon` Unix domain socket.
+pub struct DaemonClient {
+    reader: LineReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+    next_id: u64,
+    buffered_frames: VecDeque<DaemonFrame>,
+}
+
+impl DaemonClient {
+    /// Connects to an already-running daemon at `socket_path` and verifies peer UID ownership.
+    pub async fn connect(socket_path: &Path) -> std::io::Result<Self> {
+        let stream = Self::connect_stream(socket_path).await?;
+        Ok(Self::from_stream(stream))
+    }
+
+    /// Connects a raw [`UnixStream`] to `socket_path` and verifies peer UID ownership.
+    pub async fn connect_stream(socket_path: &Path) -> std::io::Result<UnixStream> {
+        let stream = UnixStream::connect(socket_path).await?;
+        verify_peer_uid(&stream)?;
+        Ok(stream)
+    }
+
+    /// Wraps an already-connected [`UnixStream`] in a [`DaemonClient`].
+    pub fn from_stream(stream: UnixStream) -> Self {
+        let (read_half, write_half) = stream.into_split();
+        Self {
+            reader: LineReader::new(read_half),
+            writer: write_half,
+            next_id: 1,
+            buffered_frames: VecDeque::new(),
+        }
+    }
+
+    /// Connects a verified [`UnixStream`] to `socket_path`, transparently auto-starting a detached
+    /// daemon process if the socket is missing or refuses connections.
+    pub async fn connect_or_autostart_stream(
+        socket_path: &Path,
+        ox_bin: Option<&Path>,
+        extra_args: &[String],
+    ) -> Result<UnixStream> {
+        match Self::connect_stream(socket_path).await {
+            Ok(stream) => return Ok(stream),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) => {}
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to connect to ox daemon socket {}",
+                        socket_path.display()
+                    )
+                });
+            }
+        }
+
+        spawn_detached_daemon(socket_path, ox_bin, true, extra_args)?;
+        wait_for_daemon_stream(socket_path, AUTOSTART_TIMEOUT).await
+    }
+
+    /// Connects to the daemon at `socket_path`, transparently auto-starting a detached daemon
+    /// process if the socket is missing or refuses connections.
+    ///
+    /// Concurrent auto-start races resolve cleanly via the server's exclusive `.sock.lock` file
+    /// and exponential backoff connect loop (10ms -> 200ms, 3s cap).
+    pub async fn connect_or_autostart(
+        socket_path: &Path,
+        ox_bin: Option<&Path>,
+        extra_args: &[String],
+    ) -> Result<Self> {
+        let stream = Self::connect_or_autostart_stream(socket_path, ox_bin, extra_args).await?;
+        Ok(Self::from_stream(stream))
+    }
+
+    /// Sends a JSON-RPC request and returns its allocated request ID without waiting for the
+    /// response.
+    pub async fn send_request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = Value::Number(self.next_id.into());
+        self.next_id = self.next_id.saturating_add(1);
+        let req = RpcRequest::new(id.clone(), method, params);
+        self.write_json(&req).await?;
+        Ok(id)
+    }
+
+    /// Sends a JSON-RPC notification (no response expected).
+    pub async fn send_notification(&mut self, method: &str, params: Value) -> Result<()> {
+        let notification = RpcNotification::new(method, params);
+        self.write_json(&notification).await
+    }
+
+    /// Sends a JSON-RPC success response to a server-to-client request.
+    pub async fn send_response(&mut self, id: Value, result: Value) -> Result<()> {
+        let resp = RpcResponse::ok(id, result);
+        self.write_json(&resp).await
+    }
+
+    /// Sends a JSON-RPC error response to a server-to-client request.
+    pub async fn send_error(&mut self, id: Value, error: RpcError) -> Result<()> {
+        let resp = RpcResponse::err(id, error);
+        self.write_json(&resp).await
+    }
+
+    /// Sends a JSON-RPC request and waits for its matching response, buffering any interleaved
+    /// notifications or server requests for subsequent [`Self::next_frame`] reads.
+    pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let req_id = self.send_request(method, params).await?;
+        loop {
+            let Some(frame) = self.read_wire_frame().await? else {
+                bail!("daemon closed connection while awaiting response to `{method}`");
+            };
+            match frame {
+                DaemonFrame::Response(resp) if resp.id == req_id => {
+                    if let Some(err) = resp.error {
+                        return Err(anyhow!(
+                            "daemon RPC `{method}` failed ({}): {}",
+                            err.code,
+                            err.message
+                        ));
+                    }
+                    return Ok(resp.result.unwrap_or(Value::Null));
+                }
+                other => {
+                    self.buffered_frames.push_back(other);
+                }
+            }
+        }
+    }
+
+    /// Calls `method` and deserializes the JSON-RPC result into `T`.
+    pub async fn call_typed<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<T> {
+        let value = self.call(method, params).await?;
+        serde_json::from_value(value)
+            .with_context(|| format!("failed to decode response from `{method}`"))
+    }
+
+    /// Returns the next buffered or wire [`DaemonFrame`], or `None` on clean EOF.
+    pub async fn next_frame(&mut self) -> Result<Option<DaemonFrame>> {
+        if let Some(frame) = self.buffered_frames.pop_front() {
+            return Ok(Some(frame));
+        }
+        self.read_wire_frame().await
+    }
+
+    /// Performs the ACP `initialize` handshake with optional `client_capabilities`.
+    pub async fn initialize(&mut self, client_capabilities: Option<Value>) -> Result<Value> {
+        let params = match client_capabilities {
+            Some(caps) => json!({ "protocolVersion": 1, "clientCapabilities": caps }),
+            None => json!({ "protocolVersion": 1 }),
+        };
+        self.call("initialize", params).await
+    }
+
+    /// Queries `daemon/status`.
+    pub async fn status(&mut self) -> Result<DaemonStatusResult> {
+        self.call_typed(DAEMON_STATUS_METHOD, json!({})).await
+    }
+
+    /// Queries `daemon/list_sessions`, optionally filtered by `cwd`.
+    pub async fn list_sessions(
+        &mut self,
+        cwd: Option<PathBuf>,
+    ) -> Result<DaemonListSessionsResult> {
+        let params = serde_json::to_value(DaemonListSessionsParams { cwd })?;
+        self.call_typed(DAEMON_LIST_SESSIONS_METHOD, params).await
+    }
+
+    /// Attaches to live session `session_id`.
+    pub async fn attach(
+        &mut self,
+        session_id: impl Into<String>,
+        mode: DaemonAttachMode,
+        after_seq: Option<u64>,
+    ) -> Result<DaemonAttachResult> {
+        let params = serde_json::to_value(DaemonAttachParams {
+            session_id: session_id.into(),
+            mode,
+            after_seq,
+        })?;
+        self.call_typed(DAEMON_ATTACH_METHOD, params).await
+    }
+
+    /// Detaches from live session `session_id` without closing it.
+    pub async fn detach(&mut self, session_id: impl Into<String>) -> Result<()> {
+        let params = serde_json::to_value(DaemonDetachParams {
+            session_id: session_id.into(),
+        })?;
+        _ = self.call(DAEMON_DETACH_METHOD, params).await?;
+        Ok(())
+    }
+
+    /// Requests daemon shutdown (`daemon/shutdown`).
+    pub async fn shutdown(&mut self, force: bool) -> Result<()> {
+        let params = serde_json::to_value(DaemonShutdownParams { force })?;
+        _ = self.call(DAEMON_SHUTDOWN_METHOD, params).await?;
+        Ok(())
+    }
+
+    /// Sends standard ACP `shutdown` to close only this client connection cleanly.
+    pub async fn close_connection(&mut self) -> Result<()> {
+        _ = self.call("shutdown", json!({})).await?;
+        Ok(())
+    }
+
+    async fn write_json<T: serde::Serialize>(&mut self, value: &T) -> Result<()> {
+        write_message(&mut self.writer, value)
+            .await
+            .context("failed to write frame to daemon socket")
+    }
+
+    async fn read_wire_frame(&mut self) -> Result<Option<DaemonFrame>> {
+        let Some(line) = self.reader.read_line().await? else {
+            return Ok(None);
+        };
+        if ox_jsonrpc::is_response_frame(&line) {
+            let resp: RpcResponse =
+                serde_json::from_str(&line).context("malformed JSON-RPC response from daemon")?;
+            return Ok(Some(DaemonFrame::Response(resp)));
+        }
+        let val: Value =
+            serde_json::from_str(&line).context("malformed JSON-RPC frame from daemon")?;
+        if val.get("id").is_some() {
+            let req: RpcRequest =
+                serde_json::from_value(val).context("malformed JSON-RPC request from daemon")?;
+            Ok(Some(DaemonFrame::Request(req)))
+        } else {
+            let notification: RpcNotification = serde_json::from_value(val)
+                .context("malformed JSON-RPC notification from daemon")?;
+            Ok(Some(DaemonFrame::Notification(notification)))
+        }
+    }
+}
+
+/// Spawns `ox daemon start --foreground [--auto-started] --socket <socket_path>` in a detached
+/// process group with stdin and stdout redirected to `/dev/null` and stderr redirected to
+/// `$XDG_STATE_HOME/ox/daemon.log` (or `/dev/null` if unavailable).
+pub fn spawn_detached_daemon(
+    socket_path: &Path,
+    ox_bin: Option<&Path>,
+    auto_started: bool,
+    extra_args: &[String],
+) -> Result<()> {
+    let binary = match ox_bin {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_exe().context("failed to resolve current ox executable")?,
+    };
+
+    let stderr_stdio = open_daemon_log_stdio();
+
+    let mut cmd = Command::new(&binary);
+    cmd.arg("daemon")
+        .arg("start")
+        .arg("--foreground")
+        .arg("--socket")
+        .arg(socket_path);
+    if auto_started {
+        cmd.arg("--auto-started");
+    }
+    cmd.args(extra_args);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr_stdio)
+        .process_group(0);
+
+    _ = cmd
+        .spawn()
+        .with_context(|| format!("failed to spawn detached daemon `{}`", binary.display()))?;
+    Ok(())
+}
+
+/// Polls `DaemonClient::connect_stream(socket_path)` with exponential backoff (10ms -> 200ms)
+/// until connected and peer-UID verified, or `timeout` elapses.
+pub async fn wait_for_daemon_stream(socket_path: &Path, timeout: Duration) -> Result<UnixStream> {
+    let deadline = Instant::now() + timeout;
+    let mut backoff = AUTOSTART_INITIAL_BACKOFF;
+
+    loop {
+        match DaemonClient::connect_stream(socket_path).await {
+            Ok(stream) => return Ok(stream),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(err).with_context(|| {
+                        format!(
+                            "timed out waiting for ox daemon socket {} after {}ms",
+                            socket_path.display(),
+                            timeout.as_millis()
+                        )
+                    });
+                }
+                let sleep_for = backoff.min(deadline.saturating_duration_since(now));
+                tokio::time::sleep(sleep_for).await;
+                backoff = (backoff * 2).min(AUTOSTART_MAX_BACKOFF);
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "failed to connect to ox daemon socket {}",
+                        socket_path.display()
+                    )
+                });
+            }
+        }
+    }
+}
+
+/// Polls `DaemonClient::connect(socket_path)` with exponential backoff (10ms -> 200ms) until
+/// connected or `timeout` elapses.
+pub async fn wait_for_daemon_connect(
+    socket_path: &Path,
+    timeout: Duration,
+) -> Result<DaemonClient> {
+    let stream = wait_for_daemon_stream(socket_path, timeout).await?;
+    Ok(DaemonClient::from_stream(stream))
+}
+
+fn open_daemon_log_stdio() -> Stdio {
+    let Some(log_path) = default_log_path() else {
+        return Stdio::null();
+    };
+    if let Some(parent) = log_path.parent()
+        && let Err(err) = DirBuilder::new().recursive(true).mode(0o700).create(parent)
+        && err.kind() != ErrorKind::AlreadyExists
+    {
+        return Stdio::null();
+    }
+    match OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log_path)
+    {
+        Ok(file) => Stdio::from(file),
+        Err(_) => Stdio::null(),
+    }
+}

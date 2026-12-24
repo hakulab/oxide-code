@@ -1,0 +1,730 @@
+#![cfg(feature = "server")]
+
+//! Hermetic integration tests for `ox-daemon`.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use ox_acp::{
+    AcpSession, AcpSessionRequest, DetachedPermissionPolicy, SessionFactory, SessionHost,
+    SessionHostConfig,
+};
+use ox_core::message::ToolSpec;
+use ox_core::session::SessionStore;
+use ox_core::test_support::{
+    AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
+};
+use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+use ox_daemon::{DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::net::UnixListener;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+struct GatedTool {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+    name: &'static str,
+    read_only: bool,
+}
+
+#[async_trait]
+impl Tool for GatedTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.to_owned(),
+            description: "gated test tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: self.read_only,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        self.started.notify_one();
+        self.release.notified().await;
+        Ok(ToolOutput::ok("gated-ok"))
+    }
+}
+
+struct DangerTool {
+    executions: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for DangerTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "danger_tool".to_owned(),
+            description: "requires approval".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        self.executions.fetch_add(1, Ordering::AcqRel);
+        Ok(ToolOutput::ok("ran"))
+    }
+}
+
+struct FallbackTool {
+    name: &'static str,
+    reply: &'static str,
+}
+
+#[async_trait]
+impl Tool for FallbackTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.to_owned(),
+            description: "fallback workspace tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::ok(self.reply))
+    }
+}
+
+struct TestSessionFactory {
+    workdir: PathBuf,
+    builder: Arc<dyn Fn(AcpSessionRequest, PathBuf) -> Result<AcpSession> + Send + Sync>,
+}
+
+#[async_trait]
+impl SessionFactory for TestSessionFactory {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        (self.builder)(req, self.workdir.clone())
+    }
+}
+
+fn spawn_test_daemon(
+    dir: &TempDir,
+    store: Option<Arc<Mutex<SessionStore>>>,
+    policy: DetachedPermissionPolicy,
+    auto_started: bool,
+    idle_timeout: Option<Duration>,
+    builder: impl Fn(AcpSessionRequest, PathBuf) -> Result<AcpSession> + Send + Sync + 'static,
+) -> (
+    PathBuf,
+    CancellationToken,
+    Arc<AtomicUsize>,
+    Arc<Notify>,
+    tokio::task::JoinHandle<Result<()>>,
+) {
+    let socket_path = dir.path().join("daemon.sock");
+    let mut host_cfg = SessionHostConfig::daemon(1024 * 1024);
+    host_cfg.session_store = store;
+    host_cfg.detached_permission_policy = policy;
+
+    let factory = Arc::new(TestSessionFactory {
+        workdir: dir.path().to_path_buf(),
+        builder: Arc::new(builder),
+    });
+    let host = SessionHost::new(host_cfg, factory);
+    let shutdown = CancellationToken::new();
+    let server = DaemonServer::new(
+        DaemonServerConfig {
+            socket_path: socket_path.clone(),
+            auto_started,
+            idle_timeout,
+            shutdown: shutdown.clone(),
+        },
+        host,
+    );
+    let standing_hooks = server.active_standing_hooks_counter();
+    let activity_notify = server.activity_notify();
+    let join = tokio::spawn(server.run());
+    (socket_path, shutdown, standing_hooks, activity_notify, join)
+}
+
+async fn connect_ready(socket_path: &std::path::Path) -> DaemonClient {
+    ox_daemon::wait_for_daemon_connect(socket_path, Duration::from_secs(3))
+        .await
+        .expect("connect to test daemon")
+}
+
+#[tokio::test]
+async fn multi_client_detach_survives_in_flight_turn_and_replays_monotonic_seq() {
+    let dir = TempDir::new().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open store"),
+    ));
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let started_clone = Arc::clone(&started);
+    let release_clone = Arc::clone(&release);
+    let store_clone = Arc::clone(&store);
+
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        Some(Arc::clone(&store)),
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |_req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([
+                tool_call_turn("call_1", "wait_tool", json!({})),
+                text_turn("completed while detached"),
+            ]));
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(GatedTool {
+                started: Arc::clone(&started_clone),
+                release: Arc::clone(&release_clone),
+                name: "wait_tool",
+                read_only: true,
+            }));
+            let sid = "session_detach_replay";
+            {
+                let guard = store_clone.lock().expect("lock store");
+                guard
+                    .create_session(
+                        sid,
+                        "detach test",
+                        TEST_MODEL,
+                        &workdir.display().to_string(),
+                    )
+                    .expect("create session");
+            }
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .tools(tools)
+                .build()
+                .with_session(Arc::clone(&store_clone), sid);
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("init c1");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+    _ = c1
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "run gated tool" }] }),
+        )
+        .await
+        .expect("send prompt");
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("gated tool should start");
+    c1.close_connection().await.expect("close c1");
+    drop(c1);
+
+    // Client 2 checks daemon/status and daemon/list_sessions: session is still live and running.
+    let mut c2 = connect_ready(&socket_path).await;
+    _ = c2.initialize(None).await.expect("init c2");
+    let status = c2.status().await.expect("status");
+    assert_eq!(status.live_sessions, 1);
+    let listed = c2.list_sessions(None).await.expect("list_sessions");
+    assert_eq!(listed.sessions.len(), 1);
+    assert_eq!(listed.sessions[0].session_id, session_id);
+    assert_eq!(listed.sessions[0].state, "running");
+
+    // Client 2 attaches with `after_seq = Some(0)` -> receives delta replay + live completion.
+    let attached = c2
+        .attach(&session_id, DaemonAttachMode::Observer, Some(0))
+        .await
+        .expect("attach c2");
+    assert_eq!(attached.replayed_from, "delta");
+    assert!(attached.latest_seq >= 1);
+
+    // Release the tool so the turn completes while c2 is attached.
+    release.notify_one();
+    assert_monotonic_turn_completion(&mut c2, "completed while detached").await;
+
+    // Client 3 attaches with `after_seq = None` -> snapshot replay from SQLite.
+    let mut c3 = connect_ready(&socket_path).await;
+    _ = c3.initialize(None).await.expect("init c3");
+    let snap = c3
+        .attach(&session_id, DaemonAttachMode::Observer, None)
+        .await
+        .expect("snapshot attach");
+    assert_eq!(snap.replayed_from, "snapshot");
+    assert_replayed_text(&mut c3, "completed while detached").await;
+
+    c3.shutdown(false).await.expect("daemon/shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("server exits")
+        .expect("join")
+        .expect("server ok");
+}
+
+#[tokio::test]
+async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
+    let dir = TempDir::new().expect("tempdir");
+    let executions = Arc::new(AtomicUsize::new(0));
+    let exec_clone = Arc::clone(&executions);
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_millis(120))),
+        false,
+        None,
+        move |req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([
+                tool_call_turn("call_1", "danger_tool", json!({})),
+                text_turn("after tool 1"),
+                tool_call_turn("call_2", "danger_tool", json!({})),
+                text_turn("after tool 2"),
+            ]));
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(DangerTool {
+                executions: Arc::clone(&exec_clone),
+            }));
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .tools(tools)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("init c1");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let mut c2 = connect_ready(&socket_path).await;
+    _ = c2.initialize(None).await.expect("init c2");
+    _ = c2
+        .attach(&session_id, DaemonAttachMode::Interactive, Some(0))
+        .await
+        .expect("attach c2");
+
+    let mut c_obs = connect_ready(&socket_path).await;
+    _ = c_obs.initialize(None).await.expect("init obs");
+    _ = c_obs
+        .attach(&session_id, DaemonAttachMode::Observer, Some(0))
+        .await
+        .expect("attach obs");
+
+    let p1_id = c1
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "run danger 1" }] }),
+        )
+        .await
+        .expect("send prompt 1");
+
+    // Both c1 and c2 receive `session/request_permission`.
+    let req_c1 = wait_for_permission_request(&mut c1).await;
+    let req_c2 = wait_for_permission_request(&mut c2).await;
+    assert_eq!(req_c1, req_c2);
+
+    // c2 approves first -> c1 receives `$/cancel_request` and turn completes.
+    c2.send_response(
+        req_c2.clone(),
+        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+    )
+    .await
+    .expect("c2 allow");
+
+    assert_cancel_and_end_turn(&mut c1, &req_c1, &p1_id).await;
+
+    // 2. Detach both interactive clients, trigger turn 2 -> parks in `waiting_permission`, then
+    //    times out and fails closed (`Deny`).
+    c2.detach(&session_id).await.expect("detach c2");
+    _ = c1
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "run danger 2" }] }),
+        )
+        .await
+        .expect("send prompt 2");
+    c1.detach(&session_id).await.expect("detach c1");
+    assert_replayed_text(&mut c_obs, "after tool 2").await;
+    assert_eq!(
+        executions.load(Ordering::Acquire),
+        1,
+        "detached timeout must deny call_2 without executing DangerTool"
+    );
+    c_obs.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("exit")
+        .expect("join")
+        .expect("ok");
+}
+
+#[tokio::test]
+async fn dynamic_capability_router_falls_back_when_capable_client_disconnects() {
+    let dir = TempDir::new().expect("tempdir");
+
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, workdir| {
+            req.capability_router.set_fallback_tool(
+                "read",
+                Arc::new(FallbackTool {
+                    name: "read",
+                    reply: "from-workspace-fallback",
+                }),
+            );
+            let wire = Arc::new(ScriptedWire::from_turns([
+                tool_call_turn("call_1", "read", json!({ "path": "a.txt" })),
+                text_turn("done"),
+            ]));
+            let mut tools = ToolRegistry::new();
+            for tool in req.tool_overrides {
+                tools.register(tool);
+            }
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .tools(tools)
+                .build();
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    // Client 1 creates session with `fs.readTextFile`, then detaches.
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1
+        .initialize(Some(json!({ "fs": { "readTextFile": true } })))
+        .await
+        .expect("init c1");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+    c1.detach(&session_id).await.expect("detach c1");
+
+    // Client 2 (no fs capability) attaches and runs a prompt invoking `read` -> falls back cleanly.
+    // An observer advertising `fs.readTextFile` must NOT hijack `CapabilityRouter`.
+    let mut c_obs = connect_ready(&socket_path).await;
+    _ = c_obs
+        .initialize(Some(json!({ "fs": { "readTextFile": true } })))
+        .await
+        .expect("init obs");
+    _ = c_obs
+        .attach(&session_id, DaemonAttachMode::Observer, Some(0))
+        .await
+        .expect("attach obs");
+
+    let mut c2 = connect_ready(&socket_path).await;
+    _ = c2.initialize(None).await.expect("init c2");
+    _ = c2
+        .attach(&session_id, DaemonAttachMode::Interactive, Some(0))
+        .await
+        .expect("attach c2");
+
+    let prompt_res = c2
+        .call(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": "read a.txt" }],
+            }),
+        )
+        .await
+        .expect("prompt ok");
+    assert_eq!(prompt_res["stopReason"], "end_turn");
+
+    let mut saw_fallback_output = false;
+    while let Ok(Ok(Some(frame))) =
+        tokio::time::timeout(Duration::from_millis(100), c2.next_frame()).await
+    {
+        if let DaemonFrame::Notification(n) = frame
+            && n.method == "session/update"
+            && let Some(params) = n.params
+            && params["update"]["sessionUpdate"] == "tool_call_update"
+            && params["update"]["rawOutput"] == "from-workspace-fallback"
+        {
+            saw_fallback_output = true;
+            break;
+        }
+    }
+    assert!(
+        saw_fallback_output,
+        "expected workspace fallback tool output"
+    );
+
+    c2.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("exit")
+        .expect("join")
+        .expect("ok");
+}
+
+#[tokio::test]
+async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
+    let dir = TempDir::new().expect("tempdir");
+    let stale_sock = dir.path().join("daemon.sock");
+
+    // Leave a stale socket file behind before starting the daemon.
+    let stale_listener = UnixListener::bind(&stale_sock).expect("bind stale");
+    drop(stale_listener);
+    assert!(stale_sock.exists());
+
+    let (socket_path, _shutdown, standing_hooks, activity_notify, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        true,
+        Some(Duration::from_millis(80)),
+        |req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([]));
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    // Hold a standing hook active so the daemon does NOT idle-exit while hooks > 0.
+    standing_hooks.store(1, Ordering::Release);
+    let mut client = connect_ready(&socket_path).await;
+    let status = client.status().await.expect("status");
+    assert!(status.auto_started);
+    assert_eq!(status.active_standing_hooks, 1);
+    client.close_connection().await.expect("close");
+    drop(client);
+
+    tokio::time::sleep(Duration::from_millis(140)).await;
+    assert!(
+        !server_task.is_finished(),
+        "daemon must not idle-exit while active_standing_hooks > 0"
+    );
+
+    // Release the standing hook and notify -> daemon exits after idle_timeout (80ms).
+    standing_hooks.store(0, Ordering::Release);
+    activity_notify.notify_waiters();
+
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("auto-started daemon must idle-exit once all counters are zero")
+        .expect("join")
+        .expect("server ok");
+}
+
+#[tokio::test]
+async fn cross_client_cancel_request_isolation_and_ahead_seq_snapshot_fallback() {
+    let dir = TempDir::new().expect("tempdir");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let started_clone = Arc::clone(&started);
+    let release_clone = Arc::clone(&release);
+
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |_req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([
+                tool_call_turn("call_1", "wait_tool", json!({})),
+                text_turn("survived foreign cancel"),
+            ]));
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(GatedTool {
+                started: Arc::clone(&started_clone),
+                release: Arc::clone(&release_clone),
+                name: "wait_tool",
+                read_only: true,
+            }));
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .tools(tools)
+                .build();
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("init c1");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let mut c2 = connect_ready(&socket_path).await;
+    _ = c2.initialize(None).await.expect("init c2");
+    // `after_seq = 999` exceeds `latest_seq` -> must fall back to snapshot replay.
+    let attached = c2
+        .attach(&session_id, DaemonAttachMode::Interactive, Some(999))
+        .await
+        .expect("attach c2");
+    assert_eq!(attached.replayed_from, "snapshot");
+
+    let p1_id = c1
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "run" }] }),
+        )
+        .await
+        .expect("prompt c1");
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("tool started");
+
+    // Client 2 sends `$/cancel_request` with client 1's numeric requestId -> must NOT cancel c1!
+    c2.send_notification("$/cancel_request", json!({ "requestId": p1_id }))
+        .await
+        .expect("send foreign cancel");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.notify_one();
+
+    // Client 1's turn completes normally with `end_turn` (not `cancelled`).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut stop_reason = None;
+    while tokio::time::Instant::now() < deadline && stop_reason.is_none() {
+        if let Ok(Ok(Some(DaemonFrame::Response(r)))) =
+            tokio::time::timeout(Duration::from_millis(500), c1.next_frame()).await
+            && r.id == p1_id
+        {
+            stop_reason = r
+                .result
+                .and_then(|v| v["stopReason"].as_str().map(str::to_owned));
+        }
+    }
+    assert_eq!(stop_reason.as_deref(), Some("end_turn"));
+
+    c2.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("exit")
+        .expect("join")
+        .expect("ok");
+}
+
+async fn assert_monotonic_turn_completion(client: &mut DaemonClient, expected_text: &str) {
+    let mut sequences = Vec::new();
+    let mut saw_final_text = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline && !saw_final_text {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next_frame())
+            .await
+            .expect("frame timeout")
+            .expect("frame ok")
+            .expect("some frame");
+        if let DaemonFrame::Notification(notification) = frame
+            && notification.method == "session/update"
+            && let Some(params) = notification.params
+        {
+            if let Some(seq) = params["_meta"]["seq"].as_u64() {
+                sequences.push(seq);
+            }
+            if params["update"]["sessionUpdate"] == "agent_message_chunk"
+                && params["update"]["content"]["text"] == expected_text
+            {
+                saw_final_text = true;
+            }
+        }
+    }
+    assert!(saw_final_text, "client must receive `{expected_text}`");
+    for pair in sequences.windows(2) {
+        assert_eq!(
+            pair[1],
+            pair[0] + 1,
+            "non-monotonic or duplicate sequences: {sequences:?}"
+        );
+    }
+}
+
+async fn assert_replayed_text(client: &mut DaemonClient, expected_text: &str) {
+    let mut saw_text = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline && !saw_text {
+        if let Ok(Ok(Some(DaemonFrame::Notification(n)))) =
+            tokio::time::timeout(Duration::from_millis(500), client.next_frame()).await
+            && n.method == "session/update"
+            && let Some(params) = n.params
+            && params["update"]["sessionUpdate"] == "agent_message_chunk"
+            && params["update"]["content"]["text"] == expected_text
+        {
+            saw_text = true;
+        }
+    }
+    assert!(saw_text, "expected `{expected_text}` from daemon stream");
+}
+
+async fn assert_cancel_and_end_turn(
+    client: &mut DaemonClient,
+    expected_req_id: &Value,
+    prompt_id: &Value,
+) {
+    let mut saw_cancel = false;
+    let mut saw_prompt_done = false;
+    while !(saw_cancel && saw_prompt_done) {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next_frame())
+            .await
+            .expect("frame")
+            .expect("ok")
+            .expect("some");
+        match frame {
+            DaemonFrame::Notification(n) if n.method == "$/cancel_request" => {
+                assert_eq!(n.params.expect("params")["requestId"], *expected_req_id);
+                saw_cancel = true;
+            }
+            DaemonFrame::Response(r) if r.id == *prompt_id => {
+                assert_eq!(r.result.expect("result")["stopReason"], "end_turn");
+                saw_prompt_done = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn wait_for_permission_request(client: &mut DaemonClient) -> Value {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next_frame())
+            .await
+            .expect("permission request timeout")
+            .expect("frame ok")
+            .expect("some frame");
+        if let DaemonFrame::Request(req) = frame
+            && req.method == "session/request_permission"
+        {
+            return req.id.expect("request id");
+        }
+    }
+}

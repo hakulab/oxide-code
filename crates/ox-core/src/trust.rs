@@ -38,7 +38,7 @@ pub enum TrustError {
 
 /// Decision returned by [`TrustStore::gate_project`] when checking whether project-local hooks,
 /// plugins, or commands may load or execute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TrustDecision {
     /// The project root is trusted and project-local extensions may run.
     Allowed,

@@ -16,7 +16,7 @@ use crate::session_worker::{
 use crate::updates::build_tool_result_updates;
 use crate::writer::{OutboundWriter, WriteStatus};
 
-pub(super) async fn replay_session_history(
+pub(crate) async fn replay_session_history(
     writer: &OutboundWriter,
     session_id: &str,
     tools: &ToolRegistry,

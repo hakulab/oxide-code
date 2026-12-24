@@ -62,14 +62,44 @@ Launches the interactive terminal UI. Running `ox` with no subcommand is equival
 
 Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags, plus `--no-session` and `--session-db <path>` from [Session][session-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
 
+| Flag              | Description                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| `--daemon`        | Bridge stdio to the local `ox daemon` Unix socket (auto-starting if needed)          |
+| `--no-daemon`     | Run a standalone in-process ACP server even when `[daemon].enabled = true`           |
+| `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
+
+### `ox attach`
+
+Attaches to a live session hosted by `ox daemon` and streams its updates until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
+
+| Flag              | Description                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------ |
+| `<session-id>`    | Identifier of the live daemon session to attach to (required)                        |
+| `--observer`      | Attach as a read-only observer without receiving permission or elicitation prompts   |
+| `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
+| `--config <path>` | Path to a TOML configuration file (also read from `OX_CONFIG`)                       |
+
+### `ox daemon`
+
+Manages the local Unix-socket session host daemon. Accepts `--socket <path>` (also read from `OX_DAEMON_SOCKET`) globally.
+
+- `ox daemon start [--foreground] [--config <path>] [--session-db <path>] [--no-session] [--trust]`: Start the local daemon in the background (or in the foreground with `--foreground` for `systemd` / `launchd`).
+- `ox daemon stop [--force]`: Stop a running local daemon (`--force` aborts active turns immediately).
+- `ox daemon status [--json]`: Show daemon liveness, PID, socket path, uptime, attached client count, and live sessions (or pretty-printed JSON with `--json`).
+- `ox daemon restart [--config <path>] [--session-db <path>] [--no-session] [--trust]`: Stop any running daemon and start a fresh background instance.
+
 ### `ox run`
 
 Runs the multi-turn agent loop non-interactively and streams output to stdout. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags.
 
-| Flag                    | Description                                         |
-| ----------------------- | --------------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required)         |
-| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable) |
+| Flag                    | Description                                                                                                                               |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                                                                               |
+| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                                                                       |
+| `--daemon`              | Host the session in the local `ox daemon` (auto-starting if needed)                                                                       |
+| `--no-daemon`           | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`                                                      |
+| `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background (requires `--daemon` or `[daemon].enabled = true`) |
+| `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)                                                      |
 
 ### `ox complete`
 
@@ -140,7 +170,7 @@ ox plugin test <target> [--config <path>] [--timeout-ms <ms>] \
 
 ## Session Database Path
 
-By default, `ox acp`, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
+By default, `ox acp`, `ox chat`, `ox daemon`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`

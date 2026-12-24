@@ -2,7 +2,7 @@
 //! `terminal/create`, `terminal/wait_for_exit`, `terminal/output`, `terminal/kill`, and
 //! `terminal/release`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,7 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::attach_display;
+use crate::capability_router::CapabilityRouter;
 use crate::client_rpc::{ClientRpcError, ClientRpcHandle, DEFAULT_CLIENT_RPC_TIMEOUT};
+use crate::event_bus::ClientId;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_WAIT_SECS: u64 = 60;
@@ -56,34 +58,40 @@ impl TerminalExitStatus {
 
 #[derive(Debug, Clone)]
 struct ProxiedTerminalEntry {
+    owner_client: ClientId,
     description: Option<String>,
     finished: Option<TerminalExitStatus>,
 }
 
 /// Per-session registry of ACP client terminals created by `bash`, enabling `bash_output`,
-/// `bash_stop`, and deterministic `terminal/release` teardown on session close.
+/// `bash_stop`, per-client invalidation on disconnect, and deterministic `terminal/release`
+/// teardown on session close.
 pub(crate) struct ProxiedTerminalRegistry {
-    rpc: ClientRpcHandle,
+    router: Arc<CapabilityRouter>,
     terminals: Mutex<HashMap<String, ProxiedTerminalEntry>>,
+    invalidated_ids: Mutex<HashSet<String>>,
 }
 
 impl ProxiedTerminalRegistry {
-    /// Creates a new empty registry backed by `rpc`.
-    pub(crate) fn new(rpc: ClientRpcHandle) -> Self {
+    /// Creates a new empty registry backed by `router`.
+    pub(crate) fn new(router: Arc<CapabilityRouter>) -> Self {
         Self {
-            rpc,
+            router,
             terminals: Mutex::new(HashMap::new()),
+            invalidated_ids: Mutex::new(HashSet::new()),
         }
     }
 
-    pub(crate) const fn rpc(&self) -> &ClientRpcHandle {
-        &self.rpc
+    pub(crate) fn router(&self) -> &Arc<CapabilityRouter> {
+        &self.router
     }
 
-    fn insert(&self, terminal_id: String, description: Option<String>) {
+    fn insert(&self, terminal_id: String, owner_client: ClientId, description: Option<String>) {
+        lock_unpoisoned(&self.invalidated_ids).remove(&terminal_id);
         lock_unpoisoned(&self.terminals).insert(
             terminal_id,
             ProxiedTerminalEntry {
+                owner_client,
                 description,
                 finished: None,
             },
@@ -92,6 +100,10 @@ impl ProxiedTerminalRegistry {
 
     fn get(&self, terminal_id: &str) -> Option<ProxiedTerminalEntry> {
         lock_unpoisoned(&self.terminals).get(terminal_id).cloned()
+    }
+
+    fn is_invalidated(&self, terminal_id: &str) -> bool {
+        lock_unpoisoned(&self.invalidated_ids).contains(terminal_id)
     }
 
     fn mark_finished(&self, terminal_id: &str, status: TerminalExitStatus) {
@@ -104,13 +116,30 @@ impl ProxiedTerminalRegistry {
         lock_unpoisoned(&self.terminals).remove(terminal_id)
     }
 
-    async fn kill_best_effort(&self, terminal_id: &str) {
-        _ = self
-            .rpc
+    /// Invalidates all client-owned terminals belonging to `client_id` when that client
+    /// disconnects, preventing stale terminal IDs from hanging or routing to another client.
+    pub(crate) fn invalidate_client(&self, client_id: ClientId) {
+        let mut terminals = lock_unpoisoned(&self.terminals);
+        let removed: Vec<String> = terminals
+            .iter()
+            .filter(|(_, entry)| entry.owner_client == client_id)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &removed {
+            terminals.remove(id);
+        }
+        drop(terminals);
+        if !removed.is_empty() {
+            lock_unpoisoned(&self.invalidated_ids).extend(removed);
+        }
+    }
+
+    async fn kill_best_effort(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
+        _ = rpc
             .call(
                 "terminal/kill",
                 json!({
-                    "sessionId": self.rpc.session_id(),
+                    "sessionId": rpc.session_id(),
                     "terminalId": terminal_id,
                 }),
                 &CancellationToken::new(),
@@ -119,13 +148,12 @@ impl ProxiedTerminalRegistry {
             .await;
     }
 
-    async fn release_best_effort(&self, terminal_id: &str) {
-        _ = self
-            .rpc
+    async fn release_best_effort(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
+        _ = rpc
             .call(
                 "terminal/release",
                 json!({
-                    "sessionId": self.rpc.session_id(),
+                    "sessionId": rpc.session_id(),
                     "terminalId": terminal_id,
                 }),
                 &CancellationToken::new(),
@@ -134,29 +162,32 @@ impl ProxiedTerminalRegistry {
             .await;
     }
 
-    async fn kill_and_release(&self, terminal_id: &str) {
+    async fn kill_and_release(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
         self.remove(terminal_id);
-        self.kill_best_effort(terminal_id).await;
-        self.release_best_effort(terminal_id).await;
+        self.kill_best_effort(rpc, terminal_id).await;
+        self.release_best_effort(rpc, terminal_id).await;
     }
 
-    async fn release_tracked(&self, terminal_id: &str) {
+    async fn release_tracked(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
         self.remove(terminal_id);
-        self.release_best_effort(terminal_id).await;
+        self.release_best_effort(rpc, terminal_id).await;
     }
 
-    /// Best-effort kills any still-running tracked terminals and releases all of them on the
-    /// ACP client.
+    /// Best-effort kills any still-running tracked terminals and releases all of them on their
+    /// owning ACP clients.
     pub(crate) async fn release_all(&self) {
         let entries: Vec<(String, ProxiedTerminalEntry)> = {
             let mut guard = lock_unpoisoned(&self.terminals);
             guard.drain().collect()
         };
         for (terminal_id, entry) in entries {
+            let Some(rpc) = self.router.rpc_for_client(entry.owner_client) else {
+                continue;
+            };
             if entry.finished.is_none() {
-                self.kill_best_effort(&terminal_id).await;
+                self.kill_best_effort(&rpc, &terminal_id).await;
             }
-            self.release_best_effort(&terminal_id).await;
+            self.release_best_effort(&rpc, &terminal_id).await;
         }
     }
 }
@@ -237,6 +268,15 @@ impl Tool for AcpBashTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+        let Some((client_id, rpc)) = self.registry.router().rpc_for_terminal() else {
+            return match self.registry.router().fallback_tool("bash") {
+                Some(fallback) => fallback.execute(ctx, args).await,
+                None => Err(ToolError::PreconditionFailed(
+                    "no attached client advertises terminal capability".to_owned(),
+                )),
+            };
+        };
+
         let args: BashArgs =
             serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         if args.timeout_secs == Some(0) {
@@ -249,7 +289,6 @@ impl Tool for AcpBashTool {
             return Ok(format_cancelled_terminal(&args.command));
         }
 
-        let rpc = self.registry.rpc();
         let create_params = json!({
             "sessionId": rpc.session_id(),
             "command": "sh",
@@ -279,7 +318,7 @@ impl Tool for AcpBashTool {
         };
 
         self.registry
-            .insert(terminal_id.clone(), args.description.clone());
+            .insert(terminal_id.clone(), client_id, args.description.clone());
 
         if args.run_in_background {
             return Ok(format_background_started(
@@ -289,7 +328,7 @@ impl Tool for AcpBashTool {
             ));
         }
 
-        self.await_foreground(ctx, &terminal_id, &args).await
+        self.await_foreground(ctx, &rpc, &terminal_id, &args).await
     }
 }
 
@@ -302,10 +341,10 @@ impl AcpBashTool {
     async fn await_foreground(
         &self,
         ctx: &ToolContext,
+        rpc: &ClientRpcHandle,
         terminal_id: &str,
         args: &BashArgs,
     ) -> Result<ToolOutput, ToolError> {
-        let rpc = self.registry.rpc();
         let wait_params = json!({
             "sessionId": rpc.session_id(),
             "terminalId": terminal_id,
@@ -340,13 +379,13 @@ impl AcpBashTool {
             )),
 
             WaitOutcome::Exited(Err(ClientRpcError::Cancelled)) => {
-                self.registry.kill_and_release(terminal_id).await;
+                self.registry.kill_and_release(rpc, terminal_id).await;
                 Ok(format_cancelled_terminal(&args.command))
             }
 
             WaitOutcome::Exited(Err(ClientRpcError::Timeout(_))) => {
                 if let Some(explicit_secs) = args.timeout_secs {
-                    self.registry.kill_and_release(terminal_id).await;
+                    self.registry.kill_and_release(rpc, terminal_id).await;
                     Err(ToolError::Timeout(explicit_secs))
                 } else {
                     let secs = timeout_duration.as_secs().max(1);
@@ -359,7 +398,7 @@ impl AcpBashTool {
             }
 
             WaitOutcome::Exited(Err(err)) => {
-                self.registry.kill_and_release(terminal_id).await;
+                self.registry.kill_and_release(rpc, terminal_id).await;
                 Err(map_terminal_rpc_error(err))
             }
 
@@ -376,7 +415,7 @@ impl AcpBashTool {
                         Some(DEFAULT_CLIENT_RPC_TIMEOUT),
                     )
                     .await;
-                self.registry.release_tracked(terminal_id).await;
+                self.registry.release_tracked(rpc, terminal_id).await;
 
                 let output_val = output_val.map_err(map_terminal_rpc_error)?;
                 Ok(format_completed_terminal(
@@ -448,8 +487,8 @@ impl Tool for AcpBashOutputTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let args: BashOutputArgs =
-            serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+        let args: BashOutputArgs = serde_json::from_value(args.clone())
+            .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let task_id = args.task_id.trim();
         if task_id.is_empty() {
             return Err(ToolError::InvalidArgs(
@@ -468,12 +507,33 @@ impl Tool for AcpBashOutputTool {
         }
 
         let Some(entry) = self.registry.get(task_id) else {
+            if self.registry.is_invalidated(task_id) {
+                return Err(ToolError::PreconditionFailed(format!(
+                    "background terminal `{task_id}` is no longer available: owning client disconnected"
+                )));
+            }
+            if let Some(fallback) = self.registry.router().fallback_tool("bash_output") {
+                return fallback
+                    .execute(
+                        ctx,
+                        serde_json::json!({
+                            "task_id": args.task_id,
+                            "tail_lines": args.tail_lines,
+                            "wait_secs": args.wait_secs,
+                        }),
+                    )
+                    .await;
+            }
             return Err(ToolError::PreconditionFailed(format!(
                 "unknown background task: {task_id}"
             )));
         };
 
-        let rpc = self.registry.rpc();
+        let Some(rpc) = self.registry.router().rpc_for_client(entry.owner_client) else {
+            return Err(ToolError::PreconditionFailed(format!(
+                "background terminal `{task_id}` is no longer available: owning client disconnected"
+            )));
+        };
         let mut waited_status = None;
         if let Some(wait_secs) = args.wait_secs
             && wait_secs > 0
@@ -575,8 +635,9 @@ impl Tool for AcpBashStopTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let args: BashStopArgs =
-            serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+        let raw_args = args;
+        let args: BashStopArgs = serde_json::from_value(raw_args.clone())
+            .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let task_id = args.task_id.trim();
         if task_id.is_empty() {
             return Err(ToolError::InvalidArgs(
@@ -585,12 +646,24 @@ impl Tool for AcpBashStopTool {
         }
 
         let Some(entry) = self.registry.get(task_id) else {
+            if self.registry.is_invalidated(task_id) {
+                return Err(ToolError::PreconditionFailed(format!(
+                    "background terminal `{task_id}` is no longer available: owning client disconnected"
+                )));
+            }
+            if let Some(fallback) = self.registry.router().fallback_tool("bash_stop") {
+                return fallback.execute(ctx, raw_args).await;
+            }
             return Err(ToolError::PreconditionFailed(format!(
                 "unknown background task: {task_id}"
             )));
         };
 
-        let rpc = self.registry.rpc();
+        let Some(rpc) = self.registry.router().rpc_for_client(entry.owner_client) else {
+            return Err(ToolError::PreconditionFailed(format!(
+                "background terminal `{task_id}` is no longer available: owning client disconnected"
+            )));
+        };
         let mut kill_err = None;
         if entry.finished.is_none() {
             match rpc
@@ -615,7 +688,7 @@ impl Tool for AcpBashStopTool {
             }
         }
 
-        self.registry.release_tracked(task_id).await;
+        self.registry.release_tracked(&rpc, task_id).await;
         if let Some(err) = kill_err {
             return Err(map_terminal_rpc_error(err));
         }
@@ -757,11 +830,14 @@ fn map_terminal_rpc_error(err: ClientRpcError) -> ToolError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::time::Duration;
 
+    use async_trait::async_trait;
     use ox_core::agent::CancellationToken;
-    use ox_core::tools::{Tool as _, ToolContext, ToolError};
+    use ox_core::message::ToolSpec;
+    use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput};
     use ox_jsonrpc::{Response as RpcResponse, RpcError};
     use serde_json::{Value, json};
 
@@ -770,8 +846,26 @@ mod tests {
         TerminalExitStatus, format_completed_terminal,
     };
     use crate::ACP_CANCEL_REQUEST_METHOD;
+    use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
+    use crate::server::protocol::AcpClientCapabilities;
     use crate::writer::OutboundWriter;
+
+    fn test_terminal_registry(
+        session_id: &str,
+        rpc: ClientRpcHandle,
+    ) -> Arc<ProxiedTerminalRegistry> {
+        let router = Arc::new(CapabilityRouter::new(session_id.to_owned(), true));
+        router.attach_client(
+            1,
+            AcpClientCapabilities {
+                terminal: true,
+                ..AcpClientCapabilities::default()
+            },
+            rpc,
+        );
+        Arc::new(ProxiedTerminalRegistry::new(router))
+    }
 
     #[test]
     fn format_completed_terminal_handles_nonzero_exit_signal_and_truncation() {
@@ -801,7 +895,7 @@ mod tests {
         let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
         let rpc =
             ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
-        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+        let term_registry = test_terminal_registry("session-term", rpc);
         let bash = AcpBashTool::new(Arc::clone(&term_registry));
         let ctx = ToolContext::new("/workspace");
 
@@ -849,7 +943,7 @@ mod tests {
         let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
         let rpc =
             ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
-        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+        let term_registry = test_terminal_registry("session-term", rpc);
 
         let bash_timeout = AcpBashTool::new(Arc::clone(&term_registry));
         let ctx_timeout = ToolContext::new("/workspace");
@@ -893,7 +987,7 @@ mod tests {
         let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
         let rpc =
             ClientRpcHandle::new("session-term".to_owned(), writer, Arc::clone(&rpc_registry));
-        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+        let term_registry = test_terminal_registry("session-term", rpc);
 
         // 1. ctx.detach promotes to background without killing, keeping the terminal tracked for
         //    release_all.
@@ -972,7 +1066,7 @@ mod tests {
         let (writer, mut out_rx, _closed) = OutboundWriter::channel();
         let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
         let rpc = ClientRpcHandle::new("session-bg".to_owned(), writer, Arc::clone(&rpc_registry));
-        let term_registry = Arc::new(ProxiedTerminalRegistry::new(rpc));
+        let term_registry = test_terminal_registry("session-term", rpc);
         let bash = AcpBashTool::new(Arc::clone(&term_registry))
             .with_default_timeout(Duration::from_millis(25));
         let bash_output = AcpBashOutputTool::new(Arc::clone(&term_registry));
@@ -1038,7 +1132,7 @@ mod tests {
         assert!(!output_reply.content.contains("line1"));
 
         // Register another running terminal and verify bash_stop still releases on kill RPC error.
-        term_registry.insert("term-err".to_owned(), None);
+        term_registry.insert("term-err".to_owned(), 1, None);
         let stop_task = tokio::spawn(async move {
             bash_stop
                 .execute(&ctx, json!({ "task_id": "term-err" }))
@@ -1064,5 +1158,84 @@ mod tests {
             matches!(stop_err, ToolError::PreconditionFailed(msg) if msg.contains("process already gone"))
         );
         assert!(term_registry.get("term-err").is_none());
+    }
+
+    #[tokio::test]
+    async fn client_disconnect_invalidates_owned_terminals_and_falls_back_for_future_bash() {
+        struct FallbackBashTool;
+
+        #[async_trait]
+        impl Tool for FallbackBashTool {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec {
+                    name: "bash".to_owned(),
+                    description: "workspace fallback bash".to_owned(),
+                    input_schema: json!({ "type": "object" }),
+                    deferred: false,
+                    read_only: false,
+                    backgroundable: false,
+                    subagent_only: false,
+                    display_arg: None,
+                }
+            }
+
+            async fn execute(
+                &self,
+                _ctx: &ToolContext,
+                _args: Value,
+            ) -> Result<ToolOutput, ToolError> {
+                Ok(ToolOutput::ok("ran-via-workspace-fallback"))
+            }
+        }
+
+        let (writer, _out_rx, _closed_rx) = OutboundWriter::channel();
+        let rpc_registry = Arc::new(PendingClientRpcRegistry::new());
+        let rpc = ClientRpcHandle::new("s-1".to_owned(), writer, rpc_registry);
+        let router = Arc::new(CapabilityRouter::new("s-1".to_owned(), true));
+        let (_tools, term_registry) = router.build_dynamic_tools(DynamicToolsMask::TERMINAL);
+        let term_registry = term_registry.expect("terminal registry");
+        router.set_fallback_tool("bash", Arc::new(FallbackBashTool));
+        router.attach_client(
+            42,
+            AcpClientCapabilities {
+                terminal: true,
+                ..Default::default()
+            },
+            rpc,
+        );
+
+        term_registry.insert("term-owned-by-42".to_owned(), 42, Some("bg".to_owned()));
+        term_registry.insert("term-owned-by-99".to_owned(), 99, None);
+        assert!(term_registry.get("term-owned-by-42").is_some());
+
+        // Detaching client 42 invalidates only client 42's terminals.
+        router.detach_client(42);
+        assert!(term_registry.get("term-owned-by-42").is_none());
+        assert!(term_registry.get("term-owned-by-99").is_some());
+
+        // `bash_output` and `bash_stop` fail cleanly for the invalidated terminal ID.
+        let ctx = ToolContext::new(PathBuf::from("/tmp"));
+        let bash_output = AcpBashOutputTool::new(Arc::clone(&term_registry));
+        let bash_stop = AcpBashStopTool::new(Arc::clone(&term_registry));
+        assert!(
+            bash_output
+                .execute(&ctx, json!({ "task_id": "term-owned-by-42" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            bash_stop
+                .execute(&ctx, json!({ "task_id": "term-owned-by-42" }))
+                .await
+                .is_err()
+        );
+
+        // Subsequent `bash` calls transparently fall back to the workspace tool.
+        let bash = AcpBashTool::new(Arc::clone(&term_registry));
+        let out = bash
+            .execute(&ctx, json!({ "command": "echo hi" }))
+            .await
+            .expect("fallback bash succeeds");
+        assert_eq!(out.content, "ran-via-workspace-fallback");
     }
 }

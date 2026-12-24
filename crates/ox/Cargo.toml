@@ -19,6 +19,7 @@ futures-util.workspace = true
 jiff.workspace = true
 ox-acp.workspace = true
 ox-core.workspace = true
+ox-daemon = { workspace = true, features = ["server"] }
 ox-jsonrpc.workspace = true
 ox-sys.workspace = true
 ox-tui.workspace = true

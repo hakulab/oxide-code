@@ -1,0 +1,37 @@
+//! Local Unix-socket session host daemon client and server for `oxide-code`.
+//!
+//! The default `client` feature provides a lightweight NDJSON-RPC 2.0 client and transparent
+//! auto-start helper with zero `ox-acp` dependency. Enabling the `server` feature adds the
+//! multi-client Unix-socket daemon server and workspace plugin pool built on [`ox_acp`].
+
+pub mod client;
+pub mod config;
+pub mod protocol;
+#[cfg(feature = "server")]
+pub mod server;
+pub mod socket;
+#[cfg(feature = "server")]
+pub mod workspace_pool;
+
+pub use client::{
+    DaemonClient, DaemonFrame, spawn_detached_daemon, wait_for_daemon_connect,
+    wait_for_daemon_stream,
+};
+pub use config::{
+    DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig,
+    DetachedPermissionPolicyConfig,
+};
+pub use protocol::{
+    DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
+    DAEMON_SHUTDOWN_METHOD, DAEMON_STATUS_METHOD, DaemonAttachMode, DaemonAttachParams,
+    DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
+    DaemonSessionInfo, DaemonShutdownParams, DaemonStatusResult,
+};
+#[cfg(feature = "server")]
+pub use server::{DaemonServer, DaemonServerConfig};
+pub use socket::{
+    MAX_SUN_PATH_BYTES, OX_DAEMON_SOCKET_ENV, default_log_path, resolve_socket_path,
+    resolve_socket_path_from,
+};
+#[cfg(feature = "server")]
+pub use workspace_pool::{WorkspaceLease, WorkspacePool, WorkspacePoolKey, hash_serializable};

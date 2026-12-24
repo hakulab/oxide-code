@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
@@ -29,11 +30,14 @@ use tokio::sync::{Notify, mpsc};
 
 use super::{
     ActiveTurnState, ClientSessionCapabilities, CompletedPromptTurn, InFlightCommandRegistry,
-    PendingPermissionRegistry, PromptOutcome, QueuedPrompt, SessionCommand, SessionWorker,
-    WorkerControl, encode_user_attachment_content,
+    PromptOutcome, QueuedPrompt, SessionCommand, SessionRuntimeMeta, SessionWorker, WorkerControl,
+    encode_user_attachment_content,
 };
 use crate::AcpSession;
+use crate::client_router::{AttachMode, AttachedClientRouter, DetachedPermissionPolicy};
+use crate::event_bus::SessionEventBus;
 use crate::permissions::permission_channel;
+use crate::server::protocol::AcpClientCapabilities;
 use crate::writer::{OutboundWriter, WriteStatus};
 
 fn drain_outbound(rx: &mut mpsc::Receiver<String>) -> Vec<Value> {
@@ -44,24 +48,51 @@ fn drain_outbound(rx: &mut mpsc::Receiver<String>) -> Vec<Value> {
     out
 }
 
+type WorkerTestHarness = (
+    SessionWorker,
+    mpsc::UnboundedSender<SessionCommand>,
+    mpsc::Receiver<String>,
+    (OutboundWriter, Arc<AttachedClientRouter>),
+    Arc<crate::permissions::AcpPermissionHandler>,
+);
+
 fn make_worker(
     workdir: &std::path::Path,
     session_id: &str,
     messages: Vec<Message>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     compaction_cap: bool,
-) -> (
-    SessionWorker,
-    mpsc::UnboundedSender<SessionCommand>,
-    mpsc::Receiver<String>,
-    Arc<PendingPermissionRegistry>,
-    Arc<crate::permissions::AcpPermissionHandler>,
-) {
+) -> WorkerTestHarness {
     let (outbound, out_rx, _closed) = OutboundWriter::channel();
     let (perm_handler, permission_rx) = permission_channel();
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-    let permissions = Arc::new(PendingPermissionRegistry::new());
+    let event_bus = Arc::new(SessionEventBus::new(false, true));
+    event_bus.subscribe_live(1, outbound.clone(), false);
+    let client_router = Arc::new(AttachedClientRouter::new(
+        session_id.to_owned(),
+        DetachedPermissionPolicy::Deny,
+        Arc::new(AtomicU64::new(1)),
+        Arc::new(AtomicU64::new(1)),
+    ));
+    client_router.attach_initial(
+        1,
+        AttachMode::Interactive,
+        outbound.clone(),
+        AcpClientCapabilities::default(),
+    );
     let agent = AgentTestBuilder::new(workdir).build();
+    let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
+        workdir: workdir.to_path_buf(),
+        tools: Arc::clone(agent.tools()),
+        title: None,
+        model: agent.config().model.clone(),
+        mode: agent.session_mode(),
+        is_running: false,
+        created_at_ms: 0,
+        updated_at_ms: 0,
+        modes_json: json!({}),
+        config_options_json: json!([]),
+    }));
     let worker = SessionWorker {
         session_id: session_id.to_owned(),
         session: AcpSession::new(agent),
@@ -79,9 +110,11 @@ fn make_worker(
         cmd_rx,
         session_cancel: CancellationToken::new(),
         in_flight_commands: Arc::new(InFlightCommandRegistry::default()),
-        writer: outbound,
-        permissions: Arc::clone(&permissions),
-        client_rpc: Arc::new(crate::client_rpc::PendingClientRpcRegistry::new()),
+        event_bus,
+        client_router: Arc::clone(&client_router),
+        output_closed: Some(outbound.closed_token()),
+        runtime_meta,
+        client_rpc: Some(Arc::new(crate::client_rpc::PendingClientRpcRegistry::new())),
         session_store,
         _session_lease: None,
         client_session_caps: ClientSessionCapabilities {
@@ -89,8 +122,26 @@ fn make_worker(
             notices: false,
             team: false,
         },
+        on_exit: None,
     };
-    (worker, cmd_tx, out_rx, permissions, perm_handler)
+    (
+        worker,
+        cmd_tx,
+        out_rx,
+        (outbound, client_router),
+        perm_handler,
+    )
+}
+
+async fn allow_permission(router: &AttachedClientRouter, req_id: &str) {
+    let resp = ox_jsonrpc::Response::ok(
+        json!(req_id),
+        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+    );
+    assert!(
+        router.resolve_permission_response(1, &resp).await,
+        "permission `{req_id}` must be pending"
+    );
 }
 
 #[tokio::test]
@@ -99,12 +150,13 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("open store"),
     ));
-    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-missing", Vec::new(), Some(store), false);
 
     let exit = worker
         .finish_prompt_turn(
             Some(json!(1)),
+            &writer,
             0,
             0,
             Message::user("hello"),
@@ -136,6 +188,7 @@ async fn finish_prompt_turn_and_persist_helpers_handle_store_errors() {
     let exit = worker
         .finish_prompt_turn(
             Some(json!(2)),
+            &writer,
             0,
             0,
             Message::user("cancelled prompt"),
@@ -181,7 +234,7 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
         }])
     };
 
-    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-early-cancel", Vec::new(), None, false);
     worker.session = AcpSession::new(
         AgentTestBuilder::new(dir.path())
@@ -191,7 +244,7 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
     let before = worker.session.agent().session_end_hook_count();
 
     let exit = worker
-        .finish_worker_control(before, WorkerControl::Close(Some(json!(10))))
+        .finish_worker_control(before, WorkerControl::Close(Some(json!(10)), writer))
         .await;
     assert!(exit);
     assert_eq!(
@@ -202,7 +255,7 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
     let lines = drain_outbound(&mut out_rx);
     assert_eq!(lines[0]["id"], json!(10));
 
-    let (mut worker2, _cmd_tx2, _, _, _) =
+    let (mut worker2, _cmd_tx2, _, (writer2, _), _) =
         make_worker(dir.path(), "s-already-fired", Vec::new(), None, false);
     worker2.session = AcpSession::new(
         AgentTestBuilder::new(dir.path())
@@ -213,7 +266,7 @@ async fn finish_worker_control_close_fires_session_end_only_when_agent_did_not()
     worker2.session.agent().run_session_end_hooks().await;
 
     let exit2 = worker2
-        .finish_worker_control(before2, WorkerControl::Close(Some(json!(11))))
+        .finish_worker_control(before2, WorkerControl::Close(Some(json!(11)), writer2))
         .await;
     assert!(exit2);
     assert_eq!(
@@ -352,7 +405,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
     ];
 
     for (label, terminal_event) in cases {
-        let (mut worker, _cmd_tx, mut out_rx, permissions, perm_handler) =
+        let (mut worker, _cmd_tx, mut out_rx, (_, router), perm_handler) =
             make_worker(dir.path(), "s-1", Vec::new(), None, false);
 
         let (other_handler, mut other_rx) = permission_channel();
@@ -369,7 +422,12 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
                 .await
         });
         let other_pending = other_rx.recv().await.expect("other pending");
-        let other_req_id = permissions.register(other_pending, super::CACHEABLE_PERMISSION_OPTIONS);
+        let other_req_id = router
+            .request_permission(other_pending, dir.path(), true)
+            .await
+            .expect("other perm")
+            .expect("other req id");
+        _ = out_rx.recv().await.expect("other perm frame");
 
         let check_task = tokio::spawn(async move {
             perm_handler
@@ -404,7 +462,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
         let (steering_tx, _steering_rx) = steering_channel();
         let outcome = worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream,
                 CancellationToken::new(),
@@ -420,10 +478,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
             _ => assert!(matches!(outcome, PromptOutcome::Done(_))),
         }
 
-        let still_pending = permissions
-            .take(&other_req_id)
-            .expect("other session's permission must remain registered");
-        still_pending.respond(PermissionDecision::Allow);
+        allow_permission(&router, &other_req_id).await;
         assert_eq!(
             other_check.await.expect("other check"),
             PermissionDecision::Allow
@@ -444,11 +499,12 @@ async fn handle_in_flight_command_steer_rejects_unavailable_prompt() {
     ];
 
     for (index, (label, closed_sender, expected_fragment)) in cases.into_iter().enumerate() {
-        let (mut worker, _cmd_tx, mut out_rx, _, _) =
+        let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
             make_worker(dir.path(), "s-steer", Vec::new(), None, false);
         let req_id = json!(index + 1);
         let cmd = SessionCommand::Steer {
             id: Some(req_id.clone()),
+            reply_to: writer,
             message: SteeringMessage::new("redirect", Vec::new()),
             mode: SteeringMode::Queue,
         };
@@ -480,10 +536,12 @@ async fn handle_in_flight_command_steer_rejects_unavailable_prompt() {
 #[tokio::test]
 async fn execute_doctor_command_idle_reports_unavailable_without_runner() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-doctor", Vec::new(), None, false);
 
-    let should_exit = worker.execute_doctor_command_idle(Some(json!(1))).await;
+    let should_exit = worker
+        .execute_doctor_command_idle(1, Some(json!(1)), writer)
+        .await;
 
     assert!(!should_exit);
     let lines = drain_outbound(&mut out_rx);
@@ -546,7 +604,7 @@ async fn write_compaction_failed_respects_client_compaction_capability() {
 #[tokio::test]
 async fn finish_compact_reports_retention_window_on_nothing_to_compact() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, _cmd_tx, mut out_rx, _, _) =
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-1", Vec::new(), None, false);
     let keep_recent_tokens = worker
         .session
@@ -556,7 +614,11 @@ async fn finish_compact_reports_retention_window_on_nothing_to_compact() {
         .keep_recent_tokens;
 
     let closed = worker
-        .finish_compact(Some(json!(7)), Some(Err(CompactionError::NothingToCompact)))
+        .finish_compact(
+            Some(json!(7)),
+            &writer,
+            Some(Err(CompactionError::NothingToCompact)),
+        )
         .await;
 
     assert!(!closed);
@@ -797,7 +859,7 @@ async fn setup_gated_doctor_and_plugin(
 #[tokio::test]
 async fn idle_plugin_command_services_permission_callbacks_without_deadlock() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, router), perm_handler) =
         make_worker(dir.path(), "s-perm-cmd", Vec::new(), None, false);
 
     let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
@@ -813,7 +875,9 @@ async fn idle_plugin_command_services_permission_callbacks_without_deadlock() {
     let worker_task = tokio::spawn(worker.run());
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(1)),
+            reply_to: writer,
             user_message: Message::user("/perm:run"),
         }))
         .expect("send plugin command");
@@ -825,10 +889,7 @@ async fn idle_plugin_command_services_permission_callbacks_without_deadlock() {
     let perm_msg: Value = serde_json::from_str(&perm_line).expect("valid json");
     assert_eq!(perm_msg["method"], json!("session/request_permission"));
     let req_id = perm_msg["id"].as_str().expect("perm request id");
-    permissions
-        .take(req_id)
-        .expect("pending permission registered")
-        .respond(PermissionDecision::Allow);
+    allow_permission(&router, req_id).await;
 
     let mut saw_chunk = false;
     let mut saw_done = false;
@@ -867,7 +928,7 @@ async fn recv_json(rx: &mut mpsc::Receiver<String>, context: &str) -> Value {
 #[tokio::test]
 async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, _, _) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-inflight", Vec::new(), None, false);
 
     let (client, doctor_started, doctor_release, plugin_started, plugin_release) =
@@ -875,14 +936,14 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
 
     let (stream_tx, agent_stream) = unbounded_agent_stream();
     let (steering_tx, mut steering_rx) = steering_channel();
-
     let cancel = CancellationToken::new();
     let cancel_for_drive = cancel.clone();
     let drive_task = tokio::spawn(async move {
+        let tools = ToolRegistry::new();
         worker
             .drive_prompt_stream(
-                Some(&json!(1)),
-                &ToolRegistry::new(),
+                Some((1, &json!(1))),
+                &tools,
                 agent_stream,
                 cancel_for_drive,
                 steering_tx,
@@ -890,18 +951,16 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
             .await
     });
 
-    cmd_tx
-        .send(SessionCommand::Prompt(QueuedPrompt {
-            id: Some(json!(10)),
-            user_message: Message::user("/doctor"),
-        }))
-        .expect("send /doctor");
-    cmd_tx
-        .send(SessionCommand::Prompt(QueuedPrompt {
-            id: Some(json!(11)),
-            user_message: Message::user("/slow:wait"),
-        }))
-        .expect("send /slow:wait");
+    for (id, text) in [(10, "/doctor"), (11, "/slow:wait")] {
+        cmd_tx
+            .send(SessionCommand::Prompt(QueuedPrompt {
+                client_id: 1,
+                id: Some(json!(id)),
+                reply_to: writer.clone(),
+                user_message: Message::user(text),
+            }))
+            .expect("send in-flight command");
+    }
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         doctor_started.notified().await;
@@ -916,6 +975,7 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
     cmd_tx
         .send(SessionCommand::Steer {
             id: Some(json!(12)),
+            reply_to: writer.clone(),
             message: SteeringMessage::new("redirect", Vec::new()),
             mode: SteeringMode::Queue,
         })
@@ -946,6 +1006,7 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
     cmd_tx
         .send(SessionCommand::CancelSession {
             id: Some(json!(13)),
+            reply_to: writer,
         })
         .expect("send cancel");
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), drive_task)
@@ -1040,7 +1101,7 @@ async fn connect_gated_plugin(
 #[tokio::test]
 async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, _, _) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-cancel-req", Vec::new(), None, false);
 
     let (client, doctor_started, _doctor_release, plugin_started, plugin_release) =
@@ -1052,7 +1113,7 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
     let drive_task = tokio::spawn(async move {
         worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream,
                 CancellationToken::new(),
@@ -1063,13 +1124,17 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
 
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(10)),
+            reply_to: writer.clone(),
             user_message: Message::user("/doctor"),
         }))
         .expect("send /doctor");
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(11)),
+            reply_to: writer,
             user_message: Message::user("/slow:wait"),
         }))
         .expect("send /slow:wait");
@@ -1083,6 +1148,7 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
 
     cmd_tx
         .send(SessionCommand::CancelRequest {
+            client_id: 1,
             target_id: json!(10),
         })
         .expect("cancel /doctor");
@@ -1128,21 +1194,25 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
 async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
     for is_close in [true, false] {
         let dir = TempDir::new().expect("tempdir");
-        let (mut worker, cmd_tx, mut out_rx, _, _) =
+        let (mut worker, cmd_tx, mut out_rx, (writer, _), _) =
             make_worker(dir.path(), "s-close-spawned", Vec::new(), None, false);
 
         let (client, doctor_started, _doctor_release, plugin_started, plugin_release) =
             setup_gated_doctor_and_plugin(dir.path(), &mut worker).await;
 
         assert_eq!(
-            worker.spawn_doctor_command_in_flight(Some(json!(10))).await,
+            worker
+                .spawn_doctor_command_in_flight(1, Some(json!(10)), writer.clone())
+                .await,
             WriteStatus::Written
         );
         assert_eq!(
             worker
                 .spawn_plugin_command_in_flight(
                     QueuedPrompt {
+                        client_id: 1,
                         id: Some(json!(11)),
+                        reply_to: writer.clone(),
                         user_message: Message::user("/slow:wait"),
                     },
                     "slow".to_owned(),
@@ -1165,6 +1235,7 @@ async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
             cmd_tx
                 .send(SessionCommand::Close {
                     id: Some(json!(20)),
+                    reply_to: writer,
                 })
                 .expect("send close");
         } else {
@@ -1206,7 +1277,7 @@ async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
 #[tokio::test]
 async fn in_flight_prompt_mode_plugin_sends_cancelled_when_worker_channel_closes() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, _, _) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-prompt-fallback", Vec::new(), None, false);
 
     let plugin_started = Arc::new(Notify::new());
@@ -1231,7 +1302,9 @@ async fn in_flight_prompt_mode_plugin_sends_cancelled_when_worker_channel_closes
         worker
             .spawn_plugin_command_in_flight(
                 QueuedPrompt {
+                    client_id: 1,
                     id: Some(json!(30)),
+                    reply_to: writer,
                     user_message: Message::user("/slow:wait"),
                 },
                 "slow".to_owned(),
@@ -1263,7 +1336,7 @@ async fn in_flight_prompt_mode_plugin_sends_cancelled_when_worker_channel_closes
 #[tokio::test]
 async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, _, _) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-cancel-all", Vec::new(), None, false);
 
     let plugin_started = Arc::new(Notify::new());
@@ -1292,14 +1365,18 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
         HeadlessCommandCatalog::build(true, None, &[("slow".to_owned(), manifest.commands)]);
 
     assert_eq!(
-        worker.spawn_doctor_command_in_flight(Some(json!(10))).await,
+        worker
+            .spawn_doctor_command_in_flight(1, Some(json!(10)), writer.clone())
+            .await,
         WriteStatus::Written
     );
     assert_eq!(
         worker
             .spawn_plugin_command_in_flight(
                 QueuedPrompt {
+                    client_id: 1,
                     id: Some(json!(11)),
+                    reply_to: writer.clone(),
                     user_message: Message::user("/slow:wait"),
                 },
                 "slow".to_owned(),
@@ -1321,6 +1398,7 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
     cmd_tx
         .send(SessionCommand::CancelSession {
             id: Some(json!(12)),
+            reply_to: writer.clone(),
         })
         .expect("send session cancel");
 
@@ -1346,7 +1424,9 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
     cmd_tx
         .send(SessionCommand::EnqueuePrompt {
             queued: QueuedPrompt {
+                client_id: 1,
                 id: Some(json!(13)),
+                reply_to: writer,
                 user_message: Message::user("must-not-run"),
             },
             cancel: raced_cancel,
@@ -1365,7 +1445,7 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
 #[tokio::test]
 async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_command() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, router), perm_handler) =
         make_worker(dir.path(), "s-perm-survive", Vec::new(), None, false);
 
     let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
@@ -1383,7 +1463,7 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
     let drive_task = tokio::spawn(async move {
         let outcome = worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream,
                 CancellationToken::new(),
@@ -1395,7 +1475,9 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
 
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(10)),
+            reply_to: writer,
             user_message: Message::user("/perm:run"),
         }))
         .expect("send in-flight plugin command");
@@ -1423,10 +1505,7 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
         })
     ));
 
-    permissions
-        .take(&req_id)
-        .expect("plugin permission must survive active prompt completion")
-        .respond(PermissionDecision::Allow);
+    allow_permission(&router, &req_id).await;
 
     let mut saw_allow = false;
     let mut saw_done = false;
@@ -1452,7 +1531,7 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
 #[tokio::test]
 async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_command() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, permissions, perm_handler) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, router), perm_handler) =
         make_worker(dir.path(), "s-idle-perm-survive", Vec::new(), None, false);
 
     let (client, manifest) = connect_permission_plugin(Arc::clone(&perm_handler)).await;
@@ -1470,8 +1549,11 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
     worker.command_catalog =
         HeadlessCommandCatalog::build(true, None, &[("perm".to_owned(), manifest.commands)]);
 
+    let doctor_writer = writer.clone();
     let doctor_task = tokio::spawn(async move {
-        let should_exit = worker.execute_doctor_command_idle(Some(json!(1))).await;
+        let should_exit = worker
+            .execute_doctor_command_idle(1, Some(json!(1)), doctor_writer)
+            .await;
         (worker, should_exit)
     });
 
@@ -1481,7 +1563,9 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
 
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(10)),
+            reply_to: writer,
             user_message: Message::user("/perm:run"),
         }))
         .expect("send in-flight plugin command");
@@ -1498,10 +1582,7 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
             .expect("join doctor_task");
     assert!(!should_exit);
 
-    permissions
-        .take(&req_id)
-        .expect("background plugin permission must survive /doctor completion")
-        .respond(PermissionDecision::Allow);
+    allow_permission(&router, &req_id).await;
 
     let mut saw_allow = false;
     let mut saw_plugin_done = false;
@@ -1524,7 +1605,7 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
 #[tokio::test]
 async fn idle_plugin_command_with_manifest_triggers_refresh_callback_and_command_update() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, _cmd_tx, mut out_rx, _permissions, _perm_handler) =
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _perm_handler) =
         make_worker(dir.path(), "s-idle-manifest", Vec::new(), None, false);
 
     let (client, initial_manifest) = connect_manifest_refresh_plugin().await;
@@ -1553,7 +1634,9 @@ async fn idle_plugin_command_with_manifest_triggers_refresh_callback_and_command
 
     let should_exit = worker
         .handle_prompt_submission_idle(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(20)),
+            reply_to: writer,
             user_message: Message::user("/mcp reconnect"),
         })
         .await;
@@ -1596,7 +1679,7 @@ async fn idle_plugin_command_with_manifest_triggers_refresh_callback_and_command
 #[tokio::test]
 async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loop() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, _permissions, _perm_handler) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, _), _perm_handler) =
         make_worker(dir.path(), "s-inflight-manifest", Vec::new(), None, false);
 
     let (client, initial_manifest) = connect_manifest_refresh_plugin().await;
@@ -1625,7 +1708,9 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
 
     let status = worker
         .handle_prompt_submission_in_flight(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(21)),
+            reply_to: writer,
             user_message: Message::user("/mcp reconnect"),
         })
         .await;
@@ -1729,7 +1814,7 @@ async fn idle_queued_manifest_refresh_updates_commands_and_invokes_callback() {
 async fn manifest_refresh_forwards_none_when_dynamic_sections_unsupported_or_error() {
     let dir = TempDir::new().expect("tempdir");
     for (case_name, dynamic_cap) in [("static_capability", false), ("dynamic_query_error", true)] {
-        let (mut worker, _cmd_tx, mut out_rx, _permissions, _perm_handler) =
+        let (mut worker, _cmd_tx, mut out_rx, (writer, _), _perm_handler) =
             make_worker(dir.path(), case_name, Vec::new(), None, false);
 
         let mut initial = ox_core::plugin::PluginManifest::new("mcp", "0.2.0");
@@ -1782,7 +1867,9 @@ async fn manifest_refresh_forwards_none_when_dynamic_sections_unsupported_or_err
 
         let should_exit = worker
             .handle_prompt_submission_idle(QueuedPrompt {
+                client_id: 1,
                 id: Some(json!(30)),
+                reply_to: writer,
                 user_message: Message::user("/mcp reconnect"),
             })
             .await;
@@ -1952,7 +2039,7 @@ fn build_two_tier_pricing_resolver(
 #[tokio::test]
 async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
     let dir = TempDir::new().expect("tempdir");
-    let (mut worker, cmd_tx, mut out_rx, _, _) =
+    let (mut worker, cmd_tx, mut out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-cost-switch", Vec::new(), None, false);
 
     let (cheap_target, resolver) =
@@ -1976,7 +2063,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
     let drive_1 = tokio::spawn(async move {
         let outcome = worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream_1,
                 CancellationToken::new(),
@@ -1989,6 +2076,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
     cmd_tx
         .send(SessionCommand::SetConfigOption {
             id: Some(json!(99)),
+            reply_to: writer,
             config_id: "model".to_owned(),
             value: "expensive".to_owned(),
         })
@@ -2031,7 +2119,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
         .expect("finish turn 2");
     _ = worker
         .drive_prompt_stream(
-            Some(&json!(2)),
+            Some((1, &json!(2))),
             &ToolRegistry::new(),
             agent_stream_2,
             CancellationToken::new(),
@@ -2060,7 +2148,7 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
             &dir.path().display().to_string(),
         )
         .expect("create session");
-    let (mut worker, _cmd_tx, mut out_rx, _, _) = make_worker(
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) = make_worker(
         dir.path(),
         "s-reject",
         Vec::new(),
@@ -2079,7 +2167,7 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
 
     let outcome = worker
         .drive_prompt_stream(
-            Some(&json!(1)),
+            Some((1, &json!(1))),
             &ToolRegistry::new(),
             agent_stream,
             CancellationToken::new(),
@@ -2121,7 +2209,14 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
     assert!(done.prompt_rejected);
     assert!(
         !worker
-            .finish_prompt_turn(Some(json!(2)), 0, 0, Message::user("blocked prompt"), done)
+            .finish_prompt_turn(
+                Some(json!(2)),
+                &writer,
+                0,
+                0,
+                Message::user("blocked prompt"),
+                done,
+            )
             .await
     );
     let reply = recv_json(&mut out_rx, "cancel reply").await;
@@ -2196,7 +2291,7 @@ async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
         .path()
         .join("skills")]));
 
-    let (mut worker, _cmd_tx, _out_rx, _, _) =
+    let (mut worker, _cmd_tx, _out_rx, (writer, _), _) =
         make_worker(dir.path(), "s-acp-skill", Vec::new(), None, false);
     let agent = AgentTestBuilder::new(dir.path())
         .build()
@@ -2206,7 +2301,9 @@ async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
     worker.command_catalog = catalog;
 
     let queued = QueuedPrompt {
+        client_id: 1,
         id: Some(json!(1)),
+        reply_to: writer,
         user_message: Message::user("/review src/lib.rs"),
     };
     assert!(!worker.handle_prompt_submission_idle(queued).await);

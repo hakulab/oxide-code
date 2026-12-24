@@ -1,5 +1,6 @@
 //! CLI argument parsing, command dispatch, and I/O wiring for `oxide-code`.
 
+mod daemon;
 mod doctor;
 mod headless;
 mod interactive;
@@ -22,6 +23,7 @@ use ox_core::message::Message;
 use ox_core::session::SessionArchiveFilter;
 use ox_core::trust::TrustDecision;
 
+use crate::daemon::{AttachArgs, DaemonCommand, run_attach, run_daemon_command};
 use crate::doctor::{DoctorArgs, run_doctor};
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
@@ -259,6 +261,15 @@ pub(crate) struct AcpArgs {
     /// Session storage flags.
     #[command(flatten)]
     pub(crate) session: SessionStorageArgs,
+    /// Bridge stdio to the local `ox daemon` Unix socket (auto-starting if needed).
+    #[arg(long, conflicts_with = "no_daemon")]
+    pub(crate) daemon: bool,
+    /// Run a standalone in-process ACP server even when `[daemon].enabled = true`.
+    #[arg(long, conflicts_with = "daemon")]
+    pub(crate) no_daemon: bool,
+    /// Path to the `ox daemon` Unix domain socket.
+    #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
+    pub(crate) socket: Option<PathBuf>,
 }
 
 /// Interactive chat TUI flags.
@@ -287,12 +298,27 @@ pub(crate) struct RunArgs {
     /// Session persistence flags.
     #[command(flatten)]
     pub(crate) session: RunSessionArgs,
+    /// Host the session in the local `ox daemon` (auto-starting if needed).
+    #[arg(long, conflicts_with = "no_daemon")]
+    pub(crate) daemon: bool,
+    /// Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`.
+    #[arg(long, conflicts_with = "daemon")]
+    pub(crate) no_daemon: bool,
+    /// Submit the prompt to the daemon and detach immediately while the turn runs in background
+    /// (requires `--daemon` or `[daemon].enabled = true`).
+    #[arg(long, conflicts_with = "no_daemon")]
+    pub(crate) detach: bool,
+    /// Path to the `ox daemon` Unix domain socket.
+    #[arg(long, env = "OX_DAEMON_SOCKET", value_name = "PATH")]
+    pub(crate) socket: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Serve Agent Client Protocol (ACP) clients over stdio.
     Acp(AcpArgs),
+    /// Attach to a live session hosted by `ox daemon`.
+    Attach(AttachArgs),
     /// Launch the interactive terminal UI.
     Chat(ChatArgs),
     /// Send a single prompt to a configured provider and stream the response.
@@ -300,6 +326,15 @@ enum Command {
         /// Prompt and provider flags.
         #[command(flatten)]
         common: PromptArgs,
+    },
+    /// Manage the local session host daemon.
+    Daemon {
+        /// Daemon subcommand action.
+        #[command(subcommand)]
+        action: DaemonCommand,
+        /// Path to the `ox daemon` Unix domain socket.
+        #[arg(long, env = "OX_DAEMON_SOCKET", global = true, value_name = "PATH")]
+        socket: Option<PathBuf>,
     },
     /// Run offline read-only diagnostics for configuration, plugins, hooks, and storage.
     Doctor(DoctorArgs),
@@ -445,7 +480,9 @@ pub async fn run() -> Result<()> {
         None | Some(Command::Chat(_)) => logging::LogMode::Tui,
         Some(
             Command::Acp(_)
+            | Command::Attach(_)
             | Command::Complete { .. }
+            | Command::Daemon { .. }
             | Command::Doctor(_)
             | Command::Mcp { .. }
             | Command::Plugin { .. }
@@ -455,14 +492,20 @@ pub async fn run() -> Result<()> {
     };
     logging::init(log_mode);
     logging::install_panic_hook();
-    dispatch(cli).await
+    Box::pin(dispatch(cli)).await
 }
 
 async fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
-        Some(Command::Acp(acp)) => run_acp(acp).await,
+        Some(Command::Acp(acp)) => Box::pin(run_acp(acp)).await,
+        Some(Command::Attach(attach)) => {
+            run_attach(attach, std::io::stdout(), std::io::stderr()).await
+        }
         Some(Command::Chat(chat)) => run_chat(chat).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
+        Some(Command::Daemon { action, socket }) => {
+            run_daemon_command(action, socket, std::io::stdout()).await
+        }
         Some(Command::Doctor(args)) => run_doctor(args, std::io::stdout()).await,
         Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
         Some(Command::Plugin { action }) => match action {
@@ -570,7 +613,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ChatSessionArgs, Cli, Command, McpCommand, PluginCommand, RunSessionArgs,
+        ChatSessionArgs, Cli, Command, DaemonCommand, McpCommand, PluginCommand, RunSessionArgs,
         SessionStorageArgs, SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
@@ -1298,5 +1341,85 @@ mod tests {
         let vacuum_output = String::from_utf8(stdout).expect("utf8");
         assert!(vacuum_output.contains("Vacuumed session database:"));
         assert!(vacuum_output.contains("reclaimed"));
+    }
+
+    #[test]
+    fn cli_parses_daemon_and_attach_subcommands_and_flags() {
+        let start = Cli::try_parse_from([
+            "ox",
+            "daemon",
+            "start",
+            "--foreground",
+            "--socket",
+            "/tmp/test.sock",
+        ])
+        .expect("parse ox daemon start");
+        assert!(matches!(
+            start.command,
+            Some(Command::Daemon {
+                action: DaemonCommand::Start { foreground: true, .. },
+                ref socket,
+            }) if socket.as_deref() == Some(std::path::Path::new("/tmp/test.sock"))
+        ));
+
+        let stop =
+            Cli::try_parse_from(["ox", "daemon", "stop", "--force"]).expect("parse ox daemon stop");
+        assert!(matches!(
+            stop.command,
+            Some(Command::Daemon {
+                action: DaemonCommand::Stop { force: true },
+                ..
+            })
+        ));
+
+        let status = Cli::try_parse_from(["ox", "daemon", "status", "--json"])
+            .expect("parse ox daemon status");
+        assert!(matches!(
+            status.command,
+            Some(Command::Daemon {
+                action: DaemonCommand::Status { json: true },
+                ..
+            })
+        ));
+
+        let restart =
+            Cli::try_parse_from(["ox", "daemon", "restart"]).expect("parse ox daemon restart");
+        assert!(matches!(
+            restart.command,
+            Some(Command::Daemon {
+                action: DaemonCommand::Restart { .. },
+                ..
+            })
+        ));
+
+        let attach = Cli::try_parse_from(["ox", "attach", "session_1", "--observer"])
+            .expect("parse ox attach");
+        assert!(matches!(
+            attach.command,
+            Some(Command::Attach(ref args)) if args.session_id == "session_1" && args.observer
+        ));
+
+        let run_detach = Cli::try_parse_from(["ox", "run", "--daemon", "--detach", "-p", "hi"])
+            .expect("parse ox run --daemon --detach");
+        assert!(matches!(
+            run_detach.command,
+            Some(Command::Run(ref run)) if run.daemon && run.detach && !run.no_daemon
+        ));
+
+        let acp_daemon =
+            Cli::try_parse_from(["ox", "acp", "--daemon"]).expect("parse ox acp --daemon");
+        assert!(matches!(
+            acp_daemon.command,
+            Some(Command::Acp(ref acp)) if acp.daemon && !acp.no_daemon
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "run", "--daemon", "--no-daemon", "-p", "hi"]).is_err(),
+            "--daemon and --no-daemon must conflict"
+        );
+        assert!(
+            Cli::try_parse_from(["ox", "acp", "--daemon", "--no-daemon"]).is_err(),
+            "acp --daemon and --no-daemon must conflict"
+        );
     }
 }

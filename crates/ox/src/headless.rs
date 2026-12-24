@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use futures_util::StreamExt as _;
 use ox_core::agent::{
     AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
@@ -29,12 +29,35 @@ use crate::workspace::{
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
+    let (daemon_cfg, attachment_max_bytes) = crate::daemon::load_daemon_and_attachment_config(
+        args.workspace.provider.config.as_deref(),
+    )?;
+    let use_daemon = args.daemon || (daemon_cfg.enabled && !args.no_daemon);
+    if use_daemon {
+        let socket_path = ox_daemon::resolve_socket_path(
+            args.socket.as_deref(),
+            daemon_cfg.socket_path.as_deref(),
+        )?;
+        return crate::daemon::run_headless_via_daemon(
+            args,
+            &socket_path,
+            attachment_max_bytes,
+            std::io::stdout(),
+            std::io::stderr(),
+        )
+        .await;
+    }
+    if args.detach {
+        bail!("--detach requires --daemon or [daemon].enabled = true");
+    }
+
     let ws = WorkspaceRuntime::resolve(
         &args.workspace,
         resolve_default_config_path(),
         ResolveWorkspaceOptions::default(),
     )
     .await?;
+
     let session_mode = args.session.to_mode();
     let store =
         open_optional_session_store(session_mode.as_ref(), args.session.storage.session_db)?;
