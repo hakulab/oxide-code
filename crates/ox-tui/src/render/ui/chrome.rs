@@ -304,11 +304,6 @@ impl<'a> ActivityParts<'a> {
     }
 }
 
-fn running_tool_label(name: &str) -> String {
-    let name = crate::sanitize_body_line(name);
-    format!("Running {name}...")
-}
-
 pub(super) fn build_activity_parts<'a>(
     app: &App,
     config: &'a TuiConfig,
@@ -374,6 +369,11 @@ pub(super) fn build_side_chat_activity_parts<'a>(
         side.elapsed_turn_secs(app.task_clock_now()),
         None,
     )
+}
+
+fn running_tool_label(name: &str) -> String {
+    let name = crate::sanitize_body_line(name);
+    format!("Running {name}...")
 }
 
 pub(super) fn resolve_activity_notice_layout(

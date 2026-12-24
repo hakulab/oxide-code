@@ -300,10 +300,8 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
     _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
 
     app.set_task_clock_override(Some(start + Duration::from_secs(5)));
-    let spinner = format!(
-        "{} Side chat",
-        app.tui_config().glyphs.spinner_frame(app.spinner_tick())
-    );
+    let frame = app.tui_config().glyphs.spinner_frame(app.spinner_tick());
+    let spinner = format!("{frame} Side chat");
     let wide_busy = render_to_string(&app, 150, 24);
     assert!(!wide_busy.contains(&spinner));
     assert!(!wide_busy.contains("Ctrl+C close"));
