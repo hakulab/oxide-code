@@ -137,17 +137,11 @@
           package = self.packages.${system}.default;
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          linux-bwrap-wrapper =
-            let
-              esc = pkgs.lib.escapeShellArg;
-              bwrapBin = pkgs.lib.makeBinPath [ pkgs.bubblewrap ];
-            in
-            pkgs.runCommand "ox-linux-bwrap-wrapper-check" { } ''
-              grep -aFq -- ${esc bwrapBin} ${self.packages.${system}.ox}/bin/ox
-              ${self.packages.${system}.ox}/bin/ox --version > /dev/null
-              ${self.packages.${system}.default}/bin/ox --version > /dev/null
-              touch $out
-            '';
+          linux-bwrap-wrapper = pkgs.runCommand "ox-linux-bwrap-wrapper-check" {
+            BWRAP_BIN = pkgs.lib.makeBinPath [ pkgs.bubblewrap ];
+            OX_CORE = self.packages.${system}.ox;
+            OX_DEFAULT = self.packages.${system}.default;
+          } (builtins.readFile ./nix/check-linux-bwrap.sh);
         };
 
         # ------------------------------------------------------------------------------------------
