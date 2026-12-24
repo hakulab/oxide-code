@@ -369,52 +369,27 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
         "expected sandbox hint in background task log: {denied_log}"
     );
 
-    let (normal_out, normal_log) = run_adopted_task(
-        &ctx,
-        "sh command.sh stderr-failure",
-        b"",
-        Some(Arc::clone(&runtime)),
-    )
-    .await;
-    assert!(
-        !normal_out.content.contains("[sandbox:"),
-        "normal failure must not emit sandbox hint: {}",
-        normal_out.content
-    );
-    assert!(
-        !normal_log.contains("[sandbox:"),
-        "normal failure log must not emit sandbox hint: {normal_log}"
-    );
-    let has_sandbox_field = normal_out.display.as_ref().is_some_and(|display| {
-        display.blocks.iter().any(|block| {
-            matches!(
-                block,
-                DisplayBlock::Fields { fields, .. }
-                    if fields.iter().any(|field| field.key == "sandbox")
-            )
-        })
-    });
-    assert!(
-        !has_sandbox_field,
-        "normal failure must not include sandbox display field"
-    );
-
-    let (unsandboxed_out, unsandboxed_log) = run_adopted_task(
-        &ctx,
-        "sh command.sh permission-denied",
-        b"Permission ",
-        None,
-    )
-    .await;
-    assert!(
-        !unsandboxed_out.content.contains("[sandbox:"),
-        "unsandboxed failure must not emit sandbox hint: {}",
-        unsandboxed_out.content
-    );
-    assert!(
-        !unsandboxed_log.contains("[sandbox:"),
-        "unsandboxed failure log must not emit sandbox hint: {unsandboxed_log}"
-    );
+    for (command, seed, sandbox) in [
+        ("sh command.sh stderr-failure", "", Some(runtime)),
+        ("sh command.sh permission-denied", "Permission ", None),
+    ] {
+        let (out, log) = run_adopted_task(&ctx, command, seed.as_bytes(), sandbox).await;
+        assert!(
+            !out.content.contains("[sandbox:"),
+            "{command}: unexpected hint"
+        );
+        assert!(!log.contains("[sandbox:"), "{command}: unexpected log hint");
+        let has_sandbox_field = out.display.as_ref().is_some_and(|display| {
+            display.blocks.iter().any(|block| {
+                matches!(
+                    block,
+                    DisplayBlock::Fields { fields, .. }
+                        if fields.iter().any(|field| field.key == "sandbox")
+                )
+            })
+        });
+        assert!(!has_sandbox_field, "{command}: unexpected sandbox field");
+    }
 }
 
 async fn run_adopted_task(
