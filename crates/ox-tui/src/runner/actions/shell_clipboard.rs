@@ -1,11 +1,14 @@
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::Result;
 use ox_core::agent::CancellationToken;
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
@@ -24,6 +27,9 @@ use crate::transcript::text_line_and_byte_counts;
 pub(in crate::runner) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 const CLIPBOARD_NOTICE_TTL: Duration = Duration::from_secs(4);
 const CLIPBOARD_COPY_NOTICE_KEY: &str = "clipboard.copy";
+
+static CLIPBOARD_WRITE_GEN: AtomicU64 = AtomicU64::new(0);
+static CLIPBOARD_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 pub(in crate::runner) fn spawn_diff_refresh(
     app: &App,
@@ -153,8 +159,16 @@ pub(in crate::runner) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> St
 pub(super) fn copy_and_report(app: &mut App, text: &str, copied_block: Option<CodeBlockId>) {
     copy_and_report_to(app, &mut io::stdout(), text, copied_block);
     if !is_ssh_session() {
+        let generation = CLIPBOARD_WRITE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
         let owned = text.to_owned();
-        _ = tokio::task::spawn_blocking(move || write_local_clipboard(&owned));
+        _ = tokio::task::spawn_blocking(move || {
+            write_local_clipboard_if_current(
+                &CLIPBOARD_WRITE_GEN,
+                &CLIPBOARD_WRITE_LOCK,
+                generation,
+                || write_local_clipboard(&owned),
+            );
+        });
     }
 }
 
@@ -194,6 +208,22 @@ pub(in crate::runner) fn copy_and_report_to<W: io::Write>(
             .with_default_action_hint()
             .queued_for(CLIPBOARD_NOTICE_TTL),
     );
+}
+
+// Serialize local clipboard writes and drop superseded ones so a slower PowerShell write for an
+// earlier copy cannot overwrite a newer fast copy.
+fn write_local_clipboard_if_current(
+    current_gen: &AtomicU64,
+    lock: &Mutex<()>,
+    generation: u64,
+    write: impl FnOnce(),
+) -> bool {
+    let _guard = lock_unpoisoned(lock);
+    if current_gen.load(Ordering::Acquire) != generation {
+        return false;
+    }
+    write();
+    true
 }
 
 pub(super) fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<BackgroundEvent>) {
@@ -280,4 +310,68 @@ where
             result,
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+
+    use super::write_local_clipboard_if_current;
+
+    #[test]
+    fn write_local_clipboard_if_current_runs_current_and_skips_superseded() {
+        let current_gen = AtomicU64::new(2);
+        let lock = Mutex::new(());
+        let mut written = Vec::new();
+
+        let ran_current = write_local_clipboard_if_current(&current_gen, &lock, 2, || {
+            written.push("current");
+        });
+        let ran_stale = write_local_clipboard_if_current(&current_gen, &lock, 1, || {
+            written.push("stale");
+        });
+
+        assert!(ran_current);
+        assert!(!ran_stale);
+        assert_eq!(written, vec!["current"]);
+    }
+
+    #[test]
+    fn write_local_clipboard_if_current_drops_waiter_superseded_while_locked() {
+        let current_gen = Arc::new(AtomicU64::new(1));
+        let lock = Arc::new(Mutex::new(()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let gen_holder = Arc::clone(&current_gen);
+        let lock_holder = Arc::clone(&lock);
+        let holder = thread::spawn(move || {
+            write_local_clipboard_if_current(&gen_holder, &lock_holder, 1, || {
+                entered_tx.send(()).expect("signal holder entered");
+                release_rx.recv().expect("wait for release");
+            })
+        });
+
+        entered_rx.recv().expect("holder acquired lock");
+
+        current_gen.store(2, Ordering::Release);
+        let gen_stale = Arc::clone(&current_gen);
+        let lock_stale = Arc::clone(&lock);
+        let stale_ran_body = Arc::new(AtomicU64::new(0));
+        let stale_ran_body_clone = Arc::clone(&stale_ran_body);
+        let waiter = thread::spawn(move || {
+            write_local_clipboard_if_current(&gen_stale, &lock_stale, 2, || {
+                stale_ran_body_clone.fetch_add(1, Ordering::Relaxed);
+            })
+        });
+
+        current_gen.store(3, Ordering::Release);
+        release_tx.send(()).expect("release holder");
+
+        assert!(holder.join().expect("holder thread"));
+        assert!(!waiter.join().expect("waiter thread"));
+        assert_eq!(stale_ran_body.load(Ordering::Relaxed), 0);
+    }
 }

@@ -108,7 +108,7 @@ When `skill` and `command` share the same prefix, line-start completion merges c
 
 See [Overlays and Completion] for completion popup navigation keys.
 
-[^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app. Outside SSH sessions, `ox` also performs a best-effort local OS clipboard write (`pbcopy`, `wl-copy`, `xclip`, or `clip.exe`) so local terminals and multiplexers without OSC 52 passthrough still copy cleanly.
+[^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app. Outside SSH sessions, `ox` also performs a best-effort local OS clipboard write (`pbcopy`, `wl-copy`, `xclip`, or on WSL `clip.exe` for pure ASCII and `powershell.exe` / `pwsh.exe` for UTF-8) so local terminals and multiplexers without OSC 52 passthrough still copy cleanly.
 
 [^export]: `/export [path]` writes user messages, assistant replies, collapsible `<details>` tool calls, and local shell commands as GitHub Flavored Markdown, skipping thinking blocks, system notices, and rendered help or stats panels. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
 
