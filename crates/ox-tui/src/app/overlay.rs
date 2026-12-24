@@ -482,9 +482,10 @@ impl App {
         } else {
             self.format_unavailable_classifier_status()
         };
+        let prefix = self.command_prefix();
         vec![
             status_line,
-            "Run /doctor to inspect active hooks and guard rules.".to_owned(),
+            format!("Run {prefix}doctor to inspect active hooks and guard rules."),
         ]
     }
 
@@ -568,8 +569,9 @@ impl App {
                 .as_deref()
                 .and_then(first_line_compact)
                 .unwrap_or_else(|| "unavailable".to_owned());
+            let prefix = self.command_prefix();
             return format!(
-                "Auto unavailable: {plugin_name} failed ({reason}). Run /plugin reload or /doctor."
+                "Auto unavailable: {plugin_name} failed ({reason}). Run {prefix}plugin reload or {prefix}doctor."
             );
         }
 

@@ -18,7 +18,7 @@ use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::permissions::{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode};
 use ox_core::plugin::{
-    PluginClient, PluginHint, PluginLifecycleEvent, PluginManager, PluginTaskEvent,
+    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginManager, PluginTaskEvent,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
@@ -105,7 +105,6 @@ pub(crate) struct PreparedSinglePlugin {
     pub(crate) config_name: String,
     pub(crate) client: Result<Arc<PluginClient>, String>,
     pub(crate) prompt_sections: Vec<PromptSection>,
-    pub(crate) reloaded_extensions: WorkspaceExtensions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,11 +599,9 @@ impl WorkspaceRuntime {
         config_name_override: Option<&str>,
         host_callback: Arc<WorkspaceHostCallback>,
         lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
-        reloaded_extensions: WorkspaceExtensions,
+        plugins: &[PluginConfig],
     ) -> Result<PreparedSinglePlugin> {
-        let Some(plugin_cfg) =
-            find_plugin_config(&reloaded_extensions.plugins, target, config_name_override)
-        else {
+        let Some(plugin_cfg) = find_plugin_config(plugins, target, config_name_override) else {
             bail!("plugin `{target}` is not configured");
         };
         let config_name = plugin_cfg.name.clone();
@@ -620,7 +617,6 @@ impl WorkspaceRuntime {
                     config_name,
                     client: Ok(client),
                     prompt_sections,
-                    reloaded_extensions,
                 })
             }
 
@@ -628,7 +624,6 @@ impl WorkspaceRuntime {
                 config_name,
                 client: Err(err.to_string()),
                 prompt_sections: Vec::new(),
-                reloaded_extensions,
             }),
         }
     }

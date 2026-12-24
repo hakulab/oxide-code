@@ -564,7 +564,7 @@ impl PluginReloader for WorkspacePluginReloader {
                 config_override.as_deref(),
                 Arc::clone(&self.host_callback),
                 self.lifecycle_tx.as_ref(),
-                reloaded_extensions,
+                &reloaded_extensions.plugins,
             )
             .await?;
         Ok(PreparedPlugins::new(prepared))
@@ -582,7 +582,7 @@ impl PluginReloader for WorkspacePluginReloader {
                 error: Some("internal error: mismatched prepared single plugin payload".to_owned()),
             };
         };
-        let ws = self.swap_reloaded_extensions(Some(prepared.reloaded_extensions));
+        let ws = self.current_ws();
 
         self.host_callback
             .fail_plugin_tasks(name, "plugin reloaded");

@@ -1493,14 +1493,7 @@ async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
 
     assert!(!agent.hooks().has_permission_classifier());
     _ = write_two_plugin_chat_config(dir.path(), cfg_file.path()).await;
-    let mut config = tokio::fs::read_to_string(cfg_file.path()).await.unwrap();
-    config.push_str(indoc! {r#"
-
-        [[hooks]]
-        event = "PermissionRequest"
-        command = ["true"]
-    "#});
-    tokio::fs::write(cfg_file.path(), config).await.unwrap();
+    update_plugin_config_for_reload(cfg_file.path()).await;
 
     let reload_prepared = reloader
         .prepare(true)
@@ -1589,6 +1582,21 @@ async fn write_two_plugin_chat_config(
     (shutdown_a, shutdown_b, chat)
 }
 
+async fn update_plugin_config_for_reload(path: &Path) {
+    let mut config = tokio::fs::read_to_string(path)
+        .await
+        .unwrap()
+        .replace("/prompt-a", "/updated-a")
+        .replace("/prompt-b", "/updated-b");
+    config.push_str(indoc! {r#"
+
+        [[hooks]]
+        event = "PermissionRequest"
+        command = ["true"]
+    "#});
+    tokio::fs::write(path, config).await.unwrap();
+}
+
 #[tokio::test]
 async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_target_plugin() {
     let dir = TempDir::new().expect("temp dir");
@@ -1605,6 +1613,7 @@ async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_targe
     assert_eq!(initial.plugins.len(), 2);
     assert_eq!(initial.failed, Vec::<(String, String)>::new());
 
+    update_plugin_config_for_reload(cfg_file.path()).await;
     let prepared_one = reloader.prepare_one("plugin-a").await.expect("prepare_one");
     let single = reloader.apply_one(&mut agent, "plugin-a", prepared_one);
     assert!(matches!(
@@ -1614,6 +1623,10 @@ async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_targe
             error: None,
         }
     ));
+
+    assert!(dir.path().join("updated-a").exists());
+    assert!(!dir.path().join("updated-b").exists());
+    assert!(!agent.hooks().has_permission_classifier());
 
     for _ in 0..40 {
         if shutdown_a.exists() {
