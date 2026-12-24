@@ -1248,6 +1248,9 @@ impl App {
         self.fullscreen_notice = None;
         self.mouse_gesture = MouseGesture::Idle;
         let previous = self.fullscreen.take();
+        if matches!(previous, Some(FullscreenMode::Resume(_))) {
+            self.refresh_recent_sessions();
+        }
         if previous.is_some() && self.overlay.is_none() && self.active_permission.is_none() {
             self.promote_next_permission();
         }

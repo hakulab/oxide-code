@@ -1210,7 +1210,6 @@ impl App {
             ResumeOutcome::Close => {
                 _ = self.take_fullscreen();
                 self.last_click = None;
-                self.refresh_recent_sessions();
                 None
             }
             ResumeOutcome::Action(action) => {
