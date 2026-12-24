@@ -7,7 +7,6 @@ pub mod team;
 mod tool;
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -325,10 +324,7 @@ impl AgentSpawner {
         let lifecycle = spec.lifecycle;
         let fire_hooks = spec.fire_hooks;
         let is_new_session = matches!(spec.persistence, SpawnPersistence::PersistNew { .. });
-        let prefix_len = match &spec.context {
-            SpawnContext::Fresh => 0,
-            SpawnContext::Fork(history) => history.len(),
-        };
+        let prefix_len = spec.context.history_len();
 
         let SpawnRun {
             mut stream,
@@ -445,6 +441,15 @@ impl AgentSpawner {
         spec: SpawnSpec,
         options: RunOptions,
     ) -> Result<SpawnRun, SpawnError> {
+        self.spawn_stream_with_system(spec, options)
+            .map(|(run, _)| run)
+    }
+
+    fn spawn_stream_with_system(
+        &self,
+        spec: SpawnSpec,
+        options: RunOptions,
+    ) -> Result<(SpawnRun, Option<String>), SpawnError> {
         let max_depth = spec.max_depth.unwrap_or(self.default_max_depth);
         if self.current_depth >= max_depth {
             return Err(SpawnError::MaxDepthExceeded {
@@ -505,6 +510,11 @@ impl AgentSpawner {
             tool_ctx = tool_ctx.with_session_id(session_id);
         }
 
+        let resolved_system = match (&spec.context, spec.lifecycle) {
+            (_, SpawnLifecycle::OneShot) => None,
+            (SpawnContext::Continue(_), _) => spec.system_prompt,
+            (_, SpawnLifecycle::Persistent) => config.system.clone(),
+        };
         let mut agent = Agent::new(target.wire, child_tools, tool_ctx, config)
             .with_skills(Arc::clone(&self.skills));
         if let Some(handle) = &self.session_mode {
@@ -536,20 +546,20 @@ impl AgentSpawner {
             agent = agent.with_permission_handler(Arc::clone(handler));
         }
 
-        let mut messages = match spec.context {
-            SpawnContext::Fresh => Vec::new(),
-            SpawnContext::Fork(history) => history,
-        };
+        let mut messages = spec.context.into_history();
         messages.push(Message::user(spec.prompt));
 
         let stream = agent.run(messages, options);
-        Ok(SpawnRun {
-            stream,
-            session_id: persisted_session_id,
-            model: resolved_model_display,
-            provider: resolved_provider,
-            resolution: resolved_resolution,
-        })
+        Ok((
+            SpawnRun {
+                stream,
+                session_id: persisted_session_id,
+                model: resolved_model_display,
+                provider: resolved_provider,
+                resolution: resolved_resolution,
+            },
+            resolved_system,
+        ))
     }
 
     /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child
@@ -679,7 +689,7 @@ impl AgentSpawner {
             .unwrap_or_default()
     }
 
-    pub(super) fn default_model_summary(&self) -> DefaultModelSummary {
+    fn default_model_summary(&self) -> DefaultModelSummary {
         self.model_resolver
             .as_ref()
             .and_then(|resolver| resolver.default_model_summary())
@@ -808,30 +818,6 @@ impl AgentSpawner {
         config
     }
 
-    fn append_spawn_tool_context(
-        &self,
-        system: &mut Option<String>,
-        context: &SpawnContext,
-        child_tools: &ToolRegistry,
-        child_read_only: bool,
-    ) {
-        match context {
-            SpawnContext::Fresh => {
-                let deferred_specs = child_tools.deferred_specs_for_mode(false);
-                if let Some(catalog) = format_deferred_tools_section(&deferred_specs) {
-                    append_system_context(system, &catalog);
-                }
-            }
-            SpawnContext::Fork(_) => {
-                if let Some(notice) =
-                    format_fork_tool_restriction_notice(&self.tools, child_tools, child_read_only)
-                {
-                    append_system_context(system, &notice);
-                }
-            }
-        }
-    }
-
     fn build_child_registry(
         &self,
         allowed_tools: Option<&[String]>,
@@ -868,6 +854,31 @@ impl AgentSpawner {
         }
 
         Arc::new(child)
+    }
+
+    fn append_spawn_tool_context(
+        &self,
+        system: &mut Option<String>,
+        context: &SpawnContext,
+        child_tools: &ToolRegistry,
+        child_read_only: bool,
+    ) {
+        match context {
+            SpawnContext::Fresh => {
+                let deferred_specs = child_tools.deferred_specs_for_mode(false);
+                if let Some(catalog) = format_deferred_tools_section(&deferred_specs) {
+                    append_system_context(system, &catalog);
+                }
+            }
+            SpawnContext::Fork(_) => {
+                if let Some(notice) =
+                    format_fork_tool_restriction_notice(&self.tools, child_tools, child_read_only)
+                {
+                    append_system_context(system, &notice);
+                }
+            }
+            SpawnContext::Continue(_) => {}
+        }
     }
 }
 
@@ -908,31 +919,28 @@ fn format_fork_tool_restriction_notice(
         );
     }
 
-    let listed: Vec<String> = removed_eager
+    let mut listed: Vec<String> = removed_eager
         .into_iter()
         .chain(removed_deferred)
         .take(MAX_FORK_REMOVED_TOOLS)
         .map(|name| format!("`{name}`"))
         .collect();
-    let mut unavailable = listed.join(", ");
     if total_removed > MAX_FORK_REMOVED_TOOLS {
         let remaining = total_removed - MAX_FORK_REMOVED_TOOLS;
-        _ = write!(unavailable, ", ... (+{remaining} more)");
+        listed.push(format!("... ({remaining} more)"));
     }
-
-    if child_read_only {
-        Some(formatdoc! {"
-            ## Tool Restrictions
-
-            This is a read-only forked session. Tools from the parent conversation that are unavailable here: {unavailable}. Do not attempt to call them or claim they are available."
-        })
+    let unavailable = listed.join(", ");
+    let lead = if child_read_only {
+        "This is a read-only forked session."
     } else {
-        Some(formatdoc! {"
-            ## Tool Restrictions
+        "This forked session has a restricted tool set."
+    };
 
-            This forked session has a restricted tool set. Tools from the parent conversation that are unavailable here: {unavailable}. Do not attempt to call them or claim they are available."
-        })
-    }
+    Some(formatdoc! {"
+        ## Tool Restrictions
+
+        {lead} Tools from the parent conversation that are unavailable here: {unavailable}. Do not attempt to call them or claim they are available."
+    })
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {

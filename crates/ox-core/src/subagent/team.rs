@@ -452,10 +452,7 @@ impl TeamHandle {
                 build_teammate_spawner(&base_spawner, &self.mailbox, &name)
             }
         };
-        let initial_prefix_len = match &spec.context {
-            SpawnContext::Fresh => 0,
-            SpawnContext::Fork(history) => history.len(),
-        };
+        let initial_prefix_len = spec.context.history_len();
 
         let (steering_tx, steering_rx) = steering_channel();
         let notify = self.mailbox.register(name.clone(), steering_tx);
@@ -469,14 +466,16 @@ impl TeamHandle {
             .with_steering(steering_rx)
             .with_cancel(cancel.clone())
             .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
-        let initial_run = match spawner.spawn_stream(initial_spec, run_options) {
-            Ok(run) => run,
-            Err(err) => {
-                self.mailbox.unregister(&name);
-                self.rollback_slot(&name, previous_entry);
-                return Err(err);
-            }
-        };
+        let (initial_run, system) =
+            match spawner.spawn_stream_with_system(initial_spec, run_options) {
+                Ok(run) => run,
+                Err(err) => {
+                    self.mailbox.unregister(&name);
+                    self.rollback_slot(&name, previous_entry);
+                    return Err(err);
+                }
+            };
+        spec.system_prompt = system;
 
         Ok(PreparedSpawn {
             name,
@@ -1304,7 +1303,7 @@ async fn next_persistent_run(
 
     let mut next_spec = ctx.base_spec.clone();
     next_spec.prompt = prompt;
-    next_spec.context = SpawnContext::Fork(messages);
+    next_spec.context = SpawnContext::Continue(messages);
     next_spec.lifecycle = SpawnLifecycle::Persistent;
     next_spec.persistence = session_id.map_or(SpawnPersistence::Ephemeral, |id| {
         SpawnPersistence::AttachSession(id.to_owned())

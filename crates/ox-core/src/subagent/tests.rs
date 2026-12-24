@@ -27,7 +27,7 @@ use crate::test_support::{
     TEST_MODEL_ALT, error_turn, events_turn, find_tool_result, hook_response, mock_hook_command,
     test_manifest, test_provider_config, text_turn, text_turn_with_usage, tool_call_turn,
 };
-use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolError, ToolOutput};
+use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, Tool, ToolError, ToolOutput};
 
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
@@ -90,6 +90,7 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
         .as_deref()
         .expect("forked system prompt should be present");
     assert!(system.starts_with("be concise\n\n## Tool Restrictions\n"));
+    assert!(system.contains("This forked session has a restricted tool set."));
     assert!(system.contains("`bash`"));
     assert!(system.contains("`edit`"));
     assert!(system.contains("`write`"));
@@ -823,7 +824,7 @@ async fn fresh_subagent_receives_filtered_deferred_catalog_and_can_load_schemas(
     let wire = Arc::new(ScriptedWire::from_turns([
         tool_call_turn(
             "call_load",
-            crate::tools::LOAD_TOOL_SCHEMAS_NAME,
+            LOAD_TOOL_SCHEMAS_NAME,
             json!({ "names": ["docs__private_read"] }),
         ),
         tool_call_turn("call_private", "docs__private_read", json!({})),
@@ -868,8 +869,7 @@ async fn fresh_subagent_receives_filtered_deferred_catalog_and_can_load_schemas(
         "docs__mutate".to_owned(),
     ]);
 
-    let result = spawner.spawn(spec).await.unwrap();
-    assert_eq!(result.text, "loaded and ran");
+    spawner.spawn(spec).await.unwrap();
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 3);
@@ -885,11 +885,15 @@ async fn fresh_subagent_receives_filtered_deferred_catalog_and_can_load_schemas(
     assert!(!system.contains("other__excluded"));
 
     let turn0_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
-    assert!(turn0_tools.contains(&crate::tools::LOAD_TOOL_SCHEMAS_NAME));
+    assert!(turn0_tools.contains(&LOAD_TOOL_SCHEMAS_NAME));
     assert!(!turn0_tools.contains(&"docs__private_read"));
 
     let turn1_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
     assert!(turn1_tools.contains(&"docs__private_read"));
+    assert_eq!(
+        find_tool_result(&requests[2], "call_private"),
+        Some(("ok", false))
+    );
 }
 
 #[tokio::test]
@@ -928,6 +932,7 @@ async fn fresh_subagent_without_deferred_tools_and_forked_subagent_omit_deferred
         .with_default_system(Some("Parent prompt with existing catalog.".to_owned()));
     let mut fork_spec = SpawnSpec::new("follow up", dir.path());
     fork_spec.context = SpawnContext::Fork(vec![Message::user("prior")]);
+    fork_spec.lifecycle = SpawnLifecycle::Persistent;
     fork_spawner.spawn(fork_spec).await.unwrap();
 
     let fork_requests = wire_fork.recorded_requests();
@@ -936,12 +941,10 @@ async fn fresh_subagent_without_deferred_tools_and_forked_subagent_omit_deferred
         .as_deref()
         .expect("forked system prompt");
     assert_eq!(fork_system, "Parent prompt with existing catalog.");
-    assert!(!fork_system.contains("## Deferred Tools"));
 }
 
 #[tokio::test]
-async fn read_only_persistent_fork_receives_tool_restriction_notice_excluding_kept_and_parent_hidden()
- {
+async fn read_only_fork_notice_lists_only_removed_parent_visible_tools() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
         "side chat reply",
@@ -983,29 +986,6 @@ async fn read_only_persistent_fork_receives_tool_restriction_notice_excluding_ke
     assert!(!system.contains("mcp__secret_mutate"));
 }
 
-#[tokio::test]
-async fn unrestricted_fork_omits_tool_restriction_notice() {
-    let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
-        "full fork",
-        4,
-        2,
-    )]));
-    let tools = Arc::new(stub_registry(&["read", "write"]));
-    let spawner = AgentSpawner::new(wire.clone(), tools, TEST_MODEL)
-        .with_default_system(Some("Parent prompt.".to_owned()));
-
-    let mut spec = SpawnSpec::new("continue", dir.path());
-    spec.context = SpawnContext::Fork(vec![Message::user("prior")]);
-    spec.lifecycle = SpawnLifecycle::Persistent;
-
-    spawner.spawn(spec).await.unwrap();
-    assert_eq!(
-        wire.recorded_requests()[0].system.as_deref(),
-        Some("Parent prompt.")
-    );
-}
-
 #[test]
 fn fork_tool_restriction_notice_prioritizes_eager_tools_before_deferred_when_truncated() {
     let mut parent = ToolRegistry::new();
@@ -1033,7 +1013,7 @@ fn fork_tool_restriction_notice_prioritizes_eager_tools_before_deferred_when_tru
         assert!(notice.contains(&format!("`a_deferred_{idx:02}`")));
     }
     assert!(!notice.contains("`a_deferred_15`"));
-    assert!(notice.contains(", ... (+5 more)"));
+    assert!(notice.contains(", ... (5 more)"));
 }
 
 #[tokio::test]

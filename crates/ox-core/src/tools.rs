@@ -337,34 +337,21 @@ impl ToolRegistry {
 
     /// Returns the [`ToolSpec`] for every registered tool in deterministic name order.
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.tools
-            .values()
-            .filter(|tool| tool.is_available())
-            .map(|tool| tool.spec())
-            .filter(|spec| self.allows_in_mode(spec, false))
-            .collect()
+        self.available_specs_for_mode(false).collect()
     }
 
     /// Returns `true` if any registered tool matching `read_only` filtering has
     /// [`ToolSpec::deferred`] set.
     pub fn has_deferred_for_mode(&self, read_only: bool) -> bool {
-        self.tools.values().any(|tool| {
-            if !tool.is_available() {
-                return false;
-            }
-            let spec = tool.spec();
-            spec.deferred && self.allows_in_mode(&spec, read_only)
-        })
+        self.available_specs_for_mode(read_only)
+            .any(|spec| spec.deferred)
     }
 
     /// Returns [`ToolSpec`] entries for all available deferred tools matching `read_only`
     /// filtering in deterministic name order.
-    pub fn deferred_specs_for_mode(&self, read_only: bool) -> Vec<ToolSpec> {
-        self.tools
-            .values()
-            .filter(|tool| tool.is_available())
-            .map(|tool| tool.spec())
-            .filter(|spec| spec.deferred && self.allows_in_mode(spec, read_only))
+    pub(crate) fn deferred_specs_for_mode(&self, read_only: bool) -> Vec<ToolSpec> {
+        self.available_specs_for_mode(read_only)
+            .filter(|spec| spec.deferred)
             .collect()
     }
 
@@ -375,15 +362,17 @@ impl ToolRegistry {
         active_deferred: &BTreeSet<&str>,
         read_only: bool,
     ) -> Vec<ToolSpec> {
+        self.available_specs_for_mode(read_only)
+            .filter(|spec| !spec.deferred || active_deferred.contains(spec.name.as_str()))
+            .collect()
+    }
+
+    fn available_specs_for_mode(&self, read_only: bool) -> impl Iterator<Item = ToolSpec> + '_ {
         self.tools
             .values()
             .filter(|tool| tool.is_available())
             .map(|tool| tool.spec())
-            .filter(|spec| {
-                self.allows_in_mode(spec, read_only)
-                    && (!spec.deferred || active_deferred.contains(spec.name.as_str()))
-            })
-            .collect()
+            .filter(move |spec| self.allows_in_mode(spec, read_only))
     }
 
     /// Dispatches a tool call by name.
@@ -456,7 +445,7 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
 /// Formats a markdown system-prompt section advertising deferred `specs` loadable via
 /// [`LOAD_TOOL_SCHEMAS_NAME`], or `None` when `specs` is empty.
 #[must_use]
-pub fn format_deferred_tools_section(specs: &[ToolSpec]) -> Option<String> {
+pub(crate) fn format_deferred_tools_section(specs: &[ToolSpec]) -> Option<String> {
     if specs.is_empty() {
         return None;
     }
@@ -484,6 +473,10 @@ pub fn format_deferred_tools_section(specs: &[ToolSpec]) -> Option<String> {
         content.push('\n');
         append_deferred_tool_entries(&mut content, &ungrouped);
         return Some(content);
+    }
+
+    if let Some(other) = grouped.get_mut("other") {
+        other.append(&mut ungrouped);
     }
 
     for (prefix, group_specs) in grouped {
@@ -757,6 +750,47 @@ mod tests {
     }
 
     #[test]
+    fn deferred_specs_for_mode_filters_by_mode_and_subagent_visibility() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool::new("eager_read").read_only()));
+        registry.register(Arc::new(StubTool::new("mcp__zeta_write").deferred()));
+        registry.register(Arc::new(
+            StubTool::new("mcp__alpha_read").deferred().read_only(),
+        ));
+        registry.register(Arc::new(
+            StubTool::new("mcp__private_read")
+                .deferred()
+                .read_only()
+                .subagent_only(),
+        ));
+
+        let all_names: Vec<String> = registry
+            .deferred_specs_for_mode(false)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(all_names, vec!["mcp__alpha_read", "mcp__zeta_write"]);
+
+        let read_only_names: Vec<String> = registry
+            .deferred_specs_for_mode(true)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(read_only_names, vec!["mcp__alpha_read"]);
+
+        registry.set_include_subagent_only(true);
+        let subagent_ro_names: Vec<String> = registry
+            .deferred_specs_for_mode(true)
+            .into_iter()
+            .map(|spec| spec.name)
+            .collect();
+        assert_eq!(
+            subagent_ro_names,
+            vec!["mcp__alpha_read", "mcp__private_read"]
+        );
+    }
+
+    #[test]
     fn registry_hides_subagent_only_tools_until_enabled_and_exposes_them_for_subagents() {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(StubTool::new("shared").read_only()));
@@ -816,106 +850,6 @@ mod tests {
         assert_eq!(registry.specs().len(), 3);
         registry.set_include_subagent_only(false);
         assert_eq!(registry.specs().len(), 1);
-    }
-
-    #[test]
-    fn execute_load_tool_schemas_handles_valid_partial_and_error_inputs() {
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubTool::new("eager")));
-        registry.register(Arc::new(StubTool::new("mcp__alpha").deferred()));
-
-        let (out, activated) = execute_load_tool_schemas_filtered(
-            &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
-            &registry,
-            false,
-        );
-        assert!(!out.is_error);
-        assert_eq!(activated, vec!["mcp__alpha"]);
-        assert!(out.content.contains("mcp__alpha"));
-        assert!(out.content.contains("Unknown tools: missing"));
-        let display = out.display.expect("load_tool_schemas should set display");
-        assert_eq!(
-            display,
-            json!({
-                "summary": "mcp__alpha, eager",
-                "preview": "2 loaded",
-                "blocks": [{
-                    "type": "fields",
-                    "fields": [
-                        { "key": "loaded", "value": "mcp__alpha, eager" },
-                        { "key": "unknown", "value": "missing" },
-                    ],
-                }],
-            })
-        );
-        assert_eq!(
-            load_tool_schemas_spec().display_arg.as_deref(),
-            Some("names")
-        );
-
-        let error_cases = [
-            ("missing names field", json!({}), None),
-            ("empty names list", json!({ "names": [] }), None),
-            ("blank name entry", json!({ "names": ["  "] }), None),
-            (
-                "unknown tool",
-                json!({ "names": ["missing"] }),
-                Some("missing"),
-            ),
-        ];
-        for (label, args, expected_substr) in error_cases {
-            let (out, activated) = execute_load_tool_schemas_filtered(&args, &registry, false);
-            assert!(out.is_error, "case `{label}` expected error output");
-            assert_eq!(activated, Vec::<String>::new(), "case `{label}`");
-            if let Some(substr) = expected_substr {
-                assert!(
-                    out.content.contains(substr),
-                    "case `{label}` expected content containing `{substr}`, got `{}`",
-                    out.content
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn deferred_specs_for_mode_filters_by_mode_and_subagent_visibility() {
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubTool::new("eager_read").read_only()));
-        registry.register(Arc::new(StubTool::new("mcp__zeta_write").deferred()));
-        registry.register(Arc::new(
-            StubTool::new("mcp__alpha_read").deferred().read_only(),
-        ));
-        registry.register(Arc::new(
-            StubTool::new("mcp__private_read")
-                .deferred()
-                .read_only()
-                .subagent_only(),
-        ));
-
-        let all_names: Vec<String> = registry
-            .deferred_specs_for_mode(false)
-            .into_iter()
-            .map(|spec| spec.name)
-            .collect();
-        assert_eq!(all_names, vec!["mcp__alpha_read", "mcp__zeta_write"]);
-
-        let read_only_names: Vec<String> = registry
-            .deferred_specs_for_mode(true)
-            .into_iter()
-            .map(|spec| spec.name)
-            .collect();
-        assert_eq!(read_only_names, vec!["mcp__alpha_read"]);
-
-        registry.set_include_subagent_only(true);
-        let subagent_ro_names: Vec<String> = registry
-            .deferred_specs_for_mode(true)
-            .into_iter()
-            .map(|spec| spec.name)
-            .collect();
-        assert_eq!(
-            subagent_ro_names,
-            vec!["mcp__alpha_read", "mcp__private_read"]
-        );
     }
 
     #[test]
@@ -984,6 +918,10 @@ mod tests {
                 .deferred()
                 .with_description("Search docs")
                 .spec(),
+            StubTool::new("other__check")
+                .deferred()
+                .with_description("Check")
+                .spec(),
             StubTool::new("standalone")
                 .deferred()
                 .with_description("Standalone helper")
@@ -1000,8 +938,68 @@ mod tests {
                 - `docs__search`: Search docs
 
                 ### other
+                - `other__check`: Check
                 - `standalone`: Standalone helper"
             })
         );
+    }
+
+    #[test]
+    fn execute_load_tool_schemas_handles_valid_partial_and_error_inputs() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool::new("eager")));
+        registry.register(Arc::new(StubTool::new("mcp__alpha").deferred()));
+
+        let (out, activated) = execute_load_tool_schemas_filtered(
+            &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
+            &registry,
+            false,
+        );
+        assert!(!out.is_error);
+        assert_eq!(activated, vec!["mcp__alpha"]);
+        assert!(out.content.contains("mcp__alpha"));
+        assert!(out.content.contains("Unknown tools: missing"));
+        let display = out.display.expect("load_tool_schemas should set display");
+        assert_eq!(
+            display,
+            json!({
+                "summary": "mcp__alpha, eager",
+                "preview": "2 loaded",
+                "blocks": [{
+                    "type": "fields",
+                    "fields": [
+                        { "key": "loaded", "value": "mcp__alpha, eager" },
+                        { "key": "unknown", "value": "missing" },
+                    ],
+                }],
+            })
+        );
+        assert_eq!(
+            load_tool_schemas_spec().display_arg.as_deref(),
+            Some("names")
+        );
+
+        let error_cases = [
+            ("missing names field", json!({}), None),
+            ("empty names list", json!({ "names": [] }), None),
+            ("blank name entry", json!({ "names": ["  "] }), None),
+            (
+                "unknown tool",
+                json!({ "names": ["missing"] }),
+                Some("missing"),
+            ),
+        ];
+        for (label, args, expected_substr) in error_cases {
+            let (out, activated) = execute_load_tool_schemas_filtered(&args, &registry, false);
+            assert!(out.is_error, "case `{label}` expected error output");
+            assert_eq!(activated, Vec::<String>::new(), "case `{label}`");
+            if let Some(substr) = expected_substr {
+                assert!(
+                    out.content.contains(substr),
+                    "case `{label}` expected content containing `{substr}`, got `{}`",
+                    out.content
+                );
+            }
+        }
     }
 }

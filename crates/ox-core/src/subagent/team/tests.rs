@@ -16,7 +16,7 @@ use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
 use crate::session::{SessionArchiveFilter, SessionStore};
 use crate::test_support::{
-    RoutingWire, ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, find_tool_result,
+    RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, error_turn, find_tool_result,
     mock_hook_command, text_turn_with_usage, tool_call_turn,
 };
 use crate::tools::ToolRegistry;
@@ -157,6 +157,49 @@ async fn external_mailbox_send_wakes_waiting_teammate_with_injected_tools() {
     assert_eq!(final_snapshots.len(), 1);
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
     assert_eq!(final_snapshots[0].turns, 2);
+}
+
+#[tokio::test]
+async fn persistent_teammate_keeps_its_system_prompt_across_wake_ups() {
+    let dir = tempdir().unwrap();
+    for (context, heading) in [
+        (SpawnContext::Fresh, "## Deferred Tools"),
+        (
+            SpawnContext::Fork(vec![Message::user("prior")]),
+            "## Tool Restrictions",
+        ),
+    ] {
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn_with_usage("ready", 4, 2),
+            text_turn_with_usage("done", 6, 3),
+        ]));
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubTool::new("search").deferred().read_only()));
+        tools.register(Arc::new(StubTool::new("write")));
+        let team = TeamHandle::new(AgentSpawner::new(wire.clone(), Arc::new(tools), TEST_MODEL));
+        let mut spec = SpawnSpec::new("start worker", dir.path());
+        spec.context = context;
+        spec.read_only = true;
+        spawn_teammate(&team, "worker", spec).unwrap();
+
+        _ = wait_for_snapshot(&team, "worker", |s| {
+            s.state == TeammateState::Waiting && s.turns == 1
+        })
+        .await;
+        team.mailbox()
+            .send("coordinator", "worker", "follow up")
+            .unwrap();
+        _ = wait_for_snapshot(&team, "worker", |s| {
+            s.state == TeammateState::Waiting && s.turns == 2
+        })
+        .await;
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].system.as_deref().unwrap().contains(heading));
+        assert_eq!(requests[0].system, requests[1].system);
+        _ = team.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -530,7 +573,7 @@ async fn persistent_read_only_and_plan_mode_teammates_retain_send_message() {
         ]));
 
         let mut tools = ToolRegistry::new();
-        tools.register(Arc::new(crate::test_support::StubTool::new("write_file")));
+        tools.register(Arc::new(StubTool::new("write_file")));
         let mode_handle = Arc::new(std::sync::RwLock::new(session_mode));
         let spawner = AgentSpawner::new(
             Arc::clone(&wire) as Arc<dyn Wire>,
@@ -604,10 +647,8 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
     ]));
 
     let mut tools = ToolRegistry::new();
-    tools.register(Arc::new(
-        crate::test_support::StubTool::new("read_file").read_only(),
-    ));
-    tools.register(Arc::new(crate::test_support::StubTool::new("write_file")));
+    tools.register(Arc::new(StubTool::new("read_file").read_only()));
+    tools.register(Arc::new(StubTool::new("write_file")));
     let mode_handle = Arc::new(std::sync::RwLock::new(SessionMode::Plan));
     let spawner = AgentSpawner::new(
         Arc::clone(&wire) as Arc<dyn Wire>,
