@@ -2871,3 +2871,35 @@ fn open_readonly_reads_legacy_v2_database_without_display_column() {
         1
     );
 }
+
+#[test]
+fn subagent_notifications_display_roundtrips_through_sqlite() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-sub", "Subagent session", TEST_MODEL, "/work")
+        .expect("create session");
+
+    let display = crate::message::MessageDisplay::SubagentNotifications {
+        notifications: vec![crate::message::SubagentNotification {
+            agent_name: "worker-1".into(),
+            description: "Check build".into(),
+            status: crate::message::SubagentNotificationStatus::Completed,
+            summary: "Build green".into(),
+            detail: "Build green\nAll 12 tests passed.".into(),
+        }],
+    };
+    let msg = Message::user("[Message from worker-1]: Background subagent `worker-1` completed")
+        .with_display(display.clone());
+
+    store.append_message("s-sub", &msg).expect("append");
+    let reply = Message::assistant("Noted.");
+    store
+        .append_turn_messages("s-sub", &[msg, reply], 1, false)
+        .expect("append turn");
+
+    let loaded = store
+        .load_hydrated_active_messages("s-sub")
+        .expect("load active");
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].display_metadata(), Some(&display));
+}

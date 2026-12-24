@@ -961,6 +961,7 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
         body: "ping".to_owned(),
         timestamp_ms: 1,
         sender_meta: Some(meta_no_repo),
+        subagent_notification: None,
     };
     assert_eq!(
         msg.format_for_agent(),
@@ -995,6 +996,7 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
             body: "first".to_owned(),
             timestamp_ms: 2,
             sender_meta: None,
+            subagent_notification: None,
         },
         PeerMessage {
             id: 3,
@@ -1003,6 +1005,7 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
             body: "second".to_owned(),
             timestamp_ms: 3,
             sender_meta: None,
+            subagent_notification: None,
         },
     ];
     assert_eq!(
@@ -1091,6 +1094,83 @@ async fn peer_session_handle_update_session_moves_record_and_updates_bridge() {
     handle_b.shutdown().await;
     assert!(!registry.record_path("session-new").exists());
     assert!(!orig_socket.exists());
+}
+
+#[test]
+fn send_subagent_notification_propagates_metadata_to_steering_rebind_and_user_message() {
+    let mailbox = AgentMailbox::new();
+    let (tx1, mut rx1) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, tx1);
+
+    let ok_note = crate::message::SubagentNotification {
+        agent_name: "researcher-1".into(),
+        description: "Audit auth".into(),
+        status: crate::message::SubagentNotificationStatus::Completed,
+        summary: "Found 2 issues".into(),
+        detail: "Found 2 issues\n- token expiry".into(),
+    };
+    let err_note = crate::message::SubagentNotification {
+        agent_name: "worker-2".into(),
+        description: "Run tests".into(),
+        status: crate::message::SubagentNotificationStatus::Failed,
+        summary: "API error 429: Rate limit exceeded".into(),
+        detail: r#"API error 429: {"error":{"message":"Rate limit exceeded"}}"#.into(),
+    };
+
+    let msg1 = mailbox
+        .send_subagent_notification(
+            "researcher-1",
+            ROOT_PEER_ID,
+            "Background subagent `researcher-1` completed:\n\nFound 2 issues",
+            ok_note.clone(),
+        )
+        .expect("send ok notification");
+    let msg2 = mailbox
+        .send_subagent_notification(
+            "worker-2",
+            ROOT_PEER_ID,
+            "Background subagent `worker-2` failed: rate limited",
+            err_note.clone(),
+        )
+        .expect("send failed notification");
+
+    let (steered1, _) = rx1.try_recv().expect("first steering");
+    assert_eq!(
+        steered1.display_metadata(),
+        Some(&crate::message::MessageDisplay::SubagentNotifications {
+            notifications: vec![ok_note.clone()],
+        })
+    );
+    let (steered2, _) = rx1.try_recv().expect("second steering");
+    assert_eq!(
+        steered2.display_metadata(),
+        Some(&crate::message::MessageDisplay::SubagentNotifications {
+            notifications: vec![err_note.clone()],
+        })
+    );
+
+    // Rebinding replays structured display metadata onto the new steering channel.
+    let (tx2, mut rx2) = steering_channel();
+    mailbox.rebind_and_replay(ROOT_PEER_ID, tx2);
+    let (replayed1, _) = rx2.try_recv().expect("replayed first");
+    assert_eq!(replayed1.display_metadata(), steered1.display_metadata());
+
+    // Batch of subagent notifications produces MessageDisplay::SubagentNotifications.
+    let batched = PeerMessage::to_user_message(&[msg1.clone(), msg2]);
+    assert_eq!(
+        batched.display_metadata(),
+        Some(&crate::message::MessageDisplay::SubagentNotifications {
+            notifications: vec![ok_note, err_note],
+        })
+    );
+
+    // Mixed batch with plain peer mail falls back to normal user text (no SubagentNotifications).
+    let plain = mailbox
+        .send("peer", ROOT_PEER_ID, "manual note")
+        .expect("send plain");
+    let mixed = PeerMessage::to_user_message(&[msg1, plain]);
+    assert_eq!(mixed.display_metadata(), None);
+    assert_eq!(PeerMessage::to_user_message(&[]).display_metadata(), None);
 }
 
 fn steering_text(msg: &SteeringMessage) -> &str {

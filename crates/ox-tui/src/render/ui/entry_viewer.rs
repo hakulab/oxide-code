@@ -1,5 +1,6 @@
 //! Fullscreen entry viewer for inspecting complete transcript entries.
 
+use ox_core::message::{SubagentNotification, SubagentNotificationStatus};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -165,6 +166,10 @@ pub(crate) fn build_entry_viewer_lines(
             );
         }
 
+        TranscriptEntry::SubagentNotification { notifications } => {
+            push_subagent_notification_viewer_lines(&mut out, notifications, theme, width, ascii);
+        }
+
         TranscriptEntry::Assistant(text)
         | TranscriptEntry::Markdown(text)
         | TranscriptEntry::Recap { content: text } => {
@@ -247,6 +252,76 @@ fn push_compaction_summary_viewer_lines(
             Line::from(Span::styled(hint, theme.chrome.muted)),
             &gutter_ctx,
         );
+    }
+    if out.is_empty() {
+        out.push(Line::from(Span::styled("(empty)", theme.chrome.muted)));
+    }
+}
+
+fn push_subagent_notification_viewer_lines(
+    out: &mut Vec<Line<'static>>,
+    notifications: &[SubagentNotification],
+    theme: &Theme,
+    width: u16,
+    ascii: bool,
+) {
+    let is_batched = notifications.len() > 1;
+    let gutter_ctx = GutterCtx::plain(theme, width, ascii);
+    for (idx, item) in notifications.iter().enumerate() {
+        if out.len() >= ENTRY_VIEWER_MAX_LINES {
+            break;
+        }
+        if idx > 0 {
+            out.push(Line::default());
+        }
+        if is_batched {
+            let status_label = match item.status {
+                SubagentNotificationStatus::Completed => "completed",
+                SubagentNotificationStatus::Failed => "failed",
+            };
+            let style = match item.status {
+                SubagentNotificationStatus::Completed => theme.tool.ok,
+                SubagentNotificationStatus::Failed => theme.tool.error,
+            };
+            let clean_name = sanitize_body_line(&item.agent_name);
+            push_gutter_line(
+                out,
+                Line::from(Span::styled(
+                    format!("{clean_name} ({status_label})"),
+                    style,
+                )),
+                &gutter_ctx,
+            );
+        }
+
+        match item.status {
+            SubagentNotificationStatus::Completed => {
+                let trimmed = item.detail.trim();
+                if trimmed.is_empty() {
+                    out.push(Line::from(Span::styled(
+                        "(no text output)",
+                        theme.chrome.muted,
+                    )));
+                } else {
+                    push_capped_markdown(out, trimmed, theme, width, ascii);
+                }
+            }
+            SubagentNotificationStatus::Failed => {
+                let text = if item.detail.trim().is_empty() {
+                    item.summary.as_str()
+                } else {
+                    item.detail.as_str()
+                };
+                if text.trim().is_empty() {
+                    out.push(Line::from(Span::styled(
+                        "(no error detail)",
+                        theme.chrome.muted,
+                    )));
+                } else {
+                    push_capped_raw_lines(out, text.lines(), theme.tool.error, theme, width, ascii);
+                }
+            }
+        }
     }
     if out.is_empty() {
         out.push(Line::from(Span::styled("(empty)", theme.chrome.muted)));
@@ -355,6 +430,30 @@ fn format_entry_title(entry: &TranscriptEntry, config: &TuiConfig) -> String {
             Some((start, end)) => format!("Compaction summary (seq {start}..={end})"),
             None => "Compaction summary".to_owned(),
         },
+        TranscriptEntry::SubagentNotification { notifications } => {
+            let any_failed = notifications
+                .iter()
+                .any(|n| n.status == SubagentNotificationStatus::Failed);
+            let icon = if any_failed {
+                config.glyphs.tool_error.as_str()
+            } else {
+                config.glyphs.tool_ok.as_str()
+            };
+            match notifications.as_slice() {
+                [single] => {
+                    let clean_name = sanitize_body_line(&single.agent_name);
+                    let status = match single.status {
+                        SubagentNotificationStatus::Completed => "completed",
+                        SubagentNotificationStatus::Failed => "failed",
+                    };
+                    format!("{icon} {clean_name} ({status})")
+                }
+                many => {
+                    let count = many.len();
+                    format!("{icon} Subagents ({count})")
+                }
+            }
+        }
         TranscriptEntry::User(_) => "User message".to_owned(),
         TranscriptEntry::Assistant(_) => "Assistant message".to_owned(),
         TranscriptEntry::System(_) => "System message".to_owned(),

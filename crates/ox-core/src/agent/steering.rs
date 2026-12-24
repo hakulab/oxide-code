@@ -107,7 +107,7 @@ impl SteeringMessage {
     pub fn display_content(&self) -> &[ContentBlock] {
         match self.display.as_deref() {
             Some(MessageDisplay::UserPrompt { content }) => content,
-            None => &self.content,
+            Some(MessageDisplay::SubagentNotifications { .. }) | None => &self.content,
         }
     }
 
@@ -117,7 +117,7 @@ impl SteeringMessage {
     pub fn into_display_content(self) -> Vec<ContentBlock> {
         match self.display.map(|display| *display) {
             Some(MessageDisplay::UserPrompt { content }) => content,
-            None => self.content,
+            Some(MessageDisplay::SubagentNotifications { .. }) | None => self.content,
         }
     }
 

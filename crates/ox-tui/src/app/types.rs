@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::KeyModifiers;
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::client::ReasoningEffort;
-use ox_core::message::ContentBlock;
+use ox_core::message::{ContentBlock, SubagentNotification};
 use ox_core::permissions::SessionMode;
 use ox_core::session::{
     ConflictPolicy, FileRestorePlan, ForkPoint, SessionArchiveFilter, SessionEpoch, SessionSummary,
@@ -99,6 +99,9 @@ pub enum TranscriptEntry {
         archived_session_id: Option<String>,
         archived_seq_range: Option<(i64, i64)>,
     },
+    SubagentNotification {
+        notifications: Vec<SubagentNotification>,
+    },
     Recap {
         content: String,
     },
@@ -107,7 +110,10 @@ pub enum TranscriptEntry {
 impl TranscriptEntry {
     #[must_use]
     pub const fn is_user_turn_entry(&self) -> bool {
-        matches!(self, Self::User(_) | Self::Shell { injected: true, .. })
+        matches!(
+            self,
+            Self::User(_) | Self::SubagentNotification { .. } | Self::Shell { injected: true, .. }
+        )
     }
 }
 

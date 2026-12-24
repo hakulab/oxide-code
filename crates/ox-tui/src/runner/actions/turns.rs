@@ -64,8 +64,7 @@ pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
     if let Some(mailbox) = app.mailbox() {
         mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
     }
-    let prompt = PeerMessage::format_messages_for_agent(pending);
-    let messages = app.submit_user_message(prompt, Vec::new());
+    let messages = app.submit_prebuilt_user_message(PeerMessage::to_user_message(pending));
     start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host, false);
 }
 

@@ -1160,3 +1160,35 @@ impl Wire for StreamingThenHangingWire {
         Ok(Box::pin(s))
     }
 }
+
+#[test]
+fn subagent_notification_summaries_extract_json_errors_and_fall_back_safely() {
+    assert_eq!(
+        super::summarize_subagent_error(
+            r#"API error 429: {"error":{"message":"Rate limit exceeded"}}"#
+        ),
+        "API error 429: Rate limit exceeded"
+    );
+    assert_eq!(
+        super::summarize_subagent_error(r#"{"message":"bad gateway"}"#),
+        "bad gateway"
+    );
+    assert_eq!(
+        super::summarize_subagent_error("line one\nline two"),
+        "line one line two"
+    );
+    assert_eq!(super::summarize_subagent_error("   "), "subagent failed");
+
+    assert_eq!(
+        super::summarize_subagent_completion("\n\nFirst finding\nMore detail", "Audit"),
+        "First finding"
+    );
+    assert_eq!(
+        super::summarize_subagent_completion("   ", "Audit"),
+        "Audit"
+    );
+    assert_eq!(
+        super::summarize_subagent_completion("", ""),
+        "completed with no text output"
+    );
+}

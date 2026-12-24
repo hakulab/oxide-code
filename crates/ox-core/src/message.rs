@@ -91,6 +91,31 @@ pub enum ContentBlock {
     },
 }
 
+/// Completion outcome of a background subagent notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentNotificationStatus {
+    /// Subagent completed its turn normally.
+    Completed,
+    /// Subagent terminated with an error.
+    Failed,
+}
+
+/// Structured display metadata for a background subagent completion or failure notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentNotification {
+    /// Name of the background subagent that produced the notification.
+    pub agent_name: String,
+    /// Short task description assigned to the subagent.
+    pub description: String,
+    /// Terminal outcome of the subagent run.
+    pub status: SubagentNotificationStatus,
+    /// Concise single-line summary shown in collapsed transcript rows.
+    pub summary: String,
+    /// Full completion output or error detail shown when expanded.
+    pub detail: String,
+}
+
 /// Host-tracked display metadata for rendering a [`Message`] in frontends without altering the
 /// wire content sent to model providers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +125,11 @@ pub enum MessageDisplay {
     UserPrompt {
         /// Unexpanded content blocks as entered by the user.
         content: Vec<ContentBlock>,
+    },
+    /// Structured completion or failure notifications delivered from background subagents.
+    SubagentNotifications {
+        /// Ordered subagent notifications carried by this message.
+        notifications: Vec<SubagentNotification>,
     },
 }
 
@@ -175,7 +205,7 @@ impl Message {
     pub fn display_content(&self) -> &[ContentBlock] {
         match self.display.as_deref() {
             Some(MessageDisplay::UserPrompt { content }) => content,
-            None => &self.content,
+            Some(MessageDisplay::SubagentNotifications { .. }) | None => &self.content,
         }
     }
 
@@ -185,7 +215,7 @@ impl Message {
     pub fn into_display_content(self) -> Vec<ContentBlock> {
         match self.display.map(|display| *display) {
             Some(MessageDisplay::UserPrompt { content }) => content,
-            None => self.content,
+            Some(MessageDisplay::SubagentNotifications { .. }) | None => self.content,
         }
     }
 

@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::time::Instant;
 
+use ox_core::message::{SubagentNotification, SubagentNotificationStatus};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -541,6 +542,17 @@ fn render_transcript_entry(
                     archived_session_id: archived_session_id.as_deref(),
                     archived_seq_range: *archived_seq_range,
                 },
+                entry_idx,
+                cache,
+                ctx,
+            );
+            (true, show_all)
+        }
+        TranscriptEntry::SubagentNotification { notifications } => {
+            let show_all = render_subagent_notification_entry(
+                lines,
+                code_hits,
+                notifications,
                 entry_idx,
                 cache,
                 ctx,
@@ -1128,6 +1140,263 @@ fn render_expanded_compaction_body(
     );
     code_hits.extend(body_code_hits);
     action
+}
+
+fn render_subagent_notification_entry(
+    out: &mut Vec<Line<'static>>,
+    code_hits: &mut Vec<RawCodeBlockHit>,
+    notifications: &[SubagentNotification],
+    entry_idx: usize,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) -> Option<RenderedActionHit> {
+    let glyphs = &ctx.config.glyphs;
+    let theme = ctx.render.theme;
+    let marker = if ctx.render.expanded {
+        glyphs.tool_expanded.as_str()
+    } else {
+        glyphs.tool_collapsed.as_str()
+    };
+    let any_failed = notifications
+        .iter()
+        .any(|n| n.status == SubagentNotificationStatus::Failed);
+    let icon = if any_failed {
+        glyphs.tool_error.as_str()
+    } else {
+        glyphs.tool_ok.as_str()
+    };
+    let header_style = if any_failed {
+        theme.tool.error
+    } else {
+        theme.tool.ok
+    };
+
+    let (name, target, badge_text) = match notifications {
+        [single] => {
+            let name = super::tool_call::sanitize_body_line(&single.agent_name).into_owned();
+            let raw_target = if single.summary.trim().is_empty() {
+                single.description.as_str()
+            } else {
+                single.summary.as_str()
+            };
+            let target = (!raw_target.trim().is_empty())
+                .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
+            let badge = match single.status {
+                SubagentNotificationStatus::Completed => "completed".to_owned(),
+                SubagentNotificationStatus::Failed => "failed".to_owned(),
+            };
+            (name, target, badge)
+        }
+        many => {
+            let names: Vec<String> = many
+                .iter()
+                .map(|n| super::tool_call::sanitize_body_line(&n.agent_name).into_owned())
+                .collect();
+            let target = (!names.is_empty()).then(|| names.join(", "));
+            let failed_count = many
+                .iter()
+                .filter(|n| n.status == SubagentNotificationStatus::Failed)
+                .count();
+            let ok_count = many.len().saturating_sub(failed_count);
+            let badge = match (failed_count, ok_count) {
+                (0, n) => format!("{n} completed"),
+                (f, 0) => format!("{f} failed"),
+                (f, ok) => format!("{f} failed, {ok} completed"),
+            };
+            ("Subagents".to_owned(), target, badge)
+        }
+    };
+    let badge_style = if any_failed {
+        theme.tool.error
+    } else {
+        theme.chrome.muted
+    };
+
+    out.push(super::tool_call::build_header_line(
+        super::tool_call::HeaderParts {
+            marker,
+            marker_style: theme.chrome.muted,
+            icon,
+            name: &name,
+            header_style,
+            target: target.as_deref(),
+            target_style: theme.tool.body,
+            badge: Some(super::tool_call::HeaderBadge::Text(
+                Cow::Borrowed(&badge_text),
+                badge_style,
+            )),
+            duration: None,
+        },
+        theme,
+        usize::from(ctx.inner_width),
+        ctx.ascii,
+    ));
+
+    if !ctx.render.expanded {
+        return None;
+    }
+
+    let gutter_ctx = super::tool_call::GutterCtx::new(
+        theme,
+        marker,
+        any_failed,
+        ctx.inner_width,
+        ctx.ascii,
+        None,
+    );
+    render_expanded_subagent_notifications(
+        out,
+        code_hits,
+        notifications,
+        entry_idx,
+        cache,
+        gutter_ctx,
+        ctx,
+    )
+}
+
+fn render_expanded_subagent_notifications(
+    out: &mut Vec<Line<'static>>,
+    code_hits: &mut Vec<RawCodeBlockHit>,
+    notifications: &[SubagentNotification],
+    entry_idx: usize,
+    cache: &mut MarkdownCache,
+    gutter_ctx: super::tool_call::GutterCtx<'_>,
+    ctx: TranscriptCtx<'_>,
+) -> Option<RenderedActionHit> {
+    let theme = ctx.render.theme;
+    let mut body_lines = Vec::new();
+    let mut body_code_hits = Vec::new();
+    let is_batched = notifications.len() > 1;
+
+    for (idx, item) in notifications.iter().enumerate() {
+        if idx > 0 {
+            body_lines.push(Line::from(gutter_ctx.gutter.clone()));
+        }
+        if is_batched {
+            let status_label = match item.status {
+                SubagentNotificationStatus::Completed => "completed",
+                SubagentNotificationStatus::Failed => "failed",
+            };
+            let style = match item.status {
+                SubagentNotificationStatus::Completed => theme.tool.ok,
+                SubagentNotificationStatus::Failed => theme.tool.error,
+            };
+            let clean_name = super::tool_call::sanitize_body_line(&item.agent_name);
+            super::tool_call::push_gutter_line(
+                &mut body_lines,
+                Line::from(Span::styled(
+                    format!("{clean_name} ({status_label})"),
+                    style,
+                )),
+                &gutter_ctx,
+            );
+        }
+
+        push_subagent_notification_body(
+            &mut body_lines,
+            &mut body_code_hits,
+            item,
+            is_batched,
+            entry_idx,
+            cache,
+            &gutter_ctx,
+            ctx,
+        );
+    }
+
+    let prefix_width = gutter_ctx.gutter.content.width();
+    let action = bound_inline_body_lines(
+        out,
+        body_lines,
+        Some(&mut body_code_hits),
+        &BoundedBodySpec {
+            prefix: gutter_ctx.gutter,
+            prefix_width,
+            inner_width: ctx.inner_width,
+            pre_omitted: 0,
+            theme,
+            ascii: ctx.ascii,
+            show_action: ctx.show_expand_hint,
+        },
+    );
+    code_hits.extend(body_code_hits);
+    action
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders a single notification body inside the transcript expansion context"
+)]
+fn push_subagent_notification_body(
+    body_lines: &mut Vec<Line<'static>>,
+    body_code_hits: &mut Vec<RawCodeBlockHit>,
+    item: &SubagentNotification,
+    is_batched: bool,
+    entry_idx: usize,
+    cache: &mut MarkdownCache,
+    gutter_ctx: &super::tool_call::GutterCtx<'_>,
+    ctx: TranscriptCtx<'_>,
+) {
+    let theme = ctx.render.theme;
+    let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
+    match item.status {
+        SubagentNotificationStatus::Completed => {
+            let trimmed = item.detail.trim();
+            if trimmed.is_empty() {
+                super::tool_call::push_gutter_line(
+                    body_lines,
+                    Line::from(Span::styled("(no text output)", theme.chrome.muted)),
+                    gutter_ctx,
+                );
+            } else {
+                let mut item_cache = MarkdownCache::new();
+                let active_cache = if is_batched {
+                    &mut item_cache
+                } else {
+                    &mut *cache
+                };
+                let rendered = render_entry_markdown(
+                    trimmed,
+                    (body_width > 0).then_some(body_width),
+                    entry_idx,
+                    active_cache,
+                    ctx,
+                );
+                push_gutter_markdown_lines(
+                    body_lines,
+                    rendered,
+                    gutter_ctx,
+                    ctx.surface,
+                    entry_idx,
+                    body_code_hits,
+                );
+            }
+        }
+        SubagentNotificationStatus::Failed => {
+            let text = if item.detail.trim().is_empty() {
+                item.summary.as_str()
+            } else {
+                item.detail.as_str()
+            };
+            if text.trim().is_empty() {
+                super::tool_call::push_gutter_line(
+                    body_lines,
+                    Line::from(Span::styled("(no error detail)", theme.chrome.muted)),
+                    gutter_ctx,
+                );
+            } else {
+                for raw_line in text.lines() {
+                    let clean = super::tool_call::sanitize_body_line(raw_line);
+                    super::tool_call::push_gutter_line(
+                        body_lines,
+                        Line::from(Span::styled(clean.into_owned(), theme.tool.error)),
+                        gutter_ctx,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn render_recap_card_entry(

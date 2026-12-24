@@ -13,7 +13,8 @@ use ox_core::plugin::{PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskS
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 
 use super::events::{
-    StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
+    StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls,
+    user_message_to_transcript_entry,
 };
 use super::{
     App, AppAction, ExpandState, FocusTarget, FullscreenMode, LocalNotice, NormalFocus,
@@ -227,9 +228,9 @@ impl BackgroundTaskRecord {
                 | AgentEvent::SessionModeChanged(_),
             ) => {}
             Err(AgentEvent::SteeringInjected { message, .. }) => {
-                let text = message_text(&message);
-                if !text.is_empty() {
-                    self.entries.push(TranscriptEntry::User(text));
+                let entry = user_message_to_transcript_entry(&message);
+                if !matches!(&entry, TranscriptEntry::User(text) if text.is_empty()) {
+                    self.entries.push(entry);
                 }
             }
             Err(
@@ -1406,6 +1407,10 @@ fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
             archived_session_id,
             ..
         } => summary.len() + archived_session_id.as_deref().map_or(0, str::len),
+        TranscriptEntry::SubagentNotification { notifications } => notifications
+            .iter()
+            .map(|n| n.agent_name.len() + n.description.len() + n.summary.len() + n.detail.len())
+            .sum(),
     }
 }
 
@@ -1452,6 +1457,18 @@ fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
         } => {
             let fixed = archived_session_id.as_deref().map_or(0, str::len);
             truncate_tail_utf8(summary, max_bytes.saturating_sub(fixed));
+        }
+        TranscriptEntry::SubagentNotification { notifications } => {
+            let fixed: usize = notifications
+                .iter()
+                .map(|n| n.agent_name.len() + n.description.len() + n.summary.len())
+                .sum();
+            let mut remaining = max_bytes.saturating_sub(fixed);
+            for n in notifications {
+                let budget = remaining.min(n.detail.len());
+                truncate_head_utf8(&mut n.detail, budget);
+                remaining = remaining.saturating_sub(n.detail.len());
+            }
         }
     }
 }

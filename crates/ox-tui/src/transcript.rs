@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use indoc::{formatdoc, writedoc};
+use ox_core::message::{SubagentNotification, SubagentNotificationStatus};
 
 use crate::app::{ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
@@ -128,11 +129,68 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
             </details>
         "}),
 
+        TranscriptEntry::SubagentNotification { notifications } => {
+            format_subagent_notifications(notifications)
+        }
+
         TranscriptEntry::Thinking(_)
         | TranscriptEntry::System(_)
         | TranscriptEntry::Markdown(_)
         | TranscriptEntry::Recap { .. } => None,
     }
+}
+
+fn format_subagent_notifications(notifications: &[SubagentNotification]) -> Option<String> {
+    if notifications.is_empty() {
+        return None;
+    }
+    let sections: Vec<String> = notifications
+        .iter()
+        .map(|item| {
+            let name = &item.agent_name;
+            let status_label = match item.status {
+                SubagentNotificationStatus::Completed => "completed",
+                SubagentNotificationStatus::Failed => "failed",
+            };
+            let mut out = formatdoc! {"
+                <details>
+                <summary>Subagent: <code>{name}</code> ({status_label})</summary>
+            "};
+            let body = if item.detail.trim().is_empty() {
+                item.summary.trim()
+            } else {
+                item.detail.trim()
+            };
+            if !body.is_empty() {
+                match item.status {
+                    SubagentNotificationStatus::Completed => {
+                        _ = writedoc!(
+                            out,
+                            "
+
+                            {body}
+                            "
+                        );
+                    }
+                    SubagentNotificationStatus::Failed => {
+                        let fence = safe_fence(body);
+                        _ = writedoc!(
+                            out,
+                            "
+
+                            {fence}
+                            {body}
+                            {fence}
+                            "
+                        );
+                    }
+                }
+            }
+            out.push_str("\n</details>\n");
+            out
+        })
+        .collect();
+    Some(sections.join("\n"))
 }
 
 fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> String {
@@ -469,5 +527,38 @@ mod tests {
         for (name, content, expected) in cases {
             assert_eq!(safe_fence(content), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn format_transcript_markdown_exports_subagent_notifications_as_details() {
+        let entries = vec![TranscriptEntry::SubagentNotification {
+            notifications: vec![
+                SubagentNotification {
+                    agent_name: "researcher-1".into(),
+                    description: "Audit".into(),
+                    status: SubagentNotificationStatus::Completed,
+                    summary: "Found 2 items".into(),
+                    detail: "Found **2** items.".into(),
+                },
+                SubagentNotification {
+                    agent_name: "worker-2".into(),
+                    description: "Build".into(),
+                    status: SubagentNotificationStatus::Failed,
+                    summary: "API error 500".into(),
+                    detail: r#"{"error":"boom"}"#.into(),
+                },
+            ],
+        }];
+        let meta = ExportMetadata {
+            model: TEST_MODEL,
+            session_id: None,
+        };
+        let rendered = format_transcript_markdown(&entries, &meta).expect("export markdown");
+        assert!(
+            rendered.contains("<summary>Subagent: <code>researcher-1</code> (completed)</summary>")
+        );
+        assert!(rendered.contains("Found **2** items."));
+        assert!(rendered.contains("<summary>Subagent: <code>worker-2</code> (failed)</summary>"));
+        assert!(rendered.contains("```\n{\"error\":\"boom\"}\n```"));
     }
 }

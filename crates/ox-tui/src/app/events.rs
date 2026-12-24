@@ -76,6 +76,10 @@ impl App {
         )
     }
 
+    pub fn submit_prebuilt_user_message(&mut self, message: Message) -> Vec<Message> {
+        self.record_submitted_user_message(message)
+    }
+
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         let now = self.task_clock_now();
         match apply_stream_event_to_entries(&mut self.transcript.entries, event, now) {
@@ -172,8 +176,8 @@ impl App {
     }
 
     fn push_user_message(&mut self, message: Message) {
-        let display = message_text(&message);
-        self.transcript.entries.push(TranscriptEntry::User(display));
+        let entry = user_message_to_transcript_entry(&message);
+        self.transcript.entries.push(entry);
         self.transcript.messages.push(message);
         self.transcript.scroll.reset();
     }
@@ -687,6 +691,18 @@ pub(super) fn compaction_summary_entry(message: &Message) -> TranscriptEntry {
     }
 }
 
+pub(super) fn user_message_to_transcript_entry(message: &Message) -> TranscriptEntry {
+    if let Some(MessageDisplay::SubagentNotifications { notifications }) =
+        message.display_metadata()
+        && !notifications.is_empty()
+    {
+        return TranscriptEntry::SubagentNotification {
+            notifications: notifications.clone(),
+        };
+    }
+    TranscriptEntry::User(message_text(message))
+}
+
 pub(super) fn messages_to_transcript_entries(
     messages: &[Message],
     has_leading_compaction_summary: bool,
@@ -697,13 +713,28 @@ pub(super) fn messages_to_transcript_entries(
             entries.push(compaction_summary_entry(msg));
             continue;
         }
-        let text = message_text(msg);
-        if text.is_empty() {
-            continue;
-        }
         match msg.role {
-            Role::User => entries.push(TranscriptEntry::User(text)),
-            Role::Assistant => entries.push(TranscriptEntry::Assistant(text)),
+            Role::User => {
+                if let Some(MessageDisplay::SubagentNotifications { notifications }) =
+                    msg.display_metadata()
+                    && !notifications.is_empty()
+                {
+                    entries.push(TranscriptEntry::SubagentNotification {
+                        notifications: notifications.clone(),
+                    });
+                    continue;
+                }
+                let text = message_text(msg);
+                if !text.is_empty() {
+                    entries.push(TranscriptEntry::User(text));
+                }
+            }
+            Role::Assistant => {
+                let text = message_text(msg);
+                if !text.is_empty() {
+                    entries.push(TranscriptEntry::Assistant(text));
+                }
+            }
         }
     }
     entries

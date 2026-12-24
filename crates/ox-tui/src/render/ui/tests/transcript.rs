@@ -3,7 +3,7 @@ use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
-use ox_core::message::Message;
+use ox_core::message::{Message, MessageDisplay, SubagentNotification, SubagentNotificationStatus};
 use ox_core::subagent::TeammateState;
 use ratatui::style::{Color, Modifier};
 
@@ -1584,4 +1584,114 @@ fn seed_cached_transcript_app() -> crate::app::App {
         ],
     });
     app
+}
+
+#[test]
+fn subagent_notification_renders_compact_collapsed_expands_opens_viewer_and_preserves_rewind() {
+    let completed = SubagentNotification {
+        agent_name: "researcher-1".into(),
+        description: "Audit auth".into(),
+        status: SubagentNotificationStatus::Completed,
+        summary: "Found 2 issues".into(),
+        detail: (1..=25)
+            .map(|i| format!("- finding line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    let failed = SubagentNotification {
+        agent_name: "worker-2".into(),
+        description: "Run checks".into(),
+        status: SubagentNotificationStatus::Failed,
+        summary: "API error 429: Rate limit exceeded".into(),
+        detail: r#"API error 429: {"error":{"message":"Rate limit exceeded"}}"#.into(),
+    };
+
+    let mut app = test_app();
+    app.submit_user_message("start".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::SteeringInjected {
+        message: Message::user("[Message from researcher-1]: Background subagent completed")
+            .with_display(MessageDisplay::SubagentNotifications {
+                notifications: vec![completed.clone()],
+            }),
+        mode: ox_core::agent::SteeringMode::Queue,
+        origin: ox_core::agent::SteeringOrigin::PeerMail,
+    });
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: app.messages().to_vec(),
+    });
+    app.submit_prebuilt_user_message(
+        Message::user("[Message from worker-2]: Background subagent failed").with_display(
+            MessageDisplay::SubagentNotifications {
+                notifications: vec![failed.clone()],
+            },
+        ),
+    );
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: app.messages().to_vec(),
+    });
+
+    assert!(matches!(
+        &app.entries()[1],
+        crate::app::TranscriptEntry::SubagentNotification { notifications }
+            if notifications == std::slice::from_ref(&completed)
+    ));
+    assert!(app.entries()[1].is_user_turn_entry());
+    assert!(app.entries()[2].is_user_turn_entry());
+
+    // Collapsed by default: strictly 1 line per notification, showing agent name, summary, badge.
+    let collapsed_output = render_to_string(&app, 100, 14);
+    assert!(collapsed_output.contains("researcher-1"));
+    assert!(collapsed_output.contains("Found 2 issues"));
+    assert!(collapsed_output.contains("completed"));
+    assert!(collapsed_output.contains("worker-2"));
+    assert!(collapsed_output.contains("failed"));
+    assert!(!collapsed_output.contains("finding line 1"));
+
+    // Expanding shows bounded inline body + Show all action for long completed detail, and raw JSON
+    // for failed detail.
+    app.toggle_entry_expanded(1);
+    app.toggle_entry_expanded(2);
+    let expanded_output = render_to_string(&app, 100, 40);
+    assert!(expanded_output.contains("finding line 1"));
+    assert!(expanded_output.contains("Show all"));
+    assert!(expanded_output.contains(r#"{"error":{"message":"Rate limit exceeded"}}"#));
+
+    // EntryViewer opens, renders, and copies the detail.
+    assert!(app.open_entry_viewer(crate::app::EntryViewerSource::Transcript, 1));
+    let viewer_output = render_to_string(&app, 100, 30);
+    assert!(viewer_output.contains("researcher-1 (completed)"));
+    assert!(viewer_output.contains("finding line 1"));
+    let copied = match app.fullscreen() {
+        Some(crate::app::FullscreenMode::EntryViewer(state)) => state.copy_text(),
+        _ => None,
+    };
+    assert!(
+        copied
+            .as_deref()
+            .is_some_and(|t| t.contains("finding line 25"))
+    );
+    app.close_entry_viewer();
+
+    // Batched notifications render under "Subagents" header and expand with per-agent subheaders.
+    let mut batched_app = test_app();
+    batched_app.submit_prebuilt_user_message(Message::user("batched").with_display(
+        MessageDisplay::SubagentNotifications {
+            notifications: vec![completed, failed],
+        },
+    ));
+    let batched_collapsed = render_to_string(&batched_app, 100, 12);
+    assert!(batched_collapsed.contains("Subagents"));
+    assert!(batched_collapsed.contains("1 failed, 1 completed"));
+    batched_app.toggle_entry_expanded(0);
+    let batched_expanded = render_to_string(&batched_app, 100, 30);
+    assert!(batched_expanded.contains("researcher-1 (completed)"));
+    assert!(batched_expanded.contains("worker-2 (failed)"));
+
+    // Rewind before turn index 2 (the failed notification) preserves 1-to-1 turn alignment.
+    assert!(app.apply_rewind(2, false).is_some());
+    assert_eq!(app.messages().len(), 2);
 }
