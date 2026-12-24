@@ -161,14 +161,16 @@ When a permission prompt opens while you are actively typing in the composer, si
 
 When background subagents, teammates, or plugin tasks are active, a task strip renders below the composer (configured under [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the first row.
 
-| Key     | Description                                                                       |
-| ------- | --------------------------------------------------------------------------------- |
-| `Up`    | Move to the previous background task row (or return to composer on the first row) |
-| `Down`  | Move to the next background task row                                              |
-| `Enter` | Open the fullscreen live preview for the selected task                            |
-| `k`     | Cancel the selected active background task                                        |
-| `x`     | Dismiss the selected finished task row                                            |
-| `Esc`   | Return keyboard focus to the composer                                             |
+| Key     | Description                                                                                         |
+| ------- | --------------------------------------------------------------------------------------------------- |
+| `Up`    | Move to the previous background task row (or return to composer on the first row)                   |
+| `Down`  | Move to the next background task row                                                                |
+| `Right` | Expand the selected collapsed finished-tasks summary row                                            |
+| `Left`  | Collapse the finished-tasks summary row (or jump to it from an expanded finished task)              |
+| `Enter` | Open the fullscreen live preview for the selected task, or toggle the finished-tasks summary row    |
+| `k`     | Cancel the selected active background task                                                          |
+| `x`     | Dismiss the selected finished task row, or dismiss all finished tasks from the finished summary row |
+| `Esc`   | Return keyboard focus to the composer                                                               |
 
 ## Diff Side Pane
 
@@ -300,7 +302,7 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 | `/resume`                                      | Click scope or archive badge                                             | Toggle between the current working directory and all projects, or cycle `[Active]` / `[Archived]` / `[All]` |
 | Side Chat pane                                 | Click pane or scroll wheel                                               | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently       |
 | Diff side pane                                 | Click file, scope badge, or wheel                                        | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff        |
-| Background task strip                          | Click task row                                                           | Open the fullscreen live preview for that background task                                                   |
+| Background task strip                          | Click task or summary row                                                | Open the fullscreen live preview for a task row, or toggle the finished-tasks summary row                   |
 | Notice bar                                     | Click notice pill                                                        | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                     |
 | [Statusline]                                   | Click `context` segment                                                  | Open the Context Breakdown overlay (`/context`)                                                             |
 | Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, expand or collapse all entries, or trigger footer actions                        |

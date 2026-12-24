@@ -464,7 +464,7 @@ fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
     );
     app.handle_key(key(KeyCode::Esc));
 
-    for expected in ["waiting", "completed", "cancelled", "failed: timeout"] {
+    for expected in ["waiting", "failed: timeout", "cancelled", "completed"] {
         app.handle_key(key(KeyCode::Right));
         let frame = render_to_string(&app, 80, 10);
         assert!(

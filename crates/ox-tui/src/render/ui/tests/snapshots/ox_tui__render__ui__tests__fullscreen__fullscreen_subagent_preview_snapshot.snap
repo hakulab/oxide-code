@@ -14,7 +14,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 ❯ Ask anything... (/help)                                                       
 ────────────────────────────────────────────────────────────────────────────────
   ⣾ reviewer (Test Display Model) 0s: Found no race conditions.                 
-  ✓ tester (test-model) 0s                                                      
+  ▸ 1 completed                                                                 
 
 
 === preview ===

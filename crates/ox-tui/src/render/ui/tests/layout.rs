@@ -824,7 +824,6 @@ fn render_subagent_strip_appears_below_input_only_when_active() {
     });
     assert!(app.focus_task_strip());
     app.handle_key(key('x'));
-    app.handle_key(key('x'));
     assert_eq!(render_snapshot(&app, 80, 12), idle_screen);
 }
 
@@ -1061,6 +1060,84 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
         "{zero_budget}"
     );
     assert!(!zero_budget.contains("worker-9"), "{zero_budget}");
+}
+
+#[test]
+fn background_task_strip_renders_finished_group_summary_ascii_and_adapted_footer() {
+    let mut app = test_app();
+    app.apply_team_event(spawn_subagent_event(
+        "done-1",
+        "finished first",
+        TeammateState::Completed,
+    ));
+    app.apply_team_event(spawn_subagent_event(
+        "failed-1",
+        "error output",
+        TeammateState::Failed("boom".into()),
+    ));
+    app.apply_team_event(spawn_subagent_event(
+        "active-1",
+        "working now",
+        TeammateState::Running,
+    ));
+
+    let unfocused = render_to_string(&app, 80, 12);
+    assert!(
+        unfocused.contains("  ⣾ active-1 0s: working now"),
+        "{unfocused}"
+    );
+    assert!(
+        unfocused.contains("  ▸ 1 completed · 1 failed"),
+        "expected collapsed finished group summary in:\n{unfocused}"
+    );
+    assert!(!unfocused.contains("done-1"), "{unfocused}");
+    assert!(!unfocused.contains("failed-1"), "{unfocused}");
+
+    assert!(app.focus_task_strip());
+    app.handle_key(key(KeyCode::Down));
+    let focused_collapsed = render_to_string(&app, 80, 12);
+    assert!(
+        focused_collapsed.contains("› ▸ 1 completed · 1 failed"),
+        "{focused_collapsed}"
+    );
+    assert!(
+        focused_collapsed.contains("↑/↓ select · Enter expand · x dismiss all · Esc back"),
+        "{focused_collapsed}"
+    );
+
+    app.handle_key(key(KeyCode::Enter));
+    let focused_expanded = render_to_string(&app, 80, 14);
+    assert!(
+        focused_expanded.contains("› ▾ 1 completed · 1 failed"),
+        "{focused_expanded}"
+    );
+    assert!(
+        focused_expanded.contains("↑/↓ select · Enter collapse · x dismiss all · Esc back"),
+        "{focused_expanded}"
+    );
+    assert!(focused_expanded.contains("failed-1"), "{focused_expanded}");
+    assert!(focused_expanded.contains("done-1"), "{focused_expanded}");
+
+    let hits = app.take_hit_map();
+    let group_row = focused_expanded
+        .lines()
+        .position(|line| line.contains("1 completed"))
+        .expect("finished group row");
+    assert_eq!(
+        hits.hit_test(5, u16::try_from(group_row).expect("row fits u16")),
+        Some(HitTarget::TaskFinishedToggle)
+    );
+    app.set_hit_map(hits);
+
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
+        .expect("resolve ascii preset");
+    app = app.with_tui_config(ascii_cfg);
+    let ascii_expanded = render_to_string(&app, 80, 14);
+    assert!(
+        ascii_expanded.contains("> v 1 completed | 1 failed"),
+        "{ascii_expanded}"
+    );
 }
 
 #[test]

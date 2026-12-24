@@ -60,7 +60,9 @@ pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState,
 use self::tasks::BackgroundTaskStripState;
 #[cfg(test)]
 pub(crate) use self::tasks::MAX_TASK_PREVIEW_ENTRIES;
-pub use self::tasks::{BackgroundTaskRecord, TaskKind, format_elapsed_compact};
+pub use self::tasks::{
+    BackgroundTaskRecord, FinishedTaskCounts, TaskKind, TaskStripItem, format_elapsed_compact,
+};
 use self::theme_picker::TuiOverrideLayers;
 use self::types::{
     ActiveOverlay, CopiedCodeBlock, LastClick, MouseGesture, OverlayKind, PendingChord,

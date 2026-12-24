@@ -16,8 +16,8 @@ use ratatui::backend::TestBackend;
 
 use super::super::tasks::{MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES};
 use super::super::{
-    AppAction, AppStatus, FullscreenMode, TaskId, TaskKind, TaskState, ToolCallStatus,
-    TranscriptEntry, format_elapsed_compact,
+    AppAction, AppStatus, FinishedTaskCounts, FullscreenMode, TaskId, TaskKind, TaskState,
+    TaskStripItem, ToolCallStatus, TranscriptEntry, format_elapsed_compact,
 };
 use super::{ctrl, key, super_key, test_app, type_text};
 use crate::notices::NoticeSeverity;
@@ -434,9 +434,10 @@ fn task_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     assert_eq!(app.background_tasks().len(), 2);
 
     app.handle_key(key(KeyCode::Down));
-    assert_eq!(app.selected_task_index(), Some(1));
+    assert_eq!(app.selected_task_strip_index(), Some(1));
+    assert_eq!(app.selected_task_index(), None);
     app.handle_key(key(KeyCode::Down));
-    assert_eq!(app.selected_task_index(), Some(1));
+    assert_eq!(app.selected_task_strip_index(), Some(1));
     app.handle_key(key(KeyCode::Up));
     assert!(app.is_task_strip_focused());
     assert_eq!(app.selected_task_index(), Some(0));
@@ -447,7 +448,7 @@ fn task_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     assert!(app.is_task_strip_focused());
     assert_eq!(app.selected_task_index(), Some(0));
     app.handle_key(key(KeyCode::Down));
-    assert_eq!(app.selected_task_index(), Some(1));
+    assert_eq!(app.selected_task_strip_index(), Some(1));
 
     assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
     assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
@@ -461,6 +462,186 @@ fn task_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     assert!(app.is_task_strip_focused());
     app.handle_key(key(KeyCode::Esc));
     assert!(!app.is_task_strip_focused());
+}
+
+#[test]
+fn task_strip_orders_active_before_finished_and_preserves_selection() {
+    let mut app = test_app();
+
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "done-1",
+        "first done",
+        TeammateState::Completed,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "wait-1",
+        "waiting",
+        TeammateState::Waiting,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "run-1",
+        "first running",
+        TeammateState::Running,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "run-2",
+        "second running",
+        TeammateState::Running,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "done-2",
+        "second done",
+        TeammateState::Failed("boom".into()),
+    )));
+
+    let names: Vec<&str> = app
+        .background_tasks()
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["run-1", "run-2", "wait-1", "done-2", "done-1"]);
+
+    assert!(app.focus_task_strip());
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.selected_task_index(), Some(1));
+    assert_eq!(app.background_tasks()[1].name, "run-2");
+
+    // When `run-1` finishes, `run-2` moves to index 0 and selection stays on `run-2`.
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "run-1".into(),
+        state: TeammateState::Completed,
+        turns: 2,
+        session_id: None,
+    });
+    let names_after: Vec<&str> = app
+        .background_tasks()
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(
+        names_after,
+        vec!["run-2", "wait-1", "run-1", "done-2", "done-1"]
+    );
+    assert_eq!(app.selected_task_index(), Some(0));
+    assert_eq!(app.background_tasks()[0].name, "run-2");
+
+    // When the selected running task itself finishes while collapsed, selection lands on the
+    // collapsed finished group rather than jumping to an unrelated active task.
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "run-2".into(),
+        state: TeammateState::Completed,
+        turns: 2,
+        session_id: None,
+    });
+    assert_eq!(app.selected_task_strip_index(), Some(1));
+    assert!(matches!(
+        app.task_strip_items().get(1),
+        Some(TaskStripItem::FinishedGroup {
+            expanded: false,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn task_strip_collapses_finished_group_supports_toggle_lone_finished_and_dismiss() {
+    let mut app = test_app();
+
+    // Lone finished task renders directly without a group header.
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "solo-done",
+        "only finished",
+        TeammateState::Completed,
+    )));
+    assert_eq!(app.task_strip_items(), vec![TaskStripItem::Task(0)]);
+
+    // Adding a second finished task introduces the collapsed FinishedGroup row.
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "second-failed",
+        "failed task",
+        TeammateState::Failed("err".into()),
+    )));
+    assert_eq!(
+        app.task_strip_items(),
+        vec![TaskStripItem::FinishedGroup {
+            expanded: false,
+            counts: FinishedTaskCounts {
+                completed: 1,
+                failed: 1,
+                cancelled: 0,
+            },
+        }]
+    );
+
+    assert!(app.focus_task_strip());
+    // Right expands FinishedGroup.
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(
+        app.task_strip_items(),
+        vec![
+            TaskStripItem::FinishedGroup {
+                expanded: true,
+                counts: FinishedTaskCounts {
+                    completed: 1,
+                    failed: 1,
+                    cancelled: 0,
+                },
+            },
+            TaskStripItem::Task(0),
+            TaskStripItem::Task(1),
+        ]
+    );
+
+    // Move to expanded finished task, press Left -> collapses and moves selection to FinishedGroup.
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.selected_task_strip_index(), Some(1));
+    assert_eq!(app.selected_task_index(), Some(0));
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.selected_task_strip_index(), Some(0));
+    assert!(matches!(
+        app.task_strip_items()[0],
+        TaskStripItem::FinishedGroup {
+            expanded: false,
+            ..
+        }
+    ));
+
+    // Enter toggles FinishedGroup open, then x on a single finished task removes only that task
+    // and collapses back to the lone-finished direct display.
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.task_strip_items().len(), 3);
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Char('x')));
+    assert_eq!(app.background_tasks().len(), 1);
+    assert_eq!(app.background_tasks()[0].name, "solo-done");
+    assert_eq!(app.task_strip_items(), vec![TaskStripItem::Task(0)]);
+
+    // Add a running task + another finished task, expand, Esc clears focus and resets finished_expanded.
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "active-1",
+        "running",
+        TeammateState::Running,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "cancelled-1",
+        "cancelled",
+        TeammateState::Cancelled,
+    )));
+    assert_eq!(app.task_strip_items().len(), 2);
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.task_strip_items().len(), 4);
+    app.handle_key(key(KeyCode::Esc));
+    assert!(!app.is_task_strip_focused());
+    assert_eq!(app.task_strip_items().len(), 2);
+
+    // Focus again, navigate to FinishedGroup, press x -> dismisses all finished tasks.
+    assert!(app.focus_task_strip());
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Char('x')));
+    assert_eq!(app.background_tasks().len(), 1);
+    assert_eq!(app.background_tasks()[0].name, "active-1");
+    assert_eq!(app.task_strip_items(), vec![TaskStripItem::Task(0)]);
 }
 
 fn expect_task_preview(app: &super::super::App) -> &super::super::TaskPreviewState {
