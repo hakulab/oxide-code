@@ -251,7 +251,7 @@ impl App {
         self.diff_pane.visible = false;
         self.side_chat = Some(side);
         self.clear_copied_code_block_for(super::CodeBlockSurface::SideChat);
-        self.normal_focus = NormalFocus::SideChat;
+        self.set_normal_focus(NormalFocus::SideChat);
     }
 
     pub fn focus_side_chat(&mut self) -> bool {
@@ -260,7 +260,7 @@ impl App {
         };
         self.diff_pane.visible = false;
         side.visible = true;
-        self.normal_focus = NormalFocus::SideChat;
+        self.set_normal_focus(NormalFocus::SideChat);
         true
     }
 
@@ -371,11 +371,11 @@ impl App {
             });
         };
         if side.visible && self.normal_focus == NormalFocus::SideChat {
-            self.normal_focus = NormalFocus::Composer;
+            self.set_normal_focus(NormalFocus::Composer);
         } else {
             self.diff_pane.visible = false;
             side.visible = true;
-            self.normal_focus = NormalFocus::SideChat;
+            self.set_normal_focus(NormalFocus::SideChat);
         }
         None
     }

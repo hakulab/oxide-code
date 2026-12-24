@@ -60,7 +60,9 @@ pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState,
 use self::tasks::BackgroundTaskStripState;
 #[cfg(test)]
 pub(crate) use self::tasks::MAX_TASK_PREVIEW_ENTRIES;
-pub use self::tasks::{BackgroundTaskRecord, TaskKind, format_elapsed_compact};
+pub use self::tasks::{
+    BackgroundTaskRecord, FinishedTaskCounts, TaskKind, TaskStripItem, format_elapsed_compact,
+};
 use self::theme_picker::TuiOverrideLayers;
 use self::types::{
     ActiveOverlay, CopiedCodeBlock, LastClick, MouseGesture, OverlayKind, PendingChord,
@@ -909,8 +911,17 @@ impl App {
         }
     }
 
-    pub(crate) const fn focus_composer(&mut self) {
-        self.normal_focus = NormalFocus::Composer;
+    pub(super) fn set_normal_focus(&mut self, focus: NormalFocus) {
+        if matches!(self.normal_focus, NormalFocus::TaskStrip)
+            && !matches!(focus, NormalFocus::TaskStrip)
+        {
+            _ = self.tasks.set_finished_expanded(false);
+        }
+        self.normal_focus = focus;
+    }
+
+    pub(crate) fn focus_composer(&mut self) {
+        self.set_normal_focus(NormalFocus::Composer);
     }
 
     /// Scroll offset in lines from the bottom (`0` = bottom).

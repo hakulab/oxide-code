@@ -1245,6 +1245,57 @@ fn non_left_mouse_clicks_and_drag_events_are_ignored() {
 }
 
 #[test]
+fn clicking_task_finished_toggle_expands_and_collapses_with_focus_tracking() {
+    let mut app = test_app();
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "audit",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    app.apply_team_event(spawn_subagent_event(
+        "tester",
+        "",
+        ox_core::subagent::TeammateState::Completed,
+    ));
+
+    let buf = render_buffer(&app, 80, 12);
+    let (toggle_col, toggle_row) = find_text(&buf, "1 completed");
+    assert_eq!(app.click(left_click(toggle_col, toggle_row)), None);
+    assert!(!app.is_task_strip_focused());
+    assert_eq!(app.task_strip_items().len(), 3);
+
+    let unfocused_expanded_buf = render_buffer(&app, 80, 14);
+    let (unfocused_toggle_col, unfocused_toggle_row) =
+        find_text(&unfocused_expanded_buf, "1 completed");
+    assert_eq!(
+        app.click(left_click(unfocused_toggle_col, unfocused_toggle_row)),
+        None
+    );
+    assert!(!app.is_task_strip_focused());
+    assert_eq!(app.task_strip_items().len(), 2);
+
+    assert!(app.focus_task_strip());
+    let focused_buf = render_buffer(&app, 80, 12);
+    let (focused_toggle_col, focused_toggle_row) = find_text(&focused_buf, "1 completed");
+    assert_eq!(
+        app.click(left_click(focused_toggle_col, focused_toggle_row)),
+        None
+    );
+    assert!(
+        app.is_task_strip_focused(),
+        "clicking finished summary toggle should preserve task strip focus"
+    );
+    assert_eq!(app.task_strip_items().len(), 3);
+    assert!(app.fullscreen().is_none());
+
+    let expanded_focused_buf = render_buffer(&app, 80, 14);
+    let (away_col, away_row) = find_text(&expanded_focused_buf, "Ask anything...");
+    assert_eq!(app.click(left_click(away_col, away_row)), None);
+    assert!(!app.is_task_strip_focused());
+    assert_eq!(app.task_strip_items().len(), 2);
+}
+
+#[test]
 fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_events() {
     let mut app = test_app();
     app.apply_team_event(spawn_subagent_event(
@@ -1261,15 +1312,17 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     let buf = render_buffer(&app, 80, 12);
     let (_, prompt_row) = find_text(&buf, "Ask anything...");
     let (first_col, strip_row) = find_text(&buf, "reviewer");
-    let (second_col, second_row) = find_text(&buf, "tester");
-    assert_eq!(second_row, strip_row + 1);
+    let (toggle_col, toggle_row) = find_text(&buf, "1 completed");
+    assert_eq!(toggle_row, strip_row + 1);
     assert!(
         strip_row > prompt_row,
         "task strip row {strip_row} must appear below composer row {prompt_row}"
     );
 
+    assert_eq!(app.click(left_click(toggle_col, toggle_row)), None);
+    let expanded_buf = render_buffer(&app, 80, 14);
+    let (second_col, second_row) = find_text(&expanded_buf, "tester");
     assert_eq!(app.click(left_click(second_col, second_row)), None);
-    assert_eq!(app.selected_task_index(), Some(1));
     match app.fullscreen() {
         Some(FullscreenMode::TaskPreview(state)) => {
             assert_eq!(state.task_id, TaskId::Subagent("tester".into()));

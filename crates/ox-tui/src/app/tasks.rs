@@ -2,6 +2,7 @@
 //! buffers, and strip focus.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::mem;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -66,6 +67,7 @@ pub struct BackgroundTaskRecord {
     pub entries: TrackedEntries,
     evicted_entries: usize,
     preview_bytes: usize,
+    spawn_seq: u64,
     finished_seq: Option<u64>,
 }
 
@@ -90,6 +92,7 @@ impl BackgroundTaskRecord {
             entries: TrackedEntries::new(),
             evicted_entries: 0,
             preview_bytes: 0,
+            spawn_seq: 0,
             finished_seq: None,
         }
     }
@@ -125,6 +128,7 @@ impl BackgroundTaskRecord {
             entries: TrackedEntries::new(),
             evicted_entries: 0,
             preview_bytes: 0,
+            spawn_seq: 0,
             finished_seq: None,
         }
     }
@@ -404,10 +408,34 @@ pub fn format_elapsed_compact(duration: Duration) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FinishedTaskCounts {
+    pub completed: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskStripItem {
+    Task(usize),
+    FinishedGroup {
+        expanded: bool,
+        counts: FinishedTaskCounts,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaskStripSelection {
+    Task(TaskId),
+    FinishedToggle,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct BackgroundTaskStripState {
     records: Vec<BackgroundTaskRecord>,
     selected: usize,
+    finished_expanded: bool,
+    next_spawn_seq: u64,
     next_finished_seq: u64,
     preview_markdown_caches: RefCell<Vec<MarkdownCache>>,
     preview_render_cache: RefCell<TranscriptRenderCache>,
@@ -435,30 +463,105 @@ impl BackgroundTaskStripState {
         self.records.iter().filter(|r| r.is_active()).count()
     }
 
+    pub(super) fn finished_counts(&self) -> FinishedTaskCounts {
+        let mut counts = FinishedTaskCounts::default();
+        for record in &self.records {
+            match record.state {
+                TaskState::Completed => counts.completed += 1,
+                TaskState::Failed(_) => counts.failed += 1,
+                TaskState::Cancelled => counts.cancelled += 1,
+                TaskState::Running(_) | TaskState::Waiting => {}
+            }
+        }
+        counts
+    }
+
     pub(super) fn has_running(&self) -> bool {
         self.records
             .iter()
             .any(|r| matches!(r.state, TaskState::Running(_)))
     }
 
-    pub(super) fn selected_index(&self) -> Option<usize> {
-        (!self.records.is_empty()).then(|| self.selected.min(self.records.len() - 1))
+    pub(super) fn strip_items(&self) -> Vec<TaskStripItem> {
+        if !self.has_finished_group() {
+            return (0..self.records.len()).map(TaskStripItem::Task).collect();
+        }
+        let active_count = self.active_count();
+        let finished_count = self.records.len().saturating_sub(active_count);
+        let extra = if self.finished_expanded {
+            finished_count
+        } else {
+            0
+        };
+        let mut items = Vec::with_capacity(active_count + 1 + extra);
+        items.extend((0..active_count).map(TaskStripItem::Task));
+        items.push(TaskStripItem::FinishedGroup {
+            expanded: self.finished_expanded,
+            counts: self.finished_counts(),
+        });
+        if self.finished_expanded {
+            items.extend((active_count..self.records.len()).map(TaskStripItem::Task));
+        }
+        items
     }
 
-    pub(super) fn selected(&self) -> Option<&BackgroundTaskRecord> {
-        self.selected_index().and_then(|idx| self.records.get(idx))
+    pub(super) fn selected_strip_index(&self) -> Option<usize> {
+        let len = self.strip_items().len();
+        (len > 0).then(|| self.selected.min(len - 1))
     }
 
-    pub(super) fn select_at(&mut self, index: usize) -> bool {
-        if index >= self.records.len() {
+    pub(super) fn selected_strip_item(&self) -> Option<TaskStripItem> {
+        let items = self.strip_items();
+        if items.is_empty() {
+            return None;
+        }
+        items.get(self.selected.min(items.len() - 1)).copied()
+    }
+
+    pub(super) fn selected_task_index(&self) -> Option<usize> {
+        match self.selected_strip_item() {
+            Some(TaskStripItem::Task(idx)) => Some(idx),
+            Some(TaskStripItem::FinishedGroup { .. }) | None => None,
+        }
+    }
+
+    pub(super) fn selected_record(&self) -> Option<&BackgroundTaskRecord> {
+        self.selected_task_index()
+            .and_then(|idx| self.records.get(idx))
+    }
+
+    pub(super) fn select_strip_at(&mut self, index: usize) -> bool {
+        let len = self.strip_items().len();
+        if index >= len {
             return false;
         }
         self.selected = index;
         true
     }
 
-    pub(super) const fn select_prev(&mut self) -> bool {
-        if self.records.is_empty() || self.selected == 0 {
+    pub(super) fn select_record(&mut self, record_idx: usize) -> bool {
+        if record_idx >= self.records.len() {
+            return false;
+        }
+        let items = self.strip_items();
+        if let Some(strip_idx) = items
+            .iter()
+            .position(|item| *item == TaskStripItem::Task(record_idx))
+        {
+            self.selected = strip_idx;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn select_prev(&mut self) -> bool {
+        let len = self.strip_items().len();
+        if len == 0 {
+            self.selected = 0;
+            return false;
+        }
+        self.selected = self.selected.min(len - 1);
+        if self.selected == 0 {
             return false;
         }
         self.selected -= 1;
@@ -466,31 +569,73 @@ impl BackgroundTaskStripState {
     }
 
     pub(super) fn select_next(&mut self) {
-        let last = self.records.len().saturating_sub(1);
-        self.selected = (self.selected + 1).min(last);
+        let len = self.strip_items().len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected + 1).min(len - 1);
+    }
+
+    pub(super) fn toggle_finished_group(&mut self) -> bool {
+        self.set_finished_expanded(!self.finished_expanded)
+    }
+
+    pub(super) fn set_finished_expanded(&mut self, expanded: bool) -> bool {
+        if !self.has_finished_group() {
+            self.finished_expanded = false;
+            return false;
+        }
+        if self.finished_expanded == expanded {
+            return false;
+        }
+        let prev = self.capture_selection();
+        self.finished_expanded = expanded;
+        self.restore_selection(prev);
+        true
+    }
+
+    pub(super) const fn is_finished_expanded(&self) -> bool {
+        self.finished_expanded
     }
 
     pub(super) fn dismiss_selected(&mut self) -> bool {
-        let Some(idx) = self.selected_index() else {
-            return false;
-        };
-        if !self.records[idx].is_finished() {
+        match self.selected_strip_item() {
+            Some(TaskStripItem::Task(idx)) => {
+                if !self.records[idx].is_finished() {
+                    return false;
+                }
+                self.records.remove(idx);
+                self.normalize_finished_expanded();
+                self.clamp_selection();
+                true
+            }
+            Some(TaskStripItem::FinishedGroup { .. }) => self.dismiss_all_finished(),
+            None => false,
+        }
+    }
+
+    pub(super) fn dismiss_all_finished(&mut self) -> bool {
+        let before = self.records.len();
+        self.records.retain(BackgroundTaskRecord::is_active);
+        if self.records.len() == before {
             return false;
         }
-        self.records.remove(idx);
-        self.clamp_selection_after_remove(idx);
+        self.finished_expanded = false;
+        self.clamp_selection();
         true
     }
 
     pub(super) fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) -> Option<TaskId> {
         match event {
             TeamEvent::Spawned(snapshot) => {
+                let prev = self.capture_selection();
                 let mut record = BackgroundTaskRecord::from_snapshot_at(snapshot, now);
                 if record.is_finished() {
                     record.finished_seq = Some(self.take_finished_seq());
                 }
                 let replaced = self.upsert_record(record);
-                self.enforce_finished_retention();
+                self.sort_records_preserving_selection(prev);
                 replaced
             }
 
@@ -500,6 +645,7 @@ impl BackgroundTaskStripState {
                 turns,
                 session_id,
             } => {
+                let prev = self.capture_selection();
                 let target_id = TaskId::Subagent(name);
                 let idx = self.records.iter().position(|r| r.id == target_id)?;
                 self.records[idx].apply_state_change(state, turns, session_id, now);
@@ -507,10 +653,10 @@ impl BackgroundTaskStripState {
                     if self.records[idx].finished_seq.is_none() {
                         self.records[idx].finished_seq = Some(self.take_finished_seq());
                     }
-                    self.enforce_finished_retention();
                 } else {
                     self.records[idx].finished_seq = None;
                 }
+                self.sort_records_preserving_selection(prev);
                 None
             }
 
@@ -534,9 +680,10 @@ impl BackgroundTaskStripState {
                 plugin_name,
                 params,
             } => {
+                let prev = self.capture_selection();
                 let record = BackgroundTaskRecord::from_plugin_started_at(plugin_name, params, now);
                 let replaced = self.upsert_record(record);
-                self.enforce_finished_retention();
+                self.sort_records_preserving_selection(prev);
                 replaced
             }
 
@@ -558,6 +705,7 @@ impl BackgroundTaskStripState {
                 plugin_name,
                 params,
             } => {
+                let prev = self.capture_selection();
                 let target_id = TaskId::Plugin {
                     plugin_name,
                     task_id: params.task_id.clone(),
@@ -567,10 +715,27 @@ impl BackgroundTaskStripState {
                 if self.records[idx].finished_seq.is_none() {
                     self.records[idx].finished_seq = Some(self.take_finished_seq());
                 }
-                self.enforce_finished_retention();
+                self.sort_records_preserving_selection(prev);
                 None
             }
         }
+    }
+
+    fn has_finished_group(&self) -> bool {
+        let active_count = self.active_count();
+        let finished_count = self.records.len().saturating_sub(active_count);
+        finished_count > 0 && (active_count > 0 || finished_count > 1)
+    }
+
+    fn normalize_finished_expanded(&mut self) {
+        if !self.has_finished_group() {
+            self.finished_expanded = false;
+        }
+    }
+
+    const fn take_spawn_seq(&mut self) -> u64 {
+        self.next_spawn_seq = self.next_spawn_seq.saturating_add(1);
+        self.next_spawn_seq
     }
 
     const fn take_finished_seq(&mut self) -> u64 {
@@ -578,46 +743,108 @@ impl BackgroundTaskStripState {
         self.next_finished_seq
     }
 
-    fn upsert_record(&mut self, record: BackgroundTaskRecord) -> Option<TaskId> {
+    fn upsert_record(&mut self, mut record: BackgroundTaskRecord) -> Option<TaskId> {
         if let Some(existing) = self.records.iter_mut().find(|r| r.id == record.id) {
+            record.spawn_seq = existing.spawn_seq;
             let replaced = mem::replace(existing, record).id;
             self.clear_preview_caches();
             Some(replaced)
         } else {
+            record.spawn_seq = self.take_spawn_seq();
             self.records.push(record);
             None
         }
     }
 
-    fn enforce_finished_retention(&mut self) {
-        let mut finished = self.records.iter().filter(|r| r.is_finished()).count();
-        while finished > MAX_FINISHED_TASKS {
-            let Some((oldest, _)) = self
+    fn sort_records_preserving_selection(&mut self, prev: Option<TaskStripSelection>) {
+        self.records.sort_by(compare_task_records);
+        let active_count = self.active_count();
+        let max_len = active_count.saturating_add(MAX_FINISHED_TASKS);
+        if self.records.len() > max_len {
+            self.records.truncate(max_len);
+        }
+        self.restore_selection(prev);
+    }
+
+    fn capture_selection(&self) -> Option<TaskStripSelection> {
+        match self.selected_strip_item()? {
+            TaskStripItem::Task(idx) => self
                 .records
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.is_finished())
-                .min_by_key(|(idx, r)| (r.finished_seq.unwrap_or(u64::MAX), *idx))
-            else {
-                break;
-            };
-            self.records.remove(oldest);
-            self.clamp_selection_after_remove(oldest);
-            finished -= 1;
+                .get(idx)
+                .map(|r| TaskStripSelection::Task(r.id.clone())),
+            TaskStripItem::FinishedGroup { .. } => Some(TaskStripSelection::FinishedToggle),
         }
     }
 
-    fn clamp_selection_after_remove(&mut self, removed_idx: usize) {
-        if self.records.is_empty() {
+    fn restore_selection(&mut self, prev: Option<TaskStripSelection>) {
+        self.normalize_finished_expanded();
+        let items = self.strip_items();
+        if items.is_empty() {
             self.selected = 0;
             return;
         }
-        if removed_idx < self.selected {
-            self.selected -= 1;
-        } else if self.selected >= self.records.len() {
-            self.selected = self.records.len() - 1;
+        let finished_group_pos = || {
+            items
+                .iter()
+                .position(|item| matches!(item, TaskStripItem::FinishedGroup { .. }))
+        };
+        match prev {
+            Some(TaskStripSelection::Task(id)) => {
+                if let Some(pos) = items.iter().position(
+                    |item| matches!(item, TaskStripItem::Task(idx) if self.records[*idx].id == id),
+                ) {
+                    self.selected = pos;
+                } else if self.records.iter().any(|r| r.id == id)
+                    && let Some(group_pos) = finished_group_pos()
+                {
+                    self.selected = group_pos;
+                } else {
+                    self.selected = self.selected.min(items.len() - 1);
+                }
+            }
+            Some(TaskStripSelection::FinishedToggle) => {
+                if let Some(group_pos) = finished_group_pos() {
+                    self.selected = group_pos;
+                } else {
+                    self.selected = self.selected.min(items.len() - 1);
+                }
+            }
+            None => {
+                self.selected = self.selected.min(items.len() - 1);
+            }
         }
     }
+
+    fn clamp_selection(&mut self) {
+        let len = self.strip_items().len();
+        if len == 0 {
+            self.selected = 0;
+        } else if self.selected >= len {
+            self.selected = len - 1;
+        }
+    }
+}
+
+fn compare_task_records(a: &BackgroundTaskRecord, b: &BackgroundTaskRecord) -> Ordering {
+    const fn tier(state: &TaskState) -> u8 {
+        match state {
+            TaskState::Running(_) => 0,
+            TaskState::Waiting => 1,
+            TaskState::Failed(_) | TaskState::Completed | TaskState::Cancelled => 2,
+        }
+    }
+    let ta = tier(&a.state);
+    let tb = tier(&b.state);
+    ta.cmp(&tb).then_with(|| {
+        if ta < 2 {
+            a.spawn_seq.cmp(&b.spawn_seq)
+        } else {
+            b.finished_seq
+                .unwrap_or(0)
+                .cmp(&a.finished_seq.unwrap_or(0))
+                .then_with(|| b.spawn_seq.cmp(&a.spawn_seq))
+        }
+    })
 }
 
 impl TaskPreviewState {
@@ -689,12 +916,26 @@ impl App {
     }
 
     #[must_use]
+    pub fn task_strip_items(&self) -> Vec<TaskStripItem> {
+        self.tasks.strip_items()
+    }
+
+    #[must_use]
+    pub fn selected_task_strip_index(&self) -> Option<usize> {
+        self.tasks.selected_strip_index()
+    }
+
+    #[must_use]
     pub fn selected_task_index(&self) -> Option<usize> {
-        self.tasks.selected_index()
+        self.tasks.selected_task_index()
+    }
+
+    pub fn toggle_finished_tasks_group(&mut self) -> bool {
+        self.tasks.toggle_finished_group()
     }
 
     pub fn focus_task_strip(&mut self) -> bool {
-        if self.tasks.select_at(0) {
+        if self.tasks.select_strip_at(0) {
             self.normal_focus = NormalFocus::TaskStrip;
             true
         } else {
@@ -703,7 +944,8 @@ impl App {
         }
     }
 
-    pub const fn unfocus_task_strip(&mut self) {
+    pub fn unfocus_task_strip(&mut self) {
+        _ = self.tasks.set_finished_expanded(false);
         if matches!(self.normal_focus, NormalFocus::TaskStrip) {
             self.normal_focus = NormalFocus::Composer;
         }
@@ -742,7 +984,7 @@ impl App {
         else {
             return false;
         };
-        _ = self.tasks.select_at(index);
+        _ = self.tasks.select_record(index);
         self.unfocus_task_strip();
         self.tasks.clear_preview_caches();
         self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
@@ -755,7 +997,7 @@ impl App {
     }
 
     pub fn open_task_preview_selected(&mut self) -> bool {
-        let Some(idx) = self.tasks.selected_index() else {
+        let Some(idx) = self.tasks.selected_task_index() else {
             return false;
         };
         self.open_task_preview(idx)
@@ -811,7 +1053,7 @@ impl App {
         };
         if next != current {
             self.reset_task_preview_to_index(next);
-            _ = self.tasks.select_at(next);
+            _ = self.tasks.select_record(next);
             self.unfocus_task_strip();
         }
     }
@@ -834,7 +1076,11 @@ impl App {
             }
             return;
         }
-        if let Some(fallback_idx) = self.tasks.selected_index() {
+        let fallback_idx = self
+            .tasks
+            .selected_task_index()
+            .or_else(|| (!self.tasks.records().is_empty()).then_some(0));
+        if let Some(fallback_idx) = fallback_idx {
             self.reset_task_preview_to_index(fallback_idx);
         } else {
             self.close_task_preview();
@@ -879,8 +1125,43 @@ impl App {
                 self.tasks.select_next();
                 None
             }
+            KeyCode::Right => {
+                if matches!(
+                    self.tasks.selected_strip_item(),
+                    Some(TaskStripItem::FinishedGroup {
+                        expanded: false,
+                        ..
+                    })
+                ) {
+                    _ = self.tasks.set_finished_expanded(true);
+                }
+                None
+            }
+            KeyCode::Left => {
+                match self.tasks.selected_strip_item() {
+                    Some(TaskStripItem::FinishedGroup { expanded: true, .. }) => {
+                        _ = self.tasks.set_finished_expanded(false);
+                    }
+                    Some(TaskStripItem::Task(idx))
+                        if self.tasks.records()[idx].is_finished()
+                            && self.tasks.is_finished_expanded() =>
+                    {
+                        _ = self.tasks.set_finished_expanded(false);
+                    }
+                    _ => {}
+                }
+                None
+            }
             KeyCode::Enter => {
-                _ = self.open_task_preview_selected();
+                match self.tasks.selected_strip_item() {
+                    Some(TaskStripItem::Task(idx)) => {
+                        _ = self.open_task_preview(idx);
+                    }
+                    Some(TaskStripItem::FinishedGroup { .. }) => {
+                        _ = self.tasks.toggle_finished_group();
+                    }
+                    None => {}
+                }
                 None
             }
             KeyCode::Esc => {
@@ -893,7 +1174,7 @@ impl App {
                 }
                 None
             }
-            KeyCode::Char('k') => self.tasks.selected().and_then(|record| {
+            KeyCode::Char('k') => self.tasks.selected_record().and_then(|record| {
                 record
                     .is_active()
                     .then(|| AppAction::CancelTask(record.id.clone()))

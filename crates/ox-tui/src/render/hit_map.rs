@@ -80,6 +80,7 @@ pub(crate) enum HitTarget {
     TranscriptShowAll(usize),
     CodeBlockCopy(usize),
     TaskChip(usize),
+    TaskFinishedToggle,
     NoticeBar,
     StatuslineContext,
 }

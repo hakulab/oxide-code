@@ -793,6 +793,10 @@ impl App {
             self.open_context_overlay();
             return None;
         }
+        if matches!(hit, Some(HitTarget::TaskFinishedToggle)) {
+            _ = self.toggle_finished_tasks_group();
+            return None;
+        }
         self.focus_composer();
         match hit {
             Some(HitTarget::CodeBlockCopy(idx)) => {

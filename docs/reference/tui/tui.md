@@ -189,10 +189,10 @@ segments = ["model", "elapsed", "summary"]
 max_visible = 5
 ```
 
-| Field         | Type       | Default                           | Description                                                                                                |
-| ------------- | ---------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `segments`    | `string[]` | `["model", "elapsed", "summary"]` | Ordered metadata segments appended to each task row                                                        |
-| `max_visible` | `integer`  | `5`                               | Maximum task rows shown at once before scrolling with `↑ N more` / `↓ N more` overflow hints (minimum `1`) |
+| Field         | Type       | Default                           | Description                                                                                                 |
+| ------------- | ---------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `segments`    | `string[]` | `["model", "elapsed", "summary"]` | Ordered metadata segments appended to each task row                                                         |
+| `max_visible` | `integer`  | `5`                               | Maximum strip rows shown at once before scrolling with `↑ N more` / `↓ N more` overflow hints (minimum `1`) |
 
 | Segment   | Description                                                                                               |
 | --------- | --------------------------------------------------------------------------------------------------------- |
