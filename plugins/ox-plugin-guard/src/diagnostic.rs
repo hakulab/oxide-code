@@ -9,6 +9,7 @@ use regex::Regex;
 
 const REDACT_PREFIX_BYTES: usize = 4_096;
 const DIAGNOSTIC_PREVIEW_CHARS: usize = 160;
+const DIAGNOSTIC_TEXT_MAX_CHARS: usize = 512;
 const STOP_REASON_MAX_CHARS: usize = 64;
 
 // Matches double-quoted, single-quoted, and JSON-escaped secret values, including values truncated
@@ -112,7 +113,16 @@ fn sanitize_stop_reason(stop_reason: Option<&str>) -> Option<String> {
     sanitize_single_line_checked(stop_reason?, STOP_REASON_MAX_CHARS).0
 }
 
+/// Strips ANSI escapes, redacts secrets, and normalizes diagnostic error text onto a single line.
+pub(crate) fn redact_diagnostic_text(input: &str) -> String {
+    redact_text_with_limit(input, DIAGNOSTIC_TEXT_MAX_CHARS).unwrap_or_default()
+}
+
 fn redact_diagnostic_preview(input: &str) -> Option<String> {
+    redact_text_with_limit(input, DIAGNOSTIC_PREVIEW_CHARS)
+}
+
+fn redact_text_with_limit(input: &str, max_chars: usize) -> Option<String> {
     let end = input.floor_char_boundary(REDACT_PREFIX_BYTES);
     let mut text = strip_ansi_escapes(&input[..end]);
     for &(regex, replacement) in REDACTION_RULES {
@@ -120,7 +130,7 @@ fn redact_diagnostic_preview(input: &str) -> Option<String> {
             text = Cow::Owned(replaced);
         }
     }
-    sanitize_single_line_checked(&text, DIAGNOSTIC_PREVIEW_CHARS).0
+    sanitize_single_line_checked(&text, max_chars).0
 }
 
 fn strip_ansi_escapes(input: &str) -> Cow<'_, str> {
@@ -135,7 +145,7 @@ mod tests {
 
     use super::{
         DIAGNOSTIC_PREVIEW_CHARS, REDACT_PREFIX_BYTES, STOP_REASON_MAX_CHARS,
-        redact_diagnostic_preview, sanitize_stop_reason,
+        redact_diagnostic_preview, redact_diagnostic_text, sanitize_stop_reason,
     };
 
     #[test]
@@ -452,6 +462,34 @@ mod tests {
         let preview = redact_diagnostic_preview(&long_input).expect("long preview");
         assert_eq!(preview.chars().count(), DIAGNOSTIC_PREVIEW_CHARS);
         assert!(preview.ends_with("..."));
+    }
+
+    #[test]
+    fn redact_diagnostic_text_strips_secrets_and_ansi_across_single_line() {
+        let raw = indoc! {"
+            \x1b[31mRPC failed\x1b[0m
+            Authorization: Bearer top_secret_xyz
+            url=https://user:pass123@api.example.com key=sk-liveFAKEKEY1234567890"
+        };
+        let redacted = redact_diagnostic_text(raw);
+        assert!(!redacted.contains('\n'), "expected single line: {redacted}");
+        assert!(!redacted.contains('\x1b'), "ANSI leaked: {redacted}");
+        assert!(
+            !redacted.contains("top_secret_xyz"),
+            "Bearer leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("pass123"),
+            "URL credential leaked: {redacted}"
+        );
+        assert!(
+            !redacted.contains("FAKEKEY1234567890"),
+            "API key leaked: {redacted}"
+        );
+        assert!(
+            redacted.contains("RPC failed") && redacted.contains("[REDACTED]"),
+            "got: {redacted}"
+        );
     }
 
     fn assert_redacted_cases(cases: &[(&str, &str, &str)]) {

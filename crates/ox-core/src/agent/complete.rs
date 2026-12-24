@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
@@ -9,6 +10,7 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use super::Agent;
+use crate::cancelled_or_pending;
 use crate::client::{Request, ResponseEvent, Wire};
 use crate::message::Message;
 use crate::subagent::{ModelResolver, SpawnError};
@@ -22,6 +24,39 @@ pub enum HostCompleteError {
     /// Provider request or streaming failed.
     #[error("{0}")]
     Internal(String),
+    /// Caller cancelled the completion before it finished.
+    #[error("completion cancelled")]
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompleteStage {
+    Connect,
+    FirstToken,
+    Streaming,
+}
+
+impl CompleteStage {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::FirstToken => "first_token",
+            Self::Streaming => "streaming",
+        }
+    }
+}
+
+struct ResolvedCompleteTarget {
+    wire: Arc<dyn Wire>,
+    req: Request,
+    provider: Option<String>,
+    timeout_ms: Option<u64>,
+}
+
+enum CompleteSelectOutcome {
+    Finished(Result<HostCompleteResult, HostCompleteError>),
+    Cancelled,
+    TimedOut,
 }
 
 impl Agent {
@@ -36,20 +71,19 @@ impl Agent {
         let target = resolve_complete_target(
             Arc::clone(&self.runtime.wire),
             &self.config.model,
+            self.config.provider.as_deref(),
             params,
             resolver,
         );
         async move {
-            let (wire, req) = match target {
-                Ok(pair) => pair,
+            let target = match target {
+                Ok(target) => target,
                 Err(err) => return Some(Err(err.to_string())),
             };
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => None,
-                result = execute_complete_request(wire, req) => {
-                    Some(result.map_err(|err| err.to_string()))
-                }
+            match execute_complete_request(target, Some(cancel)).await {
+                Ok(result) => Some(Ok(result)),
+                Err(HostCompleteError::Cancelled) => None,
+                Err(err) => Some(Err(err.to_string())),
             }
         }
     }
@@ -63,16 +97,33 @@ pub async fn run_host_complete(
     params: &HostCompleteParams,
     resolver: Option<&dyn ModelResolver>,
 ) -> Result<HostCompleteResult, HostCompleteError> {
-    let (wire, req) = resolve_complete_target(default_wire, default_model, params, resolver)?;
-    execute_complete_request(wire, req).await
+    run_host_complete_cancellable(default_wire, default_model, params, resolver, None).await
+}
+
+/// Resolves and executes a standalone, cancellable `host/complete` request against
+/// `default_wire` / `default_model` (or `resolver` when `profile`, `model`, or `reasoning_effort`
+/// is set).
+///
+/// Enforces `params.timeout_ms` when positive and aborts the upstream stream when either the
+/// deadline elapses or `cancel` fires.
+pub async fn run_host_complete_cancellable(
+    default_wire: Arc<dyn Wire>,
+    default_model: &str,
+    params: &HostCompleteParams,
+    resolver: Option<&dyn ModelResolver>,
+    cancel: Option<CancellationToken>,
+) -> Result<HostCompleteResult, HostCompleteError> {
+    let target = resolve_complete_target(default_wire, default_model, None, params, resolver)?;
+    execute_complete_request(target, cancel).await
 }
 
 fn resolve_complete_target(
     default_wire: Arc<dyn Wire>,
     default_model: &str,
+    default_provider: Option<&str>,
     params: &HostCompleteParams,
     resolver: Option<&dyn ModelResolver>,
-) -> Result<(Arc<dyn Wire>, Request), HostCompleteError> {
+) -> Result<ResolvedCompleteTarget, HostCompleteError> {
     if params.profile.is_some() && params.model.is_some() {
         return Err(HostCompleteError::InvalidParams(
             "cannot specify both `profile` and `model` in `host/complete`".to_owned(),
@@ -80,7 +131,8 @@ fn resolve_complete_target(
     }
 
     let has_target = params.profile.is_some() || params.model.is_some();
-    let (wire, model, max_output_tokens, reasoning_effort) = if let Some(resolver) = resolver
+    let (wire, model, provider, max_output_tokens, reasoning_effort) = if let Some(resolver) =
+        resolver
         && (has_target || params.reasoning_effort.is_some())
     {
         let target = resolver
@@ -103,6 +155,7 @@ fn resolve_complete_target(
         (
             target.wire,
             target.model,
+            target.provider,
             max_output_tokens,
             target.reasoning_effort,
         )
@@ -110,6 +163,16 @@ fn resolve_complete_target(
         return Err(HostCompleteError::InvalidParams(format!(
             "unknown profile `{profile}`"
         )));
+    } else if let Some(target) = resolver.and_then(|res| res.resolve(None, None, None).ok()) {
+        (
+            target.wire,
+            target.model,
+            target
+                .provider
+                .or_else(|| default_provider.map(str::to_owned)),
+            params.max_tokens,
+            params.reasoning_effort,
+        )
     } else {
         (
             default_wire,
@@ -117,6 +180,7 @@ fn resolve_complete_target(
                 .model
                 .clone()
                 .unwrap_or_else(|| default_model.to_owned()),
+            default_provider.map(str::to_owned),
             params.max_tokens,
             params.reasoning_effort,
         )
@@ -130,25 +194,93 @@ fn resolve_complete_target(
         max_output_tokens,
         reasoning_effort,
     };
-    Ok((wire, req))
+    Ok(ResolvedCompleteTarget {
+        wire,
+        req,
+        provider,
+        timeout_ms: params.timeout_ms.filter(|&ms| ms > 0),
+    })
 }
 
 async fn execute_complete_request(
+    target: ResolvedCompleteTarget,
+    cancel: Option<CancellationToken>,
+) -> Result<HostCompleteResult, HostCompleteError> {
+    if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
+        return Err(HostCompleteError::Cancelled);
+    }
+
+    let started = tokio::time::Instant::now();
+    let model = target.req.model.clone();
+    let provider = target
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("unknown");
+    let budget_ms = target.timeout_ms;
+    let mut stage = CompleteStage::Connect;
+
+    let outcome = {
+        let run = execute_complete_stream(target.wire, target.req, &mut stage, &model, provider);
+        let timeout = sleep_or_pending(budget_ms.map(Duration::from_millis));
+        tokio::pin!(run);
+        tokio::pin!(timeout);
+        tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel.as_ref()) => CompleteSelectOutcome::Cancelled,
+            res = &mut run => CompleteSelectOutcome::Finished(res),
+            () = &mut timeout => CompleteSelectOutcome::TimedOut,
+        }
+    };
+
+    match outcome {
+        CompleteSelectOutcome::Finished(res) => res,
+        CompleteSelectOutcome::Cancelled => Err(HostCompleteError::Cancelled),
+        CompleteSelectOutcome::TimedOut => {
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let budget_ms = budget_ms.unwrap_or(0);
+            let stage_name = stage.as_str();
+            Err(HostCompleteError::Internal(format!(
+                "completion timed out after {elapsed_ms}ms (budget={budget_ms}ms, stage={stage_name}, model={model}, provider={provider}, retryable=true)"
+            )))
+        }
+    }
+}
+
+async fn execute_complete_stream(
     wire: Arc<dyn Wire>,
     req: Request,
+    stage: &mut CompleteStage,
+    model: &str,
+    provider: &str,
 ) -> Result<HostCompleteResult, HostCompleteError> {
-    let mut stream = wire
-        .stream(req)
-        .await
-        .map_err(|err| HostCompleteError::Internal(format!("completion request failed: {err}")))?;
+    *stage = CompleteStage::Connect;
+    let mut stream = wire.stream(req).await.map_err(|err| {
+        let stage_name = stage.as_str();
+        HostCompleteError::Internal(format!(
+            "completion request failed: {err} (stage={stage_name}, model={model}, provider={provider})"
+        ))
+    })?;
+
+    *stage = CompleteStage::FirstToken;
     let mut content = String::new();
     let mut stop_reason = None;
     while let Some(event) = stream.next().await {
         let event = event.map_err(|err| {
-            HostCompleteError::Internal(format!("completion stream failed: {err}"))
+            let stage_name = stage.as_str();
+            HostCompleteError::Internal(format!(
+                "completion stream failed: {err} (stage={stage_name}, model={model}, provider={provider})"
+            ))
         })?;
         match event {
-            ResponseEvent::TextDelta(delta) => content.push_str(&delta),
+            ResponseEvent::TextDelta(delta) => {
+                *stage = CompleteStage::Streaming;
+                content.push_str(&delta);
+            }
+            ResponseEvent::ReasoningDelta { .. } | ResponseEvent::RedactedReasoning(_) => {
+                *stage = CompleteStage::Streaming;
+            }
             ResponseEvent::Done(reason) => {
                 let trimmed = reason.as_str().trim();
                 stop_reason = (!trimmed.is_empty()).then(|| trimmed.to_owned());
@@ -162,15 +294,30 @@ async fn execute_complete_request(
     })
 }
 
+async fn sleep_or_pending(duration: Option<Duration>) {
+    match duration {
+        Some(delay) => tokio::time::sleep(delay).await,
+        None => std::future::pending().await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
 
+    use async_trait::async_trait;
+    use futures_util::Stream;
     use ox_protocol::plugin::HostCompleteParams;
+    use tokio::sync::Notify;
     use tokio_util::sync::CancellationToken;
 
+    use super::{HostCompleteError, run_host_complete_cancellable};
     use crate::agent::{Agent, AgentConfig};
-    use crate::client::{ResponseEvent, StopReason};
+    use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
+    use crate::subagent::{ModelResolution, ModelResolver, ResolvedModelTarget, SpawnError};
     use crate::test_support::{ScriptedWire, TEST_MODEL};
     use crate::tools::{ToolContext, ToolRegistry};
 
@@ -198,6 +345,7 @@ mod tests {
             reasoning_effort: None,
             max_tokens: Some(128),
             session_id: None,
+            timeout_ms: None,
         };
 
         let res = agent
@@ -215,6 +363,7 @@ mod tests {
             reasoning_effort: None,
             max_tokens: None,
             session_id: None,
+            timeout_ms: None,
         };
         let err = agent
             .complete_detached(&conflicting, None, CancellationToken::new())
@@ -235,6 +384,7 @@ mod tests {
                     reasoning_effort: None,
                     max_tokens: None,
                     session_id: None,
+                    timeout_ms: None,
                 },
                 None,
                 cancel,
@@ -313,6 +463,7 @@ mod tests {
             reasoning_effort: None,
             max_tokens: Some(64),
             session_id: None,
+            timeout_ms: None,
         };
 
         for (label, expected_content, _, expected_reason) in cases {
@@ -328,5 +479,179 @@ mod tests {
                 "case `{label}`"
             );
         }
+    }
+
+    enum HangingMode {
+        Connect,
+        FirstToken,
+        Streaming,
+    }
+
+    struct DropFlagStream {
+        first_event: Option<Result<ResponseEvent, ClientError>>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl Drop for DropFlagStream {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Stream for DropFlagStream {
+        type Item = Result<ResponseEvent, ClientError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            if let Some(item) = self.first_event.take() {
+                Poll::Ready(Some(item))
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    struct HangingWire {
+        mode: HangingMode,
+        dropped: Arc<AtomicBool>,
+        started: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Wire for HangingWire {
+        async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+            self.started.notify_one();
+            match self.mode {
+                HangingMode::Connect => std::future::pending().await,
+                HangingMode::FirstToken => Ok(Box::pin(DropFlagStream {
+                    first_event: None,
+                    dropped: Arc::clone(&self.dropped),
+                })),
+                HangingMode::Streaming => Ok(Box::pin(DropFlagStream {
+                    first_event: Some(Ok(ResponseEvent::TextDelta("partial".into()))),
+                    dropped: Arc::clone(&self.dropped),
+                })),
+            }
+        }
+    }
+
+    struct FixedProviderResolver {
+        wire: Arc<dyn Wire>,
+        model: String,
+        provider: String,
+    }
+
+    impl ModelResolver for FixedProviderResolver {
+        fn resolve(
+            &self,
+            _profile: Option<&str>,
+            _model: Option<&str>,
+            _reasoning_effort: Option<crate::client::ReasoningEffort>,
+        ) -> Result<ResolvedModelTarget, SpawnError> {
+            Ok(ResolvedModelTarget {
+                wire: Arc::clone(&self.wire),
+                model: self.model.clone(),
+                provider: Some(self.provider.clone()),
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+                catalog_model: None,
+                resolution: ModelResolution::Inherited,
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_host_complete_reports_timeout_stage_and_drops_stream() {
+        for (mode, expected_stage, expect_stream_drop) in [
+            (HangingMode::Connect, "stage=connect", false),
+            (HangingMode::FirstToken, "stage=first_token", true),
+            (HangingMode::Streaming, "stage=streaming", true),
+        ] {
+            let dropped = Arc::new(AtomicBool::new(false));
+            let wire: Arc<dyn Wire> = Arc::new(HangingWire {
+                mode,
+                dropped: Arc::clone(&dropped),
+                started: Arc::new(Notify::new()),
+            });
+            let resolver = FixedProviderResolver {
+                wire: Arc::clone(&wire),
+                model: TEST_MODEL.into(),
+                provider: "anthropic".into(),
+            };
+            let params = HostCompleteParams {
+                prompt: "Classify".into(),
+                system: None,
+                profile: None,
+                model: None,
+                reasoning_effort: None,
+                max_tokens: Some(64),
+                session_id: None,
+                timeout_ms: Some(40),
+            };
+
+            let err = run_host_complete_cancellable(
+                Arc::clone(&wire),
+                TEST_MODEL,
+                &params,
+                Some(&resolver),
+                None,
+            )
+            .await
+            .expect_err("hanging completion should time out");
+            let msg = err.to_string();
+            assert!(msg.contains("completion timed out after"), "got: {msg}");
+            assert!(msg.contains("budget=40ms"), "got: {msg}");
+            assert!(msg.contains(expected_stage), "got: {msg}");
+            assert!(msg.contains(&format!("model={TEST_MODEL}")), "got: {msg}");
+            assert!(msg.contains("provider=anthropic"), "got: {msg}");
+            assert!(msg.contains("retryable=true"), "got: {msg}");
+            assert_eq!(
+                dropped.load(Ordering::SeqCst),
+                expect_stream_drop,
+                "stage `{expected_stage}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_host_complete_cancellable_aborts_and_drops_in_flight_stream() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(Notify::new());
+        let wire: Arc<dyn Wire> = Arc::new(HangingWire {
+            mode: HangingMode::FirstToken,
+            dropped: Arc::clone(&dropped),
+            started: Arc::clone(&started),
+        });
+        let cancel = CancellationToken::new();
+        let params = HostCompleteParams {
+            prompt: "Classify".into(),
+            system: None,
+            profile: None,
+            model: None,
+            reasoning_effort: None,
+            max_tokens: None,
+            session_id: None,
+            timeout_ms: Some(5_000),
+        };
+
+        let task_cancel = cancel.clone();
+        let task = tokio::spawn(async move {
+            run_host_complete_cancellable(wire, TEST_MODEL, &params, None, Some(task_cancel)).await
+        });
+
+        started.notified().await;
+        cancel.cancel();
+
+        let result = task.await.expect("join completion task");
+        assert!(
+            matches!(result, Err(HostCompleteError::Cancelled)),
+            "expected Cancelled, got {result:?}"
+        );
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "in-flight stream should be dropped on cancel"
+        );
     }
 }

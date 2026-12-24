@@ -3,9 +3,13 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use indoc::{formatdoc, indoc};
+use ox_core::agent::CancellationToken;
 use ox_core::catalog::ModelCatalog;
-use ox_core::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Wire};
+use ox_core::client::{
+    ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Wire,
+};
 use ox_core::config::{AgentProfile, ModelConfig};
 use ox_core::hooks::{HookInput, HookRunner, PermissionDecision};
 use ox_core::message::Message;
@@ -23,7 +27,7 @@ use ox_core::test_support::{
     text_turn,
 };
 use ox_core::tools::ToolRegistry;
-use ox_jsonrpc::INTERNAL_ERROR;
+use ox_jsonrpc::{INTERNAL_ERROR, REQUEST_CANCELLED};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -682,4 +686,55 @@ fn test_profile_resolver(
         BTreeMap::from([(profile_name.to_owned(), profile)]),
         ModelCatalog::default(),
     ))
+}
+
+struct PendingWire;
+
+#[async_trait]
+impl Wire for PendingWire {
+    async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn workspace_host_callback_complete_cancellable_honors_cancel_and_timeout_ms() {
+    let dir = TempDir::new().expect("create temp dir");
+    let wire: Arc<dyn Wire> = Arc::new(PendingWire);
+    let callback = WorkspaceHostCallback::new(
+        dir.path().to_path_buf(),
+        wire,
+        TEST_MODEL.to_owned(),
+        None,
+        None,
+    );
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let cancelled = callback
+        .handle_request_cancellable(
+            HOST_METHOD_COMPLETE,
+            json!({ "prompt": "hi", "timeout_ms": 5000 }),
+            cancel,
+        )
+        .await
+        .expect_err("pre-cancelled host/complete should return REQUEST_CANCELLED");
+    assert_eq!(cancelled.code, REQUEST_CANCELLED);
+
+    let timed_out = callback
+        .handle_request_cancellable(
+            HOST_METHOD_COMPLETE,
+            json!({ "prompt": "hi", "timeout_ms": 20 }),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("timed-out host/complete should return INTERNAL_ERROR");
+    assert_eq!(timed_out.code, INTERNAL_ERROR);
+    let msg = &timed_out.message;
+    assert!(
+        msg.contains("completion timed out after")
+            && msg.contains("budget=20ms")
+            && msg.contains("stage=connect"),
+        "unexpected timeout error: {msg}"
+    );
 }

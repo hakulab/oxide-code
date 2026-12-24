@@ -4,6 +4,7 @@
 //! single-shot prompt checks to `host/complete` and multi-turn agent checks to
 //! `host/invoke_tool` (`invoke_subagent`).
 
+mod circuit;
 mod config;
 mod diagnostic;
 mod file_edits;

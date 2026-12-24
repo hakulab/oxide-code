@@ -1542,6 +1542,12 @@
       "system": {
         "description": "Optional system prompt override for the completion.",
         "type": ["string", "null"]
+      },
+      "timeout_ms": {
+        "description": "Optional host-side wall-clock timeout in milliseconds for the completion request.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
       }
     },
     "required": ["prompt"],

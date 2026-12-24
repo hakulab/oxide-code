@@ -1,0 +1,276 @@
+//! Per-rule, per-session circuit breaker to bound repeated guard evaluation failures.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+/// Number of consecutive rule failures required to trip the circuit open.
+pub(crate) const DEFAULT_CIRCUIT_FAILURE_THRESHOLD: u32 = 2;
+
+/// Cooldown window before an open circuit allows a single half-open probe.
+pub(crate) const DEFAULT_CIRCUIT_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// Composite key isolating circuit state by compiled rule index and session identifier.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct CircuitKey {
+    pub(crate) rule_index: usize,
+    pub(crate) session_key: String,
+}
+
+impl CircuitKey {
+    pub(crate) fn new(rule_index: usize, session_id: Option<&str>) -> Self {
+        Self {
+            rule_index,
+            session_key: session_id.unwrap_or_default().to_owned(),
+        }
+    }
+}
+
+/// Decision returned by [`RuleCircuitBreaker::check`] before evaluating a guard rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CircuitCheck {
+    /// Circuit is closed or ready for a half-open probe so evaluation should proceed.
+    Allow,
+    /// Circuit is open and cooling down, short-circuiting without calling the host.
+    Open {
+        /// Remaining cooldown duration until the next half-open probe.
+        remaining: Duration,
+        /// Consecutive failures recorded before tripping.
+        failures: u32,
+        /// Redacted summary of the most recent failure.
+        last_reason: String,
+    },
+}
+
+/// Outcome returned by [`RuleCircuitBreaker::record_failure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CircuitTrip {
+    /// Failure was counted, but the circuit remains closed.
+    Counted { failures: u32 },
+    /// Circuit transitioned to (or re-entered) the open state.
+    Tripped { failures: u32, cooldown: Duration },
+}
+
+#[derive(Debug, Clone)]
+enum CircuitState {
+    Closed {
+        consecutive_failures: u32,
+    },
+    Open {
+        opened_at: Instant,
+        failures: u32,
+        last_reason: String,
+    },
+    HalfOpen {
+        failures: u32,
+    },
+}
+
+/// Tracks consecutive failures per `(rule_index, session_key)` and short-circuits repeated
+/// failures until a cooldown elapses and a half-open probe succeeds.
+#[derive(Debug)]
+pub(crate) struct RuleCircuitBreaker {
+    failure_threshold: u32,
+    cooldown: Duration,
+    entries: HashMap<CircuitKey, CircuitState>,
+}
+
+impl Default for RuleCircuitBreaker {
+    fn default() -> Self {
+        Self::new(DEFAULT_CIRCUIT_FAILURE_THRESHOLD, DEFAULT_CIRCUIT_COOLDOWN)
+    }
+}
+
+impl RuleCircuitBreaker {
+    /// Creates a circuit breaker with the given failure threshold (clamped to at least `1`) and
+    /// cooldown duration.
+    pub(crate) fn new(failure_threshold: u32, cooldown: Duration) -> Self {
+        Self {
+            failure_threshold: failure_threshold.max(1),
+            cooldown,
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Clears all circuit state, typically after a configuration reload.
+    pub(crate) fn reset(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Checks whether evaluation for `key` should proceed at `now`.
+    pub(crate) fn check(&mut self, key: &CircuitKey, now: Instant) -> CircuitCheck {
+        let Some(state) = self.entries.get_mut(key) else {
+            return CircuitCheck::Allow;
+        };
+
+        match state {
+            CircuitState::Closed { .. } | CircuitState::HalfOpen { .. } => CircuitCheck::Allow,
+            CircuitState::Open {
+                opened_at,
+                failures,
+                last_reason,
+            } => {
+                let elapsed = now.saturating_duration_since(*opened_at);
+                if elapsed >= self.cooldown {
+                    let probe_failures = *failures;
+                    *state = CircuitState::HalfOpen {
+                        failures: probe_failures,
+                    };
+                    CircuitCheck::Allow
+                } else {
+                    CircuitCheck::Open {
+                        remaining: self.cooldown.saturating_sub(elapsed),
+                        failures: *failures,
+                        last_reason: last_reason.clone(),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Records a successful evaluation, closing and resetting any open or half-open state.
+    pub(crate) fn record_success(&mut self, key: &CircuitKey) {
+        _ = self.entries.remove(key);
+    }
+
+    /// Records a failed evaluation with redacted `reason` at `now`, tripping or re-opening the
+    /// circuit when the threshold is reached or a half-open probe fails.
+    pub(crate) fn record_failure(
+        &mut self,
+        key: &CircuitKey,
+        reason: String,
+        now: Instant,
+    ) -> CircuitTrip {
+        let (failures, force_open) = match self.entries.remove(key) {
+            None => (1, false),
+            Some(CircuitState::Closed {
+                consecutive_failures,
+            }) => (consecutive_failures.saturating_add(1), false),
+            Some(CircuitState::HalfOpen { failures } | CircuitState::Open { failures, .. }) => {
+                (failures.saturating_add(1), true)
+            }
+        };
+
+        let (state, trip) = if force_open || failures >= self.failure_threshold {
+            (
+                CircuitState::Open {
+                    opened_at: now,
+                    failures,
+                    last_reason: reason,
+                },
+                CircuitTrip::Tripped {
+                    failures,
+                    cooldown: self.cooldown,
+                },
+            )
+        } else {
+            (
+                CircuitState::Closed {
+                    consecutive_failures: failures,
+                },
+                CircuitTrip::Counted { failures },
+            )
+        };
+
+        _ = self.entries.insert(key.clone(), state);
+        trip
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::time::Instant;
+
+    use super::{
+        CircuitCheck, CircuitKey, CircuitTrip, DEFAULT_CIRCUIT_COOLDOWN,
+        DEFAULT_CIRCUIT_FAILURE_THRESHOLD, RuleCircuitBreaker,
+    };
+
+    #[test]
+    fn trips_after_threshold_short_circuits_probes_after_cooldown_and_resets_on_success() {
+        let mut breaker = RuleCircuitBreaker::default();
+        let key = CircuitKey::new(0, Some("session-1"));
+        let other_session = CircuitKey::new(0, Some("session-2"));
+        let t0 = Instant::now();
+
+        assert_eq!(breaker.check(&key, t0), CircuitCheck::Allow);
+        assert_eq!(
+            breaker.record_failure(&key, "timeout 1".into(), t0),
+            CircuitTrip::Counted { failures: 1 }
+        );
+        assert_eq!(breaker.check(&key, t0), CircuitCheck::Allow);
+
+        assert_eq!(
+            breaker.record_failure(&key, "timeout 2".into(), t0),
+            CircuitTrip::Tripped {
+                failures: DEFAULT_CIRCUIT_FAILURE_THRESHOLD,
+                cooldown: DEFAULT_CIRCUIT_COOLDOWN,
+            }
+        );
+
+        assert_eq!(breaker.check(&other_session, t0), CircuitCheck::Allow);
+
+        let t_mid = t0 + Duration::from_secs(20);
+        assert_eq!(
+            breaker.check(&key, t_mid),
+            CircuitCheck::Open {
+                remaining: Duration::from_secs(40),
+                failures: 2,
+                last_reason: "timeout 2".into(),
+            }
+        );
+
+        let t_probe = t0 + DEFAULT_CIRCUIT_COOLDOWN;
+        assert_eq!(breaker.check(&key, t_probe), CircuitCheck::Allow);
+
+        assert_eq!(
+            breaker.record_failure(&key, "timeout 3".into(), t_probe),
+            CircuitTrip::Tripped {
+                failures: 3,
+                cooldown: DEFAULT_CIRCUIT_COOLDOWN,
+            }
+        );
+        assert_eq!(
+            breaker.check(&key, t_probe + Duration::from_secs(10)),
+            CircuitCheck::Open {
+                remaining: Duration::from_secs(50),
+                failures: 3,
+                last_reason: "timeout 3".into(),
+            }
+        );
+
+        let t_recover = t_probe + DEFAULT_CIRCUIT_COOLDOWN;
+        assert_eq!(breaker.check(&key, t_recover), CircuitCheck::Allow);
+        breaker.record_success(&key);
+        assert_eq!(breaker.check(&key, t_recover), CircuitCheck::Allow);
+        assert_eq!(
+            breaker.record_failure(&key, "fresh failure".into(), t_recover),
+            CircuitTrip::Counted { failures: 1 }
+        );
+    }
+
+    #[test]
+    fn reset_clears_open_circuits() {
+        let mut breaker = RuleCircuitBreaker::new(1, Duration::from_secs(60));
+        let key = CircuitKey::new(2, None);
+        let now = Instant::now();
+
+        assert_eq!(
+            breaker.record_failure(&key, "err".into(), now),
+            CircuitTrip::Tripped {
+                failures: 1,
+                cooldown: Duration::from_secs(60),
+            }
+        );
+        assert!(matches!(
+            breaker.check(&key, now),
+            CircuitCheck::Open { .. }
+        ));
+
+        breaker.reset();
+        assert_eq!(breaker.check(&key, now), CircuitCheck::Allow);
+    }
+}

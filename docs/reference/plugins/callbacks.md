@@ -141,7 +141,8 @@ Request:
     "system": "Be concise.",
     "profile": "fast", // mutually exclusive with `model`
     "reasoning_effort": "low",
-    "max_tokens": 512
+    "max_tokens": 512,
+    "timeout_ms": 15000
   }
 }
 ```

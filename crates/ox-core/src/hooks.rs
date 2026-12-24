@@ -11,10 +11,12 @@ use ox_protocol::plugin::PluginHookSubscription;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 
 use self::exec::{ExecutedHook, ExecutedOutcome, execute_hook, executed_hook_from_plugin};
 use crate::budget::truncate_chars_with_marker;
-use crate::plugin::PluginClient;
+use crate::cancelled_or_pending;
+use crate::plugin::{PluginClient, PluginError};
 
 pub use ox_protocol::plugin::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PermissionDecision,
@@ -265,17 +267,21 @@ impl HookRunner {
     pub async fn run(&self, input: &HookInput) -> HookOutcome {
         let mut acc = HookAccumulator::default();
         if let Some(short_circuit) = self
-            .dispatch_matching_hooks(Cow::Borrowed(input), |current_input, executed, on_error| {
-                let (decision, intervened, error) =
-                    run_log_outcome(current_input.event, &executed, on_error);
-                let short_circuit = acc.apply(current_input, executed, on_error);
-                HookDispatchOutcome {
-                    decision,
-                    intervened,
-                    error,
-                    short_circuit,
-                }
-            })
+            .dispatch_matching_hooks(
+                Cow::Borrowed(input),
+                None,
+                |current_input, executed, on_error| {
+                    let (decision, intervened, error) =
+                        run_log_outcome(current_input.event, &executed, on_error);
+                    let short_circuit = acc.apply(current_input, executed, on_error);
+                    HookDispatchOutcome {
+                        decision,
+                        intervened,
+                        error,
+                        short_circuit,
+                    }
+                },
+            )
             .await
         {
             return short_circuit;
@@ -298,7 +304,19 @@ impl HookRunner {
     ///
     /// Returns `None` when no matching hook renders a decision.
     pub async fn evaluate_permission(&self, input: &HookInput) -> Option<PermissionHookOutcome> {
-        self.dispatch_matching_hooks(Cow::Borrowed(input), |_, executed, on_error| {
+        self.evaluate_permission_cancellable(input, None).await
+    }
+
+    /// Evaluates matching [`HookEvent::PermissionRequest`] hooks with optional cancellation.
+    ///
+    /// When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and aborts
+    /// cleanly without logging a warning.
+    pub async fn evaluate_permission_cancellable(
+        &self,
+        input: &HookInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Option<PermissionHookOutcome> {
+        self.dispatch_matching_hooks(Cow::Borrowed(input), cancel, |_, executed, on_error| {
             let error = executed.as_ref().err().cloned();
             let short_circuit = extract_permission_outcome(executed, on_error);
             let (decision, intervened) =
@@ -316,6 +334,7 @@ impl HookRunner {
     async fn dispatch_matching_hooks<T>(
         &self,
         mut input: Cow<'_, HookInput>,
+        cancel: Option<&CancellationToken>,
         mut on_executed: impl FnMut(
             &mut Cow<'_, HookInput>,
             Result<ExecutedHook, String>,
@@ -323,12 +342,27 @@ impl HookRunner {
         ) -> HookDispatchOutcome<T>,
     ) -> Option<T> {
         for hook in &self.hooks {
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return None;
+            }
             if !hook.matches_input(input.as_ref()) {
                 continue;
             }
 
             let started = Instant::now();
-            let raw = execute_hook(hook, input.as_ref()).await;
+            let raw = tokio::select! {
+                biased;
+                () = cancelled_or_pending(cancel) => {
+                    tracing::debug!(
+                        event = hook_event_name(input.event),
+                        tool = input.tool_name.as_deref(),
+                        source_kind = "command",
+                        "hook cancelled"
+                    );
+                    return None;
+                }
+                res = execute_hook(hook, input.as_ref()) => res,
+            };
             let duration_ms = elapsed_millis(started);
             let exit_code = log_exit_code(&raw);
             let executed = raw.map_err(|err| err.to_string());
@@ -355,16 +389,29 @@ impl HookRunner {
 
         for plugin in &self.plugins {
             for sub in &plugin.manifest().hooks {
+                if cancel.is_some_and(CancellationToken::is_cancelled) {
+                    return None;
+                }
                 if !subscription_matches(sub, input.event, matcher_target(input.as_ref())) {
                     continue;
                 }
 
                 let started = Instant::now();
-                let executed = plugin
-                    .invoke_hook(input.as_ref())
-                    .await
-                    .map(executed_hook_from_plugin)
-                    .map_err(|err| err.to_string());
+                let executed = match plugin.invoke_hook_cancellable(input.as_ref(), cancel).await {
+                    Ok(result) => Ok(executed_hook_from_plugin(result)),
+                    Err(PluginError::Cancelled) => {
+                        tracing::debug!(
+                            event = hook_event_name(input.event),
+                            tool = input.tool_name.as_deref(),
+                            source_kind = "plugin",
+                            source = %plugin.manifest().name,
+                            duration_ms = elapsed_millis(started),
+                            "hook cancelled"
+                        );
+                        return None;
+                    }
+                    Err(err) => Err(err.to_string()),
+                };
                 let duration_ms = elapsed_millis(started);
                 let outcome = on_executed(&mut input, executed, sub.on_error);
                 log_hook_execution(

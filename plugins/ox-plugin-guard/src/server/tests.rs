@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
-use ox_jsonrpc::{Request, Response, read_line, write_message};
+use ox_jsonrpc::{
+    CANCEL_REQUEST_METHOD, Notification, REQUEST_CANCELLED, Request, Response, RpcError, read_line,
+    write_message,
+};
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
     PluginHookResult, PluginManifest,
@@ -9,7 +12,8 @@ use ox_protocol::plugin::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 
-use super::serve;
+use super::{serve, serve_with_circuit_breaker};
+use crate::circuit::RuleCircuitBreaker;
 use crate::config::GuardConfig;
 
 async fn read_json<R: AsyncBufRead + Unpin>(reader: &mut R) -> Value {
@@ -327,7 +331,7 @@ async fn malformed_verdict_logs_warn_and_honors_on_error_policy() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() {
     let config = GuardConfig::from_toml_str(indoc! {r#"
         [[rules]]
@@ -358,6 +362,15 @@ async fn timed_out_rule_ignores_late_host_response_and_keeps_transport_usable() 
     let first_cb: Request =
         serde_json::from_value(read_json(&mut host_in).await).expect("first complete request");
     let first_cb_id = first_cb.id.expect("first callback id");
+
+    let cancel_note: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("timeout cancel note");
+    assert_eq!(cancel_note.method, CANCEL_REQUEST_METHOD);
+    assert!(cancel_note.id.is_none());
+    assert_eq!(
+        cancel_note.params.expect("cancel params")["id"],
+        first_cb_id
+    );
 
     let log_note: Request =
         serde_json::from_value(read_json(&mut host_in).await).expect("timeout host/log note");
@@ -1180,4 +1193,401 @@ fn assert_redacted_max_tokens(text: &str, leaked_secret: &str) {
     assert!(text.contains("stop_reason=max_tokens"), "got: {text}");
     assert!(text.contains("[REDACTED]"), "got: {text}");
     assert!(!text.contains(leaked_secret), "secret leaked in: {text}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn circuit_breaker_trips_short_circuits_probes_and_resets_for_permission_rules() {
+    let config = GuardConfig::from_toml_str(indoc! {r#"
+        [[rules]]
+        name = "auto-classifier"
+        event = "PermissionRequest"
+        kind = "prompt"
+        matchers = ["bash"]
+        timeout_ms = 5000
+        on_error = "ask"
+        prompt = "Classify {{tool_name}}"
+    "#})
+    .expect("valid config");
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve_with_circuit_breaker(
+        plugin_rx,
+        plugin_tx,
+        config,
+        Vec::new(),
+        RuleCircuitBreaker::new(2, Duration::from_secs(60)),
+    ));
+    let mut host_in = BufReader::new(host_rx);
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+
+    let perm_payload = json!({
+        "event": "PermissionRequest",
+        "cwd": "/tmp",
+        "session_id": "session-cb",
+        "tool_name": "bash",
+        "tool_input": { "command": "ls" },
+        "session_mode": "auto",
+    });
+
+    for req_id in [2_u64, 3_u64] {
+        expect_permission_timeout_failure(
+            &mut host_out,
+            &mut host_in,
+            req_id,
+            perm_payload.clone(),
+        )
+        .await;
+    }
+
+    send_json(
+        &mut host_out,
+        &Request::new(4, "hook/invoke", perm_payload.clone()),
+    )
+    .await;
+    let debug_log: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("debug log");
+    assert_eq!(debug_log.params.expect("log params")["level"], "debug");
+    let paused_reason = read_hook_result(&mut host_in)
+        .await
+        .hook_specific_output
+        .expect("specific")
+        .permission_decision_reason
+        .expect("paused reason");
+    assert!(
+        paused_reason.contains("Auto-classifier paused for ")
+            && paused_reason.contains("after 2 consecutive failures")
+            && paused_reason.ends_with(", manual confirmation required"),
+        "unexpected paused reason: {paused_reason}"
+    );
+
+    tokio::time::advance(Duration::from_secs(61)).await;
+    send_json(
+        &mut host_out,
+        &Request::new(5, "hook/invoke", perm_payload.clone()),
+    )
+    .await;
+    let probe_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("probe host/complete");
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            probe_cb.id.expect("probe id"),
+            json!({ "content": r#"{"decision": "allow", "reason": "safe"}"# }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        read_hook_result(&mut host_in)
+            .await
+            .hook_specific_output
+            .and_then(|s| s.permission_decision),
+        Some(ox_protocol::plugin::PermissionDecision::Allow)
+    );
+
+    expect_permission_timeout_failure(&mut host_out, &mut host_in, 6, perm_payload.clone()).await;
+    send_json(&mut host_out, &Request::new(7, "hook/invoke", perm_payload)).await;
+    let post_reset_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("post-reset host/complete");
+    assert_eq!(post_reset_cb.method, HOST_METHOD_COMPLETE);
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            post_reset_cb.id.expect("cb id"),
+            json!({ "content": r#"{"decision": "allow", "reason": "still closed"}"# }),
+        ),
+    )
+    .await;
+    _ = read_hook_result(&mut host_in).await;
+
+    send_json(&mut host_out, &Request::new(8, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test(start_paused = true)]
+async fn circuit_breaker_preserves_block_policy_and_redacts_rpc_errors() {
+    let config = GuardConfig::from_toml_str(indoc! {r#"
+        [[rules]]
+        name = "strict-block"
+        event = "PreToolUse"
+        kind = "prompt"
+        matchers = ["bash"]
+        timeout_ms = 5000
+        on_error = "block"
+        prompt = "Check {{tool_name}}"
+    "#})
+    .expect("valid config");
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve_with_circuit_breaker(
+        plugin_rx,
+        plugin_tx,
+        config,
+        Vec::new(),
+        RuleCircuitBreaker::new(2, Duration::from_secs(60)),
+    ));
+    let mut host_in = BufReader::new(host_rx);
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+
+    let block_payload = json!({
+        "event": "PreToolUse",
+        "cwd": "/tmp",
+        "session_id": "session-block",
+        "tool_name": "bash",
+        "tool_input": { "command": "ls" },
+    });
+    for req_id in [2_u64, 3_u64] {
+        send_json(
+            &mut host_out,
+            &Request::new(req_id, "hook/invoke", block_payload.clone()),
+        )
+        .await;
+        let cb: Request =
+            serde_json::from_value(read_json(&mut host_in).await).expect("block host/complete");
+        send_json(
+            &mut host_out,
+            &Response::err(
+                cb.id.expect("cb id"),
+                RpcError::internal_error(
+                    "upstream failed Authorization: Bearer leaked_secret_abc sk-liveFAKEKEY1234567890",
+                ),
+            ),
+        )
+        .await;
+        let log_msg = read_log_message(&mut host_in).await;
+        assert!(!log_msg.contains("leaked_secret_abc"), "leaked: {log_msg}");
+        assert!(!log_msg.contains("FAKEKEY1234567890"), "leaked: {log_msg}");
+        let res = read_hook_result(&mut host_in).await;
+        assert!(res.block);
+        let reason = res.reason.expect("block reason");
+        assert!(!reason.contains("leaked_secret_abc"), "leaked: {reason}");
+        assert!(!reason.contains("FAKEKEY1234567890"), "leaked: {reason}");
+        assert!(
+            reason.starts_with("guard rule `strict-block` failed (")
+                && !reason.contains("manual confirmation required"),
+            "unexpected block reason: {reason}"
+        );
+    }
+
+    send_json(
+        &mut host_out,
+        &Request::new(4, "hook/invoke", block_payload),
+    )
+    .await;
+    let block_debug_log: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("block debug log");
+    assert_eq!(block_debug_log.params.expect("params")["level"], "debug");
+    let short_block = read_hook_result(&mut host_in).await;
+    assert!(short_block.block);
+    assert!(short_block.reason.as_deref().is_some_and(|r| {
+        r.starts_with("guard rule `strict-block` paused for")
+            && r.contains("2 consecutive failures")
+            && !r.contains("manual confirmation required")
+    }));
+
+    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test(start_paused = true)]
+async fn circuit_breaker_allows_on_error_allow_and_resets_on_initialize_reload() {
+    let config = GuardConfig::from_toml_str(indoc! {r#"
+        [[rules]]
+        name = "soft-check"
+        event = "PreToolUse"
+        kind = "prompt"
+        matchers = ["bash"]
+        on_error = "allow"
+        prompt = "Check {{tool_name}}"
+    "#})
+    .expect("valid config");
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve_with_circuit_breaker(
+        plugin_rx,
+        plugin_tx,
+        config,
+        Vec::new(),
+        RuleCircuitBreaker::new(1, Duration::from_secs(60)),
+    ));
+    let mut host_in = BufReader::new(host_rx);
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+
+    let payload = json!({
+        "event": "PreToolUse",
+        "cwd": "/tmp",
+        "session_id": "session-allow",
+        "tool_name": "bash",
+        "tool_input": { "command": "ls" },
+    });
+    send_json(
+        &mut host_out,
+        &Request::new(2, "hook/invoke", payload.clone()),
+    )
+    .await;
+    let cb: Request = serde_json::from_value(read_json(&mut host_in).await).expect("complete");
+    send_json(
+        &mut host_out,
+        &Response::err(cb.id.expect("cb id"), RpcError::internal_error("boom")),
+    )
+    .await;
+    _ = read_log_message(&mut host_in).await;
+    assert!(!read_hook_result(&mut host_in).await.block);
+
+    send_json(
+        &mut host_out,
+        &Request::new(3, "hook/invoke", payload.clone()),
+    )
+    .await;
+    let debug_log: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("debug log");
+    assert_eq!(debug_log.params.expect("params")["level"], "debug");
+    assert!(!read_hook_result(&mut host_in).await.block);
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            4,
+            "initialize",
+            json!({
+                "config": {
+                    "file_edits": { "enabled": false }
+                }
+            }),
+        ),
+    )
+    .await;
+    _ = read_json(&mut host_in).await;
+
+    send_json(&mut host_out, &Request::new(5, "hook/invoke", payload)).await;
+    let reloaded_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("reloaded host/complete");
+    assert_eq!(reloaded_cb.method, HOST_METHOD_COMPLETE);
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            reloaded_cb.id.expect("cb id"),
+            json!({ "content": r#"{"ok": true}"# }),
+        ),
+    )
+    .await;
+    assert!(!read_hook_result(&mut host_in).await.block);
+
+    send_json(&mut host_out, &Request::new(6, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() {
+    let config = GuardConfig::from_toml_str(indoc! {r#"
+        [[rules]]
+        name = "auto-perm"
+        event = "PermissionRequest"
+        kind = "prompt"
+        matchers = ["bash"]
+        timeout_ms = 5000
+        on_error = "ask"
+        prompt = "Classify {{tool_name}}"
+    "#})
+    .expect("valid config");
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(16 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+    let mut host_in = BufReader::new(host_rx);
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "cwd": "/tmp",
+                "session_id": "session-cancel",
+                "tool_name": "bash",
+                "tool_input": { "command": "ls" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+
+    let cb: Request = serde_json::from_value(read_json(&mut host_in).await).expect("host/complete");
+    let cb_id = cb.id.expect("cb id");
+    assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+
+    send_json(&mut host_out, &Notification::cancel_request(2)).await;
+
+    let forwarded_cancel: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("forwarded cancel");
+    assert_eq!(forwarded_cancel.method, CANCEL_REQUEST_METHOD);
+    assert_eq!(forwarded_cancel.params.expect("cancel params")["id"], cb_id);
+
+    let hook_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("hook response");
+    assert_eq!(hook_resp.id, json!(2));
+    assert_eq!(
+        hook_resp.error.as_ref().map(|e| e.code),
+        Some(REQUEST_CANCELLED)
+    );
+
+    send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+async fn expect_permission_timeout_failure<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    host_out: &mut W,
+    host_in: &mut R,
+    req_id: u64,
+    payload: Value,
+) {
+    send_json(host_out, &Request::new(req_id, "hook/invoke", payload)).await;
+    let cb: Request = serde_json::from_value(read_json(host_in).await).expect("host/complete");
+    assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+    assert_eq!(cb.params.as_ref().expect("params")["timeout_ms"], 5000);
+    send_json(
+        host_out,
+        &Response::err(
+            cb.id.expect("cb id"),
+            RpcError::internal_error(
+                "completion timed out after 5001ms (budget=5000ms, stage=first_token, model=m, provider=p, retryable=true)",
+            ),
+        ),
+    )
+    .await;
+
+    let log_note: Request = serde_json::from_value(read_json(host_in).await).expect("host/log");
+    assert_eq!(log_note.params.expect("log params")["level"], "warn");
+
+    let specific = read_hook_result(host_in)
+        .await
+        .hook_specific_output
+        .expect("specific");
+    assert_eq!(
+        specific.permission_decision,
+        Some(ox_protocol::plugin::PermissionDecision::Ask)
+    );
+    let reason = specific.permission_decision_reason.expect("reason");
+    assert!(
+        reason.starts_with("Auto-classifier failed (")
+            && reason.contains("stage=first_token")
+            && reason.ends_with("), manual confirmation required"),
+        "unexpected reason: {reason}"
+    );
 }

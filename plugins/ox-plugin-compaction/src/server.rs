@@ -135,6 +135,7 @@ where
             reasoning_effort: None,
             max_tokens,
             session_id: None,
+            timeout_ms: None,
         },
     )
     .await?;

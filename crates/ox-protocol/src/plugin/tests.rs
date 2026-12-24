@@ -106,6 +106,7 @@ fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
             reasoning_effort: None,
             max_tokens: Some(64),
             session_id: None,
+            timeout_ms: None,
         }))
     );
 
