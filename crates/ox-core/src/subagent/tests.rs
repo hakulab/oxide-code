@@ -3689,6 +3689,10 @@ fn forked_image_history() -> Vec<Message> {
     )]
 }
 
+pub(super) fn test_model(provider: &str, model: &str) -> ModelConfig {
+    test_model_cfg(provider, model, None, None)
+}
+
 fn test_model_cfg(
     provider: &str,
     model: &str,
@@ -3703,6 +3707,26 @@ fn test_model_cfg(
         max_output_tokens,
         reasoning_effort,
         pricing: None,
+    }
+}
+
+pub(super) fn test_target(
+    wire: &Arc<dyn Wire>,
+    model: &str,
+    provider: &str,
+    resolution: ModelResolution,
+) -> ResolvedModelTarget {
+    ResolvedModelTarget {
+        wire: Arc::clone(wire),
+        model: model.to_owned(),
+        provider: Some(provider.to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution,
     }
 }
 

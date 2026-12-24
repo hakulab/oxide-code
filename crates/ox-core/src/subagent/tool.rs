@@ -184,14 +184,12 @@ impl InvokeSubagentTool {
     }
 
     fn build_description(&self) -> String {
-        let mut description =
-            "Delegate a self-contained task to a fresh subagent and return its final response."
-                .to_owned();
+        let mut description = "Delegate a self-contained task to a fresh subagent.".to_owned();
 
         let default_target = format_default_model_target(&self.spawner.default_model_summary());
         _ = write!(
             description,
-            "\n\nDefault model routing: omitting `model` (and any profile without a `model`) inherits the active session model ({default_target})."
+            "\n\nIf neither the call nor its profile specifies `model`, the subagent inherits the active session model {default_target}."
         );
 
         if self.team.is_some() {
@@ -200,7 +198,7 @@ impl InvokeSubagentTool {
                 Background execution:
                 - Runs in the foreground by default and returns the final response directly.
                 - Pass `background: true` for long-running or parallel work to return immediately with the assigned agent name and receive a completion notification by default (`notify_on_complete: true`).
-                - Pass `persistent: true` (implies `background: true`) to keep a teammate alive for follow-up `send_message` turns."
+                - Pass `persistent: true` (implies `background: true`) to keep a teammate alive for follow-up turns. Persistent teammates retain `send_message` and `list_peers` even with a restricted profile."
             });
         } else {
             description.push_str(
@@ -457,18 +455,11 @@ fn format_default_model_target(summary: &DefaultModelSummary) -> String {
 fn format_profile_metadata(profile: &AgentProfile, model_keys: &[(String, String)]) -> String {
     let mut parts: Vec<String> = Vec::new();
 
-    match (profile.read_only, profile.tools.as_deref()) {
-        (true, Some(tools)) => {
-            let formatted = format_profile_tools(tools);
-            parts.push(format!("read-only, {formatted}"));
-        }
-        (true, None) => {
-            parts.push("read-only, mutating tools excluded".to_owned());
-        }
-        (false, Some(tools)) => {
-            parts.push(format_profile_tools(tools));
-        }
-        (false, None) => {}
+    if profile.read_only {
+        parts.push("read-only".to_owned());
+    }
+    if let Some(tools) = profile.tools.as_deref() {
+        parts.push(format_profile_tools(tools));
     }
 
     if let Some(model) = profile.model.as_deref() {
@@ -492,7 +483,7 @@ fn format_profile_metadata(profile: &AgentProfile, model_keys: &[(String, String
 
 fn format_profile_tools(tools: &[String]) -> String {
     if tools.is_empty() {
-        return "tools: none".to_owned();
+        return "tool allowlist: none".to_owned();
     }
     let mut listed: Vec<_> = tools.iter().take(MAX_PROFILE_TOOLS).cloned().collect();
     if tools.len() > MAX_PROFILE_TOOLS {
@@ -500,7 +491,7 @@ fn format_profile_tools(tools: &[String]) -> String {
         listed.push(format!("... ({remaining} more)"));
     }
     let joined = listed.join(", ");
-    format!("tools: {joined}")
+    format!("tool allowlist: {joined}")
 }
 
 fn derive_notify_peer(agent_id: Option<&str>) -> String {
@@ -553,10 +544,9 @@ mod tests {
     use super::{DefaultModelSummary, InvokeSubagentTool, format_default_model_target};
     use crate::catalog::ModelCatalog;
     use crate::client::{ReasoningEffort, Wire};
-    use crate::config::{AgentProfile, ModelConfig, ProviderWire};
-    use crate::subagent::{
-        AgentSpawner, ConfigModelResolver, ModelResolution, ResolvedModelTarget, TeamHandle,
-    };
+    use crate::config::{AgentProfile, ProviderWire};
+    use crate::subagent::tests::{test_model, test_target};
+    use crate::subagent::{AgentSpawner, ConfigModelResolver, ModelResolution, TeamHandle};
     use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
     use crate::tools::{Tool as _, ToolRegistry};
 
@@ -569,18 +559,15 @@ mod tests {
         let fallback_desc = InvokeSubagentTool::new(fallback_spawner).spec().description;
         assert!(
             fallback_desc.contains(&format!(
-                "Default model routing: omitting `model` (and any profile without a `model`) inherits the active session model (`{TEST_MODEL}`)."
+                "inherits the active session model `{TEST_MODEL}`."
             )),
             "unexpected fallback description: {fallback_desc}"
         );
 
-        let default_target = test_default_target(&wire);
+        let default_target = test_target(&wire, TEST_MODEL, "openai", ModelResolution::Inherited);
         let models = BTreeMap::from([
-            ("main".to_owned(), test_model_config("primary", TEST_MODEL)),
-            (
-                "alt".to_owned(),
-                test_model_config("secondary", TEST_MODEL_ALT),
-            ),
+            ("main".to_owned(), test_model("primary", TEST_MODEL)),
+            ("alt".to_owned(), test_model("secondary", TEST_MODEL_ALT)),
         ]);
         let resolver = Arc::new(
             ConfigModelResolver::new(
@@ -601,34 +588,24 @@ mod tests {
 
         let initial_desc = tool.spec().description;
         assert!(
-            initial_desc.contains(&format!(
-                "Default model routing: omitting `model` (and any profile without a `model`) inherits the active session model (`main` (`{TEST_MODEL}`, provider: primary))."
-            )),
+            initial_desc.contains(&format!("`main` (`{TEST_MODEL}`, provider: primary)")),
             "unexpected initial description: {initial_desc}"
         );
 
-        let switched_target = ResolvedModelTarget {
-            wire,
-            model: TEST_MODEL_ALT.to_owned(),
-            provider: Some("anthropic".to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ModelResolution::ConfiguredKey {
+        let switched_target = test_target(
+            &wire,
+            TEST_MODEL_ALT,
+            "anthropic",
+            ModelResolution::ConfiguredKey {
                 key: "alt".to_owned(),
                 provider_alias: "secondary".to_owned(),
             },
-        };
+        );
         resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
 
         let switched_desc = tool.spec().description;
         assert!(
-            switched_desc.contains(&format!(
-                "Default model routing: omitting `model` (and any profile without a `model`) inherits the active session model (`alt` (`{TEST_MODEL_ALT}`, provider: secondary))."
-            )),
+            switched_desc.contains(&format!("`alt` (`{TEST_MODEL_ALT}`, provider: secondary)")),
             "unexpected switched description: {switched_desc}"
         );
     }
@@ -654,16 +631,14 @@ mod tests {
         assert!(team_desc.contains("`notify_on_complete: true`"));
         assert!(team_desc.contains("`persistent: true`"));
         assert!(team_desc.contains("`send_message`"));
+        assert!(team_desc.contains("`list_peers`"));
     }
 
     #[test]
     fn invoke_subagent_spec_annotates_profile_metadata_and_hides_without_description() {
         let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let default_target = test_default_target(&wire);
-        let models = BTreeMap::from([(
-            "fast".to_owned(),
-            test_model_config("secondary", TEST_MODEL_ALT),
-        )]);
+        let default_target = test_target(&wire, TEST_MODEL, "openai", ModelResolution::Inherited);
+        let models = BTreeMap::from([("fast".to_owned(), test_model("secondary", TEST_MODEL_ALT))]);
         let many_tools: Vec<String> = (0..15).map(|idx| format!("tool_{idx:02}")).collect();
         let profiles = BTreeMap::from([
             (
@@ -735,19 +710,19 @@ mod tests {
 
         assert!(
             desc.contains(
-                "- explorer: Read-only researcher [read-only, mutating tools excluded; model: fast (provider: secondary); effort: low; max_turns: 8]"
+                "- explorer: Read-only researcher [read-only; model: fast (provider: secondary); effort: low; max_turns: 8]"
             ),
             "unexpected explorer line in:\n{desc}"
         );
-        assert!(desc.contains("- inspector: Inspector [read-only, tools: read]"));
+        assert!(desc.contains("- inspector: Inspector [read-only; tool allowlist: read]"));
         assert!(
             desc.contains(
-                "- many: Broad worker [tools: tool_00, tool_01, tool_02, tool_03, tool_04, tool_05, tool_06, tool_07, tool_08, tool_09, tool_10, tool_11, ... (3 more); model: raw-wire]"
+                "- many: Broad worker [tool allowlist: tool_00, tool_01, tool_02, tool_03, tool_04, tool_05, tool_06, tool_07, tool_08, tool_09, tool_10, tool_11, ... (3 more); model: raw-wire]"
             ),
             "unexpected many line in:\n{desc}"
         );
         assert!(
-            desc.contains("- no-tools: Pure thinker [tools: none]"),
+            desc.contains("- no-tools: Pure thinker [tool allowlist: none]"),
             "unexpected no-tools line in:\n{desc}"
         );
         assert!(
@@ -763,7 +738,7 @@ mod tests {
     #[test]
     fn invoke_subagent_spec_clarifies_model_and_lists_available_model_keys() {
         let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let default_target = test_default_target(&wire);
+        let default_target = test_target(&wire, TEST_MODEL, "openai", ModelResolution::Inherited);
         let providers = BTreeMap::from([(
             "primary".to_owned(),
             test_provider_config(ProviderWire::OpenAi),
@@ -772,7 +747,7 @@ mod tests {
         for idx in 0..22 {
             models.insert(
                 format!("model-{idx:02}"),
-                test_model_config("primary", &format!("wire-model-{idx:02}")),
+                test_model("primary", &format!("wire-model-{idx:02}")),
             );
         }
         let resolver = Arc::new(ConfigModelResolver::new(
@@ -826,33 +801,6 @@ mod tests {
                 provider: provider.map(str::to_owned),
             };
             assert_eq!(format_default_model_target(&summary), expected);
-        }
-    }
-
-    fn test_model_config(provider: &str, model: &str) -> ModelConfig {
-        ModelConfig {
-            provider: provider.to_owned(),
-            model: model.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        }
-    }
-
-    fn test_default_target(wire: &Arc<dyn Wire>) -> ResolvedModelTarget {
-        ResolvedModelTarget {
-            wire: Arc::clone(wire),
-            model: TEST_MODEL.to_owned(),
-            provider: Some("openai".to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ModelResolution::Inherited,
         }
     }
 }

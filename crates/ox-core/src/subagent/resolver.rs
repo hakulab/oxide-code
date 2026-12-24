@@ -542,24 +542,19 @@ mod tests {
     use crate::catalog::{ModelCatalog, ModelPricing};
     use crate::client::{ReasoningEffort, Wire};
     use crate::config::{ModelConfig, ProviderWire};
+    use crate::subagent::tests::{test_model, test_target};
     use crate::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, test_provider_config};
 
     #[test]
     fn resolve_raw_model_uses_switched_default_target_wire_and_provider() {
         let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
         let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let initial_target = ResolvedModelTarget {
-            wire: Arc::clone(&initial_wire),
-            model: TEST_MODEL.to_owned(),
-            provider: Some("openai".to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ModelResolution::Inherited,
-        };
+        let initial_target = test_target(
+            &initial_wire,
+            TEST_MODEL,
+            "openai",
+            ModelResolution::Inherited,
+        );
         let resolver = ConfigModelResolver::new(
             initial_wire,
             Some("primary".to_owned()),
@@ -570,18 +565,12 @@ mod tests {
             ModelCatalog::builtin(),
         );
 
-        let switched_target = ResolvedModelTarget {
-            wire: Arc::clone(&switched_wire),
-            model: TEST_MODEL_ALT.to_owned(),
-            provider: Some("anthropic".to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution: ModelResolution::Inherited,
-        };
+        let switched_target = test_target(
+            &switched_wire,
+            TEST_MODEL_ALT,
+            "anthropic",
+            ModelResolution::Inherited,
+        );
         resolver.set_default_target(switched_target);
 
         let raw = resolver
@@ -590,6 +579,16 @@ mod tests {
         assert_eq!(raw.model, "raw-custom-model");
         assert_eq!(raw.provider.as_deref(), Some("anthropic"));
         assert!(Arc::ptr_eq(&raw.wire, &switched_wire));
+
+        resolver.set_default_target(raw);
+        assert_eq!(
+            resolver.default_model_summary(),
+            Some(DefaultModelSummary {
+                model_key: None,
+                model: "raw-custom-model".to_owned(),
+                provider: Some("anthropic".to_owned()),
+            })
+        );
     }
 
     #[test]
@@ -958,109 +957,5 @@ mod tests {
                 matching_configured_keys: Vec::new(),
             }
         );
-    }
-
-    #[test]
-    fn default_model_summary_tracks_initial_and_switched_targets() {
-        let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let resolver = ConfigModelResolver::new(
-            Arc::clone(&initial_wire),
-            Some("primary".to_owned()),
-            test_target(
-                &initial_wire,
-                TEST_MODEL,
-                "openai",
-                ModelResolution::Inherited,
-            ),
-            BTreeMap::new(),
-            BTreeMap::from([
-                ("main".to_owned(), test_model("primary", TEST_MODEL)),
-                ("alt".to_owned(), test_model("secondary", TEST_MODEL_ALT)),
-            ]),
-            BTreeMap::new(),
-            ModelCatalog::default(),
-        )
-        .with_default_model_key(Some("main".to_owned()));
-
-        assert_eq!(
-            resolver.default_model_summary(),
-            Some(DefaultModelSummary {
-                model_key: Some("main".to_owned()),
-                model: TEST_MODEL.to_owned(),
-                provider: Some("primary".to_owned()),
-            })
-        );
-
-        let switched_target = test_target(
-            &switched_wire,
-            TEST_MODEL_ALT,
-            "anthropic",
-            ModelResolution::ConfiguredKey {
-                key: "alt".to_owned(),
-                provider_alias: "secondary".to_owned(),
-            },
-        );
-        resolver.set_default_target_with_key(switched_target, Some("alt".to_owned()));
-        assert_eq!(
-            resolver.default_model_summary(),
-            Some(DefaultModelSummary {
-                model_key: Some("alt".to_owned()),
-                model: TEST_MODEL_ALT.to_owned(),
-                provider: Some("secondary".to_owned()),
-            })
-        );
-
-        let raw_target = test_target(
-            &switched_wire,
-            "raw-wire-model",
-            "anthropic",
-            ModelResolution::RawFallback {
-                requested: "raw-wire-model".to_owned(),
-                session_provider_alias: None,
-                matching_configured_keys: Vec::new(),
-            },
-        );
-        resolver.set_default_target(raw_target);
-        assert_eq!(
-            resolver.default_model_summary(),
-            Some(DefaultModelSummary {
-                model_key: None,
-                model: "raw-wire-model".to_owned(),
-                provider: Some("anthropic".to_owned()),
-            })
-        );
-    }
-
-    fn test_model(provider: &str, wire_model: &str) -> ModelConfig {
-        ModelConfig {
-            provider: provider.to_owned(),
-            model: wire_model.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        }
-    }
-
-    fn test_target(
-        wire: &Arc<dyn Wire>,
-        model: &str,
-        provider: &str,
-        resolution: ModelResolution,
-    ) -> ResolvedModelTarget {
-        ResolvedModelTarget {
-            wire: Arc::clone(wire),
-            model: model.to_owned(),
-            provider: Some(provider.to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution,
-        }
     }
 }
