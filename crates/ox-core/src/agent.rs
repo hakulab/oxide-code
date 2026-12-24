@@ -43,7 +43,7 @@ use crate::subagent::ResolvedModelTarget;
 use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
 
 pub use self::compaction::PreparedCompaction;
-pub use self::complete::{HostCompleteError, run_host_complete};
+pub use self::complete::{HostCompleteError, run_host_complete, run_host_complete_cancellable};
 pub use self::steering::{
     SteeringMessage, SteeringMode, SteeringOrigin, SteeringReceiver, SteeringSender,
     steering_channel,
@@ -1159,6 +1159,8 @@ impl LoopState {
                 current_turn: self.turns,
                 tool_calls,
                 last_assistant_message: last_assistant_message.as_deref(),
+                model: Some(self.config.model.as_str()),
+                provider: self.config.provider.as_deref(),
                 cancel,
                 detach: self.detach.as_ref(),
             },

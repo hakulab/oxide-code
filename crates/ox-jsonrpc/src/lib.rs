@@ -538,7 +538,57 @@ where
     P: Serialize + ?Sized,
     T: DeserializeOwned,
 {
-    let req_id = id.into();
+    call_peer_inner(reader, writer, id.into(), method, params, None).await
+}
+
+/// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`],
+/// watching incoming frames for a `$/cancelRequest` notification targeting `watch_cancel_id`.
+///
+/// When `$/cancelRequest` matches `watch_cancel_id`, sends a `$/cancelRequest` notification for
+/// the outbound peer request `id` and returns [`RpcError::request_cancelled`]. Other interleaved
+/// requests and notifications are queued on `reader` for subsequent [`LineReader::read_line`]
+/// calls.
+#[cfg(feature = "tokio")]
+pub async fn call_peer_cancellable<R, W, P, T>(
+    reader: &mut LineReader<R>,
+    writer: &mut W,
+    id: impl Into<Value>,
+    method: &str,
+    params: &P,
+    watch_cancel_id: &Value,
+) -> Result<T, RpcError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    P: Serialize + ?Sized,
+    T: DeserializeOwned,
+{
+    call_peer_inner(
+        reader,
+        writer,
+        id.into(),
+        method,
+        params,
+        Some(watch_cancel_id),
+    )
+    .await
+}
+
+#[cfg(feature = "tokio")]
+async fn call_peer_inner<R, W, P, T>(
+    reader: &mut LineReader<R>,
+    writer: &mut W,
+    req_id: Value,
+    method: &str,
+    params: &P,
+    watch_cancel_id: Option<&Value>,
+) -> Result<T, RpcError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    P: Serialize + ?Sized,
+    T: DeserializeOwned,
+{
     let params_val = serde_json::to_value(params).map_err(|err| {
         RpcError::internal_error(format!("failed to serialize `{method}` params: {err}"))
     })?;
@@ -562,6 +612,21 @@ where
             continue;
         };
         if raw.get("method").is_some() {
+            if let Some(watch_id) = watch_cancel_id
+                && raw.get("id").is_none()
+                && raw.get("method").and_then(Value::as_str) == Some(CANCEL_REQUEST_METHOD)
+                && let Ok(cancel) = serde_json::from_value::<CancelRequestParams>(
+                    raw.get("params").cloned().unwrap_or(Value::Null),
+                )
+                && cancel.id == *watch_id
+            {
+                if let Ok(cancel_params) = serde_json::to_value(CancelRequestParams { id: req_id })
+                {
+                    let notification = Notification::new(CANCEL_REQUEST_METHOD, cancel_params);
+                    _ = write_message(writer, &notification).await;
+                }
+                return Err(RpcError::request_cancelled(format!("`{method}` cancelled")));
+            }
             reader.enqueue_line(line);
             continue;
         }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-use ox_core::agent::PermissionHandler;
+use ox_core::agent::{CancellationToken, PermissionHandler};
 use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{MailboxError, PeerSessionRecord};
 use ox_core::permissions::{
@@ -83,6 +83,9 @@ impl WorkspaceHostCallback {
             session_mode,
             hooks: &hooks,
             handler: handler.as_deref(),
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let request = PermissionRequest::new(&perm.tool_name, &perm.arguments)
             .with_reason(perm.reason.as_deref());
@@ -125,6 +128,9 @@ impl WorkspaceHostCallback {
             session_mode,
             hooks: &resolved.hooks,
             handler: resolved.handler.as_deref(),
+            model: None,
+            provider: None,
+            cancel: None,
         };
         if let PreToolUseDecision::Block { message } =
             evaluate_pre_tool_use(&pre_gate_ctx, &invoke.name, &mut arguments, read_only).await
@@ -159,13 +165,7 @@ impl WorkspaceHostCallback {
             ));
         }
 
-        let mut ctx = ToolContext::new(resolved.workdir);
-        if let Some(trusted) = resolved.trusted {
-            ctx = ctx.with_trusted(trusted);
-        }
-        if let Some(sid) = session_id {
-            ctx = ctx.with_session_id(sid);
-        }
+        let ctx = build_invoke_tool_context(resolved.workdir, resolved.trusted, session_id);
         let outcome = if let Some(mut spawner) = resolved.base_spawner {
             spawner = spawner.with_hooks(resolved.hooks).with_max_stop_blocks(0);
             if let Some(handler) = resolved.subagent_handler.or(resolved.handler) {
@@ -210,6 +210,7 @@ impl WorkspaceHostCallback {
     pub(super) async fn handle_complete(
         &self,
         complete: HostCompleteParams,
+        cancel: Option<CancellationToken>,
     ) -> Result<Value, RpcError> {
         let (state_wire, state_model, state_resolver) =
             if let Some(ctx) = self.session_context(complete.session_id.as_deref()) {
@@ -233,16 +234,20 @@ impl WorkspaceHostCallback {
             Some(target) => (target.wire, target.model),
             None => (state_wire, state_model),
         };
-        let result = ox_core::agent::run_host_complete(
+        let result = ox_core::agent::run_host_complete_cancellable(
             default_wire,
             &default_model,
             &complete,
             state_resolver.as_deref(),
+            cancel,
         )
         .await
         .map_err(|err| match err {
             ox_core::agent::HostCompleteError::InvalidParams(msg) => RpcError::invalid_params(msg),
             ox_core::agent::HostCompleteError::Internal(msg) => RpcError::internal_error(msg),
+            ox_core::agent::HostCompleteError::Cancelled => {
+                RpcError::request_cancelled("completion cancelled")
+            }
         })?;
         serde_json::to_value(result).map_err(|err| {
             RpcError::internal_error(format!("failed to serialize completion result: {err}"))
@@ -380,6 +385,21 @@ impl WorkspaceHostCallback {
             self.read_state().tools.clone()
         }
     }
+}
+
+fn build_invoke_tool_context(
+    workdir: PathBuf,
+    trusted: Option<bool>,
+    session_id: Option<String>,
+) -> ToolContext {
+    let mut ctx = ToolContext::new(workdir);
+    if let Some(trusted) = trusted {
+        ctx = ctx.with_trusted(trusted);
+    }
+    if let Some(sid) = session_id {
+        ctx = ctx.with_session_id(sid);
+    }
+    ctx
 }
 
 fn resolve_invoke_tool_read_only(name: &str, tools: Option<&ToolRegistry>) -> Option<bool> {

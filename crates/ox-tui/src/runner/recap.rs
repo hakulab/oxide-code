@@ -39,6 +39,7 @@ pub(super) fn build_recap_params(
         reasoning_effort: Some(ReasoningEffort::Off),
         max_tokens: Some(RECAP_MAX_TOKENS),
         session_id: session_id.map(ToOwned::to_owned),
+        timeout_ms: None,
     }
 }
 

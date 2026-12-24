@@ -134,6 +134,9 @@ pub struct HostCompleteParams {
     /// Optional session identifier for routing in multi-session hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// Optional host-side wall-clock timeout in milliseconds for the completion request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Result returned by the host for a `host/complete` callback request.

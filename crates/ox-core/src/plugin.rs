@@ -69,6 +69,17 @@ pub trait HostCallback: Send + Sync {
     /// `session/list`.
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError>;
 
+    /// Handles a plugin-initiated JSON-RPC request with a [`CancellationToken`] that fires when
+    /// the plugin sends `$/cancelRequest` for the matching callback ID or disconnects.
+    async fn handle_request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        _cancel: CancellationToken,
+    ) -> Result<Value, RpcError> {
+        self.handle_request(method, params).await
+    }
+
     /// Handles a plugin-initiated JSON-RPC notification (a message with `method` and no `id`).
     async fn handle_notification(&self, _method: &str, _params: Value) {}
 
@@ -436,9 +447,21 @@ impl PluginClient {
 
     /// Invokes a subscribed lifecycle hook via `hook/invoke`.
     pub async fn invoke_hook(&self, input: &HookInput) -> Result<PluginHookResult, PluginError> {
+        self.invoke_hook_cancellable(input, None).await
+    }
+
+    /// Invokes a subscribed lifecycle hook via `hook/invoke` with optional cancellation.
+    ///
+    /// When `cancel` fires before the plugin replies, sends `$/cancelRequest` for the in-flight
+    /// hook request ID and returns [`PluginError::Cancelled`].
+    pub async fn invoke_hook_cancellable(
+        &self,
+        input: &HookInput,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<PluginHookResult, PluginError> {
         let params = serde_json::to_value(input)?;
         let result = self
-            .request("hook/invoke", params, CrashReplay::Forbid)
+            .request_with_cancel("hook/invoke", params, cancel, CrashReplay::Forbid)
             .await?;
         Ok(serde_json::from_value(result)?)
     }

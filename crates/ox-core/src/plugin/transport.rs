@@ -474,6 +474,45 @@ where
     writer.flush().await
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum CallbackIdKey {
+    Uint(u64),
+    Int(i64),
+    Str(String),
+}
+
+impl CallbackIdKey {
+    fn from_value(value: &Value) -> Option<Self> {
+        if let Some(u) = value.as_u64() {
+            Some(Self::Uint(u))
+        } else if let Some(i) = value.as_i64() {
+            Some(Self::Int(i))
+        } else {
+            value.as_str().map(|s| Self::Str(s.to_owned()))
+        }
+    }
+}
+
+type InFlightCallbacks = Arc<StdMutex<HashMap<CallbackIdKey, (u64, CancellationToken)>>>;
+
+struct InFlightCallbackGuard {
+    in_flight: InFlightCallbacks,
+    key: CallbackIdKey,
+    generation: u64,
+}
+
+impl Drop for InFlightCallbackGuard {
+    fn drop(&mut self) {
+        let mut map = lock_unpoisoned(&self.in_flight);
+        if map
+            .get(&self.key)
+            .is_some_and(|(entry_gen, _)| *entry_gen == self.generation)
+        {
+            _ = map.remove(&self.key);
+        }
+    }
+}
+
 async fn run_reader<R>(
     stdout: R,
     callback: Arc<dyn HostCallback>,
@@ -484,6 +523,9 @@ async fn run_reader<R>(
 {
     let mut reader = BufReader::new(stdout);
     let mut buf = Vec::new();
+    let in_flight_callbacks: InFlightCallbacks = Arc::new(StdMutex::new(HashMap::new()));
+    let disconnect_token = CancellationToken::new();
+    let mut next_callback_gen: u64 = 0;
 
     loop {
         let line = match ox_jsonrpc::read_line_into(&mut reader, &mut buf).await {
@@ -512,7 +554,16 @@ async fn run_reader<R>(
                 _ => None,
             })
         {
-            dispatch_host_message(&callback, &writer_tx, &req_method, msg).await;
+            dispatch_host_message(
+                &callback,
+                &writer_tx,
+                &in_flight_callbacks,
+                &disconnect_token,
+                &mut next_callback_gen,
+                &req_method,
+                msg,
+            )
+            .await;
             continue;
         }
 
@@ -522,26 +573,51 @@ async fn run_reader<R>(
         }
     }
 
+    disconnect_token.cancel();
     callback.handle_disconnect().await;
 }
 
 async fn dispatch_host_message(
     callback: &Arc<dyn HostCallback>,
     writer_tx: &WriterTx,
+    in_flight_callbacks: &InFlightCallbacks,
+    disconnect_token: &CancellationToken,
+    next_callback_gen: &mut u64,
     method: &str,
     mut msg: Value,
 ) {
     let params = msg.get_mut("params").map_or(Value::Null, Value::take);
     let Some(req_id) = msg.get_mut("id").map(Value::take) else {
+        if method == CANCEL_REQUEST_METHOD {
+            cancel_in_flight_callback(in_flight_callbacks, params);
+            return;
+        }
         callback.handle_notification(method, params).await;
         return;
     };
 
+    let key = CallbackIdKey::from_value(&req_id);
+    let cancel = disconnect_token.child_token();
+    let generation = *next_callback_gen;
+    *next_callback_gen = next_callback_gen.wrapping_add(1);
+    if let Some(ref k) = key {
+        _ = lock_unpoisoned(in_flight_callbacks).insert(k.clone(), (generation, cancel.clone()));
+    }
+
     let callback = Arc::clone(callback);
     let writer_tx = Arc::clone(writer_tx);
+    let in_flight = Arc::clone(in_flight_callbacks);
     let method = method.to_owned();
     _ = tokio::spawn(async move {
-        let reply = match callback.handle_request(&method, params).await {
+        let _guard = key.map(|k| InFlightCallbackGuard {
+            in_flight,
+            key: k,
+            generation,
+        });
+        let reply = match callback
+            .handle_request_cancellable(&method, params, cancel)
+            .await
+        {
             Ok(result) => ox_jsonrpc::Response::ok(req_id, result),
             Err(error) => ox_jsonrpc::Response::err(req_id, error),
         };
@@ -549,6 +625,17 @@ async fn dispatch_host_message(
             _ = enqueue_bytes(&writer_tx, bytes);
         }
     });
+}
+
+fn cancel_in_flight_callback(in_flight_callbacks: &InFlightCallbacks, params: Value) {
+    if let Ok(cancel_params) = serde_json::from_value::<CancelRequestParams>(params)
+        && let Some(key) = CallbackIdKey::from_value(&cancel_params.id)
+        && let Some(token) = lock_unpoisoned(in_flight_callbacks)
+            .get(&key)
+            .map(|(_, token)| token.clone())
+    {
+        token.cancel();
+    }
 }
 
 fn dispatch_response(pending: &StdMutex<PendingState>, mut msg: Value) -> Result<(), PluginError> {
@@ -745,15 +832,20 @@ where
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::fmt::{self, Write as _};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use serde_json::Value;
-    use tokio::io::AsyncWriteExt as _;
+    use async_trait::async_trait;
+    use ox_jsonrpc::{CANCEL_REQUEST_METHOD, Notification, REQUEST_CANCELLED, Request, Response};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncWriteExt as _, BufReader};
+    use tokio::sync::Notify;
+    use tokio_util::sync::CancellationToken;
     use tracing::field::{Field, Visit};
     use tracing::{Event, Id, Level, Metadata, Subscriber};
 
-    use super::super::{NoopHostCallback, PluginClient};
+    use super::super::{HostCallback, NoopHostCallback, PluginClient, RpcError};
     use super::{
         MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, MAX_STDERR_TAIL_LINES, OX_VERSION_ENV,
         PendingState, PluginConfig, PluginError, PluginTransport, RpcCall, forward_stderr_lines,
@@ -1214,5 +1306,81 @@ mod tests {
         fn enter(&self, _span: &Id) {}
 
         fn exit(&self, _span: &Id) {}
+    }
+
+    #[tokio::test]
+    async fn plugin_cancel_request_cancels_in_flight_host_callback() {
+        struct CancellableCallback {
+            started: Arc<Notify>,
+            cancelled: Arc<AtomicBool>,
+        }
+
+        #[async_trait]
+        impl HostCallback for CancellableCallback {
+            async fn handle_request(
+                &self,
+                method: &str,
+                _params: Value,
+            ) -> Result<Value, RpcError> {
+                Err(RpcError::method_not_found(method))
+            }
+
+            async fn handle_request_cancellable(
+                &self,
+                _method: &str,
+                _params: Value,
+                cancel: CancellationToken,
+            ) -> Result<Value, RpcError> {
+                self.started.notify_waiters();
+                cancel.cancelled().await;
+                self.cancelled.store(true, Ordering::SeqCst);
+                Err(RpcError::request_cancelled("callback cancelled"))
+            }
+        }
+
+        let started = Arc::new(Notify::new());
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let callback = Arc::new(CancellableCallback {
+            started: Arc::clone(&started),
+            cancelled: Arc::clone(&cancelled),
+        });
+
+        let (host_io, plugin_io) = tokio::io::duplex(4096);
+        let (host_read, host_write) = tokio::io::split(host_io);
+        let (plugin_read, mut plugin_write) = tokio::io::split(plugin_io);
+        let _transport = PluginTransport::from_io(host_read, host_write, callback);
+        let mut plugin_lines = BufReader::new(plugin_read);
+
+        ox_jsonrpc::write_message(
+            &mut plugin_write,
+            &Request::new("guard-1", "host/complete", json!({ "prompt": "hi" })),
+        )
+        .await
+        .expect("write callback request");
+
+        started.notified().await;
+
+        ox_jsonrpc::write_message(
+            &mut plugin_write,
+            &Notification::new(CANCEL_REQUEST_METHOD, json!({ "id": "guard-1" })),
+        )
+        .await
+        .expect("write $/cancelRequest");
+
+        let reply_line = tokio::time::timeout(
+            Duration::from_secs(2),
+            ox_jsonrpc::read_line(&mut plugin_lines),
+        )
+        .await
+        .expect("read reply within timeout")
+        .expect("read line ok")
+        .expect("expected reply line");
+        let resp: Response = serde_json::from_str(&reply_line).expect("parse response");
+        assert_eq!(resp.id, json!("guard-1"));
+        assert_eq!(
+            resp.error.as_ref().map(|err| err.code),
+            Some(REQUEST_CANCELLED)
+        );
+        assert!(cancelled.load(Ordering::SeqCst));
     }
 }

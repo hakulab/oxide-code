@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
-use ox_core::agent::PermissionHandler;
+use ox_core::agent::{CancellationToken, PermissionHandler};
 use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::AgentMailbox;
@@ -247,6 +247,7 @@ impl WorkspaceHostCallback {
         hook_plugin_name: &str,
         method: &str,
         params: Value,
+        cancel: Option<CancellationToken>,
     ) -> Result<Value, RpcError> {
         match HostRequest::parse(method, params)? {
             Some(HostRequest::Log(log_params)) => Ok(Self::handle_log(&log_params)),
@@ -256,7 +257,7 @@ impl WorkspaceHostCallback {
             Some(HostRequest::InvokeTool(invoke)) => {
                 self.handle_invoke_tool(hook_plugin_name, invoke).await
             }
-            Some(HostRequest::Complete(complete)) => self.handle_complete(complete).await,
+            Some(HostRequest::Complete(complete)) => self.handle_complete(complete, cancel).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
             Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg).await,
             Some(HostRequest::ListPeers(_)) => self.handle_list_peers().await,
@@ -314,7 +315,17 @@ impl WorkspaceHostCallback {
 #[async_trait]
 impl HostCallback for WorkspaceHostCallback {
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.handle_request_for("plugin", "plugin", method, params)
+        self.handle_request_for("plugin", "plugin", method, params, None)
+            .await
+    }
+
+    async fn handle_request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value, RpcError> {
+        self.handle_request_for("plugin", "plugin", method, params, Some(cancel))
             .await
     }
 
@@ -358,7 +369,25 @@ impl HostCallback for ScopedHostCallback {
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let hook_plugin_name = self.effective_plugin_name();
         self.inner
-            .handle_request_for(&self.plugin_name, hook_plugin_name, method, params)
+            .handle_request_for(&self.plugin_name, hook_plugin_name, method, params, None)
+            .await
+    }
+
+    async fn handle_request_cancellable(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value, RpcError> {
+        let hook_plugin_name = self.effective_plugin_name();
+        self.inner
+            .handle_request_for(
+                &self.plugin_name,
+                hook_plugin_name,
+                method,
+                params,
+                Some(cancel),
+            )
             .await
     }
 

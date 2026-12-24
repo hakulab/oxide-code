@@ -85,6 +85,8 @@ struct ToolBatchState<'a> {
     active_deferred_tools: &'a mut BTreeMap<String, usize>,
     current_turn: usize,
     last_assistant_message: Option<&'a str>,
+    model: Option<&'a str>,
+    provider: Option<&'a str>,
     cancel: Option<&'a CancellationToken>,
     detach: Option<&'a DetachHandle>,
 }
@@ -104,6 +106,8 @@ pub(super) struct ToolBatchParams<'a> {
     pub(super) current_turn: usize,
     pub(super) tool_calls: Vec<(String, String, Value)>,
     pub(super) last_assistant_message: Option<&'a str>,
+    pub(super) model: Option<&'a str>,
+    pub(super) provider: Option<&'a str>,
     pub(super) cancel: Option<&'a CancellationToken>,
     pub(super) detach: Option<&'a DetachHandle>,
 }
@@ -118,6 +122,8 @@ pub(super) async fn execute_tools(
         current_turn,
         tool_calls,
         last_assistant_message,
+        model,
+        provider,
         cancel,
         detach,
     } = params;
@@ -127,6 +133,8 @@ pub(super) async fn execute_tools(
         active_deferred_tools,
         current_turn,
         last_assistant_message,
+        model,
+        provider,
         cancel,
         detach,
     };
@@ -154,7 +162,13 @@ pub(super) async fn execute_tools(
                 () = cancelled_or_pending(state.cancel) => {
                     (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
                 }
-                outcome = run_pre_tool_hooks(ctx, call.name, &mut arguments, call.read_only()) => outcome,
+                outcome = run_pre_tool_hooks(
+                    ctx,
+                    &state,
+                    call.name,
+                    &mut arguments,
+                    call.read_only(),
+                ) => outcome,
             }
         } else {
             (None, None)
@@ -273,6 +287,7 @@ fn emit_tool_result(
 
 async fn run_pre_tool_hooks(
     ctx: &RunContext,
+    state: &ToolBatchState<'_>,
     name: &str,
     arguments: &mut Value,
     read_only: Option<bool>,
@@ -288,6 +303,9 @@ async fn run_pre_tool_hooks(
         session_mode: ctx.session_mode(),
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
+        model: state.model,
+        provider: state.provider,
+        cancel: state.cancel,
     };
     match evaluate_pre_tool_use(&gate_ctx, name, arguments, read_only).await {
         PreToolUseDecision::Block { message } => (Some(ToolOutput::error(message)), None),
@@ -315,8 +333,16 @@ async fn run_single_tool(
         return blocked;
     }
 
-    if let Some(out) =
-        check_tool_permission(ctx, tool_call_id, name, arguments, summary, read_only).await
+    if let Some(out) = check_tool_permission(
+        ctx,
+        state,
+        tool_call_id,
+        name,
+        arguments,
+        summary,
+        read_only,
+    )
+    .await
     {
         return out;
     }
@@ -474,6 +500,7 @@ async fn execute_exit_plan_mode(
 
 async fn check_tool_permission(
     ctx: &RunContext,
+    state: &ToolBatchState<'_>,
     tool_call_id: &str,
     tool_name: &str,
     arguments: &Value,
@@ -488,6 +515,9 @@ async fn check_tool_permission(
         session_mode: ctx.session_mode(),
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
+        model: state.model,
+        provider: state.provider,
+        cancel: state.cancel,
     };
     let request = PermissionRequest::new(tool_name, arguments)
         .with_tool_call_id(Some(tool_call_id))

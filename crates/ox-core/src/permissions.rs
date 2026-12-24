@@ -5,6 +5,7 @@ mod cache;
 use std::path::Path;
 
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 pub use cache::{
     PermissionCacheTarget, PermissionDecisionScope, PermissionRuleKey, SessionPermissionCache,
@@ -34,6 +35,12 @@ pub struct PermissionGateContext<'a> {
     pub hooks: &'a HookRunner,
     /// Optional interactive or programmatic fallback permission handler.
     pub handler: Option<&'a dyn PermissionHandler>,
+    /// Active model identifier forwarded to `PermissionRequest` hooks, if any.
+    pub model: Option<&'a str>,
+    /// Active provider name forwarded to `PermissionRequest` hooks, if any.
+    pub provider: Option<&'a str>,
+    /// Optional cancellation token propagated to `PermissionRequest` hooks.
+    pub cancel: Option<&'a CancellationToken>,
 }
 
 /// Structured permission request passed to [`evaluate_tool_permission`],
@@ -232,17 +239,10 @@ async fn evaluate_permission_inner(
     let unsandboxed_bash = is_unsandboxed_bash(request);
 
     let hook_outcome = if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
-        let perm_input = HookInput::permission_request(
-            ctx.cwd,
-            request.tool_name,
-            request.arguments.clone(),
-            request.reason.map(str::to_owned),
-        )
-        .with_trusted(ctx.trusted)
-        .with_session_id(ctx.session_id.map(str::to_owned))
-        .with_session_mode(ctx.session_mode)
-        .with_tool_read_only(request.read_only);
-        ctx.hooks.evaluate_permission(&perm_input).await
+        let perm_input = build_permission_hook_input(ctx, request);
+        ctx.hooks
+            .evaluate_permission_cancellable(&perm_input, ctx.cancel)
+            .await
     } else {
         None
     };
@@ -326,6 +326,29 @@ async fn evaluate_permission_inner(
     }
 }
 
+fn build_permission_hook_input(
+    ctx: &PermissionGateContext<'_>,
+    request: &PermissionRequest<'_>,
+) -> HookInput {
+    let mut input = HookInput::permission_request(
+        ctx.cwd,
+        request.tool_name,
+        request.arguments.clone(),
+        request.reason.map(str::to_owned),
+    )
+    .with_trusted(ctx.trusted)
+    .with_session_id(ctx.session_id.map(str::to_owned))
+    .with_session_mode(ctx.session_mode)
+    .with_tool_read_only(request.read_only);
+    if let Some(model) = ctx.model {
+        input = input.with_model(model);
+    }
+    if let Some(provider) = ctx.provider {
+        input = input.with_provider(Some(provider.to_owned()));
+    }
+    input
+}
+
 fn is_unsandboxed_bash(request: &PermissionRequest<'_>) -> bool {
     request.tool_name == "bash" && request.arguments.get("sandbox") == Some(&Value::Bool(false))
 }
@@ -346,6 +369,25 @@ mod tests {
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use crate::test_support::hook_response;
 
+    fn gate_ctx<'a>(
+        cwd: &'a std::path::Path,
+        session_mode: SessionMode,
+        hooks: &'a HookRunner,
+        handler: Option<&'a dyn PermissionHandler>,
+    ) -> PermissionGateContext<'a> {
+        PermissionGateContext {
+            cwd,
+            trusted: None,
+            session_id: Some("session-1"),
+            session_mode,
+            hooks,
+            handler,
+            model: None,
+            provider: None,
+            cancel: None,
+        }
+    }
+
     #[tokio::test]
     async fn evaluate_tool_permission_follows_three_step_precedence() {
         let dir = TempDir::new().expect("create temp dir");
@@ -358,28 +400,24 @@ mod tests {
         };
 
         let allow_hooks = permission_hook("allow", "approved by policy");
-        let allow_ctx = PermissionGateContext {
-            cwd: dir.path(),
-            trusted: None,
-            session_id: Some("session-1"),
-            session_mode: SessionMode::Auto,
-            hooks: &allow_hooks,
-            handler: Some(&interactive_handler),
-        };
+        let allow_ctx = gate_ctx(
+            dir.path(),
+            SessionMode::Auto,
+            &allow_hooks,
+            Some(&interactive_handler),
+        );
         let allowed = evaluate_tool_permission(&allow_ctx, &req).await;
         assert_eq!(allowed.decision, PermissionDecision::Allow);
         assert_eq!(allowed.reason.as_deref(), Some("approved by policy"));
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 0);
 
         let deny_hooks = permission_hook("deny", "forbidden by policy");
-        let deny_ctx = PermissionGateContext {
-            cwd: dir.path(),
-            trusted: None,
-            session_id: Some("session-1"),
-            session_mode: SessionMode::Auto,
-            hooks: &deny_hooks,
-            handler: Some(&interactive_handler),
-        };
+        let deny_ctx = gate_ctx(
+            dir.path(),
+            SessionMode::Auto,
+            &deny_hooks,
+            Some(&interactive_handler),
+        );
         let denied = evaluate_tool_permission(&deny_ctx, &req).await;
         assert_eq!(denied.decision, PermissionDecision::Deny);
         assert_eq!(denied.reason.as_deref(), Some("forbidden by policy"));
@@ -387,14 +425,12 @@ mod tests {
 
         let empty_hooks = HookRunner::default();
         let readonly_req = PermissionRequest::new("read", &args).with_read_only(Some(true));
-        let passthrough_ctx = PermissionGateContext {
-            cwd: dir.path(),
-            trusted: None,
-            session_id: Some("session-1"),
-            session_mode: SessionMode::Auto,
-            hooks: &empty_hooks,
-            handler: Some(&interactive_handler),
-        };
+        let passthrough_ctx = gate_ctx(
+            dir.path(),
+            SessionMode::Auto,
+            &empty_hooks,
+            Some(&interactive_handler),
+        );
         let passthrough = evaluate_tool_permission(&passthrough_ctx, &readonly_req).await;
         assert_eq!(passthrough.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 0);
@@ -404,14 +440,7 @@ mod tests {
         assert_eq!(auto_no_opinion.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 1);
 
-        let auto_headless_ctx = PermissionGateContext {
-            cwd: dir.path(),
-            trusted: None,
-            session_id: Some("session-1"),
-            session_mode: SessionMode::Auto,
-            hooks: &empty_hooks,
-            handler: None,
-        };
+        let auto_headless_ctx = gate_ctx(dir.path(), SessionMode::Auto, &empty_hooks, None);
         let auto_fail_closed = evaluate_tool_permission(&auto_headless_ctx, &req).await;
         assert_eq!(auto_fail_closed.decision, PermissionDecision::Ask);
         assert_eq!(
@@ -420,26 +449,17 @@ mod tests {
         );
 
         let ask_hooks = permission_hook("ask", "confirm shell");
-        let no_handler_ctx = PermissionGateContext {
-            cwd: dir.path(),
-            trusted: None,
-            session_id: Some("session-1"),
-            session_mode: SessionMode::Auto,
-            hooks: &ask_hooks,
-            handler: None,
-        };
+        let no_handler_ctx = gate_ctx(dir.path(), SessionMode::Auto, &ask_hooks, None);
         let fail_closed = evaluate_tool_permission(&no_handler_ctx, &req).await;
         assert_eq!(fail_closed.decision, PermissionDecision::Ask);
         assert_eq!(fail_closed.reason.as_deref(), Some("confirm shell"));
 
-        let ask_ctx = PermissionGateContext {
-            cwd: dir.path(),
-            trusted: None,
-            session_id: Some("session-1"),
-            session_mode: SessionMode::Auto,
-            hooks: &ask_hooks,
-            handler: Some(&interactive_handler),
-        };
+        let ask_ctx = gate_ctx(
+            dir.path(),
+            SessionMode::Auto,
+            &ask_hooks,
+            Some(&interactive_handler),
+        );
         let prompted = evaluate_tool_permission(&ask_ctx, &req).await;
         assert_eq!(prompted.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 2);
@@ -521,6 +541,9 @@ mod tests {
             session_mode: SessionMode::Yolo,
             hooks: &deny_hooks,
             handler: Some(&handler),
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let yolo_tool = evaluate_tool_permission(&yolo_ctx, &mutating_req).await;
         assert_eq!(yolo_tool.decision, PermissionDecision::Allow);
@@ -536,6 +559,9 @@ mod tests {
             session_mode: SessionMode::Manual,
             hooks: &empty_hooks,
             handler: Some(&handler),
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let manual_readonly = evaluate_tool_permission(&manual_ctx, &readonly_req).await;
         assert_eq!(manual_readonly.decision, PermissionDecision::Allow);
@@ -553,6 +579,9 @@ mod tests {
             session_mode: SessionMode::Manual,
             hooks: &empty_hooks,
             handler: None,
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let fail_closed = evaluate_tool_permission(&manual_headless, &mutating_req).await;
         assert_eq!(fail_closed.decision, PermissionDecision::Ask);
@@ -582,6 +611,9 @@ mod tests {
             session_mode: SessionMode::Auto,
             hooks: &allow_hooks,
             handler: None,
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let headless = evaluate_tool_permission(&headless_ctx, &req).await;
         assert_eq!(headless.decision, PermissionDecision::Ask);
@@ -603,6 +635,9 @@ mod tests {
             session_mode: SessionMode::Auto,
             hooks: &allow_hooks,
             handler: Some(&recording),
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let prompted = evaluate_tool_permission(&interactive_ctx, &req).await;
         assert_eq!(prompted.decision, PermissionDecision::Allow);
@@ -620,6 +655,9 @@ mod tests {
             session_mode: SessionMode::Auto,
             hooks: &deny_hooks,
             handler: Some(&recording),
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let denied = evaluate_tool_permission(&deny_ctx, &req).await;
         assert_eq!(denied.decision, PermissionDecision::Deny);
@@ -634,6 +672,9 @@ mod tests {
             session_mode: SessionMode::Yolo,
             hooks: &deny_hooks,
             handler: Some(&recording),
+            model: None,
+            provider: None,
+            cancel: None,
         };
         let yolo = evaluate_tool_permission(&yolo_ctx, &req).await;
         assert_eq!(yolo.decision, PermissionDecision::Allow);
