@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail};
 use crossterm::event::{Event, KeyCode};
@@ -2772,4 +2772,59 @@ fn mailbox_turn_does_not_hijack_or_overwrite_session_title() {
         .expect("get session")
         .expect("session exists");
     assert_eq!(after_second_mail.title, INTERACTIVE_PLACEHOLDER_TITLE);
+}
+
+#[tokio::test]
+async fn clear_and_archive_actions_refresh_welcome_recent_sessions() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let first = SessionSeed::new("Older session")
+        .working_dir("/repo/ox")
+        .seed_into(&store);
+    let second = SessionSeed::new("Current session")
+        .working_dir("/repo/ox")
+        .seed_into(&store);
+    store
+        .set_updated_at(&first.id, 1_760_000_000_000)
+        .expect("pin first updated_at");
+    store
+        .set_updated_at(&second.id, 1_760_000_060_000)
+        .expect("pin second updated_at");
+    let store = Arc::new(Mutex::new(store));
+
+    let mut app = test_app()
+        .with_cwd("/repo/ox")
+        .with_session_id(&second.id)
+        .with_session_store(Arc::clone(&store));
+    let before_clear: Vec<&str> = app
+        .recent_sessions()
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(before_clear, vec![first.id.as_str()]);
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    app.set_input("/clear".to_owned());
+    let mut events = stream::iter([Ok(Event::Key(key(KeyCode::Enter)))]);
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("handle /clear");
+    let after_clear: Vec<&str> = app
+        .recent_sessions()
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(after_clear, vec![second.id.as_str(), first.id.as_str()]);
+
+    app.set_session_id(&second.id);
+    app.set_input("/archive".to_owned());
+    let mut archive_events = stream::iter([Ok(Event::Key(key(KeyCode::Enter)))]);
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut archive_events)
+        .await
+        .expect("handle /archive");
+    let after_archive: Vec<&str> = app
+        .recent_sessions()
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(after_archive, vec![first.id.as_str()]);
 }

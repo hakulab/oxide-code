@@ -16,7 +16,7 @@ use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
-use ox_core::session::{SessionStore, SessionSummary};
+use ox_core::session::{SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::now_millis;
 
@@ -253,9 +253,9 @@ pub(super) struct SessionMeta {
     pub(super) has_permission_classifier: bool,
     pub(super) user_selected_session_mode: bool,
     pub(super) sandbox_enabled: bool,
-    pub(super) recent_sessions: Vec<SessionSummary>,
+    pub(super) recent_sessions: Vec<SessionRecord>,
     pub(super) app_version: Cow<'static, str>,
-    pub(super) welcome_counts_override: Option<(usize, usize)>,
+    pub(super) plugin_count_override: Option<usize>,
 }
 
 impl SessionMeta {
@@ -280,7 +280,7 @@ impl SessionMeta {
             sandbox_enabled: false,
             recent_sessions: Vec::new(),
             app_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
-            welcome_counts_override: None,
+            plugin_count_override: None,
         }
     }
 }

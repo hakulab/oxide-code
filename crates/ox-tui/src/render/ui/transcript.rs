@@ -32,6 +32,8 @@ use crate::render::wrapping::{WrapOptions, truncate_spans_to_width, wrap_line, w
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::{RenderCtx, Theme};
 
+pub(super) const EMPTY_TRANSCRIPT_PROMPT: &str =
+    "Type a prompt below and press Enter to begin (/help for commands).";
 const SHELL_COLLAPSED_LINES: usize = 3;
 const THINKING_PREVIEW_MAX_COLS: usize = 60;
 
@@ -374,7 +376,7 @@ fn build_preamble_lines(
     let mut raw_lines = Vec::new();
     if entries_empty && hidden_turns == 0 {
         raw_lines.push(Line::from(Span::styled(
-            "Type a prompt below and press Enter to begin (/help for commands).",
+            EMPTY_TRANSCRIPT_PROMPT,
             ctx.render.theme.chrome.muted,
         )));
     } else {

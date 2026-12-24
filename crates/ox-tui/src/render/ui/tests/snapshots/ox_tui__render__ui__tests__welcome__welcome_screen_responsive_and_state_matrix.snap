@@ -24,6 +24,22 @@ expression: matrix
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 
+=== wide_no_margin_100x14 ===
+  oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
+  2 plugins · 3 skills
+
+  Recent
+  › Fix plugin RPC timeout handling                                    12m ago
+  › Unify overlay search and confirm UI                                 2h ago
+  › Collapse multi-line thinking blocks                                 1d ago
+
+  /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+
+
+──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+
 === loading_plugins_100x16 ===
 
   oxide-code v0.3.0 · google/test-model · ○ sandbox off
@@ -73,6 +89,18 @@ expression: matrix
 ──────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────
+
+=== height_compact_90x10 ===
+ oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
+ 2 plugins · 3 skills
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────
 
 === narrow_fallback_44x12 ===
 Type a prompt below and press Enter to begi…

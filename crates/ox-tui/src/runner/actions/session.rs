@@ -373,6 +373,7 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
     ctx.app.clear_permission_cache();
     ctx.app.reset_usage_context();
     ctx.app.clear_session_id();
+    ctx.app.refresh_recent_sessions();
     ctx.app.replace_transcript_from_messages(Vec::new());
     ctx.state.turn_persistence.reset(0);
     update_peer_session_handle(ctx.app, &generate_session_id(), None);

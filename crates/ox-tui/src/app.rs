@@ -38,7 +38,7 @@ use ox_core::permissions::{
 };
 use ox_core::plugin::{PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::prompt::PromptTokenBreakdown;
-use ox_core::session::{SessionArchiveFilter, SessionStore, SessionSummary};
+use ox_core::session::{SessionArchiveFilter, SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
 use ratatui::buffer::Buffer;
@@ -318,6 +318,9 @@ impl App {
     #[must_use]
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session.session_id = Some(session_id.into());
+        if self.session.session_store.is_some() {
+            self.refresh_recent_sessions();
+        }
         self
     }
 
@@ -343,14 +346,14 @@ impl App {
     }
 
     #[must_use]
-    pub fn with_recent_sessions(mut self, mut sessions: Vec<SessionSummary>) -> Self {
+    pub fn with_recent_sessions(mut self, mut sessions: Vec<SessionRecord>) -> Self {
         sessions.truncate(MAX_RECENT_SESSIONS);
         self.session.recent_sessions = sessions;
         self
     }
 
     #[must_use]
-    pub fn recent_sessions(&self) -> &[SessionSummary] {
+    pub fn recent_sessions(&self) -> &[SessionRecord] {
         &self.session.recent_sessions
     }
 
@@ -368,24 +371,21 @@ impl App {
     #[must_use]
     pub fn plugin_count(&self) -> usize {
         self.session
-            .welcome_counts_override
-            .map_or(self.session.plugins.len(), |(plugins, _)| plugins)
+            .plugin_count_override
+            .unwrap_or(self.session.plugins.len())
     }
 
     #[must_use]
     pub fn skill_count(&self) -> usize {
-        self.session.welcome_counts_override.map_or_else(
-            || self.session.skills.as_deref().map_or(0, SkillRegistry::len),
-            |(_, skills)| skills,
-        )
+        self.session.skills.as_deref().map_or(0, SkillRegistry::len)
     }
 
     #[doc(hidden)]
-    pub const fn set_welcome_counts_override(&mut self, counts: Option<(usize, usize)>) {
-        self.session.welcome_counts_override = counts;
+    pub const fn set_plugin_count_override(&mut self, count: Option<usize>) {
+        self.session.plugin_count_override = count;
     }
 
-    pub fn refresh_recent_sessions(&mut self) {
+    pub(crate) fn refresh_recent_sessions(&mut self) {
         let Some(store) = self.session.session_store.as_ref() else {
             self.session.recent_sessions.clear();
             return;
@@ -406,18 +406,6 @@ impl App {
                     .into_iter()
                     .filter(|record| Some(record.id.as_str()) != active_id)
                     .take(MAX_RECENT_SESSIONS)
-                    .map(|record| SessionSummary {
-                        id: record.id,
-                        title: record.title,
-                        model: record.model,
-                        working_dir: record.working_dir,
-                        parent_session_id: record.parent_session_id,
-                        created_at: record.created_at,
-                        updated_at: record.updated_at,
-                        archived_at: record.archived_at,
-                        message_count: 0,
-                        compaction_count: 0,
-                    })
                     .collect();
             }
             Err(_) => {
@@ -947,6 +935,7 @@ impl App {
 
     pub fn set_session_store(&mut self, store: Arc<Mutex<SessionStore>>) {
         self.session.session_store = Some(store);
+        self.refresh_recent_sessions();
     }
 
     pub fn take_permission_receiver(&mut self) -> Option<PermissionRequestReceiver> {
