@@ -45,7 +45,8 @@ pub use capability_router::CapabilityRouter;
 pub use client_router::{AttachMode, DetachedPermissionPolicy, SessionActivityState};
 pub use config::AcpConfig;
 pub use event_bus::{
-    ClientId, DEFAULT_EVENT_RING_MAX_BYTES, DEFAULT_EVENT_RING_MAX_FRAMES, SessionEventBus,
+    ClientId, DEFAULT_EVENT_RING_MAX_BYTES, DEFAULT_EVENT_RING_MAX_FRAMES, ReplayMode,
+    SessionEventBus,
 };
 pub use host::{
     AttachOutcome, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, LiveSessionSummary,
@@ -359,6 +360,12 @@ impl AcpSession {
             hook(&mut self.agent, plugin_name, refreshed_prompt_sections);
             self.on_plugin_manifest_refresh = Some(hook);
         }
+    }
+
+    /// Returns the attached [`TeamHandle`], if any.
+    #[must_use]
+    pub fn team(&self) -> Option<&Arc<TeamHandle>> {
+        self.team.as_ref()
     }
 
     pub(crate) const fn agent(&self) -> &Agent {

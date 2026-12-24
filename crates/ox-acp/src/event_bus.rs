@@ -22,6 +22,18 @@ pub const DEFAULT_EVENT_RING_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 const BUFFERING_CHANNEL_CAPACITY: usize = 512;
 
+/// Replay mode requested when attaching a client to a live session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayMode {
+    /// Attach for live updates only without replaying historical or buffered frames.
+    None,
+    /// Replay persisted session history plus any in-flight turn frames.
+    Snapshot,
+    /// Replay ring-buffer frames strictly newer than `seq`, falling back to [`Self::Snapshot`]
+    /// if `seq` was evicted or exceeds the current `latest_seq`.
+    AfterSeq(u64),
+}
+
 /// Replay instructions returned atomically when a client subscribes to a [`SessionEventBus`].
 pub struct ReplayPlan {
     /// Latest sequence number published on the session at subscription time (`0` if none).
@@ -34,13 +46,13 @@ pub struct ReplayPlan {
 
 /// Strategy selected by [`SessionEventBus::subscribe_and_plan_replay`].
 pub enum ReplayStrategy {
-    /// Ring buffer still covers `after_seq`; send these frames directly in order.
+    /// Ring buffer still covers `after_seq`, so send these frames directly in order.
     Delta {
         /// Ring frames with `seq > after_seq`, ordered monotonically.
         frames: Vec<(u64, Arc<String>)>,
     },
-    /// Ring buffer was evicted past `after_seq` (or no `after_seq` was given); caller must replay
-    /// persisted SQLite history followed by `in_flight_frames`.
+    /// Ring buffer was evicted past `after_seq` (or no `after_seq` was given), so caller must
+    /// replay persisted SQLite history followed by `in_flight_frames`.
     Snapshot {
         /// Ring frames from the currently active turn (`seq >= turn_start_seq`), if any.
         in_flight_frames: Vec<(u64, Arc<String>)>,
@@ -48,12 +60,13 @@ pub enum ReplayStrategy {
 }
 
 enum SubscriberSink {
-    /// Already caught up; publish directly to the client's outbound writer.
+    /// Already caught up, publishing directly to the client's outbound writer.
     Live {
         writer: OutboundWriter,
         drop_on_full: bool,
     },
-    /// Currently replaying history/delta; buffer concurrent live events in a bounded channel.
+    /// Currently replaying history or delta frames, buffering concurrent live events in a bounded
+    /// channel.
     Buffering {
         tx: mpsc::Sender<(u64, Arc<String>)>,
     },
@@ -77,7 +90,8 @@ pub struct SessionEventBus {
 }
 
 impl SessionEventBus {
-    /// Creates a new event bus with default ring limits (2,048 frames / 4 MiB).
+    /// Creates a new event bus with default ring limits ([`DEFAULT_EVENT_RING_MAX_FRAMES`] frames
+    /// and [`DEFAULT_EVENT_RING_MAX_BYTES`] bytes).
     ///
     /// When `emit_seq_meta` is `true`, every `session/update` notification includes
     /// `params._meta.seq`. When `fail_on_no_subscribers` is `true` (single-connection stdio mode),
@@ -143,11 +157,7 @@ impl SessionEventBus {
 
     /// Atomically subscribes `client_id` in buffering mode and computes a `ReplayPlan` before any
     /// snapshot read begins, guaranteeing zero gaps or duplicate frames.
-    pub fn subscribe_and_plan_replay(
-        &self,
-        client_id: ClientId,
-        after_seq: Option<u64>,
-    ) -> ReplayPlan {
+    pub fn subscribe_and_plan_replay(&self, client_id: ClientId, replay: ReplayMode) -> ReplayPlan {
         let (tx, live_rx) = mpsc::channel(BUFFERING_CHANNEL_CAPACITY);
         let mut guard = lock_unpoisoned(&self.state);
         guard
@@ -157,9 +167,15 @@ impl SessionEventBus {
         let latest_seq = guard.next_seq.saturating_sub(1);
         let oldest_seq = guard.ring.front().map(|(seq, _)| *seq);
 
-        let strategy = match after_seq {
-            Some(after) if after >= latest_seq => ReplayStrategy::Delta { frames: Vec::new() },
-            Some(after) if oldest_seq.is_some_and(|oldest| after.saturating_add(1) >= oldest) => {
+        let strategy = match replay {
+            ReplayMode::None => ReplayStrategy::Delta { frames: Vec::new() },
+            ReplayMode::AfterSeq(after) if after == latest_seq => {
+                ReplayStrategy::Delta { frames: Vec::new() }
+            }
+            ReplayMode::AfterSeq(after)
+                if after < latest_seq
+                    && oldest_seq.is_some_and(|oldest| after.saturating_add(1) >= oldest) =>
+            {
                 let frames = guard
                     .ring
                     .iter()
@@ -168,7 +184,7 @@ impl SessionEventBus {
                     .collect();
                 ReplayStrategy::Delta { frames }
             }
-            _ => {
+            ReplayMode::Snapshot | ReplayMode::AfterSeq(_) => {
                 let in_flight_frames = match guard.turn_start_seq {
                     Some(start_seq) => guard
                         .ring
@@ -322,7 +338,6 @@ impl SessionEventBus {
         };
         let frame = Arc::new(serialized);
 
-        // Push into ring buffer and enforce frame/byte bounds.
         guard.ring_bytes = guard.ring_bytes.saturating_add(frame.len());
         guard.ring.push_back((seq, Arc::clone(&frame)));
         while guard.ring.len() > self.max_frames
@@ -396,7 +411,7 @@ struct PublishFanout {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{ReplayStrategy, SessionEventBus};
+    use super::{ReplayMode, ReplayStrategy, SessionEventBus};
     use crate::writer::{OutboundWriter, WriteStatus};
 
     #[tokio::test]
@@ -415,7 +430,7 @@ mod tests {
         assert_eq!(bus.latest_seq(), 5);
 
         // Ring retains seq 3, 4, 5. `after_seq = 2` (oldest - 1) hits delta replay.
-        let delta_plan = bus.subscribe_and_plan_replay(1, Some(2));
+        let delta_plan = bus.subscribe_and_plan_replay(1, ReplayMode::AfterSeq(2));
         assert_eq!(delta_plan.latest_seq, 5);
         match delta_plan.strategy {
             ReplayStrategy::Delta { frames } => {
@@ -428,18 +443,25 @@ mod tests {
         }
 
         // `after_seq = 5` (caught up) yields empty delta.
-        let caught_up = bus.subscribe_and_plan_replay(2, Some(5));
+        let caught_up = bus.subscribe_and_plan_replay(2, ReplayMode::AfterSeq(5));
         match caught_up.strategy {
             ReplayStrategy::Delta { frames } => assert_eq!(frames.len(), 0),
             ReplayStrategy::Snapshot { .. } => panic!("expected empty delta for after_seq=5"),
         }
 
-        // `after_seq = 1` was evicted -> snapshot fallback.
+        // `after_seq > latest_seq` (for example, after a daemon restart) falls back to snapshot.
+        let ahead_plan = bus.subscribe_and_plan_replay(4, ReplayMode::AfterSeq(99));
+        assert!(matches!(
+            ahead_plan.strategy,
+            ReplayStrategy::Snapshot { .. }
+        ));
+
+        // `after_seq = 1` was evicted so it falls back to snapshot.
         bus.mark_turn_start();
         _ = bus
             .publish_update("session-1", json!({ "sessionUpdate": "in_flight" }))
             .await;
-        let snapshot_plan = bus.subscribe_and_plan_replay(3, Some(1));
+        let snapshot_plan = bus.subscribe_and_plan_replay(3, ReplayMode::AfterSeq(1));
         assert_eq!(snapshot_plan.latest_seq, 6);
         match snapshot_plan.strategy {
             ReplayStrategy::Snapshot { in_flight_frames } => {
@@ -469,7 +491,7 @@ mod tests {
             );
         }
 
-        // Slow client was evicted; fast client received all 4 frames.
+        // Slow client was evicted while fast client received all 4 frames.
         assert_eq!(bus.subscriber_count(), 1);
         for i in 0..4 {
             let line = fast_rx.recv().await.expect("fast client frame");
@@ -485,7 +507,7 @@ mod tests {
         _ = bus.publish_update("session-1", json!({ "n": 1 })).await;
         _ = bus.publish_update("session-1", json!({ "n": 2 })).await;
 
-        let plan = bus.subscribe_and_plan_replay(10, Some(0));
+        let plan = bus.subscribe_and_plan_replay(10, ReplayMode::AfterSeq(0));
         assert_eq!(plan.latest_seq, 2);
 
         // Publish seq 3 concurrently while client is replaying 1..=2.

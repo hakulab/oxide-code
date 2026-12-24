@@ -304,7 +304,8 @@ pub(crate) struct RunArgs {
     /// Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`.
     #[arg(long, conflicts_with = "daemon")]
     pub(crate) no_daemon: bool,
-    /// Submit the prompt to the daemon and detach immediately while the turn runs in background.
+    /// Submit the prompt to the daemon and detach immediately while the turn runs in background
+    /// (requires `--daemon` or `[daemon].enabled = true`).
     #[arg(long, conflicts_with = "no_daemon")]
     pub(crate) detach: bool,
     /// Path to the `ox daemon` Unix domain socket.

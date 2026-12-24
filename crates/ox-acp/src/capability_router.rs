@@ -124,8 +124,10 @@ impl CapabilityRouter {
         lock_unpoisoned(&self.fallbacks).get(name).cloned()
     }
 
-    /// Returns the most recently attached client advertising `fs.readTextFile`, if any.
-    pub(crate) fn rpc_for_read(&self) -> Option<(ClientId, ClientRpcHandle)> {
+    fn find_client_rpc(
+        &self,
+        predicate: impl Fn(&AcpClientCapabilities) -> bool,
+    ) -> Option<(ClientId, ClientRpcHandle)> {
         if !self.proxy_enabled {
             return None;
         }
@@ -133,35 +135,24 @@ impl CapabilityRouter {
         guard
             .iter()
             .rev()
-            .find(|c| c.caps.fs.read_text_file)
+            .find(|c| predicate(&c.caps))
             .map(|c| (c.client_id, c.rpc.clone()))
+    }
+
+    /// Returns the most recently attached client advertising `fs.readTextFile`, if any.
+    pub(crate) fn rpc_for_read(&self) -> Option<(ClientId, ClientRpcHandle)> {
+        self.find_client_rpc(|caps| caps.fs.read_text_file)
     }
 
     /// Returns the most recently attached client advertising `fs.writeTextFile`, if any.
     pub(crate) fn rpc_for_write(&self) -> Option<(ClientId, ClientRpcHandle)> {
-        if !self.proxy_enabled {
-            return None;
-        }
-        let guard = lock_unpoisoned(&self.clients);
-        guard
-            .iter()
-            .rev()
-            .find(|c| c.caps.fs.write_text_file)
-            .map(|c| (c.client_id, c.rpc.clone()))
+        self.find_client_rpc(|caps| caps.fs.write_text_file)
     }
 
     /// Returns the most recently attached client advertising both `fs.readTextFile` and
     /// `fs.writeTextFile`, if any.
     pub(crate) fn rpc_for_read_write(&self) -> Option<(ClientId, ClientRpcHandle)> {
-        if !self.proxy_enabled {
-            return None;
-        }
-        let guard = lock_unpoisoned(&self.clients);
-        guard
-            .iter()
-            .rev()
-            .find(|c| c.caps.fs.read_text_file && c.caps.fs.write_text_file)
-            .map(|c| (c.client_id, c.rpc.clone()))
+        self.find_client_rpc(|caps| caps.fs.read_text_file && caps.fs.write_text_file)
     }
 
     /// Returns `true` when the client owning `fs.writeTextFile` also supports `fs.readTextFile`.
@@ -174,15 +165,7 @@ impl CapabilityRouter {
 
     /// Returns the most recently attached client advertising `terminal`, if any.
     pub(crate) fn rpc_for_terminal(&self) -> Option<(ClientId, ClientRpcHandle)> {
-        if !self.proxy_enabled {
-            return None;
-        }
-        let guard = lock_unpoisoned(&self.clients);
-        guard
-            .iter()
-            .rev()
-            .find(|c| c.caps.terminal)
-            .map(|c| (c.client_id, c.rpc.clone()))
+        self.find_client_rpc(|caps| caps.terminal)
     }
 
     /// Looks up the RPC handle for a specific attached client (used for existing terminal IDs).
@@ -193,8 +176,8 @@ impl CapabilityRouter {
             .map(|c| c.rpc.clone())
     }
 
-    /// Builds the dynamic tool override set (`read`, `write`, `edit`, `bash`, `bash_output`,
-    /// `bash_stop`) backed by this router and returns the associated [`ProxiedTerminalRegistry`].
+    /// Builds the dynamic tool override set backed by this router and returns the associated
+    /// [`ProxiedTerminalRegistry`].
     pub(crate) fn build_dynamic_tools(
         self: &Arc<Self>,
         mask: DynamicToolsMask,

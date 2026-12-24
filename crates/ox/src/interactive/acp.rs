@@ -42,16 +42,8 @@ use crate::workspace::{
 };
 
 pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(
-        &acp.workspace,
-        resolve_default_config_path(),
-        ResolveWorkspaceOptions {
-            interactive: false,
-            clear_reasoning_effort: true,
-        },
-    )
-    .await?;
-    let daemon_config = ox_daemon::DaemonConfig::from_table(&ws.runtime.daemon)?;
+    let daemon_config =
+        crate::daemon::load_daemon_config(acp.workspace.provider.config.as_deref())?;
     let use_daemon = acp.daemon || (daemon_config.enabled && !acp.no_daemon);
     if use_daemon {
         let socket_path = ox_daemon::resolve_socket_path(
@@ -66,6 +58,16 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         )
         .await;
     }
+
+    let ws = WorkspaceRuntime::resolve(
+        &acp.workspace,
+        resolve_default_config_path(),
+        ResolveWorkspaceOptions {
+            interactive: false,
+            clear_reasoning_effort: true,
+        },
+    )
+    .await?;
 
     let acp_config = AcpConfig::from_table(&ws.runtime.acp)?;
     let session_db = acp.session.session_db;
@@ -152,10 +154,19 @@ struct WrapSessionInputs {
     session_mcp_client: Option<Arc<PluginClient>>,
     is_trusted: bool,
     session_id: String,
+    extra_host_callback: Option<Arc<crate::workspace::WorkspaceHostCallback>>,
 }
 
 impl AcpSessionFactory {
     pub(crate) async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        self.create_session_with_extra_callback(req, None).await
+    }
+
+    pub(crate) async fn create_session_with_extra_callback(
+        &self,
+        req: AcpSessionRequest,
+        extra_host_callback: Option<Arc<crate::workspace::WorkspaceHostCallback>>,
+    ) -> Result<AcpSession> {
         let workdir = match req.cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
             None => self.ws.workdir.clone(),
@@ -260,6 +271,7 @@ impl AcpSessionFactory {
             session_mcp_client,
             is_trusted,
             session_id: req.session_id,
+            extra_host_callback,
         }))
     }
 
@@ -516,6 +528,7 @@ impl AcpSessionFactory {
             session_mcp_client,
             is_trusted,
             session_id,
+            extra_host_callback,
         } = inputs;
         let doctor_args = DoctorArgs {
             config: self.explicit_config.clone(),
@@ -526,6 +539,13 @@ impl AcpSessionFactory {
             json: false,
         };
 
+        if let Some(extra_cb) = &extra_host_callback {
+            extra_cb.register_session(
+                session_id.clone(),
+                session_context.clone(),
+                Arc::clone(&permission_handler),
+            );
+        }
         self.plugins.host_callback.register_session(
             session_id.clone(),
             session_context,
@@ -534,8 +554,10 @@ impl AcpSessionFactory {
         agent.set_session_id(&session_id);
 
         let model_host_callback = Arc::clone(&self.plugins.host_callback);
+        let extra_model_callback = extra_host_callback.clone();
         let model_session_id = session_id.clone();
         let unregister_host_callback = Arc::clone(&self.plugins.host_callback);
+        let extra_unregister_callback = extra_host_callback;
 
         let mut session = AcpSession::new(agent)
             .with_model_resolver(config_model_resolver)
@@ -547,12 +569,22 @@ impl AcpSessionFactory {
                     Arc::clone(&target.wire),
                     target.model.clone(),
                 );
+                if let Some(extra_cb) = &extra_model_callback {
+                    extra_cb.set_model_for_session(
+                        &model_session_id,
+                        Arc::clone(&target.wire),
+                        target.model.clone(),
+                    );
+                }
             })
             .with_on_plugin_manifest_refresh(move |agent, plugin_name, refreshed_sections| {
                 plugin_refresher.refresh(agent, plugin_name, refreshed_sections);
             })
             .with_on_drop(move || {
                 unregister_host_callback.unregister_session(&session_id);
+                if let Some(extra_cb) = &extra_unregister_callback {
+                    extra_cb.unregister_session(&session_id);
+                }
             });
 
         if let Some(mcp_client) = session_mcp_client {

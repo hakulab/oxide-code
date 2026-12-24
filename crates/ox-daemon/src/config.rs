@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// Default idle shutdown timeout in seconds for auto-started daemons.
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 300;
 
-/// Default timeout in seconds for parked permission/elicitation prompts when zero interactive
+/// Default timeout in seconds for parked permission and elicitation prompts when zero interactive
 /// clients are attached (`0` waits indefinitely).
 pub const DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS: u64 = 300;
 
@@ -39,7 +39,7 @@ pub enum DetachedPermissionPolicyConfig {
 pub struct DaemonConfig {
     /// Whether `ox run` and `ox acp` automatically use the local session host daemon when neither
     /// `--daemon` nor `--no-daemon` is passed. Defaults to `false`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enabled: bool,
     /// Optional explicit Unix domain socket path overriding XDG discovery.
     pub socket_path: Option<PathBuf>,
@@ -89,7 +89,6 @@ impl DaemonConfig {
     #[must_use]
     pub const fn to_acp_detached_policy(&self) -> ox_acp::DetachedPermissionPolicy {
         match self.detached_permission_policy {
-            DetachedPermissionPolicyConfig::Deny => ox_acp::DetachedPermissionPolicy::Deny,
             DetachedPermissionPolicyConfig::Park => {
                 let timeout = if self.detached_permission_timeout_secs == 0 {
                     None
@@ -98,6 +97,7 @@ impl DaemonConfig {
                 };
                 ox_acp::DetachedPermissionPolicy::ParkWithTimeout(timeout)
             }
+            DetachedPermissionPolicyConfig::Deny => ox_acp::DetachedPermissionPolicy::Deny,
         }
     }
 }

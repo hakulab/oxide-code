@@ -29,13 +29,9 @@ use crate::workspace::{
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(
-        &args.workspace,
-        resolve_default_config_path(),
-        ResolveWorkspaceOptions::default(),
-    )
-    .await?;
-    let daemon_cfg = ox_daemon::DaemonConfig::from_table(&ws.runtime.daemon)?;
+    let (daemon_cfg, attachment_max_bytes) = crate::daemon::load_daemon_and_attachment_config(
+        args.workspace.provider.config.as_deref(),
+    )?;
     let use_daemon = args.daemon || (daemon_cfg.enabled && !args.no_daemon);
     if use_daemon {
         let socket_path = ox_daemon::resolve_socket_path(
@@ -45,6 +41,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         return crate::daemon::run_headless_via_daemon(
             args,
             &socket_path,
+            attachment_max_bytes,
             std::io::stdout(),
             std::io::stderr(),
         )
@@ -53,6 +50,13 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     if args.detach {
         bail!("--detach requires --daemon or [daemon].enabled = true");
     }
+
+    let ws = WorkspaceRuntime::resolve(
+        &args.workspace,
+        resolve_default_config_path(),
+        ResolveWorkspaceOptions::default(),
+    )
+    .await?;
 
     let session_mode = args.session.to_mode();
     let store =
@@ -1548,7 +1552,6 @@ mod tests {
                 extensions: WorkspaceExtensions::default(),
                 tui: RawTuiConfig::default(),
                 acp: toml::Table::new(),
-                daemon: toml::Table::new(),
                 subagent: SubagentRuntimeConfig::default(),
             },
             wire,

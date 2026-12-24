@@ -42,12 +42,12 @@ pub enum AttachMode {
     /// Receives updates and participates in permission and elicitation prompts.
     #[default]
     Interactive,
-    /// Read-only observer; receives updates without receiving permission or elicitation prompts.
+    /// Read-only observer that receives updates without receiving permission or elicitation prompts.
     Observer,
 }
 
 impl AttachMode {
-    /// Returns the wire string representation (`"interactive"` or `"observer"`).
+    /// Returns the wire string representation.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Interactive => "interactive",
@@ -155,6 +155,7 @@ struct RouterState {
 pub struct AttachedClientRouter {
     session_id: String,
     detached_policy: DetachedPermissionPolicy,
+    emit_cancel_on_deny: bool,
     perm_id_counter: Arc<AtomicU64>,
     elicit_id_counter: Arc<AtomicU64>,
     state: Mutex<RouterState>,
@@ -171,6 +172,7 @@ impl AttachedClientRouter {
         Self {
             session_id,
             detached_policy,
+            emit_cancel_on_deny: true,
             perm_id_counter,
             elicit_id_counter,
             state: Mutex::new(RouterState {
@@ -179,6 +181,13 @@ impl AttachedClientRouter {
                 pending_elicitations: HashMap::new(),
             }),
         }
+    }
+
+    /// Configures whether denying pending permissions emits `$/cancel_request` notifications.
+    #[must_use]
+    pub const fn with_cancel_on_deny(mut self, emit: bool) -> Self {
+        self.emit_cancel_on_deny = emit;
+        self
     }
 
     /// Returns the number of currently attached clients (interactive and observer).
@@ -525,7 +534,7 @@ impl AttachedClientRouter {
 
         if !any_written {
             if matches!(self.detached_policy, DetachedPermissionPolicy::Deny) {
-                self.deny_permission(&req_id);
+                self.deny_permission(&req_id).await;
                 return Err(());
             }
             if let DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) = self.detached_policy
@@ -561,6 +570,17 @@ impl AttachedClientRouter {
 
         let (entry, cancel_targets) = {
             let mut guard = lock_unpoisoned(&self.state);
+            let is_interactive = guard
+                .clients
+                .get(&responding_client)
+                .is_some_and(|c| c.mode == AttachMode::Interactive);
+            let was_delivered = guard
+                .pending_permissions
+                .get(id_str)
+                .is_some_and(|e| e.delivered_to.contains(&responding_client));
+            if !is_interactive || !was_delivered {
+                return false;
+            }
             let Some(mut entry) = guard.pending_permissions.remove(id_str) else {
                 return false;
             };
@@ -589,41 +609,57 @@ impl AttachedClientRouter {
         true
     }
 
-    /// Denies a specific pending permission.
-    pub fn deny_permission(&self, req_id: &str) {
-        let entry = {
+    /// Denies a specific pending permission and dismisses it on interactive clients when enabled.
+    pub async fn deny_permission(&self, req_id: &str) {
+        let (entry, cancel_targets) = {
             let mut guard = lock_unpoisoned(&self.state);
             let Some(mut entry) = guard.pending_permissions.remove(req_id) else {
                 return;
             };
             entry.cancel_timeout();
-            entry
+            let cancel_targets = if self.emit_cancel_on_deny {
+                collect_delivered_writers(&guard, &entry.delivered_to)
+            } else {
+                Vec::new()
+            };
+            (entry, cancel_targets)
         };
         entry.pending.respond(PermissionDecision::Deny);
+        if !cancel_targets.is_empty() {
+            send_cancel_notifications(req_id, &cancel_targets).await;
+        }
     }
 
     /// Denies all pending permissions registered on this session.
-    pub fn deny_all_permissions(&self) {
-        let to_deny: Vec<PendingPermissionEntry> = {
+    pub async fn deny_all_permissions(&self) {
+        let to_deny: Vec<(String, PendingPermissionEntry, Vec<OutboundWriter>)> = {
             let mut guard = lock_unpoisoned(&self.state);
             let ids: Vec<String> = guard.pending_permissions.keys().cloned().collect();
             let mut out = Vec::with_capacity(ids.len());
             for id in ids {
                 if let Some(mut entry) = guard.pending_permissions.remove(&id) {
                     entry.cancel_timeout();
-                    out.push(entry);
+                    let cancel_targets = if self.emit_cancel_on_deny {
+                        collect_delivered_writers(&guard, &entry.delivered_to)
+                    } else {
+                        Vec::new()
+                    };
+                    out.push((id, entry, cancel_targets));
                 }
             }
             out
         };
-        for entry in to_deny {
+        for (id, entry, cancel_targets) in to_deny {
             entry.pending.respond(PermissionDecision::Deny);
+            if !cancel_targets.is_empty() {
+                send_cancel_notifications(&id, &cancel_targets).await;
+            }
         }
     }
 
     /// Denies only session-scoped pending permissions (used by `session/cancel` and cleanup).
-    pub fn deny_session_scoped_permissions(&self) {
-        let to_deny: Vec<PendingPermissionEntry> = {
+    pub async fn deny_session_scoped_permissions(&self) {
+        let to_deny: Vec<(String, PendingPermissionEntry, Vec<OutboundWriter>)> = {
             let mut guard = lock_unpoisoned(&self.state);
             let ids: Vec<String> = guard
                 .pending_permissions
@@ -635,13 +671,21 @@ impl AttachedClientRouter {
             for id in ids {
                 if let Some(mut entry) = guard.pending_permissions.remove(&id) {
                     entry.cancel_timeout();
-                    out.push(entry);
+                    let cancel_targets = if self.emit_cancel_on_deny {
+                        collect_delivered_writers(&guard, &entry.delivered_to)
+                    } else {
+                        Vec::new()
+                    };
+                    out.push((id, entry, cancel_targets));
                 }
             }
             out
         };
-        for entry in to_deny {
+        for (id, entry, cancel_targets) in to_deny {
             entry.pending.respond(PermissionDecision::Deny);
+            if !cancel_targets.is_empty() {
+                send_cancel_notifications(&id, &cancel_targets).await;
+            }
         }
     }
 
@@ -690,19 +734,11 @@ impl AttachedClientRouter {
         let (reply_tx, mut reply_rx) = oneshot::channel();
 
         let targets = self.register_elicitation(&req_id, kind, &rpc_req, reply_tx)?;
-
-        for (cid, writer) in targets {
-            match writer.send_request(&rpc_req).await {
-                Ok(WriteStatus::Written) => {}
-                Ok(WriteStatus::Closed) | Err(_) => {
-                    if let Some(entry) = lock_unpoisoned(&self.state)
-                        .pending_elicitations
-                        .get_mut(&req_id)
-                    {
-                        entry.delivered_to.remove(&cid);
-                    }
-                }
-            }
+        if !self
+            .broadcast_elicitation_targets(&req_id, &rpc_req, targets)
+            .await
+        {
+            return Err(ElicitationError::Cancelled);
         }
 
         tokio::select! {
@@ -713,6 +749,56 @@ impl AttachedClientRouter {
             }
             res = &mut reply_rx => res.unwrap_or(Err(ElicitationError::Cancelled)),
         }
+    }
+
+    async fn broadcast_elicitation_targets(
+        self: &Arc<Self>,
+        req_id: &str,
+        rpc_req: &RpcRequest,
+        targets: Vec<(ClientId, OutboundWriter)>,
+    ) -> bool {
+        if targets.is_empty() {
+            return true;
+        }
+        let mut any_written = false;
+        for (cid, writer) in targets {
+            match writer.send_request(rpc_req).await {
+                Ok(WriteStatus::Written) => {
+                    any_written = true;
+                }
+                Ok(WriteStatus::Closed) | Err(_) => {
+                    if let Some(entry) = lock_unpoisoned(&self.state)
+                        .pending_elicitations
+                        .get_mut(req_id)
+                    {
+                        entry.delivered_to.remove(&cid);
+                    }
+                }
+            }
+        }
+        if !any_written {
+            match self.detached_policy {
+                DetachedPermissionPolicy::Deny => {
+                    self.cancel_elicitation(req_id).await;
+                    return false;
+                }
+                DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
+                    if let Some(entry) = lock_unpoisoned(&self.state)
+                        .pending_elicitations
+                        .get_mut(req_id)
+                        && entry.timeout_task.is_none()
+                    {
+                        entry.timeout_task = Some(spawn_elicitation_timeout(
+                            Arc::clone(self),
+                            req_id.to_owned(),
+                            dur,
+                        ));
+                    }
+                }
+                DetachedPermissionPolicy::ParkWithTimeout(_) => {}
+            }
+        }
+        true
     }
 
     fn register_elicitation(
@@ -786,6 +872,17 @@ impl AttachedClientRouter {
 
         let (entry, cancel_targets) = {
             let mut guard = lock_unpoisoned(&self.state);
+            let is_interactive = guard
+                .clients
+                .get(&responding_client)
+                .is_some_and(|c| c.mode == AttachMode::Interactive);
+            let was_delivered = guard
+                .pending_elicitations
+                .get(id_str)
+                .is_some_and(|e| e.delivered_to.contains(&responding_client));
+            if !is_interactive || !was_delivered {
+                return false;
+            }
             let Some(mut entry) = guard.pending_elicitations.remove(id_str) else {
                 return false;
             };
@@ -904,6 +1001,16 @@ impl ElicitationHandler for SessionElicitationHandler {
     }
 }
 
+fn collect_delivered_writers(
+    guard: &RouterState,
+    delivered_to: &HashSet<ClientId>,
+) -> Vec<OutboundWriter> {
+    delivered_to
+        .iter()
+        .filter_map(|cid| guard.clients.get(cid).map(|c| c.writer.clone()))
+        .collect()
+}
+
 fn spawn_permission_timeout(
     router: Arc<AttachedClientRouter>,
     req_id: String,
@@ -911,7 +1018,7 @@ fn spawn_permission_timeout(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         tokio::time::sleep(timeout).await;
-        router.deny_permission(&req_id);
+        router.deny_permission(&req_id).await;
     })
 }
 
@@ -1011,6 +1118,7 @@ fn parse_elicitation_outcome(value: &Value) -> Result<ElicitationOutcome, Elicit
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
@@ -1021,10 +1129,14 @@ mod tests {
         ElicitationError, ElicitationMode, ElicitationOutcome, ElicitationRequest,
     };
     use ox_core::hooks::PermissionDecision;
-    use ox_jsonrpc::Response as RpcResponse;
+    use ox_core::permissions::PermissionDecisionScope;
+    use ox_jsonrpc::{Response as RpcResponse, RpcError};
     use serde_json::{Value, json};
 
-    use super::{AttachMode, AttachedClientRouter, DetachedPermissionPolicy, SessionActivityState};
+    use super::{
+        AttachMode, AttachedClientRouter, DetachedPermissionPolicy, SessionActivityState,
+        parse_elicitation_outcome, parse_permission_decision,
+    };
     use crate::ACP_CANCEL_REQUEST_METHOD;
     use crate::permissions::permission_channel;
     use crate::server::protocol::{AcpClientCapabilities, ClientElicitationCapabilities};
@@ -1088,7 +1200,7 @@ mod tests {
             Some(SessionActivityState::WaitingPermission)
         );
 
-        // Both interactive clients received the request; observer received nothing.
+        // Both interactive clients received the request and the observer received nothing.
         let f1: Value = serde_json::from_str(&rx1.recv().await.expect("c1 req")).expect("json");
         let f2: Value = serde_json::from_str(&rx2.recv().await.expect("c2 req")).expect("json");
         assert_eq!(f1["method"], "session/request_permission");
@@ -1338,5 +1450,140 @@ mod tests {
         tokio::time::advance(Duration::from_secs(6)).await;
         assert_eq!(t2.await.expect("join2"), Err(ElicitationError::Cancelled));
         assert_eq!(router.waiting_state(), None);
+    }
+
+    #[tokio::test]
+    async fn observer_and_unattached_clients_cannot_resolve_permissions_or_elicitations() {
+        let router = new_router(DetachedPermissionPolicy::Deny);
+        let caps = AcpClientCapabilities {
+            elicitation: ClientElicitationCapabilities {
+                form: true,
+                url: false,
+            },
+            ..AcpClientCapabilities::default()
+        };
+        let (w_int, mut rx_int, _c1) = OutboundWriter::channel();
+        let (w_obs, _rx_obs, _c2) = OutboundWriter::channel();
+        router.attach(1, AttachMode::Interactive, w_int, caps).await;
+        router.attach(2, AttachMode::Observer, w_obs, caps).await;
+
+        let (perm_handler, mut perm_rx) = permission_channel();
+        let check_task = tokio::spawn(async move {
+            perm_handler
+                .check(&PermissionRequest {
+                    tool_name: "bash",
+                    arguments: &json!({}),
+                    tool_call_id: None,
+                    summary: Some("bash"),
+                    reason: Some("test"),
+                    read_only: Some(false),
+                })
+                .await
+        });
+        let pending = perm_rx.recv().await.expect("pending perm");
+        let req_id = router
+            .request_permission(pending, Path::new("/work"), true)
+            .await
+            .expect("ok")
+            .expect("req_id");
+        _ = rx_int.recv().await.expect("delivered to interactive");
+
+        // Observer client (2) and unattached client (99) must be rejected.
+        let allow_resp = RpcResponse::ok(
+            json!(req_id),
+            json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+        );
+        assert!(!router.resolve_permission_response(2, &allow_resp).await);
+        assert!(!router.resolve_permission_response(99, &allow_resp).await);
+        assert_eq!(
+            router.waiting_state(),
+            Some(SessionActivityState::WaitingPermission)
+        );
+
+        // Authorized interactive client (1) resolves it cleanly.
+        assert!(router.resolve_permission_response(1, &allow_resp).await);
+        assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
+
+        // Same authorization check for elicitation.
+        let r_clone = Arc::clone(&router);
+        let elicit_task = tokio::spawn(async move {
+            r_clone
+                .request_elicitation(
+                    ElicitationRequest {
+                        message: "Confirm?".to_owned(),
+                        mode: ElicitationMode::Form {
+                            requested_schema: json!({
+                                "type": "object",
+                                "properties": { "ok": { "type": "boolean" } },
+                            }),
+                        },
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let elicit_frame: Value =
+            serde_json::from_str(&rx_int.recv().await.expect("elicit")).expect("json");
+        let elicit_id = elicit_frame["id"].as_str().expect("id").to_owned();
+        let accept = RpcResponse::ok(json!(elicit_id), json!({ "action": "accept" }));
+        assert!(!router.resolve_elicitation_response(2, &accept).await);
+        assert!(!router.resolve_elicitation_response(99, &accept).await);
+        assert!(router.resolve_elicitation_response(1, &accept).await);
+        assert_eq!(
+            elicit_task.await.expect("join"),
+            Ok(ElicitationOutcome::Accept { content: None })
+        );
+    }
+
+    #[test]
+    fn permission_and_elicitation_parsers_validate_offered_options_and_outcomes() {
+        let offered = |id: &str| matches!(id, "allow_once" | "reject_once");
+        let allow_once = RpcResponse::ok(
+            json!("ox-perm-1"),
+            json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+        );
+        assert_eq!(
+            parse_permission_decision(&allow_once, offered),
+            (PermissionDecision::Allow, PermissionDecisionScope::Once)
+        );
+
+        // Unoffered `allow_always` must fail closed to Deny.
+        let unoffered = RpcResponse::ok(
+            json!("ox-perm-2"),
+            json!({ "outcome": { "outcome": "selected", "optionId": "allow_always" } }),
+        );
+        assert_eq!(
+            parse_permission_decision(&unoffered, offered),
+            (PermissionDecision::Deny, PermissionDecisionScope::Once)
+        );
+
+        // RPC error fails closed to Deny.
+        let rpc_err = RpcResponse::err(json!("ox-perm-3"), RpcError::internal_error("boom"));
+        assert_eq!(
+            parse_permission_decision(&rpc_err, offered),
+            (PermissionDecision::Deny, PermissionDecisionScope::Once)
+        );
+
+        // Elicitation outcome parser handles accept with object content, decline, cancel, and invalid.
+        let mut expected_content = BTreeMap::new();
+        expected_content.insert("ok".to_owned(), json!(true));
+        assert_eq!(
+            parse_elicitation_outcome(&json!({ "action": "accept", "content": { "ok": true } })),
+            Ok(ElicitationOutcome::Accept {
+                content: Some(expected_content),
+            })
+        );
+        assert_eq!(
+            parse_elicitation_outcome(&json!({ "action": "decline" })),
+            Ok(ElicitationOutcome::Decline)
+        );
+        assert_eq!(
+            parse_elicitation_outcome(&json!({ "action": "cancel" })),
+            Ok(ElicitationOutcome::Cancel)
+        );
+        assert!(matches!(
+            parse_elicitation_outcome(&json!({ "action": "unknown" })),
+            Err(ElicitationError::Transport(_))
+        ));
     }
 }

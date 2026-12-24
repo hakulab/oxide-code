@@ -67,13 +67,14 @@ pub fn resolve_socket_path_from(
         return Ok(direct);
     }
 
+    let uid = rustix::process::geteuid().as_raw();
     let digest = Sha256::digest(direct.as_os_str().as_encoded_bytes());
     let mut short_hex = String::with_capacity(16);
     for byte in &digest[..8] {
         _ = write!(short_hex, "{byte:02x}");
     }
     Ok(PathBuf::from("/tmp")
-        .join(format!("ox-{short_hex}"))
+        .join(format!("ox-{uid}-{short_hex}"))
         .join("d.sock"))
 }
 
@@ -137,8 +138,9 @@ mod tests {
             "path too long: {}",
             resolved.display()
         );
+        let expected_prefix = format!("/tmp/ox-{}-", rustix::process::geteuid().as_raw());
         assert!(
-            resolved.to_string_lossy().starts_with("/tmp/ox-"),
+            resolved.to_string_lossy().starts_with(&expected_prefix),
             "unexpected path: {}",
             resolved.display()
         );

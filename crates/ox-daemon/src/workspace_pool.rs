@@ -1,5 +1,4 @@
-//! Workspace-scoped plugin pool keyed by `(canonical_workdir, TrustDecision, sandbox_hash,
-//! plugin_config_hash)` with reference counting and idle cleanup.
+//! Workspace-scoped plugin pool with reference counting and idle cleanup.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -15,13 +14,12 @@ use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 
-/// Isolation key for workspace-scoped plugin groups (`ox-plugin-tools`, `ox-plugin-mcp`,
-/// `ox-plugin-guard`, and custom project `[[plugins]]`).
+/// Isolation key for workspace-scoped plugin groups.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WorkspacePoolKey {
     /// Canonicalized workspace directory path.
     pub canonical_workdir: PathBuf,
-    /// Workspace trust decision (`Allowed` vs `Untrusted`).
+    /// Workspace trust decision.
     pub trust: TrustDecision,
     /// Stable SHA-256 hex digest of the resolved sandbox policy.
     pub sandbox_hash: String,
@@ -185,13 +183,24 @@ impl<V> WorkspacePool<V> {
                 drained.push(entry.value);
             }
         }
+        drop(entries);
+        self.prune_unused_init_locks();
         drained
     }
 
     /// Removes and returns all entries from the pool for graceful daemon shutdown.
     pub fn drain_all(&self) -> Vec<Arc<V>> {
-        let mut entries = lock_unpoisoned(&self.entries);
-        entries.drain().map(|(_, entry)| entry.value).collect()
+        let drained = {
+            let mut entries = lock_unpoisoned(&self.entries);
+            entries.drain().map(|(_, entry)| entry.value).collect()
+        };
+        self.prune_unused_init_locks();
+        drained
+    }
+
+    fn prune_unused_init_locks(&self) {
+        let mut init_locks = lock_unpoisoned(&self.init_locks);
+        init_locks.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
 }
 
@@ -217,7 +226,9 @@ impl<V> WorkspaceLease<V> {
 impl<V> Drop for WorkspaceLease<V> {
     fn drop(&mut self) {
         let mut entries = lock_unpoisoned(&self.entries);
-        if let Some(entry) = entries.get_mut(&self.key) {
+        if let Some(entry) = entries.get_mut(&self.key)
+            && Arc::ptr_eq(&entry.value, &self.value)
+        {
             entry.ref_count = entry.ref_count.saturating_sub(1);
             if entry.ref_count == 0 {
                 entry.idle_since = Some(Instant::now());
@@ -279,7 +290,6 @@ mod tests {
         assert_eq!(*lease2.get(), 1);
         assert_eq!(builds.load(Ordering::Relaxed), 1);
 
-        // Distinct trust decision and sandbox hash must produce isolated entries.
         let lease_untrusted = pool
             .acquire(key_untrusted, || async {
                 Ok(builds.fetch_add(1, Ordering::Relaxed) + 1)
@@ -296,7 +306,6 @@ mod tests {
         assert_eq!(*lease_sandbox.get(), 3);
         assert_eq!(pool.len(), 3);
 
-        // Active leases are not evicted; once dropped, idle entries drain cleanly.
         assert_eq!(pool.drain_idle(Duration::ZERO).len(), 0);
         drop(lease1);
         assert_eq!(pool.drain_idle(Duration::ZERO).len(), 0);

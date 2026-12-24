@@ -70,7 +70,7 @@ Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 o
 
 ### `ox attach`
 
-Attaches to a live session hosted by `ox daemon` and streams its updates until interrupted (`Ctrl-C`) or the session closes, detaching cleanly without terminating the session.
+Attaches to a live session hosted by `ox daemon` and streams its updates until interrupted (`Ctrl+C`) or the session closes, detaching cleanly without terminating the session.
 
 | Flag              | Description                                                                          |
 | ----------------- | ------------------------------------------------------------------------------------ |
@@ -92,14 +92,14 @@ Manages the local Unix-socket session host daemon. Accepts `--socket <path>` (al
 
 Runs the multi-turn agent loop non-interactively and streams output to stdout. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags.
 
-| Flag                    | Description                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------- |
-| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                            |
-| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                    |
-| `--daemon`              | Host the session in the local `ox daemon` (auto-starting if needed)                    |
-| `--no-daemon`           | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`   |
-| `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background |
-| `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)   |
+| Flag                    | Description                                                                                                                               |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `-p`, `--prompt <text>` | Prompt text to send to the model (required)                                                                                               |
+| `-a`, `--attach <path>` | File path to attach to the user prompt (repeatable)                                                                                       |
+| `--daemon`              | Host the session in the local `ox daemon` (auto-starting if needed)                                                                       |
+| `--no-daemon`           | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`                                                      |
+| `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background (requires `--daemon` or `[daemon].enabled = true`) |
+| `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)                                                      |
 
 ### `ox complete`
 
@@ -170,7 +170,7 @@ ox plugin test <target> [--config <path>] [--timeout-ms <ms>] \
 
 ## Session Database Path
 
-By default, `ox acp`, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
+By default, `ox acp`, `ox chat`, `ox daemon`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`

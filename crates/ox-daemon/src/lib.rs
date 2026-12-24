@@ -13,7 +13,10 @@ pub mod socket;
 #[cfg(feature = "server")]
 pub mod workspace_pool;
 
-pub use client::{DaemonClient, DaemonFrame, spawn_detached_daemon, wait_for_daemon_connect};
+pub use client::{
+    DaemonClient, DaemonFrame, spawn_detached_daemon, wait_for_daemon_connect,
+    wait_for_daemon_stream,
+};
 pub use config::{
     DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig,
     DetachedPermissionPolicyConfig,

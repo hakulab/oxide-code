@@ -29,7 +29,7 @@ use crate::config::{
     CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT, apply_config_option,
     apply_session_mode, build_config_options,
 };
-use crate::event_bus::SessionEventBus;
+use crate::event_bus::{ClientId, SessionEventBus};
 use crate::writer::{OutboundWriter, WriteStatus};
 
 impl SessionWorker {
@@ -40,12 +40,14 @@ impl SessionWorker {
 
         match action {
             ParsedPromptAction::Immediate {
+                client_id,
                 id,
                 reply_to,
                 action,
             } => match action {
                 HeadlessCommandAction::Doctor => {
-                    self.execute_doctor_command_idle(id, reply_to).await
+                    self.execute_doctor_command_idle(client_id, id, reply_to)
+                        .await
                 }
                 immediate => {
                     self.execute_immediate_command(id, &reply_to, immediate)
@@ -76,12 +78,14 @@ impl SessionWorker {
 
         match action {
             ParsedPromptAction::Immediate {
+                client_id,
                 id,
                 reply_to,
                 action,
             } => match action {
                 HeadlessCommandAction::Doctor => {
-                    self.spawn_doctor_command_in_flight(id, reply_to).await
+                    self.spawn_doctor_command_in_flight(client_id, id, reply_to)
+                        .await
                 }
                 immediate => {
                     self.execute_immediate_command(id, &reply_to, immediate)
@@ -136,6 +140,7 @@ impl SessionWorker {
                 }),
 
                 immediate => Some(ParsedPromptAction::Immediate {
+                    client_id: queued.client_id,
                     id: queued.id,
                     reply_to: queued.reply_to,
                     action: immediate,
@@ -145,6 +150,7 @@ impl SessionWorker {
             CommandExecution::Queued => match action {
                 HeadlessCommandAction::Compact { focus } => {
                     self.prompt_queue.push_back(QueuedWork::Compact {
+                        client_id: queued.client_id,
                         id: queued.id,
                         reply_to: queued.reply_to,
                         focus,
@@ -181,6 +187,7 @@ impl SessionWorker {
 
     pub(super) async fn execute_doctor_command_idle(
         &mut self,
+        client_id: ClientId,
         id: Option<Value>,
         reply_to: OutboundWriter,
     ) -> bool {
@@ -191,7 +198,7 @@ impl SessionWorker {
                 == WriteStatus::Closed;
         };
         let result = match self
-            .await_idle_command_future(id.as_ref(), &reply_to, None, runner.run())
+            .await_idle_command_future(client_id, id.as_ref(), &reply_to, None, runner.run())
             .await
         {
             IdleFutureOutcome::Completed(result) => result,
@@ -206,6 +213,7 @@ impl SessionWorker {
 
     pub(super) async fn spawn_doctor_command_in_flight(
         &mut self,
+        client_id: ClientId,
         id: Option<Value>,
         reply_to: OutboundWriter,
     ) -> WriteStatus {
@@ -219,7 +227,7 @@ impl SessionWorker {
         let task_cancel = self.session_cancel.child_token();
         let guard = self
             .in_flight_commands
-            .register(id.clone(), task_cancel.clone());
+            .register(client_id, id.clone(), task_cancel.clone());
         tokio::spawn(async move {
             let _guard = guard;
             tokio::select! {
@@ -245,6 +253,7 @@ impl SessionWorker {
 
     async fn await_idle_command_future<T, F>(
         &mut self,
+        client_id: ClientId,
         request_id: Option<&Value>,
         reply_to: &OutboundWriter,
         cancel: Option<&CancellationToken>,
@@ -299,7 +308,10 @@ impl SessionWorker {
                     let Some(cmd) = cmd else {
                         break WorkerControl::Shutdown;
                     };
-                    if let Some(ctrl) = self.handle_in_flight_command(cmd, request_id, None).await {
+                    if let Some(ctrl) = self
+                        .handle_in_flight_command(cmd, request_id.map(|id| (client_id, id)), None)
+                        .await
+                    {
                         break ctrl;
                     }
                 }
@@ -454,6 +466,7 @@ impl SessionWorker {
         let trusted = self.session.agent().trusted();
         let result = match self
             .await_idle_command_future(
+                queued.client_id,
                 queued.id.as_ref(),
                 &queued.reply_to,
                 None,
@@ -536,9 +549,11 @@ impl SessionWorker {
         let session_id = self.session_id.clone();
         let cmd_tx = self.cmd_tx.clone();
         let task_cancel = self.session_cancel.child_token();
-        let guard = self
-            .in_flight_commands
-            .register(queued.id.clone(), task_cancel.clone());
+        let guard = self.in_flight_commands.register(
+            queued.client_id,
+            queued.id.clone(),
+            task_cancel.clone(),
+        );
         tokio::spawn(async move {
             let _guard = guard;
             let result = tokio::select! {
@@ -645,6 +660,7 @@ async fn enqueue_plugin_prompt_result(
 impl SessionWorker {
     pub(super) async fn run_compact(
         &mut self,
+        client_id: ClientId,
         id: Option<Value>,
         reply_to: OutboundWriter,
         focus: Option<String>,
@@ -657,7 +673,13 @@ impl SessionWorker {
             cancel.clone(),
         );
         match self
-            .await_idle_command_future(id.as_ref(), &reply_to, Some(&cancel), compact_fut)
+            .await_idle_command_future(
+                client_id,
+                id.as_ref(),
+                &reply_to,
+                Some(&cancel),
+                compact_fut,
+            )
             .await
         {
             IdleFutureOutcome::Completed(outcome) => {
@@ -797,6 +819,7 @@ async fn fetch_refreshed_prompt_sections(
 
 enum ParsedPromptAction {
     Immediate {
+        client_id: ClientId,
         id: Option<Value>,
         reply_to: OutboundWriter,
         action: HeadlessCommandAction,

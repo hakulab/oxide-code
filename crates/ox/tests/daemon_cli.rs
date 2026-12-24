@@ -8,7 +8,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use serde_json::{Value, json};
@@ -20,6 +20,25 @@ use crate::common::{
     anthropic_text_sse, isolated_ox_cmd, run_blocking_output, sse_response, write_mock_config,
 };
 
+struct DaemonCleanupGuard {
+    workdir: PathBuf,
+    socket_path: PathBuf,
+}
+
+impl Drop for DaemonCleanupGuard {
+    fn drop(&mut self) {
+        let mut stop_cmd = isolated_ox_cmd(&self.workdir);
+        stop_cmd.args([
+            "daemon",
+            "stop",
+            "--force",
+            "--socket",
+            &self.socket_path.display().to_string(),
+        ]);
+        _ = stop_cmd.output();
+    }
+}
+
 #[tokio::test]
 async fn daemon_start_status_run_acp_and_stop_roundtrip() {
     let dir = TempDir::new().expect("tempdir");
@@ -27,6 +46,10 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
     let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), "");
     let socket_path = dir.path().join("ox-test.sock");
     let session_db = dir.path().join("sessions.db");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
 
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -34,7 +57,6 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
         .mount(&server)
         .await;
 
-    // 1. Status before start reports stopped cleanly (both JSON and human text).
     let parsed = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(parsed["running"], json!(false));
     let text_stopped = fetch_daemon_status_text(dir.path(), &socket_path).await;
@@ -43,7 +65,6 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
         "text={text_stopped}"
     );
 
-    // 2. Start daemon in background with explicit config and socket.
     let mut start_cmd = isolated_ox_cmd(dir.path());
     start_cmd.args([
         "daemon",
@@ -67,26 +88,36 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
         String::from_utf8_lossy(&out.stdout)
     );
 
-    // 3. `ox run --daemon`, `ox run --daemon --detach`, and `ox attach --observer`.
     exercise_run_and_attach(dir.path(), &socket_path, &config_path, &session_db).await;
 
-    // 4. Status now reports running with >= 1 live session (both JSON and human text).
     let running_json = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(running_json["running"], json!(true));
     assert!(running_json["status"]["liveSessions"].as_u64().unwrap_or(0) >= 1);
+    let pid_before_acp = running_json["status"]["pid"].as_u64().expect("daemon pid");
     let text_running = fetch_daemon_status_text(dir.path(), &socket_path).await;
     assert!(
         text_running.contains("ox daemon: running"),
         "text={text_running}"
     );
 
-    // 5. `ox acp --daemon` bridges stdio <-> Unix socket; ACP `shutdown` closes only the bridge.
     exercise_acp_daemon_bridge(dir.path(), &socket_path, &config_path).await;
 
-    // 5b. `ox daemon restart` restarts the running daemon cleanly on the same socket.
-    exercise_daemon_restart(dir.path(), &socket_path, &config_path, &session_db).await;
+    let after_acp = fetch_daemon_status(dir.path(), &socket_path).await;
+    assert_eq!(
+        after_acp["status"]["pid"].as_u64(),
+        Some(pid_before_acp),
+        "ox acp --daemon shutdown must not terminate the daemon"
+    );
 
-    // 6. Stop daemon cleanly and confirm status reports stopped.
+    exercise_daemon_restart(
+        dir.path(),
+        &socket_path,
+        &config_path,
+        &session_db,
+        pid_before_acp,
+    )
+    .await;
+
     let mut stop_cmd = isolated_ox_cmd(dir.path());
     stop_cmd.args([
         "daemon",
@@ -103,6 +134,56 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
 
     let after_json = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(after_json["running"], json!(false));
+}
+
+#[tokio::test]
+async fn ox_run_daemon_transparently_autostarts_daemon() {
+    let dir = TempDir::new().expect("tempdir");
+    let server = MockServer::start().await;
+    let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), "");
+    let socket_path = dir.path().join("autostart.sock");
+    let session_db = dir.path().join("sessions.db");
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("autostart ok")))
+        .mount(&server)
+        .await;
+
+    let mut run_cmd = isolated_ox_cmd(dir.path());
+    run_cmd.args([
+        "run",
+        "--daemon",
+        "--socket",
+        &socket_path.display().to_string(),
+        "--config",
+        &config_path.display().to_string(),
+        "--session-db",
+        &session_db.display().to_string(),
+        "-C",
+        &dir.path().display().to_string(),
+        "-p",
+        "trigger autostart",
+    ]);
+    let out = run_blocking_output(run_cmd, "ox run --daemon (autostart)").await;
+    assert!(
+        out.status.success(),
+        "autostart run failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("autostart ok"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    let status = fetch_daemon_status(dir.path(), &socket_path).await;
+    assert_eq!(status["running"], json!(true));
+    assert_eq!(status["status"]["autoStarted"], json!(true));
 }
 
 async fn fetch_daemon_status(workdir: &Path, socket_path: &Path) -> Value {
@@ -145,6 +226,7 @@ async fn exercise_daemon_restart(
     socket_path: &Path,
     config_path: &Path,
     session_db: &Path,
+    previous_pid: u64,
 ) {
     let mut restart_cmd = isolated_ox_cmd(workdir);
     restart_cmd.args([
@@ -165,6 +247,12 @@ async fn exercise_daemon_restart(
     );
     let after_restart = fetch_daemon_status(workdir, socket_path).await;
     assert_eq!(after_restart["running"], json!(true));
+    assert_ne!(
+        after_restart["status"]["pid"].as_u64(),
+        Some(previous_pid),
+        "ox daemon restart must spawn a fresh daemon PID"
+    );
+    assert_eq!(after_restart["status"]["liveSessions"], json!(0));
 }
 
 async fn exercise_run_and_attach(

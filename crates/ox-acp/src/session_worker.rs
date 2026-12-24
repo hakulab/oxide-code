@@ -45,7 +45,7 @@ use crate::client_rpc::PendingClientRpcRegistry;
 use crate::config::{
     apply_config_option, apply_session_mode, build_config_options, build_mode_state,
 };
-use crate::event_bus::SessionEventBus;
+use crate::event_bus::{ClientId, SessionEventBus};
 use crate::permissions::PendingAcpPermission;
 use crate::updates::build_prompt_response_usage;
 use crate::writer::{OutboundWriter, WriteStatus};
@@ -77,6 +77,7 @@ pub(crate) struct SessionRuntimeMeta {
 
 /// A decoded `session/prompt` request waiting to execute on its session worker.
 pub(crate) struct QueuedPrompt {
+    pub(crate) client_id: ClientId,
     pub(crate) id: Option<Value>,
     pub(crate) reply_to: OutboundWriter,
     pub(crate) user_message: Message,
@@ -85,6 +86,7 @@ pub(crate) struct QueuedPrompt {
 enum QueuedWork {
     Prompt(QueuedPrompt),
     Compact {
+        client_id: ClientId,
         id: Option<Value>,
         reply_to: OutboundWriter,
         focus: Option<String>,
@@ -92,6 +94,13 @@ enum QueuedWork {
 }
 
 impl QueuedWork {
+    fn client_id(&self) -> ClientId {
+        match self {
+            Self::Prompt(queued) => queued.client_id,
+            Self::Compact { client_id, .. } => *client_id,
+        }
+    }
+
     fn id(&self) -> Option<&Value> {
         match self {
             Self::Prompt(queued) => queued.id.as_ref(),
@@ -141,6 +150,7 @@ pub(crate) enum SessionCommand {
         reply_to: OutboundWriter,
     },
     CancelRequest {
+        client_id: ClientId,
         target_id: Value,
     },
     Close {
@@ -271,10 +281,11 @@ impl SessionWorker {
                 let should_exit = match work {
                     QueuedWork::Prompt(queued) => self.run_prompt(queued).await,
                     QueuedWork::Compact {
+                        client_id,
                         id,
                         reply_to,
                         focus,
-                    } => self.run_compact(id, reply_to, focus).await,
+                    } => self.run_compact(client_id, id, reply_to, focus).await,
                 };
                 if should_exit {
                     break;
@@ -390,7 +401,7 @@ impl SessionWorker {
 
             SessionCommand::CancelSession { id, reply_to } => {
                 self.in_flight_commands.cancel_all();
-                self.client_router.deny_session_scoped_permissions();
+                self.client_router.deny_session_scoped_permissions().await;
                 if let Some(id) = id
                     && self.send_result_to(&reply_to, id, json!({})).await == WriteStatus::Closed
                 {
@@ -399,11 +410,17 @@ impl SessionWorker {
                 self.cancel_queued_prompts().await == WriteStatus::Closed
             }
 
-            SessionCommand::CancelRequest { target_id } => {
-                if self.in_flight_commands.cancel_request(&target_id) {
+            SessionCommand::CancelRequest {
+                client_id,
+                target_id,
+            } => {
+                if self
+                    .in_flight_commands
+                    .cancel_request(client_id, &target_id)
+                {
                     return self.is_worker_closed();
                 }
-                self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed
+                self.cancel_queued_prompt_by_id(client_id, &target_id).await == WriteStatus::Closed
             }
 
             SessionCommand::Close { id, reply_to } => {
@@ -429,6 +446,7 @@ impl SessionWorker {
     /// Executes one queued prompt turn and returns `true` when the worker must exit.
     async fn run_prompt(&mut self, queued: QueuedPrompt) -> bool {
         let QueuedPrompt {
+            client_id,
             id,
             reply_to,
             user_message,
@@ -457,7 +475,13 @@ impl SessionWorker {
         );
 
         let outcome = self
-            .drive_prompt_stream(id.as_ref(), &tools, stream, cancel, steering_tx)
+            .drive_prompt_stream(
+                id.as_ref().map(|req_id| (client_id, req_id)),
+                &tools,
+                stream,
+                cancel,
+                steering_tx,
+            )
             .await;
 
         let peer_mail_injected = outcome.peer_mail_injected();
@@ -517,7 +541,7 @@ impl SessionWorker {
 
     async fn drive_prompt_stream(
         &mut self,
-        prompt_id: Option<&Value>,
+        active_request: Option<(ClientId, &Value)>,
         tools: &ToolRegistry,
         mut stream: AgentEventStream,
         cancel: CancellationToken,
@@ -588,7 +612,7 @@ impl SessionWorker {
                         break WorkerControl::Shutdown;
                     };
                     if let Some(control) = self
-                        .handle_in_flight_command(cmd, prompt_id, Some(&steering_tx))
+                        .handle_in_flight_command(cmd, active_request, Some(&steering_tx))
                         .await
                     {
                         break control;
@@ -609,7 +633,7 @@ impl SessionWorker {
         mut state: ActiveTurnState,
         control: WorkerControl,
     ) -> PromptOutcome {
-        self.deny_active_permissions(active_perm_ids);
+        self.deny_active_permissions(active_perm_ids).await;
         cancel.cancel();
 
         let mut final_messages = None;
@@ -675,9 +699,9 @@ impl SessionWorker {
         })
     }
 
-    fn deny_active_permissions(&mut self, active_perm_ids: &mut HashSet<String>) {
+    async fn deny_active_permissions(&mut self, active_perm_ids: &mut HashSet<String>) {
         for req_id in active_perm_ids.drain() {
-            self.client_router.deny_permission(&req_id);
+            self.client_router.deny_permission(&req_id).await;
         }
     }
 
@@ -689,7 +713,7 @@ impl SessionWorker {
         state: &mut ActiveTurnState,
     ) -> StreamStep {
         let Some(event) = event else {
-            self.deny_active_permissions(active_perm_ids);
+            self.deny_active_permissions(active_perm_ids).await;
             return StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                 stop_reason: "end_turn",
                 final_messages: None,
@@ -706,7 +730,7 @@ impl SessionWorker {
             AgentEvent::Done {
                 reason, messages, ..
             } => {
-                self.deny_active_permissions(active_perm_ids);
+                self.deny_active_permissions(active_perm_ids).await;
                 StreamStep::Finish(PromptOutcome::Done(CompletedPromptTurn {
                     stop_reason: map_stop_reason(&reason),
                     final_messages: Some(messages),
@@ -720,7 +744,7 @@ impl SessionWorker {
             }
 
             AgentEvent::PromptRejected { reason } => {
-                self.deny_active_permissions(active_perm_ids);
+                self.deny_active_permissions(active_perm_ids).await;
                 StreamStep::Finish(PromptOutcome::Error {
                     message: format!("Blocked by hook: {reason}"),
                     compacted: state.compacted,
@@ -731,7 +755,7 @@ impl SessionWorker {
             }
 
             AgentEvent::Error(message) => {
-                self.deny_active_permissions(active_perm_ids);
+                self.deny_active_permissions(active_perm_ids).await;
                 StreamStep::Finish(PromptOutcome::Error {
                     message,
                     compacted: state.compacted,
@@ -783,7 +807,7 @@ impl SessionWorker {
     async fn handle_in_flight_command(
         &mut self,
         cmd: SessionCommand,
-        active_id: Option<&Value>,
+        active_request: Option<(ClientId, &Value)>,
         steering_tx: Option<&SteeringSender>,
     ) -> Option<WorkerControl> {
         match cmd {
@@ -867,16 +891,23 @@ impl SessionWorker {
                 Some(WorkerControl::CancelSession)
             }
 
-            SessionCommand::CancelRequest { target_id } => {
-                if active_id == Some(&target_id) {
+            SessionCommand::CancelRequest {
+                client_id,
+                target_id,
+            } => {
+                if active_request == Some((client_id, &target_id)) {
                     return Some(WorkerControl::CancelActivePrompt);
                 }
-                if self.in_flight_commands.cancel_request(&target_id) {
+                if self
+                    .in_flight_commands
+                    .cancel_request(client_id, &target_id)
+                {
                     return self
                         .is_worker_closed()
                         .then_some(WorkerControl::OutputClosed);
                 }
-                (self.cancel_queued_prompt_by_id(&target_id).await == WriteStatus::Closed)
+                (self.cancel_queued_prompt_by_id(client_id, &target_id).await
+                    == WriteStatus::Closed)
                     .then_some(WorkerControl::OutputClosed)
             }
 
@@ -974,7 +1005,7 @@ impl SessionWorker {
 
             WorkerControl::CancelSession => {
                 self.in_flight_commands.cancel_all();
-                self.client_router.deny_session_scoped_permissions();
+                self.client_router.deny_session_scoped_permissions().await;
                 self.cancel_queued_prompts().await == WriteStatus::Closed
             }
 
@@ -1015,7 +1046,7 @@ impl SessionWorker {
         if let Some(rpc) = &self.client_rpc {
             rpc.cancel_for_session(&self.session_id);
         }
-        self.client_router.deny_all_permissions();
+        self.client_router.deny_all_permissions().await;
         self.client_router.cancel_all_elicitations().await;
         while let Ok(stale) = self.permission_rx.try_recv() {
             stale.respond(PermissionDecision::Deny);
@@ -1027,7 +1058,7 @@ impl SessionWorker {
             self.team_event_rx = None;
             return;
         };
-        self.client_router.deny_session_scoped_permissions();
+        self.client_router.deny_session_scoped_permissions().await;
         let shutdown = team.shutdown_all();
         tokio::pin!(shutdown);
         loop {
@@ -1076,11 +1107,15 @@ impl SessionWorker {
         self.write_status()
     }
 
-    async fn cancel_queued_prompt_by_id(&mut self, target_id: &Value) -> WriteStatus {
+    async fn cancel_queued_prompt_by_id(
+        &mut self,
+        client_id: ClientId,
+        target_id: &Value,
+    ) -> WriteStatus {
         if let Some(pos) = self
             .prompt_queue
             .iter()
-            .position(|work| work.id() == Some(target_id))
+            .position(|work| work.client_id() == client_id && work.id() == Some(target_id))
             && let Some(removed) = self.prompt_queue.remove(pos)
         {
             let (removed_id, reply_to) = removed.into_id_and_writer();

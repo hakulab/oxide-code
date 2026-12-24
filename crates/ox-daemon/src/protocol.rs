@@ -108,7 +108,7 @@ pub struct DaemonListSessionsResult {
 pub struct DaemonAttachParams {
     /// Live session identifier to attach to.
     pub session_id: String,
-    /// Attachment mode (`"interactive"` or `"observer"`).
+    /// Attachment mode.
     #[serde(default)]
     pub mode: DaemonAttachMode,
     /// Optional last sequence number observed by this client for ring-buffer delta replay.

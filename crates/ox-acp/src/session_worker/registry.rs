@@ -10,6 +10,8 @@ use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::event_bus::ClientId;
+
 /// Static descriptor for one ACP permission prompt option.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub(crate) struct PermissionOption {
@@ -74,36 +76,53 @@ const UNCACHEABLE_PERMISSION_OPTIONS: &[PermissionOption] = &[
     },
 ];
 
+struct InFlightTaskEntry {
+    client_id: ClientId,
+    request_id: Option<Value>,
+    cancel: CancellationToken,
+}
+
 #[derive(Default)]
 pub(super) struct InFlightCommandRegistry {
     next_id: AtomicU64,
-    tasks: Mutex<HashMap<u64, (Option<Value>, CancellationToken)>>,
+    tasks: Mutex<HashMap<u64, InFlightTaskEntry>>,
 }
 
 impl InFlightCommandRegistry {
     pub(super) fn register(
         self: &Arc<Self>,
+        client_id: ClientId,
         request_id: Option<Value>,
         cancel: CancellationToken,
     ) -> InFlightCommandGuard {
         let task_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        lock_unpoisoned(&self.tasks).insert(task_id, (request_id, cancel));
+        lock_unpoisoned(&self.tasks).insert(
+            task_id,
+            InFlightTaskEntry {
+                client_id,
+                request_id,
+                cancel,
+            },
+        );
         InFlightCommandGuard {
             registry: Arc::clone(self),
             task_id,
         }
     }
 
-    pub(super) fn cancel_request(&self, target_id: &Value) -> bool {
+    pub(super) fn cancel_request(&self, client_id: ClientId, target_id: &Value) -> bool {
         let mut tasks = lock_unpoisoned(&self.tasks);
         let matching_keys: Vec<u64> = tasks
             .iter()
-            .filter_map(|(&key, (req_id, _))| (req_id.as_ref() == Some(target_id)).then_some(key))
+            .filter_map(|(&key, entry)| {
+                (entry.client_id == client_id && entry.request_id.as_ref() == Some(target_id))
+                    .then_some(key)
+            })
             .collect();
         let mut cancelled = false;
         for key in matching_keys {
-            if let Some((_, token)) = tasks.remove(&key) {
-                token.cancel();
+            if let Some(entry) = tasks.remove(&key) {
+                entry.cancel.cancel();
                 cancelled = true;
             }
         }
@@ -112,8 +131,8 @@ impl InFlightCommandRegistry {
 
     pub(super) fn cancel_all(&self) {
         let drained: Vec<_> = lock_unpoisoned(&self.tasks).drain().collect();
-        for (_, (_, token)) in drained {
-            token.cancel();
+        for (_, entry) in drained {
+            entry.cancel.cancel();
         }
     }
 

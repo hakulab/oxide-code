@@ -84,6 +84,7 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
             .recursive(true)
             .mode(0o700)
             .create(parent)?;
+        verify_private_parent_dir(parent)?;
     }
 
     let lock_path = lock_path_for(path);
@@ -149,6 +150,49 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
+}
+
+fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(parent)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to bind private Unix socket inside non-directory or symlink {}",
+                parent.display()
+            ),
+        ));
+    }
+    let expected_uid = rustix::process::geteuid().as_raw();
+    if meta.uid() != expected_uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "refusing to bind private Unix socket inside directory {} owned by UID {} (expected {expected_uid})",
+                parent.display(),
+                meta.uid()
+            ),
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(parent, Permissions::from_mode(0o700))?;
+        let updated = std::fs::symlink_metadata(parent)?;
+        if updated.file_type().is_symlink()
+            || !updated.file_type().is_dir()
+            || updated.uid() != expected_uid
+            || updated.mode() & 0o077 != 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to bind private Unix socket inside group or world accessible directory {} (mode {:o})",
+                    parent.display(),
+                    updated.mode() & 0o7777
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Verifies that the peer connected to `stream` belongs to the current effective user ID.
@@ -292,7 +336,10 @@ where
     }
 }
 
-fn is_transient_accept_error(err: &io::Error) -> bool {
+/// Returns `true` when `err` is a transient `accept` error that should be retried after a short
+/// backoff rather than terminating the accept loop.
+#[must_use]
+pub fn is_transient_accept_error(err: &io::Error) -> bool {
     matches!(
         Errno::from_io_error(err),
         Some(

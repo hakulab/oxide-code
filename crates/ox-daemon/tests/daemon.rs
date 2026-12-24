@@ -17,7 +17,9 @@ use ox_acp::{
 };
 use ox_core::message::ToolSpec;
 use ox_core::session::SessionStore;
-use ox_core::test_support::{AgentTestBuilder, ScriptedWire, text_turn, tool_call_turn};
+use ox_core::test_support::{
+    AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
+};
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ox_daemon::{DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig};
 use serde_json::{Value, json};
@@ -55,7 +57,9 @@ impl Tool for GatedTool {
     }
 }
 
-struct DangerTool;
+struct DangerTool {
+    executions: Arc<AtomicUsize>,
+}
 
 #[async_trait]
 impl Tool for DangerTool {
@@ -73,6 +77,7 @@ impl Tool for DangerTool {
     }
 
     async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        self.executions.fetch_add(1, Ordering::AcqRel);
         Ok(ToolOutput::ok("ran"))
     }
 }
@@ -197,7 +202,7 @@ async fn multi_client_detach_survives_in_flight_turn_and_replays_monotonic_seq()
                     .create_session(
                         sid,
                         "detach test",
-                        "test-model",
+                        TEST_MODEL,
                         &workdir.display().to_string(),
                     )
                     .expect("create session");
@@ -277,13 +282,15 @@ async fn multi_client_detach_survives_in_flight_turn_and_replays_monotonic_seq()
 #[tokio::test]
 async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
     let dir = TempDir::new().expect("tempdir");
+    let executions = Arc::new(AtomicUsize::new(0));
+    let exec_clone = Arc::clone(&executions);
     let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
         &dir,
         None,
         DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_millis(120))),
         false,
         None,
-        |req, workdir| {
+        move |req, workdir| {
             let wire = Arc::new(ScriptedWire::from_turns([
                 tool_call_turn("call_1", "danger_tool", json!({})),
                 text_turn("after tool 1"),
@@ -291,7 +298,9 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
                 text_turn("after tool 2"),
             ]));
             let mut tools = ToolRegistry::new();
-            tools.register(Arc::new(DangerTool));
+            tools.register(Arc::new(DangerTool {
+                executions: Arc::clone(&exec_clone),
+            }));
             let agent = AgentTestBuilder::new(&workdir)
                 .wire(wire)
                 .tools(tools)
@@ -301,7 +310,6 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
         },
     );
 
-    // 1. Two interactive clients + one observer: first responder wins and loser gets $/cancel_request.
     let mut c1 = connect_ready(&socket_path).await;
     _ = c1.initialize(None).await.expect("init c1");
     let created = c1
@@ -348,26 +356,7 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
     .await
     .expect("c2 allow");
 
-    let mut saw_cancel_on_c1 = false;
-    let mut saw_prompt_done = false;
-    while !(saw_cancel_on_c1 && saw_prompt_done) {
-        let frame = tokio::time::timeout(Duration::from_secs(2), c1.next_frame())
-            .await
-            .expect("c1 frame")
-            .expect("ok")
-            .expect("some");
-        match frame {
-            DaemonFrame::Notification(n) if n.method == "$/cancel_request" => {
-                assert_eq!(n.params.expect("params")["requestId"], req_c1);
-                saw_cancel_on_c1 = true;
-            }
-            DaemonFrame::Response(r) if r.id == p1_id => {
-                assert_eq!(r.result.expect("result")["stopReason"], "end_turn");
-                saw_prompt_done = true;
-            }
-            _ => {}
-        }
-    }
+    assert_cancel_and_end_turn(&mut c1, &req_c1, &p1_id).await;
 
     // 2. Detach both interactive clients, trigger turn 2 -> parks in `waiting_permission`, then
     //    times out and fails closed (`Deny`).
@@ -381,6 +370,11 @@ async fn multi_client_permission_arbitration_and_detached_park_with_timeout() {
         .expect("send prompt 2");
     c1.detach(&session_id).await.expect("detach c1");
     assert_replayed_text(&mut c_obs, "after tool 2").await;
+    assert_eq!(
+        executions.load(Ordering::Acquire),
+        1,
+        "detached timeout must deny call_2 without executing DangerTool"
+    );
     c_obs.shutdown(false).await.expect("shutdown");
     tokio::time::timeout(Duration::from_secs(3), server_task)
         .await
@@ -440,6 +434,17 @@ async fn dynamic_capability_router_falls_back_when_capable_client_disconnects() 
     c1.detach(&session_id).await.expect("detach c1");
 
     // Client 2 (no fs capability) attaches and runs a prompt invoking `read` -> falls back cleanly.
+    // An observer advertising `fs.readTextFile` must NOT hijack `CapabilityRouter`.
+    let mut c_obs = connect_ready(&socket_path).await;
+    _ = c_obs
+        .initialize(Some(json!({ "fs": { "readTextFile": true } })))
+        .await
+        .expect("init obs");
+    _ = c_obs
+        .attach(&session_id, DaemonAttachMode::Observer, Some(0))
+        .await
+        .expect("attach obs");
+
     let mut c2 = connect_ready(&socket_path).await;
     _ = c2.initialize(None).await.expect("init c2");
     _ = c2
@@ -538,6 +543,101 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
         .expect("server ok");
 }
 
+#[tokio::test]
+async fn cross_client_cancel_request_isolation_and_ahead_seq_snapshot_fallback() {
+    let dir = TempDir::new().expect("tempdir");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let started_clone = Arc::clone(&started);
+    let release_clone = Arc::clone(&release);
+
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |_req, workdir| {
+            let wire = Arc::new(ScriptedWire::from_turns([
+                tool_call_turn("call_1", "wait_tool", json!({})),
+                text_turn("survived foreign cancel"),
+            ]));
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(GatedTool {
+                started: Arc::clone(&started_clone),
+                release: Arc::clone(&release_clone),
+                name: "wait_tool",
+                read_only: true,
+            }));
+            let agent = AgentTestBuilder::new(&workdir)
+                .wire(wire)
+                .tools(tools)
+                .build();
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut c1 = connect_ready(&socket_path).await;
+    _ = c1.initialize(None).await.expect("init c1");
+    let created = c1
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    let mut c2 = connect_ready(&socket_path).await;
+    _ = c2.initialize(None).await.expect("init c2");
+    // `after_seq = 999` exceeds `latest_seq` -> must fall back to snapshot replay.
+    let attached = c2
+        .attach(&session_id, DaemonAttachMode::Interactive, Some(999))
+        .await
+        .expect("attach c2");
+    assert_eq!(attached.replayed_from, "snapshot");
+
+    let p1_id = c1
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "run" }] }),
+        )
+        .await
+        .expect("prompt c1");
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("tool started");
+
+    // Client 2 sends `$/cancel_request` with client 1's numeric requestId -> must NOT cancel c1!
+    c2.send_notification("$/cancel_request", json!({ "requestId": p1_id }))
+        .await
+        .expect("send foreign cancel");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.notify_one();
+
+    // Client 1's turn completes normally with `end_turn` (not `cancelled`).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut stop_reason = None;
+    while tokio::time::Instant::now() < deadline && stop_reason.is_none() {
+        if let Ok(Ok(Some(DaemonFrame::Response(r)))) =
+            tokio::time::timeout(Duration::from_millis(500), c1.next_frame()).await
+            && r.id == p1_id
+        {
+            stop_reason = r
+                .result
+                .and_then(|v| v["stopReason"].as_str().map(str::to_owned));
+        }
+    }
+    assert_eq!(stop_reason.as_deref(), Some("end_turn"));
+
+    c2.shutdown(false).await.expect("shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("exit")
+        .expect("join")
+        .expect("ok");
+}
+
 async fn assert_monotonic_turn_completion(client: &mut DaemonClient, expected_text: &str) {
     let mut sequences = Vec::new();
     let mut saw_final_text = false;
@@ -587,6 +687,33 @@ async fn assert_replayed_text(client: &mut DaemonClient, expected_text: &str) {
         }
     }
     assert!(saw_text, "expected `{expected_text}` from daemon stream");
+}
+
+async fn assert_cancel_and_end_turn(
+    client: &mut DaemonClient,
+    expected_req_id: &Value,
+    prompt_id: &Value,
+) {
+    let mut saw_cancel = false;
+    let mut saw_prompt_done = false;
+    while !(saw_cancel && saw_prompt_done) {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next_frame())
+            .await
+            .expect("frame")
+            .expect("ok")
+            .expect("some");
+        match frame {
+            DaemonFrame::Notification(n) if n.method == "$/cancel_request" => {
+                assert_eq!(n.params.expect("params")["requestId"], *expected_req_id);
+                saw_cancel = true;
+            }
+            DaemonFrame::Response(r) if r.id == *prompt_id => {
+                assert_eq!(r.result.expect("result")["stopReason"], "end_turn");
+                saw_prompt_done = true;
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn wait_for_permission_request(client: &mut DaemonClient) -> Value {

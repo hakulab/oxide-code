@@ -14,13 +14,10 @@ use ox_acp::{
 };
 use ox_core::agent::CancellationToken;
 use ox_core::attachments::load_attachment_from_path;
-use ox_core::client::build_wire;
 use ox_core::config::Config;
-use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::AttachmentSource;
 use ox_core::plugin::PluginClient;
 use ox_core::session::SessionStore;
-use ox_core::trust::TrustDecision;
 use ox_daemon::{
     DaemonAttachMode, DaemonClient, DaemonConfig, DaemonFrame, DaemonServer, DaemonServerConfig,
     WorkspacePool, WorkspacePoolKey, resolve_socket_path, spawn_detached_daemon,
@@ -33,17 +30,47 @@ use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::interactive::acp::AcpSessionFactory;
-use crate::runtime::{resolve_default_config_path, resolve_provider, resolve_workdir};
+use crate::runtime::{resolve_default_config_path, resolve_workdir};
 use crate::sessions::{SessionMode, open_shared_session_store};
 use crate::workspace::{
-    PluginSpawnInputs, ResolveWorkspaceOptions, WorkspacePlugins, WorkspaceRuntime,
-    inject_tools_sandbox_config, is_daemon_global_plugin, resolve_effective_plugins,
-    resolve_workspace_trust, shutdown_plugins, spawn_plugins_and_hooks, start_peer_session_handle,
+    PluginSpawnInputs, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspacePlugins,
+    WorkspaceRuntime, is_daemon_global_plugin, shutdown_plugins, spawn_plugins_and_hooks,
+    start_peer_session_handle,
 };
 use crate::{ProviderArgs, RunArgs, WorkspaceArgs};
 
 const DAEMON_START_WAIT: Duration = Duration::from_secs(5);
 const DAEMON_STOP_WAIT: Duration = Duration::from_secs(5);
+const WORKSPACE_POOL_DRAIN_INTERVAL: Duration = Duration::from_secs(60);
+const WORKSPACE_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
+
+pub(crate) fn load_daemon_and_attachment_config(
+    explicit_config: Option<&Path>,
+) -> Result<(DaemonConfig, usize)> {
+    let loaded = if let Some(path) = explicit_config {
+        Config::load_from_file(path)?
+    } else if let Some(default_path) = resolve_default_config_path() {
+        if default_path.is_file() {
+            Config::load_from_file(&default_path)?
+        } else {
+            return Ok((
+                DaemonConfig::default(),
+                ox_core::config::DEFAULT_MAX_ATTACHMENT_BYTES,
+            ));
+        }
+    } else {
+        return Ok((
+            DaemonConfig::default(),
+            ox_core::config::DEFAULT_MAX_ATTACHMENT_BYTES,
+        ));
+    };
+    let daemon = DaemonConfig::from_table(&loaded.config.daemon)?;
+    Ok((daemon, loaded.config.attachments.max_bytes))
+}
+
+pub(crate) fn load_daemon_config(explicit_config: Option<&Path>) -> Result<DaemonConfig> {
+    Ok(load_daemon_and_attachment_config(explicit_config)?.0)
+}
 
 /// Subcommands for `ox daemon`.
 #[derive(Debug, Subcommand)]
@@ -53,7 +80,7 @@ pub(crate) enum DaemonCommand {
         /// Run in the foreground instead of detaching (for systemd / launchd / debugging).
         #[arg(long)]
         foreground: bool,
-        /// Internal flag set when transparently auto-started by a client; enables idle shutdown.
+        /// Internal flag set when transparently auto-started by a client to enable idle shutdown.
         #[arg(long, hide = true)]
         auto_started: bool,
         /// Path to an `ox` TOML configuration file.
@@ -275,9 +302,11 @@ pub(crate) async fn run_attach(
 pub(crate) async fn run_headless_via_daemon(
     args: RunArgs,
     socket_path: &Path,
+    attachment_max_bytes: usize,
     mut stdout: impl Write,
     mut stderr: impl Write,
 ) -> Result<()> {
+    validate_daemon_run_overrides(&args)?;
     let extra_args = build_autostart_args(
         args.workspace.provider.config.as_deref(),
         args.session.storage.session_db.as_deref(),
@@ -291,7 +320,9 @@ pub(crate) async fn run_headless_via_daemon(
     let session_id =
         open_or_create_daemon_session(&mut client, args.session.to_mode(), &workdir, &mut stderr)
             .await?;
-    let prompt_blocks = build_daemon_prompt_blocks(&args.prompt, &args.attach)?;
+    apply_daemon_run_config_options(&mut client, &session_id, &args).await?;
+    let prompt_blocks =
+        build_daemon_prompt_blocks(&args.prompt, &args.attach, attachment_max_bytes)?;
 
     let prompt_req_id = client
         .send_request(
@@ -366,6 +397,64 @@ pub(crate) async fn run_headless_via_daemon(
     }
 }
 
+fn validate_daemon_run_overrides(args: &RunArgs) -> Result<()> {
+    let mut unsupported = Vec::new();
+    if args.workspace.provider.profile.is_some() {
+        unsupported.push("--profile");
+    }
+    if args.workspace.provider.base_url.is_some() {
+        unsupported.push("--base-url");
+    }
+    if args.workspace.provider.api_key.is_some() {
+        unsupported.push("--api-key");
+    }
+    if args.workspace.provider.system.is_some() {
+        unsupported.push("--system");
+    }
+    if args.workspace.max_turns.is_some() {
+        unsupported.push("--max-turns");
+    }
+    if !unsupported.is_empty() {
+        bail!(
+            "{} cannot be overridden per run in daemon mode (pass --no-daemon to run standalone)",
+            unsupported.join(", ")
+        );
+    }
+    Ok(())
+}
+
+async fn apply_daemon_run_config_options(
+    client: &mut DaemonClient,
+    session_id: &str,
+    args: &RunArgs,
+) -> Result<()> {
+    if let Some(model) = &args.workspace.provider.model {
+        _ = client
+            .call(
+                "session/set_config_option",
+                json!({
+                    "sessionId": session_id,
+                    "configId": "model",
+                    "value": model,
+                }),
+            )
+            .await?;
+    }
+    if let Some(effort) = args.workspace.provider.reasoning_effort {
+        _ = client
+            .call(
+                "session/set_config_option",
+                json!({
+                    "sessionId": session_id,
+                    "configId": "reasoning_effort",
+                    "value": serde_json::to_value(effort)?,
+                }),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 async fn open_or_create_daemon_session(
     client: &mut DaemonClient,
     session_mode: Option<SessionMode>,
@@ -381,9 +470,44 @@ async fn open_or_create_daemon_session(
             writeln!(stderr, "[session] resumed {id}")?;
             Ok(id)
         }
+        Some(SessionMode::Continue) => {
+            if let Some(latest_id) = latest_session_id_for_cwd(client, &cwd).await? {
+                _ = client
+                    .call(
+                        "session/resume",
+                        json!({ "sessionId": latest_id, "cwd": cwd }),
+                    )
+                    .await?;
+                writeln!(stderr, "[session] resumed {latest_id}")?;
+                Ok(latest_id)
+            } else {
+                let res = client.call("session/new", json!({ "cwd": cwd })).await?;
+                Ok(res["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("session/new response missing sessionId"))?
+                    .to_owned())
+            }
+        }
         Some(SessionMode::Fork(id)) => {
             let res = client
                 .call("session/fork", json!({ "sessionId": id, "cwd": cwd }))
+                .await?;
+            let new_id = res["sessionId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("session/fork response missing sessionId"))?
+                .to_owned();
+            writeln!(stderr, "[session] forked {new_id}")?;
+            Ok(new_id)
+        }
+        Some(SessionMode::ForkLatest) => {
+            let latest_id = latest_session_id_for_cwd(client, &cwd)
+                .await?
+                .ok_or_else(|| anyhow!("no prior session found for {cwd} to fork"))?;
+            let res = client
+                .call(
+                    "session/fork",
+                    json!({ "sessionId": latest_id, "cwd": cwd }),
+                )
                 .await?;
             let new_id = res["sessionId"]
                 .as_str()
@@ -402,11 +526,25 @@ async fn open_or_create_daemon_session(
     }
 }
 
-fn build_daemon_prompt_blocks(prompt: &str, attach: &[PathBuf]) -> Result<Vec<Value>> {
+async fn latest_session_id_for_cwd(client: &mut DaemonClient, cwd: &str) -> Result<Option<String>> {
+    let res = client.call("session/list", json!({ "cwd": cwd })).await?;
+    Ok(res
+        .get("sessions")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|s| s.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::to_owned))
+}
+
+fn build_daemon_prompt_blocks(
+    prompt: &str,
+    attach: &[PathBuf],
+    attachment_max_bytes: usize,
+) -> Result<Vec<Value>> {
     let mut blocks = vec![json!({ "type": "text", "text": prompt })];
     for attach_path in attach {
-        let block =
-            load_attachment_from_path(attach_path, ox_core::config::DEFAULT_MAX_ATTACHMENT_BYTES)?;
+        let block = load_attachment_from_path(attach_path, attachment_max_bytes)?;
         if let ox_core::message::ContentBlock::Attachment {
             media_type,
             source: AttachmentSource::Base64 { data },
@@ -417,13 +555,23 @@ fn build_daemon_prompt_blocks(prompt: &str, attach: &[PathBuf]) -> Result<Vec<Va
                 blocks.push(json!({ "type": "image", "data": data, "mimeType": media_type }));
             } else if media_type.starts_with("audio/") {
                 blocks.push(json!({ "type": "audio", "data": data, "mimeType": media_type }));
+            } else {
+                let uri = format!("file://{}", attach_path.display());
+                blocks.push(json!({
+                    "type": "resource",
+                    "resource": {
+                        "uri": uri,
+                        "mimeType": media_type,
+                        "blob": data,
+                    }
+                }));
             }
         }
     }
     Ok(blocks)
 }
 
-/// Runs `ox acp --daemon`: a thin stdio <-> Unix-socket NDJSON-RPC 2.0 bridge.
+/// Runs `ox acp --daemon`: a thin stdio to Unix-socket NDJSON-RPC 2.0 bridge.
 ///
 /// Client EOF or `shutdown` closes only this client connection on the daemon without killing live
 /// hosted sessions.
@@ -434,17 +582,7 @@ pub(crate) async fn run_acp_daemon_bridge(
     no_session: bool,
 ) -> Result<()> {
     let extra_args = build_autostart_args(config_path, session_db, no_session, false);
-    // Ensure the daemon is running (auto-starting if needed), then open a raw Unix stream for
-    // zero-copy line-by-line JSON-RPC bridging.
-    let probe = DaemonClient::connect_or_autostart(socket_path, None, &extra_args).await?;
-    drop(probe);
-
-    let stream = UnixStream::connect(socket_path).await.with_context(|| {
-        format!(
-            "failed to connect to ox daemon socket {}",
-            socket_path.display()
-        )
-    })?;
+    let stream = DaemonClient::connect_or_autostart_stream(socket_path, None, &extra_args).await?;
     bridge_stdio_to_unix(tokio::io::stdin(), tokio::io::stdout(), stream).await
 }
 
@@ -517,7 +655,7 @@ async fn run_daemon_foreground(
     let acp_cfg = AcpConfig::from_table(&base_ws.runtime.acp)?;
     let session_store = open_shared_session_store(!no_session, session_db.clone())?;
 
-    // Start daemon-global plugins (`compaction`, `stats`, `memory`) once for the entire daemon.
+    // Start daemon-global plugins once for the lifetime of the daemon.
     let global_plugin_configs: Vec<_> = base_ws
         .runtime
         .extensions
@@ -526,7 +664,7 @@ async fn run_daemon_foreground(
         .filter(|p| is_daemon_global_plugin(&p.name))
         .cloned()
         .collect();
-    let (_global_cb, _global_hooks, global_plugins) = spawn_plugins_and_hooks(PluginSpawnInputs {
+    let (global_cb, _global_hooks, global_plugins) = spawn_plugins_and_hooks(PluginSpawnInputs {
         workdir: &base_ws.workdir,
         plugins: &global_plugin_configs,
         hooks: Vec::new(),
@@ -545,6 +683,7 @@ async fn run_daemon_foreground(
         session_store: session_store.clone(),
         session_db,
         trust_flag,
+        global_cb,
         global_plugins: global_plugins.clone(),
         workspace_pool: Arc::clone(&workspace_pool),
     });
@@ -563,6 +702,8 @@ async fn run_daemon_foreground(
         signal_shutdown.cancel();
     });
 
+    let drain_task = spawn_workspace_pool_drain_task(Arc::clone(&workspace_pool), shutdown.clone());
+
     let idle_timeout = auto_started
         .then(|| daemon_cfg.idle_timeout())
         .filter(|d| !d.is_zero());
@@ -571,14 +712,15 @@ async fn run_daemon_foreground(
             socket_path,
             auto_started,
             idle_timeout,
-            shutdown,
+            shutdown: shutdown.clone(),
         },
         host,
     );
 
     let run_res = server.run().await;
+    shutdown.cancel();
+    _ = drain_task.await;
 
-    // Tear down all pooled workspace plugins and daemon-global plugins cleanly.
     for pooled in workspace_pool.drain_all() {
         shutdown_plugins(&pooled.workspace_clients).await;
     }
@@ -586,9 +728,30 @@ async fn run_daemon_foreground(
     run_res
 }
 
+fn spawn_workspace_pool_drain_task(
+    pool: Arc<WorkspacePool<PooledWorkspace>>,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(WORKSPACE_POOL_DRAIN_INTERVAL);
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    for pooled in pool.drain_idle(WORKSPACE_POOL_IDLE_TTL) {
+                        shutdown_plugins(&pooled.workspace_clients).await;
+                    }
+                }
+            }
+        }
+    })
+}
+
 struct PooledWorkspace {
     workspace_clients: Vec<Arc<PluginClient>>,
-    host_callback: Arc<crate::workspace::WorkspaceHostCallback>,
+    host_callback: Arc<WorkspaceHostCallback>,
     hook_runner: ox_core::hooks::HookRunner,
 }
 
@@ -597,6 +760,7 @@ struct DaemonSessionFactory {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_db: Option<PathBuf>,
     trust_flag: bool,
+    global_cb: Arc<WorkspaceHostCallback>,
     global_plugins: Vec<Arc<PluginClient>>,
     workspace_pool: Arc<WorkspacePool<PooledWorkspace>>,
 }
@@ -604,49 +768,48 @@ struct DaemonSessionFactory {
 #[async_trait]
 impl SessionFactory for DaemonSessionFactory {
     async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-        let workdir = resolve_workdir(req.cwd.clone())?;
-        let canonical_workdir = std::fs::canonicalize(&workdir).unwrap_or_else(|_| workdir.clone());
-        let trust = resolve_workspace_trust(&canonical_workdir, self.trust_flag, false);
-        let project_root = (trust == TrustDecision::Allowed).then_some(canonical_workdir.as_path());
-
-        let provider_args = ProviderArgs {
-            config: self.base_config_path.clone(),
-            ..ProviderArgs::default()
+        let ws_args = WorkspaceArgs {
+            provider: ProviderArgs {
+                config: self.base_config_path.clone(),
+                ..ProviderArgs::default()
+            },
+            cwd: req.cwd.clone(),
+            max_turns: None,
+            trust: self.trust_flag,
         };
-        let mut lookup = provider_args.to_lookup(project_root);
-        lookup.default_config_path = resolve_default_config_path();
-        let mut runtime = resolve_provider(lookup).await?;
-        runtime.extensions.plugins =
-            resolve_effective_plugins(&runtime.extensions.plugins, &canonical_workdir, trust);
-        let ox_bin = std::env::current_exe().ok();
-        inject_tools_sandbox_config(
-            &mut runtime.extensions.plugins,
-            &runtime.extensions.sandbox,
-            &canonical_workdir,
-            ox_bin.as_deref(),
-        )?;
+        let ws = WorkspaceRuntime::resolve(
+            &ws_args,
+            resolve_default_config_path(),
+            ResolveWorkspaceOptions {
+                interactive: false,
+                clear_reasoning_effort: true,
+            },
+        )
+        .await?;
+        let canonical_workdir =
+            std::fs::canonicalize(&ws.workdir).unwrap_or_else(|_| ws.workdir.clone());
 
-        let workspace_plugin_configs: Vec<_> = runtime
+        let workspace_plugin_configs: Vec<_> = ws
+            .runtime
             .extensions
             .plugins
             .iter()
             .filter(|p| !is_daemon_global_plugin(&p.name))
             .cloned()
             .collect();
-        let sandbox_spec = runtime.extensions.sandbox.resolve(&canonical_workdir);
+        let sandbox_spec = ws.runtime.extensions.sandbox.resolve(&canonical_workdir);
         let pool_key = WorkspacePoolKey::new(
             canonical_workdir.clone(),
-            trust,
+            ws.trust,
             &sandbox_spec,
             &workspace_plugin_configs,
         )?;
 
-        let wire = build_wire(runtime.model.provider.clone())?;
-        let model_resolver = runtime.build_model_resolver(Arc::clone(&wire), None);
+        let model_resolver = ws.runtime.build_model_resolver(Arc::clone(&ws.wire), None);
         let global_plugins = self.global_plugins.clone();
-        let hooks = runtime.extensions.hooks.clone();
-        let wire_for_pool = Arc::clone(&wire);
-        let wire_model_for_pool = runtime.model.wire_model.clone();
+        let hooks = ws.runtime.extensions.hooks.clone();
+        let wire_for_pool = Arc::clone(&ws.wire);
+        let wire_model_for_pool = ws.runtime.model.wire_model.clone();
         let workdir_for_pool = canonical_workdir.clone();
 
         let lease = self
@@ -678,12 +841,7 @@ impl SessionFactory for DaemonSessionFactory {
         combined_clients.extend(global_plugins);
         combined_clients.extend(lease.get().workspace_clients.iter().cloned());
         let acp_factory = AcpSessionFactory {
-            ws: WorkspaceRuntime {
-                workdir: canonical_workdir.clone(),
-                trust,
-                runtime,
-                wire,
-            },
+            ws,
             plugins: WorkspacePlugins {
                 host_callback: Arc::clone(&lease.get().host_callback),
                 hook_runner: lease.get().hook_runner.clone(),
@@ -701,15 +859,12 @@ impl SessionFactory for DaemonSessionFactory {
         };
 
         let peer_session_id = req.session_id.clone();
-        let mut session = acp_factory.create_session(req).await?;
+        let mut session = acp_factory
+            .create_session_with_extra_callback(req, Some(Arc::clone(&self.global_cb)))
+            .await?;
         session = attach_peer_registry_handle(session, peer_session_id, canonical_workdir);
-
-        // Keep the workspace pool lease alive for the lifetime of this session.
-        let lease_holder = Arc::new(Mutex::new(Some(lease)));
         Ok(session.with_on_shutdown(move || async move {
-            if let Ok(mut guard) = lease_holder.lock() {
-                _ = guard.take();
-            }
+            drop(lease);
         }))
     }
 }
@@ -719,10 +874,9 @@ fn attach_peer_registry_handle(
     peer_session_id: String,
     canonical_workdir: PathBuf,
 ) -> AcpSession {
-    // Register in PeerRegistry so daemon and standalone `--no-daemon` sessions interoperate.
-    let peer_mailbox = Arc::new(AgentMailbox::new());
-    let (peer_tx, _peer_rx) = ox_core::agent::steering_channel();
-    _ = peer_mailbox.register(ROOT_PEER_ID, peer_tx);
+    let Some(peer_mailbox) = session.team().map(|team| Arc::clone(team.mailbox())) else {
+        return session;
+    };
     if let Some(peer_handle) =
         start_peer_session_handle(peer_mailbox, peer_session_id, canonical_workdir, None)
     {
@@ -963,21 +1117,6 @@ async fn handle_daemon_stream_frame(
         DaemonFrame::Request(_) | DaemonFrame::Notification(_) | DaemonFrame::Response(_) => {}
     }
     Ok(())
-}
-
-pub(crate) fn load_daemon_config(explicit_config: Option<&Path>) -> Result<DaemonConfig> {
-    let loaded = if let Some(path) = explicit_config {
-        Config::load_from_file(path)?
-    } else if let Some(default_path) = resolve_default_config_path() {
-        if default_path.is_file() {
-            Config::load_from_file(&default_path)?
-        } else {
-            return Ok(DaemonConfig::default());
-        }
-    } else {
-        return Ok(DaemonConfig::default());
-    };
-    DaemonConfig::from_table(&loaded.config.daemon)
 }
 
 fn build_autostart_args(

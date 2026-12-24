@@ -462,7 +462,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
         let (steering_tx, _steering_rx) = steering_channel();
         let outcome = worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream,
                 CancellationToken::new(),
@@ -540,7 +540,7 @@ async fn execute_doctor_command_idle_reports_unavailable_without_runner() {
         make_worker(dir.path(), "s-doctor", Vec::new(), None, false);
 
     let should_exit = worker
-        .execute_doctor_command_idle(Some(json!(1)), writer)
+        .execute_doctor_command_idle(1, Some(json!(1)), writer)
         .await;
 
     assert!(!should_exit);
@@ -875,6 +875,7 @@ async fn idle_plugin_command_services_permission_callbacks_without_deadlock() {
     let worker_task = tokio::spawn(worker.run());
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(1)),
             reply_to: writer,
             user_message: Message::user("/perm:run"),
@@ -941,7 +942,7 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
         let tools = ToolRegistry::new();
         worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &tools,
                 agent_stream,
                 cancel_for_drive,
@@ -953,6 +954,7 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
     for (id, text) in [(10, "/doctor"), (11, "/slow:wait")] {
         cmd_tx
             .send(SessionCommand::Prompt(QueuedPrompt {
+                client_id: 1,
                 id: Some(json!(id)),
                 reply_to: writer.clone(),
                 user_message: Message::user(text),
@@ -1111,7 +1113,7 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
     let drive_task = tokio::spawn(async move {
         worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream,
                 CancellationToken::new(),
@@ -1122,6 +1124,7 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
 
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(10)),
             reply_to: writer.clone(),
             user_message: Message::user("/doctor"),
@@ -1129,6 +1132,7 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
         .expect("send /doctor");
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(11)),
             reply_to: writer,
             user_message: Message::user("/slow:wait"),
@@ -1144,6 +1148,7 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
 
     cmd_tx
         .send(SessionCommand::CancelRequest {
+            client_id: 1,
             target_id: json!(10),
         })
         .expect("cancel /doctor");
@@ -1197,7 +1202,7 @@ async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
 
         assert_eq!(
             worker
-                .spawn_doctor_command_in_flight(Some(json!(10)), writer.clone())
+                .spawn_doctor_command_in_flight(1, Some(json!(10)), writer.clone())
                 .await,
             WriteStatus::Written
         );
@@ -1205,6 +1210,7 @@ async fn close_and_shutdown_cancel_in_flight_spawned_commands() {
             worker
                 .spawn_plugin_command_in_flight(
                     QueuedPrompt {
+                        client_id: 1,
                         id: Some(json!(11)),
                         reply_to: writer.clone(),
                         user_message: Message::user("/slow:wait"),
@@ -1296,6 +1302,7 @@ async fn in_flight_prompt_mode_plugin_sends_cancelled_when_worker_channel_closes
         worker
             .spawn_plugin_command_in_flight(
                 QueuedPrompt {
+                    client_id: 1,
                     id: Some(json!(30)),
                     reply_to: writer,
                     user_message: Message::user("/slow:wait"),
@@ -1359,7 +1366,7 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
 
     assert_eq!(
         worker
-            .spawn_doctor_command_in_flight(Some(json!(10)), writer.clone())
+            .spawn_doctor_command_in_flight(1, Some(json!(10)), writer.clone())
             .await,
         WriteStatus::Written
     );
@@ -1367,6 +1374,7 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
         worker
             .spawn_plugin_command_in_flight(
                 QueuedPrompt {
+                    client_id: 1,
                     id: Some(json!(11)),
                     reply_to: writer.clone(),
                     user_message: Message::user("/slow:wait"),
@@ -1416,6 +1424,7 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
     cmd_tx
         .send(SessionCommand::EnqueuePrompt {
             queued: QueuedPrompt {
+                client_id: 1,
                 id: Some(json!(13)),
                 reply_to: writer,
                 user_message: Message::user("must-not-run"),
@@ -1454,7 +1463,7 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
     let drive_task = tokio::spawn(async move {
         let outcome = worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream,
                 CancellationToken::new(),
@@ -1466,6 +1475,7 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
 
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(10)),
             reply_to: writer,
             user_message: Message::user("/perm:run"),
@@ -1542,7 +1552,7 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
     let doctor_writer = writer.clone();
     let doctor_task = tokio::spawn(async move {
         let should_exit = worker
-            .execute_doctor_command_idle(Some(json!(1)), doctor_writer)
+            .execute_doctor_command_idle(1, Some(json!(1)), doctor_writer)
             .await;
         (worker, should_exit)
     });
@@ -1553,6 +1563,7 @@ async fn idle_doctor_completion_preserves_pending_permission_for_spawned_plugin_
 
     cmd_tx
         .send(SessionCommand::Prompt(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(10)),
             reply_to: writer,
             user_message: Message::user("/perm:run"),
@@ -1623,6 +1634,7 @@ async fn idle_plugin_command_with_manifest_triggers_refresh_callback_and_command
 
     let should_exit = worker
         .handle_prompt_submission_idle(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(20)),
             reply_to: writer,
             user_message: Message::user("/mcp reconnect"),
@@ -1696,6 +1708,7 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
 
     let status = worker
         .handle_prompt_submission_in_flight(QueuedPrompt {
+            client_id: 1,
             id: Some(json!(21)),
             reply_to: writer,
             user_message: Message::user("/mcp reconnect"),
@@ -1854,6 +1867,7 @@ async fn manifest_refresh_forwards_none_when_dynamic_sections_unsupported_or_err
 
         let should_exit = worker
             .handle_prompt_submission_idle(QueuedPrompt {
+                client_id: 1,
                 id: Some(json!(30)),
                 reply_to: writer,
                 user_message: Message::user("/mcp reconnect"),
@@ -2048,7 +2062,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
     let drive_1 = tokio::spawn(async move {
         let outcome = worker
             .drive_prompt_stream(
-                Some(&json!(1)),
+                Some((1, &json!(1))),
                 &ToolRegistry::new(),
                 agent_stream_1,
                 CancellationToken::new(),
@@ -2104,7 +2118,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
         .expect("finish turn 2");
     _ = worker
         .drive_prompt_stream(
-            Some(&json!(2)),
+            Some((1, &json!(2))),
             &ToolRegistry::new(),
             agent_stream_2,
             CancellationToken::new(),
@@ -2152,7 +2166,7 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
 
     let outcome = worker
         .drive_prompt_stream(
-            Some(&json!(1)),
+            Some((1, &json!(1))),
             &ToolRegistry::new(),
             agent_stream,
             CancellationToken::new(),
@@ -2286,6 +2300,7 @@ async fn acp_skill_slash_command_populates_user_message_loaded_skills() {
     worker.command_catalog = catalog;
 
     let queued = QueuedPrompt {
+        client_id: 1,
         id: Some(json!(1)),
         reply_to: writer,
         user_message: Message::user("/review src/lib.rs"),

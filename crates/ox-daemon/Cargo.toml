@@ -31,6 +31,7 @@ ox-acp = { workspace = true, optional = true }
 ox-core = { workspace = true, optional = true }
 ox-jsonrpc.workspace = true
 ox-sys.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

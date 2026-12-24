@@ -30,6 +30,8 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_STATE_HOME/ox/history.jsonl`                   | Read-write | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)              |
 | `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])               |
 | `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                            |
+| `$XDG_RUNTIME_DIR/ox/daemon.sock`                    | Read-write | Private (`0600`) Unix domain socket for `ox daemon` (falls back to `$XDG_STATE_HOME/ox/`)    |
+| `$XDG_STATE_HOME/ox/daemon.log`                      | Read-write | Stderr log file for background and auto-started `ox daemon` processes                        |
 
 ## Directory Layout and Layering
 
@@ -118,7 +120,7 @@ Package roots follow these rules:
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[mcp]`, `[guard]`, `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across bundled packages, explicit `package_roots`, and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
-- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, or `acp` (setting any of these returns a configuration error).
+- **Disallowed keys**: Package roots cannot set user-scoped, security, or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, `package_roots`, `sandbox`, `acp`, or `daemon` (setting any of these returns a configuration error).
 
 ## Example
 
@@ -390,7 +392,7 @@ Optional settings for the local session host daemon (`ox daemon`, cannot be set 
 | Field                              | Type      | Default  | Description                                                                                                              |
 | ---------------------------------- | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`                          | `boolean` | `false`  | Automatically route `ox run` and `ox acp` through the local daemon unless `--no-daemon` is passed                        |
-| `socket_path`                      | `string`  | auto     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`) |
+| `socket_path`                      | `path`    | auto     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`) |
 | `idle_timeout_secs`                | `integer` | `300`    | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks       |
 | `detached_permission_policy`       | `string`  | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                     |
 | `detached_permission_timeout_secs` | `integer` | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                             |

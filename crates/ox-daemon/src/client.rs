@@ -12,13 +12,13 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use ox_jsonrpc::unix::verify_peer_uid;
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
-    RpcError,
+    RpcError, write_message,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
@@ -54,10 +54,17 @@ pub struct DaemonClient {
 }
 
 impl DaemonClient {
-    /// Connects to an already-running daemon at `socket_path`.
+    /// Connects to an already-running daemon at `socket_path` and verifies peer UID ownership.
     pub async fn connect(socket_path: &Path) -> std::io::Result<Self> {
-        let stream = UnixStream::connect(socket_path).await?;
+        let stream = Self::connect_stream(socket_path).await?;
         Ok(Self::from_stream(stream))
+    }
+
+    /// Connects a raw [`UnixStream`] to `socket_path` and verifies peer UID ownership.
+    pub async fn connect_stream(socket_path: &Path) -> std::io::Result<UnixStream> {
+        let stream = UnixStream::connect(socket_path).await?;
+        verify_peer_uid(&stream)?;
+        Ok(stream)
     }
 
     /// Wraps an already-connected [`UnixStream`] in a [`DaemonClient`].
@@ -71,18 +78,15 @@ impl DaemonClient {
         }
     }
 
-    /// Connects to the daemon at `socket_path`, transparently auto-starting a detached daemon
-    /// process if the socket is missing or refuses connections.
-    ///
-    /// Concurrent auto-start races resolve cleanly via the server's exclusive `.sock.lock` file
-    /// and exponential backoff connect loop (10ms -> 200ms, 3s cap).
-    pub async fn connect_or_autostart(
+    /// Connects a verified [`UnixStream`] to `socket_path`, transparently auto-starting a detached
+    /// daemon process if the socket is missing or refuses connections.
+    pub async fn connect_or_autostart_stream(
         socket_path: &Path,
         ox_bin: Option<&Path>,
         extra_args: &[String],
-    ) -> Result<Self> {
-        match Self::connect(socket_path).await {
-            Ok(client) => return Ok(client),
+    ) -> Result<UnixStream> {
+        match Self::connect_stream(socket_path).await {
+            Ok(stream) => return Ok(stream),
             Err(err)
                 if matches!(
                     err.kind(),
@@ -99,7 +103,21 @@ impl DaemonClient {
         }
 
         spawn_detached_daemon(socket_path, ox_bin, true, extra_args)?;
-        wait_for_daemon_connect(socket_path, AUTOSTART_TIMEOUT).await
+        wait_for_daemon_stream(socket_path, AUTOSTART_TIMEOUT).await
+    }
+
+    /// Connects to the daemon at `socket_path`, transparently auto-starting a detached daemon
+    /// process if the socket is missing or refuses connections.
+    ///
+    /// Concurrent auto-start races resolve cleanly via the server's exclusive `.sock.lock` file
+    /// and exponential backoff connect loop (10ms -> 200ms, 3s cap).
+    pub async fn connect_or_autostart(
+        socket_path: &Path,
+        ox_bin: Option<&Path>,
+        extra_args: &[String],
+    ) -> Result<Self> {
+        let stream = Self::connect_or_autostart_stream(socket_path, ox_bin, extra_args).await?;
+        Ok(Self::from_stream(stream))
     }
 
     /// Sends a JSON-RPC request and returns its allocated request ID without waiting for the
@@ -236,17 +254,9 @@ impl DaemonClient {
     }
 
     async fn write_json<T: serde::Serialize>(&mut self, value: &T) -> Result<()> {
-        let mut line = serde_json::to_string(value)?;
-        line.push('\n');
-        self.writer
-            .write_all(line.as_bytes())
+        write_message(&mut self.writer, value)
             .await
-            .context("failed to write frame to daemon socket")?;
-        self.writer
-            .flush()
-            .await
-            .context("failed to flush frame to daemon socket")?;
-        Ok(())
+            .context("failed to write frame to daemon socket")
     }
 
     async fn read_wire_frame(&mut self) -> Result<Option<DaemonFrame>> {
@@ -273,7 +283,7 @@ impl DaemonClient {
 }
 
 /// Spawns `ox daemon start --foreground [--auto-started] --socket <socket_path>` in a detached
-/// process group with stdin/stdout redirected to `/dev/null` and stderr redirected to
+/// process group with stdin and stdout redirected to `/dev/null` and stderr redirected to
 /// `$XDG_STATE_HOME/ox/daemon.log` (or `/dev/null` if unavailable).
 pub fn spawn_detached_daemon(
     socket_path: &Path,
@@ -309,18 +319,15 @@ pub fn spawn_detached_daemon(
     Ok(())
 }
 
-/// Polls `UnixStream::connect(socket_path)` with exponential backoff (10ms -> 200ms) until
-/// connected or `timeout` elapses.
-pub async fn wait_for_daemon_connect(
-    socket_path: &Path,
-    timeout: Duration,
-) -> Result<DaemonClient> {
+/// Polls `DaemonClient::connect_stream(socket_path)` with exponential backoff (10ms -> 200ms)
+/// until connected and peer-UID verified, or `timeout` elapses.
+pub async fn wait_for_daemon_stream(socket_path: &Path, timeout: Duration) -> Result<UnixStream> {
     let deadline = Instant::now() + timeout;
     let mut backoff = AUTOSTART_INITIAL_BACKOFF;
 
     loop {
-        match DaemonClient::connect(socket_path).await {
-            Ok(client) => return Ok(client),
+        match DaemonClient::connect_stream(socket_path).await {
+            Ok(stream) => return Ok(stream),
             Err(err)
                 if matches!(
                     err.kind(),
@@ -351,6 +358,16 @@ pub async fn wait_for_daemon_connect(
             }
         }
     }
+}
+
+/// Polls `DaemonClient::connect(socket_path)` with exponential backoff (10ms -> 200ms) until
+/// connected or `timeout` elapses.
+pub async fn wait_for_daemon_connect(
+    socket_path: &Path,
+    timeout: Duration,
+) -> Result<DaemonClient> {
+    let stream = wait_for_daemon_stream(socket_path, timeout).await?;
+    Ok(DaemonClient::from_stream(stream))
 }
 
 fn open_daemon_log_stdio() -> Stdio {

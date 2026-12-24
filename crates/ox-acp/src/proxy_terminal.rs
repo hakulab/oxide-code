@@ -1213,9 +1213,25 @@ mod tests {
         assert!(term_registry.get("term-owned-by-42").is_none());
         assert!(term_registry.get("term-owned-by-99").is_some());
 
+        // `bash_output` and `bash_stop` fail cleanly for the invalidated terminal ID.
+        let ctx = ToolContext::new(PathBuf::from("/tmp"));
+        let bash_output = AcpBashOutputTool::new(Arc::clone(&term_registry));
+        let bash_stop = AcpBashStopTool::new(Arc::clone(&term_registry));
+        assert!(
+            bash_output
+                .execute(&ctx, json!({ "task_id": "term-owned-by-42" }))
+                .await
+                .is_err()
+        );
+        assert!(
+            bash_stop
+                .execute(&ctx, json!({ "task_id": "term-owned-by-42" }))
+                .await
+                .is_err()
+        );
+
         // Subsequent `bash` calls transparently fall back to the workspace tool.
         let bash = AcpBashTool::new(Arc::clone(&term_registry));
-        let ctx = ToolContext::new(PathBuf::from("/tmp"));
         let out = bash
             .execute(&ctx, json!({ "command": "echo hi" }))
             .await

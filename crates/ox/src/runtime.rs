@@ -85,7 +85,6 @@ pub(crate) struct ResolvedRuntime {
     pub(crate) extensions: WorkspaceExtensions,
     pub(crate) tui: RawTuiConfig,
     pub(crate) acp: toml::Table,
-    pub(crate) daemon: toml::Table,
     pub(crate) subagent: SubagentRuntimeConfig,
 }
 
@@ -351,7 +350,6 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         },
         tui,
         acp: cfg.acp,
-        daemon: cfg.daemon,
         subagent: SubagentRuntimeConfig {
             base_profiles,
             profiles,
@@ -454,7 +452,6 @@ fn resolve_runtime_from_config(
         },
         tui,
         acp: cfg.acp,
-        daemon: cfg.daemon,
         subagent: SubagentRuntimeConfig {
             providers: cfg.providers,
             models: cfg.models,

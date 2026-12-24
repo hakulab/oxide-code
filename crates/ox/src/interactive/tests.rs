@@ -1937,7 +1937,6 @@ fn test_resolved_runtime() -> ResolvedRuntime {
         extensions: WorkspaceExtensions::default(),
         tui: RawTuiConfig::default(),
         acp: toml::Table::new(),
-        daemon: toml::Table::new(),
         subagent: SubagentRuntimeConfig::default(),
     }
 }

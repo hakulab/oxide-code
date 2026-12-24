@@ -9,12 +9,16 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use jiff::Timestamp;
-use ox_acp::{AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, SessionHost};
+use ox_acp::{
+    AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
+};
 use ox_jsonrpc::RpcError;
-use ox_jsonrpc::unix::{bind_private_unix_listener, verify_peer_uid};
+use ox_jsonrpc::unix::{bind_private_unix_listener, is_transient_accept_error, verify_peer_uid};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
 
 use crate::protocol::{
@@ -34,7 +38,7 @@ pub struct DaemonServerConfig {
     /// exits after the timeout elapses with `attached_clients == 0 && live_sessions == 0 &&
     /// active_standing_hooks == 0`.
     pub idle_timeout: Option<Duration>,
-    /// External cancellation token (for example, SIGINT/SIGTERM in `--foreground` mode).
+    /// External cancellation token (for example, SIGINT or SIGTERM in `--foreground` mode).
     pub shutdown: CancellationToken,
 }
 
@@ -63,14 +67,15 @@ impl DaemonServer {
         }
     }
 
-    /// Returns a handle to the active standing-hooks counter (used in Phase 3 standing plugins
-    /// and unit tests of the idle-shutdown predicate).
+    /// Returns a handle to the active standing-hooks counter used by the idle-shutdown predicate.
+    #[doc(hidden)]
     pub fn active_standing_hooks_counter(&self) -> Arc<AtomicUsize> {
         Arc::clone(&self.active_standing_hooks)
     }
 
     /// Returns the activity [`Notify`] that wakes the idle-shutdown monitor when external liveness
     /// counters change.
+    #[doc(hidden)]
     pub fn activity_notify(&self) -> Arc<Notify> {
         Arc::clone(&self.activity_notify)
     }
@@ -96,6 +101,7 @@ impl DaemonServer {
             })?;
 
         let shutdown_requested = Arc::new(AtomicBool::new(false));
+        let shutdown_force = Arc::new(AtomicBool::new(false));
         let extra_handler: Arc<dyn ExtraMethodHandler> = Arc::new(DaemonExtraMethodHandler {
             socket_path: self.config.socket_path.display().to_string(),
             auto_started: self.config.auto_started,
@@ -104,20 +110,37 @@ impl DaemonServer {
             attached_clients: Arc::clone(&self.attached_clients),
             active_standing_hooks: Arc::clone(&self.active_standing_hooks),
             shutdown_requested: Arc::clone(&shutdown_requested),
+            shutdown_force: Arc::clone(&shutdown_force),
         });
 
         let session_closed = self.host.session_closed_notify();
         let mut client_tasks = JoinSet::new();
+        let mut idle_deadline: Option<TokioInstant> = None;
+        let mut accept_err: Option<anyhow::Error> = None;
 
         loop {
             while client_tasks.try_join_next().is_some() {}
 
+            // Register wake-up waiters BEFORE inspecting `is_idle()` to prevent lost notifications.
+            let activity_wait = self.activity_notify.notified();
+            tokio::pin!(activity_wait);
+            activity_wait.as_mut().enable();
+
+            let session_closed_wait = session_closed.notified();
+            tokio::pin!(session_closed_wait);
+            session_closed_wait.as_mut().enable();
+
             let idle_now = self.is_idle();
-            let idle_sleep = self
-                .config
-                .idle_timeout
-                .filter(|_| self.config.auto_started && idle_now)
-                .map(tokio::time::sleep);
+            if self.config.auto_started
+                && let Some(timeout) = self.config.idle_timeout
+                && idle_now
+            {
+                idle_deadline.get_or_insert_with(|| TokioInstant::now() + timeout);
+            } else {
+                idle_deadline = None;
+            }
+
+            let idle_sleep = idle_deadline.map(tokio::time::sleep_until);
 
             tokio::select! {
                 biased;
@@ -125,10 +148,14 @@ impl DaemonServer {
                 accepted = listener.accept() => {
                     let stream = match accepted {
                         Ok((stream, _)) => stream,
-                        Err(err) => {
-                            tracing::warn!(error = %err, "daemon accept error");
+                        Err(err) if is_transient_accept_error(&err) => {
+                            tracing::warn!(error = %err, "transient daemon accept error");
                             tokio::time::sleep(Duration::from_millis(10)).await;
                             continue;
+                        }
+                        Err(err) => {
+                            accept_err = Some(anyhow::Error::new(err).context("daemon accept failed"));
+                            break;
                         }
                     };
                     if let Err(err) = verify_peer_uid(&stream) {
@@ -136,48 +163,67 @@ impl DaemonServer {
                         continue;
                     }
 
-                    self.attached_clients.fetch_add(1, Ordering::AcqRel);
-                    let host = Arc::clone(&self.host);
-                    let handler = Arc::clone(&extra_handler);
-                    let clients = Arc::clone(&self.attached_clients);
-                    let notify = Arc::clone(&self.activity_notify);
-                    let conn_shutdown = self.config.shutdown.clone();
-                    let conn_shutdown_req = Arc::clone(&shutdown_requested);
-                    client_tasks.spawn(async move {
-                        let _guard = ConnectedClientGuard { clients, notify };
-                        let (read_half, write_half) = stream.into_split();
-                        tokio::select! {
-                            biased;
-                            res = host.serve_connection(read_half, write_half, Some(handler), None) => {
-                                if let Err(err) = res {
-                                    tracing::debug!(error = %format_args!("{err:#}"), "daemon client connection ended with error");
-                                }
-                                if conn_shutdown_req.load(Ordering::Acquire) {
-                                    conn_shutdown.cancel();
-                                }
-                            }
-                            () = conn_shutdown.cancelled() => {}
-                        }
-                    });
+                    idle_deadline = None;
+                    self.spawn_client_connection(
+                        &mut client_tasks,
+                        stream,
+                        Arc::clone(&extra_handler),
+                        Arc::clone(&shutdown_requested),
+                    );
                 }
                 () = async {
                     if let Some(sleep) = idle_sleep {
                         sleep.await;
                     }
-                }, if self.config.auto_started && self.config.idle_timeout.is_some() && idle_now => {
+                }, if idle_deadline.is_some() => {
                     if self.is_idle() {
-                        tracing::info!("auto-started daemon idle timeout reached; shutting down");
+                        tracing::info!("auto-started daemon idle timeout reached, shutting down");
                         break;
                     }
+                    idle_deadline = None;
                 }
-                () = self.activity_notify.notified() => {}
-                () = session_closed.notified() => {}
+                () = &mut activity_wait => {}
+                () = &mut session_closed_wait => {}
             }
         }
 
-        self.host.shutdown_all().await;
+        let force = shutdown_force.load(Ordering::Acquire);
+        self.host.shutdown_all_with_force(force).await;
         client_tasks.shutdown().await;
+        if let Some(err) = accept_err {
+            return Err(err);
+        }
         Ok(())
+    }
+
+    fn spawn_client_connection(
+        &self,
+        client_tasks: &mut JoinSet<()>,
+        stream: tokio::net::UnixStream,
+        handler: Arc<dyn ExtraMethodHandler>,
+        shutdown_requested: Arc<AtomicBool>,
+    ) {
+        self.attached_clients.fetch_add(1, Ordering::AcqRel);
+        let host = Arc::clone(&self.host);
+        let clients = Arc::clone(&self.attached_clients);
+        let notify = Arc::clone(&self.activity_notify);
+        let conn_shutdown = self.config.shutdown.clone();
+        client_tasks.spawn(async move {
+            let _guard = ConnectedClientGuard { clients, notify };
+            let (read_half, write_half) = stream.into_split();
+            tokio::select! {
+                biased;
+                res = host.serve_connection(read_half, write_half, Some(handler), None) => {
+                    if let Err(err) = res {
+                        tracing::debug!(error = %format_args!("{err:#}"), "daemon client connection ended with error");
+                    }
+                    if shutdown_requested.load(Ordering::Acquire) {
+                        conn_shutdown.cancel();
+                    }
+                }
+                () = conn_shutdown.cancelled() => {}
+            }
+        });
     }
 }
 
@@ -202,6 +248,7 @@ struct DaemonExtraMethodHandler {
     attached_clients: Arc<AtomicUsize>,
     active_standing_hooks: Arc<AtomicUsize>,
     shutdown_requested: Arc<AtomicBool>,
+    shutdown_force: Arc<AtomicBool>,
 }
 
 impl DaemonExtraMethodHandler {
@@ -282,32 +329,21 @@ impl DaemonExtraMethodHandler {
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
-        let Some(raw) = params else {
-            _ = ctx
-                .writer
-                .send_error(id, RpcError::invalid_params("missing params"))
-                .await?;
+        let Some(parsed) =
+            parse_required_params::<DaemonAttachParams>(ctx, id.as_ref(), params).await?
+        else {
             return Ok(ExtraMethodOutcome::Handled);
-        };
-        let parsed: DaemonAttachParams = match serde_json::from_value(raw) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                _ = ctx
-                    .writer
-                    .send_error(
-                        id,
-                        RpcError::invalid_params(format!("invalid params: {err}")),
-                    )
-                    .await?;
-                return Ok(ExtraMethodOutcome::Handled);
-            }
         };
         let acp_mode = match parsed.mode {
             DaemonAttachMode::Interactive => AttachMode::Interactive,
             DaemonAttachMode::Observer => AttachMode::Observer,
         };
+        let replay_mode = match parsed.after_seq {
+            Some(seq) => ReplayMode::AfterSeq(seq),
+            None => ReplayMode::Snapshot,
+        };
         match ctx
-            .attach_session(&parsed.session_id, acp_mode, parsed.after_seq)
+            .attach_session(&parsed.session_id, acp_mode, replay_mode)
             .await
         {
             Ok(outcome) => {
@@ -340,25 +376,10 @@ impl DaemonExtraMethodHandler {
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
-        let Some(raw) = params else {
-            _ = ctx
-                .writer
-                .send_error(id, RpcError::invalid_params("missing params"))
-                .await?;
+        let Some(parsed) =
+            parse_required_params::<DaemonDetachParams>(ctx, id.as_ref(), params).await?
+        else {
             return Ok(ExtraMethodOutcome::Handled);
-        };
-        let parsed: DaemonDetachParams = match serde_json::from_value(raw) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                _ = ctx
-                    .writer
-                    .send_error(
-                        id,
-                        RpcError::invalid_params(format!("invalid params: {err}")),
-                    )
-                    .await?;
-                return Ok(ExtraMethodOutcome::Handled);
-            }
         };
         match ctx.detach_session(&parsed.session_id) {
             Ok(()) => {
@@ -379,7 +400,7 @@ impl DaemonExtraMethodHandler {
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
-        let _parsed: DaemonShutdownParams = match ox_jsonrpc::parse_optional_params(
+        let parsed: DaemonShutdownParams = match ox_jsonrpc::parse_optional_params(
             DAEMON_SHUTDOWN_METHOD,
             params.unwrap_or(Value::Null),
         ) {
@@ -389,11 +410,41 @@ impl DaemonExtraMethodHandler {
                 return Ok(ExtraMethodOutcome::Handled);
             }
         };
-        if let Some(id) = id {
-            _ = ctx.writer.send_result(id, json!({ "ok": true })).await?;
+        if parsed.force {
+            self.shutdown_force.store(true, Ordering::Release);
         }
         self.shutdown_requested.store(true, Ordering::Release);
+        if let Some(id) = id {
+            _ = ctx.writer.send_result(id, json!({ "ok": true })).await;
+        }
         Ok(ExtraMethodOutcome::CloseConnection(None))
+    }
+}
+
+async fn parse_required_params<T: DeserializeOwned>(
+    ctx: &ConnectionContext<'_>,
+    id: Option<&Value>,
+    params: Option<Value>,
+) -> Result<Option<T>> {
+    let Some(raw) = params else {
+        _ = ctx
+            .writer
+            .send_error(id.cloned(), RpcError::invalid_params("missing params"))
+            .await?;
+        return Ok(None);
+    };
+    match serde_json::from_value(raw) {
+        Ok(parsed) => Ok(Some(parsed)),
+        Err(err) => {
+            _ = ctx
+                .writer
+                .send_error(
+                    id.cloned(),
+                    RpcError::invalid_params(format!("invalid params: {err}")),
+                )
+                .await?;
+            Ok(None)
+        }
     }
 }
 
