@@ -66,7 +66,6 @@ pub struct PluginReloadOutcome {
     pub plugins: Vec<Arc<PluginClient>>,
     /// `(plugin_name, error_message)` pairs.
     pub failed: Vec<(String, String)>,
-    pub guard_rules: Option<Vec<String>>,
 }
 
 /// Result of reloading a single plugin in place.
@@ -652,7 +651,6 @@ pub(super) async fn reload_plugins_in_place(
     PluginReloadOutcome {
         plugins: retained,
         failed,
-        guard_rules: None,
     }
 }
 
@@ -681,32 +679,5 @@ pub(super) fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
     app.set_prompt_breakdown(meta.prompt_breakdown);
     app.set_auto_compact_threshold_pct(meta.auto_compact_threshold_pct);
     app.set_compaction_threshold_tokens(meta.compaction_threshold_tokens);
-    let mut policy = app.mode_policy().clone();
-    policy.hooks = summarize_hook_runner(agent.hooks());
-    app.set_mode_policy(policy);
     app.set_permission_classifier(agent.hooks().has_permission_classifier());
-}
-
-fn summarize_hook_runner(hooks: &HookRunner) -> Vec<String> {
-    let mut entries = Vec::new();
-    for hook in hooks.command_hooks() {
-        let matchers = if hook.matchers.is_empty() {
-            "*".to_owned()
-        } else {
-            hook.matchers.join(", ")
-        };
-        entries.push(format!("{:?} [{matchers}]", hook.event));
-    }
-    for plugin in hooks.plugin_clients() {
-        let manifest = plugin.manifest();
-        for sub in &manifest.hooks {
-            let matchers = if sub.matchers.is_empty() {
-                "*".to_owned()
-            } else {
-                sub.matchers.join(", ")
-            };
-            entries.push(format!("{}: {:?} [{matchers}]", manifest.name, sub.event));
-        }
-    }
-    entries
 }

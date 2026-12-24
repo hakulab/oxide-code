@@ -15,13 +15,17 @@ use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::permissions::SessionMode;
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
-use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER};
+use ox_core::test_support::{
+    ScriptedPlugin, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER,
+};
 use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME};
+use ox_protocol::plugin::{
+    PluginCapabilities, PluginManifest, PluginServiceState, PluginServiceStatus,
+};
 use tempfile::TempDir;
 
-use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
+use super::super::{App, AppAction, FullscreenMode, PluginLoadKind, TranscriptEntry};
 use super::{alt, ctrl, key, test_app, type_text};
-use crate::ModePolicySummary;
 use crate::input::keymap::{CommandId, KeyChord, KeySequence};
 use crate::input::overlay::Overlay;
 use crate::notices::{NoticeLifetime, NoticeSeverity};
@@ -1002,11 +1006,7 @@ fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
 
     let mut app = test_app()
         .with_permission_classifier(true)
-        .with_session_mode(SessionMode::Auto)
-        .with_mode_policy(ModePolicySummary {
-            hooks: vec!["PreToolUse [bash]".into(), "PermissionRequest [*]".into()],
-            guard_rules: vec!["block-rm (PreToolUse)".into()],
-        });
+        .with_session_mode(SessionMode::Auto);
     assert_eq!(app.session_mode(), SessionMode::Auto);
 
     assert_eq!(
@@ -1057,8 +1057,10 @@ fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
             if title == "Session Mode (current: Plan)"
                 && list.selected == 1
                 && list.items.len() == 4
-                && details.iter().any(|line| line.contains("PreToolUse [bash]"))
-                && details.iter().any(|line| line.contains("block-rm (PreToolUse)"))
+                && details == &vec![
+                    "Auto: permission classifier active".to_owned(),
+                    "Run /doctor to inspect active hooks and guard rules.".to_owned(),
+                ]
     ));
 
     assert_eq!(app.handle_key(key(KeyCode::Down)), None);
@@ -1195,6 +1197,108 @@ fn mode_picker_snapshots_candidates_and_avoids_transcript_double_notice() {
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.session_mode(), SessionMode::Plan);
+}
+
+#[tokio::test]
+async fn mode_picker_reports_actionable_auto_diagnostics_and_doctor_pointer() {
+    let picker_details = |app: &mut App| -> Vec<String> {
+        app.open_mode_picker();
+        let Some(Overlay::Select { details, .. }) = app.overlay() else {
+            panic!("expected mode picker overlay");
+        };
+        details.clone()
+    };
+
+    let mut no_classifier = test_app();
+    assert_eq!(
+        picker_details(&mut no_classifier),
+        [
+            "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
+
+    let mut loading = test_app();
+    loading.begin_plugin_load(PluginLoadKind::Startup);
+    assert_eq!(
+        picker_details(&mut loading),
+        [
+            "Auto: checking permission classifiers (plugins loading...)",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
+
+    let mut failed_guard = test_app();
+    failed_guard.mark_plugin_unavailable_with_reason(
+        "guard".to_owned(),
+        "invalid guard.toml\nline 4: syntax error",
+    );
+    assert_eq!(
+        picker_details(&mut failed_guard),
+        [
+            "Auto unavailable: guard failed (invalid guard.toml) — run /plugin reload or /doctor",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
+
+    let guard_client = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            capabilities: PluginCapabilities {
+                permission_classifier: true,
+                ..PluginCapabilities::default()
+            },
+            ..PluginManifest::new("ox-plugin-guard", "0.3.0")
+        })
+        .connect()
+        .await
+        .expect("connect guard plugin"),
+    );
+    let mut active_plugin = test_app()
+        .with_plugins(vec![guard_client])
+        .with_permission_classifier(true);
+    let active_details = picker_details(&mut active_plugin);
+    assert_eq!(
+        active_details,
+        [
+            "Auto: ready via ox-plugin-guard",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
+    assert!(
+        !active_details
+            .iter()
+            .any(|line| line.contains("Active hooks:") || line.contains("Guard rules")),
+        "mode picker should not dump raw hooks or guard rules: {active_details:?}"
+    );
+
+    let degraded_client = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            capabilities: PluginCapabilities {
+                permission_classifier: true,
+                ..PluginCapabilities::default()
+            },
+            services: vec![PluginServiceStatus {
+                name: "classifier".to_owned(),
+                state: PluginServiceState::Degraded,
+                summary: Some("circuit breaker open".to_owned()),
+                error: None,
+            }],
+            ..PluginManifest::new("ox-plugin-guard", "0.3.0")
+        })
+        .connect()
+        .await
+        .expect("connect degraded guard plugin"),
+    );
+    let mut degraded = test_app()
+        .with_plugins(vec![degraded_client])
+        .with_permission_classifier(true);
+    assert_eq!(
+        picker_details(&mut degraded),
+        [
+            "Auto: degraded (ox-plugin-guard: circuit breaker open) — run /doctor for details",
+            "Run /doctor to inspect active hooks and guard rules.",
+        ]
+    );
 }
 
 #[test]

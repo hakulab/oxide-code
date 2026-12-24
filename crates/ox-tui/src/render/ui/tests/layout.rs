@@ -26,7 +26,6 @@ use super::{
     render_snapshot_matrix, render_snapshot_with_cursor, render_to_string, render_with_cursor,
     shift, test_app, type_text,
 };
-use crate::ModePolicySummary;
 use crate::app::{App, PluginLoadKind};
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
@@ -1788,10 +1787,7 @@ fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
 
 #[test]
 fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_picker() {
-    let mut app = test_app().with_mode_policy(ModePolicySummary {
-        hooks: vec!["PermissionRequest [bash]".into()],
-        guard_rules: vec!["block-rm (PreToolUse)".into()],
-    });
+    let mut app = test_app().with_permission_classifier(true);
 
     let auto_screen = render_to_string(&app, 80, 16);
     assert!(!auto_screen.contains("[PLAN]"));
@@ -1823,8 +1819,10 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
     app.open_mode_picker();
     let picker_screen = render_to_string(&app, 80, 20);
     assert!(picker_screen.contains("Session Mode (current: YOLO)"));
-    assert!(picker_screen.contains("Active hooks: PermissionRequest [bash]"));
-    assert!(picker_screen.contains("Guard rules (1): block-rm (PreToolUse)"));
+    assert!(picker_screen.contains("Auto: permission classifier active"));
+    assert!(picker_screen.contains("Run /doctor to inspect active hooks and guard rules."));
+    assert!(!picker_screen.contains("Active hooks:"));
+    assert!(!picker_screen.contains("Guard rules"));
 }
 
 #[test]

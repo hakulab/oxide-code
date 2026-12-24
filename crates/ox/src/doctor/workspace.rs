@@ -1,21 +1,32 @@
-//! Workspace instructions, skills, prompts, plugins, and hooks diagnostics.
+//! Workspace instructions, skills, prompts, and plugin diagnostics.
 
 use std::collections::BTreeSet;
-use std::env;
-use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
 use ox_core::config::LoadedConfig;
-use ox_core::hooks::{HookConfig, validate_glob};
-use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig};
+use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginHookSubscription};
 use ox_core::prompt::{AGENTS_FILENAME, SystemPromptBuilder, load_instructions};
 use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 
 use super::{CheckStatus, DiagnosticCheck};
 use crate::workspace::collect_skill_roots;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PluginProbeStatus {
+    Ready,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PluginProbeResult {
+    pub(super) config_name: String,
+    pub(super) manifest_name: Option<String>,
+    pub(super) permission_classifier: bool,
+    pub(super) hooks: Vec<PluginHookSubscription>,
+    pub(super) status: PluginProbeStatus,
+}
 
 pub(super) fn check_instructions(
     loaded_config: Option<&LoadedConfig>,
@@ -177,9 +188,11 @@ pub(super) fn check_prompts(
     }
 }
 
-pub(super) async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize) {
+pub(super) async fn check_plugins(
+    plugins: &[PluginConfig],
+) -> (Vec<DiagnosticCheck>, Vec<PluginProbeResult>) {
     let mut checks = Vec::new();
-    let mut total_plugin_hooks = 0usize;
+    let mut probes = Vec::new();
     let callback = Arc::new(NoopHostCallback);
 
     for cfg in plugins {
@@ -188,11 +201,19 @@ pub(super) async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCh
         }
         let check_name = format!("plugin:{}", cfg.name);
         if cfg.command.is_empty() {
+            let reason = "plugin command is empty".to_owned();
             checks.push(DiagnosticCheck {
                 name: check_name,
                 status: CheckStatus::Fail,
-                summary: "plugin command is empty".to_owned(),
+                summary: reason.clone(),
                 details: Vec::new(),
+            });
+            probes.push(PluginProbeResult {
+                config_name: cfg.name.clone(),
+                manifest_name: None,
+                permission_classifier: false,
+                hooks: Vec::new(),
+                status: PluginProbeStatus::Failed(reason),
             });
             continue;
         }
@@ -208,7 +229,8 @@ pub(super) async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCh
                 let hook_count = manifest.hooks.len();
                 let version = manifest.version.clone();
                 let manifest_name = manifest.name.clone();
-                total_plugin_hooks += hook_count;
+                let permission_classifier = manifest.capabilities.permission_classifier;
+                let hooks = manifest.hooks.clone();
                 _ = client.shutdown().await;
 
                 checks.push(DiagnosticCheck {
@@ -219,80 +241,34 @@ pub(super) async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCh
                     ),
                     details: vec![command_detail],
                 });
+                probes.push(PluginProbeResult {
+                    config_name: cfg.name.clone(),
+                    manifest_name: Some(manifest_name),
+                    permission_classifier,
+                    hooks,
+                    status: PluginProbeStatus::Ready,
+                });
             }
             Err(err) => {
+                let reason = err.to_string();
                 checks.push(DiagnosticCheck {
                     name: check_name,
                     status: CheckStatus::Fail,
                     summary: "failed to start or initialize plugin".to_owned(),
-                    details: vec![command_detail, err.to_string()],
+                    details: vec![command_detail, reason.clone()],
+                });
+                probes.push(PluginProbeResult {
+                    config_name: cfg.name.clone(),
+                    manifest_name: None,
+                    permission_classifier: false,
+                    hooks: Vec::new(),
+                    status: PluginProbeStatus::Failed(reason),
                 });
             }
         }
     }
 
-    (checks, total_plugin_hooks)
-}
-
-pub(super) fn check_hooks(
-    hooks: &[HookConfig],
-    plugin_hook_count: usize,
-    workdir: &Path,
-    path_env: Option<&OsStr>,
-) -> DiagnosticCheck {
-    let mut has_fail = false;
-    let mut has_warn = false;
-    let mut details = Vec::new();
-
-    for (idx, hook) in hooks.iter().enumerate() {
-        let label = format!("hook #{} ({:?})", idx + 1, hook.event);
-        match hook.command.first() {
-            None => {
-                has_fail = true;
-                details.push(format!("{label}: command is empty"));
-            }
-            Some(program) if program.trim().is_empty() => {
-                has_fail = true;
-                details.push(format!("{label}: executable name is empty"));
-            }
-            Some(program) => {
-                if !executable_exists(program, workdir, path_env) {
-                    has_warn = true;
-                    let reason = if is_path_qualified(program) {
-                        "not found or not executable"
-                    } else {
-                        "not found on PATH"
-                    };
-                    details.push(format!("{label}: executable `{program}` {reason}"));
-                }
-            }
-        }
-
-        for matcher in &hook.matchers {
-            if let Err(err) = validate_glob(matcher) {
-                has_fail = true;
-                details.push(format!("{label}: invalid matcher glob `{matcher}`: {err}"));
-            }
-        }
-    }
-
-    let status = if has_fail {
-        CheckStatus::Fail
-    } else if has_warn {
-        CheckStatus::Warn
-    } else {
-        CheckStatus::Pass
-    };
-
-    DiagnosticCheck {
-        name: "hooks".to_owned(),
-        status,
-        summary: format!(
-            "{} command hook(s), {plugin_hook_count} plugin hook subscription(s)",
-            hooks.len()
-        ),
-        details,
-    }
+    (checks, probes)
 }
 
 fn format_plugin_command_for_diagnostics(command: &[String]) -> String {
@@ -304,39 +280,4 @@ fn format_plugin_command_for_diagnostics(command: &[String]) -> String {
     } else {
         format!("{program} ({} arg(s) redacted)", args.len())
     }
-}
-
-fn executable_exists(program: &str, workdir: &Path, path_env: Option<&OsStr>) -> bool {
-    let candidate = Path::new(program);
-    if is_path_qualified(program) {
-        let resolved = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            workdir.join(candidate)
-        };
-        return is_executable_file(&resolved);
-    }
-
-    let Some(paths) = path_env else {
-        return false;
-    };
-    for dir in env::split_paths(paths) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        if is_executable_file(&dir.join(program)) {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_path_qualified(program: &str) -> bool {
-    let candidate = Path::new(program);
-    candidate.is_absolute() || candidate.components().count() > 1
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
 }

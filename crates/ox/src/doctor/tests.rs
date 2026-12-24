@@ -6,10 +6,14 @@ use std::path::PathBuf;
 use indoc::{formatdoc, indoc};
 use ox_core::config::{Config, LoadedConfig, SandboxConfig};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
-use ox_core::plugin::PluginConfig;
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::{PluginConfig, PluginHookSubscription};
 use ox_core::sqlite::SqliteInspection;
 use ox_core::test_support::TEST_MODEL;
 use ox_core::trust::TrustDecision;
+use ox_plugin_guard::{
+    AutoClassifierConfig, FileEditsConfig, GuardConfig, GuardErrorPolicy, GuardKind, GuardRule,
+};
 use ox_plugin_stats::StatsStore;
 use ox_sys::sandbox::{SandboxBackend, SandboxProbe};
 use serde_json::json;
@@ -17,12 +21,16 @@ use tempfile::TempDir;
 
 use super::config::{check_config_with_bundled, check_models_catalog, check_packages};
 use super::network::{check_tls_proxy, redact_proxy_url};
+use super::policy::{
+    GuardRuleKind, PolicyEntryStatus, PolicySource, check_guard_policy, check_hooks,
+    collect_guard_plugin_inventory, parse_guard_toml_str,
+};
 use super::sandbox::check_sandbox_with_probe;
 use super::storage::{
     SQLITE_WAL_WARN_BYTES, default_stats_db_path, resolve_stats_db_path,
     storage_check_from_inspection_with_wal_threshold,
 };
-use super::workspace::{check_hooks, check_plugins, check_prompts};
+use super::workspace::{PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts};
 use super::{
     CheckStatus, DiagnosticCheck, DoctorArgs, DoctorReport, DoctorSummary, collect_report,
     run_doctor, write_report,
@@ -898,7 +906,7 @@ fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
                 on_error: HookErrorPolicy::Allow,
             },
         ],
-        2,
+        &[sample_guard_probe()],
         &workdir,
         Some(OsStr::new(dir.path())),
     );
@@ -913,7 +921,7 @@ fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
             timeout_ms: None,
             on_error: HookErrorPolicy::Allow,
         }],
-        0,
+        &[],
         &workdir,
         Some(OsStr::new(dir.path())),
     );
@@ -933,7 +941,7 @@ fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
             timeout_ms: None,
             on_error: HookErrorPolicy::Allow,
         }],
-        0,
+        &[],
         &workdir,
         Some(OsStr::new(dir.path())),
     );
@@ -953,7 +961,7 @@ fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
             timeout_ms: None,
             on_error: HookErrorPolicy::Allow,
         }],
-        0,
+        &[],
         &workdir,
         Some(OsStr::new(dir.path())),
     );
@@ -967,11 +975,420 @@ fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
             timeout_ms: None,
             on_error: HookErrorPolicy::Allow,
         }],
-        0,
+        &[],
         &workdir,
         None,
     );
     assert_eq!(empty_cmd.status, CheckStatus::Fail);
+}
+
+fn sample_guard_probe() -> PluginProbeResult {
+    PluginProbeResult {
+        config_name: "guard".to_owned(),
+        manifest_name: Some("ox-plugin-guard".to_owned()),
+        permission_classifier: true,
+        hooks: vec![
+            PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Block,
+            },
+            PluginHookSubscription {
+                event: HookEvent::PermissionRequest,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            },
+        ],
+        status: PluginProbeStatus::Ready,
+    }
+}
+
+#[test]
+fn check_hooks_deduplicates_subscriptions_and_reports_source_on_error_and_classifier() {
+    let dir = TempDir::new().expect("tempdir");
+    let hook_bin = dir.path().join("ok-hook");
+    std::fs::write(&hook_bin, "").expect("write hook");
+    std::fs::set_permissions(&hook_bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let hooks = vec![
+        HookConfig {
+            event: HookEvent::PreToolUse,
+            matchers: vec!["write".into(), "edit".into()],
+            command: vec!["ok-hook".into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::Block,
+        },
+        HookConfig {
+            event: HookEvent::PreToolUse,
+            matchers: vec!["edit".into(), "write".into()],
+            command: vec!["ok-hook".into()],
+            timeout_ms: None,
+            on_error: HookErrorPolicy::Block,
+        },
+    ];
+    let probes = vec![
+        PluginProbeResult {
+            config_name: "guard".to_owned(),
+            manifest_name: Some("ox-plugin-guard".to_owned()),
+            permission_classifier: true,
+            hooks: vec![
+                PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                },
+                PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: vec!["*".into()],
+                    on_error: HookErrorPolicy::Allow,
+                },
+            ],
+            status: PluginProbeStatus::Ready,
+        },
+        PluginProbeResult {
+            config_name: "broken".to_owned(),
+            manifest_name: None,
+            permission_classifier: false,
+            hooks: Vec::new(),
+            status: PluginProbeStatus::Failed("spawn failed".to_owned()),
+        },
+    ];
+
+    let check = check_hooks(&hooks, &probes, dir.path(), Some(OsStr::new(dir.path())));
+    assert_eq!(check.status, CheckStatus::Pass);
+    assert_eq!(
+        check.summary,
+        "2 command hook(s), 2 plugin hook subscription(s)"
+    );
+    assert!(
+        check
+            .details
+            .iter()
+            .any(|d| d == "Auto permission classifier: active (plugin:ox-plugin-guard)"),
+        "{:?}",
+        check.details
+    );
+    assert!(
+        check
+            .details
+            .iter()
+            .any(|d| d == "PreToolUse [edit, write] — command hook (on_error: block) (x2)"),
+        "{:?}",
+        check.details
+    );
+    assert!(
+        check
+            .details
+            .iter()
+            .any(|d| d == "PermissionRequest [*] — plugin:ox-plugin-guard (on_error: allow) (x2)"),
+        "{:?}",
+        check.details
+    );
+
+    let no_classifier = check_hooks(&[], &[], dir.path(), None);
+    assert!(
+        no_classifier
+            .details
+            .iter()
+            .any(|d| d.starts_with("Auto permission classifier: unavailable")),
+        "{:?}",
+        no_classifier.details
+    );
+}
+
+#[test]
+fn check_guard_policy_composes_three_layers_with_non_weakening_overlays_and_deduplication() {
+    let dir = TempDir::new().expect("tempdir");
+    let global_cfg = dir.path().join("global.toml");
+    let project_overlay = dir.path().join("project.toml");
+
+    std::fs::write(
+        &global_cfg,
+        indoc! {r#"
+            [file_edits]
+            enabled = true
+
+            [auto_classifier]
+            enabled = true
+
+            [[rules]]
+            name = "block-rm"
+            event = "PreToolUse"
+            matchers = ["bash"]
+            on_error = "block"
+            prompt = "Block rm -rf."
+        "#},
+    )
+    .expect("write global.toml");
+
+    std::fs::write(
+        &project_overlay,
+        indoc! {r#"
+            [file_edits]
+            enabled = false
+            ask_paths_append = ["**/secrets/**"]
+
+            [auto_classifier]
+            enabled = false
+
+            [[rules]]
+            name = "block-rm"
+            event = "PreToolUse"
+            matchers = ["bash"]
+            on_error = "block"
+            prompt = "Duplicate rule."
+
+            [[rules]]
+            name = "audit-stop"
+            event = "Stop"
+            kind = "agent"
+            prompt = "Audit."
+        "#},
+    )
+    .expect("write project.toml");
+
+    let plugin = PluginConfig {
+        name: "guard".to_owned(),
+        command: vec![
+            "ox-plugin-guard".to_owned(),
+            "--config".to_owned(),
+            global_cfg.to_string_lossy().into_owned(),
+            "--overlay".to_owned(),
+            "project.toml".to_owned(),
+        ],
+        enabled: Some(true),
+        timeout_ms: Some(0),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: json!({
+            "rules": [{
+                "name": "inline-post",
+                "event": "PostToolUse",
+                "prompt": "Review output."
+            }]
+        }),
+    };
+    let ready_probe = PluginProbeResult {
+        config_name: "guard".to_owned(),
+        manifest_name: Some("ox-plugin-guard".to_owned()),
+        permission_classifier: true,
+        hooks: Vec::new(),
+        status: PluginProbeStatus::Ready,
+    };
+
+    let entries = collect_guard_plugin_inventory(&plugin, false, dir.path());
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e.status == PolicyEntryStatus::SourceError),
+        "{entries:?}"
+    );
+    assert_eq!(entries.len(), 5);
+
+    let file_edits = entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::FileEdits)
+        .expect("file-edits entry");
+    assert_eq!(file_edits.status, PolicyEntryStatus::Active);
+    assert_eq!(file_edits.effective_decision, "allow 1, ask 4, deny 0");
+    assert_eq!(
+        file_edits.sources,
+        vec![
+            PolicySource::BuiltinDefault,
+            PolicySource::ConfigFile(global_cfg.clone()),
+            PolicySource::OverlayFile(project_overlay.clone()),
+        ]
+    );
+
+    let block_rm = entries
+        .iter()
+        .find(|e| e.name == "block-rm")
+        .expect("block-rm entry");
+    assert_eq!(
+        block_rm.sources,
+        vec![
+            PolicySource::ConfigFile(global_cfg),
+            PolicySource::OverlayFile(project_overlay),
+        ]
+    );
+
+    let auto = entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::AutoClassifier)
+        .expect("auto-classifier entry");
+    assert_eq!(auto.status, PolicyEntryStatus::Active);
+
+    let check = check_guard_policy(&[plugin], &[ready_probe], dir.path());
+    assert_eq!(check.status, CheckStatus::Pass);
+    assert_eq!(check.name, "guard");
+    assert_eq!(check.summary, "5 active guard rule(s)");
+    assert!(
+        check
+            .details
+            .iter()
+            .any(|line| line.contains("[active] file-edits")),
+        "{:?}",
+        check.details
+    );
+    assert!(
+        check
+            .details
+            .iter()
+            .any(|line| line.contains("[active] auto-classifier")),
+        "{:?}",
+        check.details
+    );
+}
+
+#[test]
+fn check_guard_policy_reports_parse_errors_and_failed_plugin_correlation() {
+    let dir = TempDir::new().expect("tempdir");
+    let bad_toml = dir.path().join("bad.toml");
+    let missing_overlay = dir.path().join("missing.toml");
+    std::fs::write(&bad_toml, "[file_edits\nenabled = true\n").expect("write bad.toml");
+
+    let broken_cfg_plugin = PluginConfig {
+        name: "guard".to_owned(),
+        command: vec![
+            "ox-plugin-guard".to_owned(),
+            "--config".to_owned(),
+            bad_toml.to_string_lossy().into_owned(),
+            "--overlay".to_owned(),
+            missing_overlay.to_string_lossy().into_owned(),
+        ],
+        enabled: Some(true),
+        timeout_ms: Some(0),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: serde_json::Value::Null,
+    };
+
+    let parse_check = check_guard_policy(&[broken_cfg_plugin], &[], dir.path());
+    assert_eq!(parse_check.status, CheckStatus::Fail);
+    assert!(
+        parse_check
+            .details
+            .iter()
+            .any(|d| d.contains(&bad_toml.display().to_string()) && d.contains("invalid TOML")),
+        "{:?}",
+        parse_check.details
+    );
+    assert!(
+        parse_check
+            .details
+            .iter()
+            .any(|d| d.contains(&missing_overlay.display().to_string())
+                && d.contains("failed to read")),
+        "{:?}",
+        parse_check.details
+    );
+
+    let valid_cfg = dir.path().join("valid.toml");
+    std::fs::write(
+        &valid_cfg,
+        indoc! {"
+            [auto_classifier]
+            enabled = true
+        "},
+    )
+    .expect("write valid.toml");
+    let failed_plugin = PluginConfig {
+        name: "guard".to_owned(),
+        command: vec![
+            "ox-plugin-guard".to_owned(),
+            "--config".to_owned(),
+            valid_cfg.to_string_lossy().into_owned(),
+        ],
+        enabled: Some(true),
+        timeout_ms: Some(0),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: serde_json::Value::Null,
+    };
+    let failed_probe = PluginProbeResult {
+        config_name: "guard".to_owned(),
+        manifest_name: None,
+        permission_classifier: false,
+        hooks: Vec::new(),
+        status: PluginProbeStatus::Failed("binary crashed".to_owned()),
+    };
+
+    let failed_check = check_guard_policy(&[failed_plugin], &[failed_probe], dir.path());
+    assert_eq!(failed_check.status, CheckStatus::Warn);
+    assert!(
+        failed_check
+            .details
+            .iter()
+            .any(|d| d.contains("plugin `guard` unavailable: binary crashed")),
+        "{:?}",
+        failed_check.details
+    );
+    assert!(
+        failed_check
+            .details
+            .iter()
+            .any(|d| d.contains("[unavailable] auto-classifier")),
+        "{:?}",
+        failed_check.details
+    );
+    assert!(
+        !failed_check.details.iter().any(|d| d.contains("[active]")),
+        "failed guard plugin must never report rules as active: {:?}",
+        failed_check.details
+    );
+}
+
+#[test]
+fn doctor_guard_policy_schema_stays_in_sync_with_ox_plugin_guard() {
+    let builtin_toml = toml::to_string(&GuardConfig::builtin_default())
+        .expect("serialize GuardConfig::builtin_default");
+    parse_guard_toml_str(&builtin_toml)
+        .expect("policy.rs must parse ox-plugin-guard default.toml schema");
+
+    let full_config = GuardConfig {
+        rules: vec![GuardRule {
+            name: Some("block-rm".to_owned()),
+            event: HookEvent::PreToolUse,
+            kind: GuardKind::Agent,
+            matchers: vec!["bash".to_owned()],
+            session_modes: vec![SessionMode::Auto, SessionMode::Manual],
+            mutating_only: true,
+            on_error: GuardErrorPolicy::Block,
+            prompt: "Inspect command.".to_owned(),
+            system: Some("Be strict.".to_owned()),
+            profile: Some("fast".to_owned()),
+            model: None,
+            reasoning_effort: None,
+            max_tokens: Some(512),
+            allowed_tools: Some(vec!["read".to_owned()]),
+            max_turns: Some(3),
+            timeout_ms: Some(10_000),
+        }],
+        file_edits: Some(FileEditsConfig {
+            enabled: Some(true),
+            session_modes: Some(vec![SessionMode::Manual, SessionMode::Auto]),
+            allow_paths: Some(vec!["$WORKSPACE".to_owned()]),
+            ask_paths: Some(vec!["**/.ox/**".to_owned()]),
+            deny_paths: Some(vec!["~/.ssh/**".to_owned()]),
+            allow_paths_append: vec!["../shared".to_owned()],
+            ask_paths_append: vec!["**/secrets/**".to_owned()],
+            deny_paths_append: vec!["/etc/**".to_owned()],
+        }),
+        auto_classifier: Some(AutoClassifierConfig {
+            enabled: true,
+            profile: None,
+            model: Some(TEST_MODEL.to_owned()),
+            reasoning_effort: None,
+            max_tokens: Some(2048),
+            timeout_ms: Some(15_000),
+            on_error: Some(GuardErrorPolicy::Ask),
+            system: Some("Classify.".to_owned()),
+            prompt: Some("Allow or ask?".to_owned()),
+        }),
+    };
+    let serialized = toml::to_string(&full_config).expect("serialize full GuardConfig");
+    parse_guard_toml_str(&serialized)
+        .expect("policy.rs must parse full ox-plugin-guard GuardConfig schema");
 }
 
 #[test]

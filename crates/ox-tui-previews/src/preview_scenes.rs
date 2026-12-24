@@ -19,9 +19,7 @@ use ox_tui::preview_support::{
     ActiveTrigger, CachedPluginView, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
     HintContext, Overlay, TriggerCandidate, render, render_statusline,
 };
-use ox_tui::{
-    App, ModePolicySummary, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config,
-};
+use ox_tui::{App, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config};
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
 use ratatui::layout::Rect;
@@ -672,23 +670,12 @@ fn build_diff_pane_svg() -> String {
 }
 
 fn build_mode_picker_svg() -> String {
-    let mut app = base_app(mocha_theme(), false)
-        .with_permission_classifier(true)
-        .with_mode_policy(ModePolicySummary {
-            hooks: vec![
-                "PermissionRequest [bash]".to_owned(),
-                "PreToolUse [write, edit]".to_owned(),
-            ],
-            guard_rules: vec![
-                "block-rm-rf (PreToolUse)".to_owned(),
-                "confirm-git-push (PreToolUse)".to_owned(),
-            ],
-        });
+    let mut app = base_app(mocha_theme(), false).with_permission_classifier(true);
     app.set_session_mode(SessionMode::Auto);
     apply_completed_turn(
         &mut app,
         "Switch to Plan mode before drafting the migration.",
-        "Run `/mode` (or `Shift+Tab`) to switch session approval modes and review active hooks.",
+        "Run `/mode` (or `Shift+Tab`) to switch session approval modes.",
         CONTEXT_TOKENS_26_PCT,
     );
     app.open_mode_picker();

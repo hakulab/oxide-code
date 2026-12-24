@@ -2090,183 +2090,28 @@ async fn workspace_doctor_runner_collects_checks_from_shared_doctor_module() {
         .find(|c| c.name == "config")
         .expect("expected config check");
     assert_eq!(config_check.status, DoctorCheckStatus::Pass);
-}
 
-#[test]
-fn collect_guard_rule_summaries_layers_repeatable_configs_and_deduplicates_presets() {
-    let dir = TempDir::new().expect("tempdir");
-    let global_cfg = dir.path().join("global.toml");
-    let project_cfg = dir.path().join("project.toml");
-
-    std::fs::write(
-        &global_cfg,
-        indoc! {r#"
-            [file_edits]
-            enabled = true
-
-            [auto_classifier]
-            enabled = true
-
-            [[rules]]
-            name = "global-stop"
-            event = "Stop"
-            prompt = "Check."
-        "#},
-    )
-    .expect("write global.toml");
-
-    std::fs::write(
-        &project_cfg,
-        indoc! {r#"
-            [file_edits]
-            allow_paths_append = ["../shared"]
-
-            [auto_classifier]
-            enabled = true
-
-            [[rules]]
-            name = "project-bash"
-            event = "PreToolUse"
-            prompt = "Check."
-        "#},
-    )
-    .expect("write project.toml");
-
-    let extra_overlay_cfg = dir.path().join("extra-overlay.toml");
-    std::fs::write(
-        &extra_overlay_cfg,
-        indoc! {r#"
-            [[rules]]
-            name = "overlay-stop"
-            event = "Stop"
-            prompt = "Check."
-        "#},
-    )
-    .expect("write extra-overlay.toml");
-
-    let plugin = ox_core::plugin::PluginConfig {
-        name: "guard".to_owned(),
-        command: vec![
-            "ox-plugin-guard".to_owned(),
-            "--config".to_owned(),
-            global_cfg.to_string_lossy().into_owned(),
-            "--overlay".to_owned(),
-            "project.toml".to_owned(),
-            "-o=extra-overlay.toml".to_owned(),
-        ],
-        enabled: Some(true),
-        timeout_ms: Some(0),
-        startup_timeout_ms: None,
-        env: std::collections::BTreeMap::new(),
-        config: serde_json::json!({
-            "rules": [{
-                "name": "inline-check",
-                "event": "PostToolUse",
-                "prompt": "Check."
-            }]
-        }),
-    };
-
-    let summaries = super::collect_guard_rule_summaries_from_plugins(&[plugin], dir.path());
-    assert_eq!(
-        summaries,
-        vec![
-            "file-edits (PermissionRequest)",
-            "global-stop (Stop)",
-            "inline-check (PostToolUse)",
-            "project-bash (PreToolUse)",
-            "overlay-stop (Stop)",
-            "auto-classifier (PermissionRequest)",
-        ]
-    );
-}
-
-#[test]
-fn collect_guard_rule_summaries_overlays_are_monotonic_for_presets() {
-    let dir = TempDir::new().expect("tempdir");
-    let global_enabled = dir.path().join("global-enabled.toml");
-    let global_disabled = dir.path().join("global-disabled.toml");
-    let overlay_disable = dir.path().join("overlay-disable.toml");
-    let overlay_enable = dir.path().join("overlay-enable.toml");
-
-    std::fs::write(
-        &global_enabled,
-        indoc! {"
-            [file_edits]
-            enabled = true
-
-            [auto_classifier]
-            enabled = true
-        "},
-    )
-    .expect("write global-enabled.toml");
-    std::fs::write(
-        &global_disabled,
-        indoc! {"
-            [auto_classifier]
-            enabled = false
-        "},
-    )
-    .expect("write global-disabled.toml");
-    std::fs::write(
-        &overlay_disable,
-        indoc! {"
-            [file_edits]
-            enabled = false
-
-            [auto_classifier]
-            enabled = false
-        "},
-    )
-    .expect("write overlay-disable.toml");
-    std::fs::write(
-        &overlay_enable,
-        indoc! {"
-            [auto_classifier]
-            enabled = true
-        "},
-    )
-    .expect("write overlay-enable.toml");
-
-    let make_plugin =
-        |config: &std::path::Path, overlay: &std::path::Path| ox_core::plugin::PluginConfig {
-            name: "guard".to_owned(),
-            command: vec![
-                "ox-plugin-guard".to_owned(),
-                "--config".to_owned(),
-                config.to_string_lossy().into_owned(),
-                "--overlay".to_owned(),
-                overlay.to_string_lossy().into_owned(),
-            ],
-            enabled: Some(true),
-            timeout_ms: Some(0),
-            startup_timeout_ms: None,
-            env: std::collections::BTreeMap::new(),
-            config: serde_json::Value::Null,
-        };
-
-    let non_weakening = super::collect_guard_rule_summaries_from_plugins(
-        &[make_plugin(&global_enabled, &overlay_disable)],
-        dir.path(),
-    );
-    assert_eq!(
-        non_weakening,
-        vec![
-            "file-edits (PermissionRequest)",
-            "auto-classifier (PermissionRequest)",
-        ],
-        "overlay must not turn off globally enabled presets in summary"
+    let hooks_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "hooks")
+        .expect("expected hooks check");
+    assert_eq!(hooks_check.status, DoctorCheckStatus::Pass);
+    assert!(
+        hooks_check
+            .details
+            .iter()
+            .any(|d| d.starts_with("Auto permission classifier:")),
+        "{:?}",
+        hooks_check.details
     );
 
-    let opt_in = super::collect_guard_rule_summaries_from_plugins(
-        &[make_plugin(&global_disabled, &overlay_enable)],
-        dir.path(),
-    );
-    assert_eq!(
-        opt_in,
-        vec!["auto-classifier (PermissionRequest)"],
-        "overlay may enable auto_classifier when global left it disabled"
-    );
+    let guard_check = report
+        .checks
+        .iter()
+        .find(|c| c.name == "guard")
+        .expect("expected guard check");
+    assert_eq!(guard_check.status, DoctorCheckStatus::Pass);
 }
 
 #[test]

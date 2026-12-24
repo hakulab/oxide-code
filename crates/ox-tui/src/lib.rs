@@ -21,7 +21,7 @@ use std::ops::ControlFlow;
 use ox_protocol::display::{strip_ansi_and_controls_with, visit_plain_chars};
 use unicode_width::UnicodeWidthStr as _;
 
-pub use app::{App, ModePolicySummary};
+pub use app::App;
 pub use doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 pub use hints::{HintStore, sanitize_plugin_hint_text};
 pub use input::history::HistoryStore;

@@ -5,17 +5,18 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::context::format_context_breakdown_markdown;
-use ox_core::hooks::PermissionDecision;
+use ox_core::hooks::{HookEvent, PermissionDecision};
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::SessionSummary;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
+use ox_protocol::plugin::{PluginManifest, PluginServiceState};
 use serde_json::Value;
 
-use super::App;
 use super::types::{
-    ActiveOverlay, FullscreenMode, ModePolicySummary, OverlayKind, PERMISSION_GUARD_WINDOW,
-    PERMISSION_TYPING_RECENCY,
+    ActiveOverlay, FullscreenMode, OverlayKind, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY,
+    PluginLoadKind,
 };
+use super::{App, first_line_compact};
 use crate::input::inspector::{InspectorItem, InspectorStatus};
 use crate::input::keymap::{CommandId, Keymap};
 #[cfg(test)]
@@ -47,7 +48,7 @@ impl App {
                 format!("{}{} — {}", mode.display_name(), marker, mode.description())
             })
             .collect();
-        let details = format_mode_policy_details(&self.session.mode_policy);
+        let details = self.format_mode_picker_details();
         let title = format!("Session Mode (current: {})", current.display_name());
         self.open_overlay_with_kind(
             Overlay::select_with_details(title, items, selected, details),
@@ -472,24 +473,121 @@ impl App {
             }
         }
     }
+    fn format_mode_picker_details(&self) -> Vec<String> {
+        let status_line = if matches!(self.plugin_load_kind(), Some(PluginLoadKind::Startup)) {
+            "Auto: checking permission classifiers (plugins loading...)".to_owned()
+        } else if self.session.has_permission_classifier {
+            self.format_active_classifier_status()
+        } else {
+            self.format_unavailable_classifier_status()
+        };
+        vec![
+            status_line,
+            "Run /doctor to inspect active hooks and guard rules.".to_owned(),
+        ]
+    }
+
+    fn format_active_classifier_status(&self) -> String {
+        let mut active_names = Vec::new();
+        for client in self.plugins() {
+            let manifest = client.manifest();
+            if client.is_unavailable()
+                || self.unavailable_plugins().contains(&manifest.name)
+                || !manifest_is_permission_classifier(&manifest)
+            {
+                continue;
+            }
+            if let Some(service) = manifest.services.iter().find(|service| {
+                matches!(
+                    service.state,
+                    PluginServiceState::Degraded | PluginServiceState::Failed
+                )
+            }) {
+                let summary = service
+                    .summary
+                    .as_deref()
+                    .or(service.error.as_deref())
+                    .and_then(first_line_compact)
+                    .unwrap_or_else(|| {
+                        if service.name.trim().is_empty() {
+                            match service.state {
+                                PluginServiceState::Failed => "failed".to_owned(),
+                                _ => "degraded".to_owned(),
+                            }
+                        } else {
+                            service.name.clone()
+                        }
+                    });
+                let plugin_name = &manifest.name;
+                return format!(
+                    "Auto: degraded ({plugin_name}: {summary}) — run /doctor for details"
+                );
+            }
+            active_names.push(manifest.name.clone());
+        }
+
+        if !active_names.is_empty() {
+            let names = active_names.join(", ");
+            return format!("Auto: ready via {names}");
+        }
+        "Auto: permission classifier active".to_owned()
+    }
+
+    fn format_unavailable_classifier_status(&self) -> String {
+        for client in self.plugins() {
+            let manifest = client.manifest();
+            let unavailable =
+                client.is_unavailable() || self.unavailable_plugins().contains(&manifest.name);
+            if unavailable
+                && (manifest_is_permission_classifier(&manifest)
+                    || is_classifier_plugin_name(&manifest.name))
+            {
+                let reason = self
+                    .unavailable_plugin_reason(&manifest.name)
+                    .map(str::to_owned)
+                    .or_else(|| client.unavailable_reason())
+                    .as_deref()
+                    .and_then(first_line_compact)
+                    .unwrap_or_else(|| "unavailable".to_owned());
+                let plugin_name = &manifest.name;
+                return format!(
+                    "Auto unavailable: {plugin_name} failed ({reason}) — run /plugin reload or /doctor"
+                );
+            }
+        }
+
+        if let Some(name) = self
+            .unavailable_plugins()
+            .iter()
+            .find(|name| is_classifier_plugin_name(name))
+        {
+            let reason = self
+                .unavailable_plugin_reason(name)
+                .and_then(first_line_compact)
+                .unwrap_or_else(|| "unavailable".to_owned());
+            return format!(
+                "Auto unavailable: {name} failed ({reason}) — run /plugin reload or /doctor"
+            );
+        }
+
+        "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)".to_owned()
+    }
 }
 
-fn format_mode_policy_details(policy: &ModePolicySummary) -> Vec<String> {
-    let hooks_line = if policy.hooks.is_empty() {
-        "Active hooks: (none)".to_owned()
-    } else {
-        format!("Active hooks: {}", policy.hooks.join(", "))
-    };
-    let guard_line = if policy.guard_rules.is_empty() {
-        "Guard rules:  (none)".to_owned()
-    } else {
-        format!(
-            "Guard rules ({}): {}",
-            policy.guard_rules.len(),
-            policy.guard_rules.join(", ")
-        )
-    };
-    vec![hooks_line, guard_line]
+fn manifest_is_permission_classifier(manifest: &PluginManifest) -> bool {
+    manifest.capabilities.permission_classifier
+        || manifest
+            .hooks
+            .iter()
+            .any(|sub| sub.event == HookEvent::PermissionRequest)
+}
+
+fn is_classifier_plugin_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "guard"
+        || lower == "ox-plugin-guard"
+        || lower.contains("guard")
+        || lower.contains("classifier")
 }
 
 fn is_continued_typing_key(key: KeyEvent, overlay: &Overlay, keymap: &Keymap) -> bool {
