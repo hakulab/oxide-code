@@ -68,15 +68,15 @@ enabled = true
 
 `[file_edits]` evaluates `edit` and `write` with `deny_paths` → `ask_paths` → `allow_paths` precedence across built-in defaults, global config, and non-weakening project overlays, canonicalizing target paths across `..` and symlinks. See [ox-plugin-guard][ox-plugin-guard-file-edits] for defaults, `*_append` fields, and layering rules.
 
-To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or model:
+To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in `guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or configured `[models.<key>]` alias:
 
 ```toml title="guard.toml"
 [auto_classifier]
 enabled = true
-profile = "fast" # or model = "<fast-model-id>"
+profile = "fast" # or model = "<models-key>" (a [models.<key>] alias)
 ```
 
-See [ox-plugin-guard] for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
+Use a configured `[models.<key>]` alias for `model` so `ox` routes to that alias's provider even when the active session switches providers. An unrecognized `model` string is sent as a raw wire model ID to the active session's current provider. See [ox-plugin-guard] for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
 
 ## Post-`PreToolUse` Ordering
 
@@ -108,7 +108,9 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 
 ## Sandbox Control-Surface Invariants
 
-When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and escalates past `PermissionRequest` `allow` hooks to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active. When a foreground sandboxed `bash` command exits non-zero with a permission or read-only filesystem error, `ox` appends a home-redacted diagnostic hint listing the active sandbox backend, writable roots, and recovery options (`[sandbox].writable_paths` or one-off `sandbox: false`).
+When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and escalates past `PermissionRequest` `allow` hooks to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active.
+
+If a sandboxed `bash` command exits non-zero and `ox` detects a permission or read-only filesystem error in the captured output, it reports the sandbox backend, writable roots, and recovery options (`[sandbox].writable_paths` or one-off `sandbox: false`). The hint redacts your home directory. For background tasks, `bash_output` retains the hint even when the error scrolls out of the output tail.
 
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 

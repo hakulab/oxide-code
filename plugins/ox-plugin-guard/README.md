@@ -151,7 +151,7 @@ Enable `[auto_classifier]` in `guard.toml`, `[guard.auto_classifier]` in `config
 ```toml title="guard.toml"
 [auto_classifier]
 enabled = true
-# Or set model = "<fast-model-id>" (mutually exclusive with profile)
+# Or set model = "<models-key>" using a [models.<key>] alias (mutually exclusive with profile)
 profile = "fast"
 # Optional overrides (values below are the defaults):
 # reasoning_effort = "low"
@@ -162,13 +162,15 @@ profile = "fast"
 # prompt = "..."
 ```
 
-Pair `profile = "fast"` with a fast model profile in `config.toml`:
+For `profile = "fast"`, define a matching profile in `config.toml`. This example assumes you have already configured the `[models.haiku]` alias (see [Configuration]).
 
 ```toml title="config.toml"
 [profiles.fast]
 model = "haiku"
 reasoning_effort = "low"
 ```
+
+You can also set `model` directly to a configured alias. The alias selects its configured provider even if the session switches providers. An unrecognized `model` is sent as a raw wire model ID to the session's current provider.
 
 Any explicit `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`), or another deterministic rule-based classifier plugin, also unlocks `Auto` mode.
 

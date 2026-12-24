@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use self::runner::{BackgroundTaskRun, emit_notification, emit_task_output, run_background_task};
 pub(crate) use self::tools::{execute_output, execute_stop, output_spec, stop_spec};
 use crate::bash::{MAX_SPILL_BYTES, StreamCapture, build_bash_command};
+use crate::sandbox::DenialDetector;
 use crate::{BoundedLogWriter, SandboxRuntime, ToolError, sanitize_single_line};
 
 /// Maximum number of concurrently running background bash tasks.
@@ -77,6 +78,7 @@ pub(crate) struct AdoptTaskRequest<'a> {
     pub(crate) description: Option<String>,
     pub(crate) timeout_secs: Option<u64>,
     pub(crate) agent_id: Option<String>,
+    pub(crate) sandbox: Option<Arc<SandboxRuntime>>,
     pub(crate) notifications: Option<NotificationSender>,
     pub(crate) child: ProcessGroupChild,
     pub(crate) stdout: Option<ChildStdout>,
@@ -126,6 +128,7 @@ enum TaskRunStatus {
         state: TaskFinalState,
         exit_code: Option<i32>,
         summary: String,
+        sandbox_hint: Option<String>,
     },
 }
 
@@ -177,6 +180,7 @@ impl BackgroundTaskStore {
             MAX_SPILL_BYTES,
         )));
 
+        let sandboxed = req.sandbox.is_some();
         Ok(self.register_process(
             slot,
             RegisterProcessParams {
@@ -185,6 +189,7 @@ impl BackgroundTaskStore {
                 description: req.description,
                 timeout_secs: req.timeout_secs,
                 agent_id: req.agent_id,
+                sandbox: req.sandbox,
                 notifications: req.notifications,
                 cancel: req.cancel,
                 child,
@@ -192,8 +197,8 @@ impl BackgroundTaskStore {
                 stderr,
                 output_path,
                 log_writer,
-                stdout_tail: TailRingBuffer::new(TAIL_BUFFER_BYTES),
-                stderr_tail: TailRingBuffer::new(TAIL_BUFFER_BYTES),
+                stdout_tail: TailRingBuffer::new(TAIL_BUFFER_BYTES, sandboxed),
+                stderr_tail: TailRingBuffer::new(TAIL_BUFFER_BYTES, sandboxed),
                 log_capped: false,
                 initial_stdout: String::new(),
                 initial_stderr: String::new(),
@@ -217,8 +222,8 @@ impl BackgroundTaskStore {
             MAX_SPILL_BYTES,
         )));
 
-        let mut stdout_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES);
-        let mut stderr_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES);
+        let mut stdout_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES, req.sandbox.is_some());
+        let mut stderr_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES, req.sandbox.is_some());
         let mut log_capped = false;
 
         let initial_stdout = seed_stream_capture(
@@ -245,6 +250,7 @@ impl BackgroundTaskStore {
                 description: req.description,
                 timeout_secs: req.timeout_secs,
                 agent_id: req.agent_id,
+                sandbox: req.sandbox,
                 notifications: req.notifications,
                 cancel: CancellationToken::new(),
                 child: req.child,
@@ -272,6 +278,7 @@ impl BackgroundTaskStore {
             description,
             timeout_secs,
             agent_id,
+            sandbox,
             notifications,
             cancel,
             child,
@@ -321,6 +328,7 @@ impl BackgroundTaskStore {
             stderr,
             log_writer,
             timeout_secs,
+            sandbox,
             notifications: notifications.clone(),
             done_tx,
         };
@@ -479,6 +487,7 @@ struct RegisterProcessParams<'a> {
     description: Option<String>,
     timeout_secs: Option<u64>,
     agent_id: Option<String>,
+    sandbox: Option<Arc<SandboxRuntime>>,
     notifications: Option<NotificationSender>,
     cancel: CancellationToken,
     child: ProcessGroupChild,
@@ -573,14 +582,16 @@ impl TaskEntry {
 #[derive(Debug)]
 struct TailRingBuffer {
     buf: VecDeque<u8>,
+    denial: Option<DenialDetector>,
     max_bytes: usize,
     truncated: bool,
 }
 
 impl TailRingBuffer {
-    fn new(max_bytes: usize) -> Self {
+    fn new(max_bytes: usize, sandboxed: bool) -> Self {
         Self {
             buf: VecDeque::new(),
+            denial: sandboxed.then(DenialDetector::default),
             max_bytes,
             truncated: false,
         }
@@ -589,6 +600,9 @@ impl TailRingBuffer {
     fn push(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
+        }
+        if let Some(denial) = &mut self.denial {
+            denial.observe(data);
         }
         if data.len() >= self.max_bytes {
             if !self.buf.is_empty() || data.len() > self.max_bytes {
@@ -604,6 +618,10 @@ impl TailRingBuffer {
             self.truncated = true;
         }
         self.buf.extend(data);
+    }
+
+    fn saw_denial(&self) -> bool {
+        self.denial.as_ref().is_some_and(DenialDetector::matched)
     }
 
     fn to_lossy_string(&self) -> String {

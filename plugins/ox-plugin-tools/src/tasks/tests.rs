@@ -1,6 +1,7 @@
 use std::fs;
 use std::sync::Arc;
 
+use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -9,18 +10,18 @@ use super::tools::format_task_output;
 use super::*;
 use crate::bash;
 use crate::test_support::display_field;
-use crate::{MAX_OUTPUT_BYTES, ToolContext};
+use crate::{DisplayBlock, MAX_OUTPUT_BYTES, SandboxRuntime, ToolContext};
 
 const CLOSE_STDOUT: &str = include_str!("../../tests/fixtures/close_stdout.sh");
 
 #[test]
 fn tail_ring_buffer_retains_latest_bytes_and_marks_truncation() {
-    let mut exact = TailRingBuffer::new(4);
+    let mut exact = TailRingBuffer::new(4, false);
     exact.push(b"1234");
     assert!(!exact.truncated);
     assert_eq!(exact.to_lossy_string(), "1234");
 
-    let mut ring = TailRingBuffer::new(8);
+    let mut ring = TailRingBuffer::new(8, false);
     ring.push(b"1234");
     assert!(!ring.truncated);
     assert_eq!(ring.to_lossy_string(), "1234");
@@ -33,12 +34,12 @@ fn tail_ring_buffer_retains_latest_bytes_and_marks_truncation() {
     assert!(ring.truncated);
     assert_eq!(ring.to_lossy_string(), "456789ab");
 
-    let mut utf8_ring = TailRingBuffer::new(4);
+    let mut utf8_ring = TailRingBuffer::new(4, false);
     utf8_ring.push("café!".as_bytes());
     assert!(utf8_ring.truncated);
     assert_eq!(utf8_ring.to_lossy_string(), "fé!");
 
-    let mut split_ring = TailRingBuffer::new(2);
+    let mut split_ring = TailRingBuffer::new(2, false);
     split_ring.push("é!".as_bytes());
     assert!(split_ring.truncated);
     assert_eq!(split_ring.to_lossy_string(), "!");
@@ -265,11 +266,12 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
     stdout.push_str(&"a".repeat(MAX_OUTPUT_BYTES));
     stdout.push_str("\nnewest-marker\n");
 
-    let snapshot = TaskSnapshot {
+    let mut snapshot = TaskSnapshot {
         status: TaskRunStatus::Finished {
             state: TaskFinalState::Failed,
             exit_code: Some(1),
             summary: "exit 1".to_owned(),
+            sandbox_hint: None,
         },
         elapsed: Duration::from_secs(2),
         output_path: PathBuf::from("/tmp/ox-bg-test.log"),
@@ -292,6 +294,24 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
             .ends_with("\n\n[output truncated. Full log at /tmp/ox-bg-test.log]")
     );
 
+    let TaskRunStatus::Finished { sandbox_hint, .. } = &mut snapshot.status else {
+        unreachable!()
+    };
+    *sandbox_hint = Some("Command ran inside the sandbox.".to_owned());
+    let sandbox_out = format_task_output("bash-1", &snapshot, None);
+    assert!(sandbox_out.content.len() <= MAX_OUTPUT_BYTES);
+    assert!(
+        sandbox_out
+            .content
+            .ends_with("\n\n[sandbox: Command ran inside the sandbox.]"),
+        "sandbox hint must survive truncation: {}",
+        sandbox_out.content
+    );
+    assert_eq!(
+        display_field(&sandbox_out, "sandbox"),
+        "Command ran inside the sandbox."
+    );
+
     let stdout_only_snapshot = TaskSnapshot {
         stderr: String::new(),
         ..snapshot
@@ -300,4 +320,116 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
     assert!(stdout_only.content.len() <= MAX_OUTPUT_BYTES);
     assert!(!stdout_only.content.contains("oldest-marker"));
     assert!(stdout_only.content.contains("newest-marker"));
+}
+
+#[tokio::test]
+async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permission_errors() {
+    let dir = crate::test_support::bash_fixture_dir();
+    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+    let runtime = Arc::new(SandboxRuntime::new(
+        SandboxSpec {
+            workdir: canonical_root.clone(),
+            writable_roots: vec![canonical_root],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        },
+        None,
+    ));
+    let ctx = ToolContext::new(dir.path());
+
+    let (denied_out, denied_log) = run_adopted_task(
+        &ctx,
+        "sh command.sh permission-denied",
+        b"Permission ",
+        Some(Arc::clone(&runtime)),
+    )
+    .await;
+    assert!(
+        denied_out
+            .content
+            .contains("[sandbox: Command ran inside the "),
+        "expected sandbox hint in bash_output content: {}",
+        denied_out.content
+    );
+    assert!(
+        denied_out.content.contains("[sandbox].writable_paths"),
+        "expected writable_paths guidance in bash_output: {}",
+        denied_out.content
+    );
+    assert!(!denied_out.content.contains("Permission denied"));
+    assert!(denied_log.contains("Permission denied"));
+    let sandbox_field = display_field(&denied_out, "sandbox");
+    assert!(sandbox_field.contains("[sandbox].writable_paths"));
+    assert!(sandbox_field.contains("sandbox: false"));
+    assert!(
+        denied_log.contains("[sandbox: Command ran inside the "),
+        "expected sandbox hint in background task log: {denied_log}"
+    );
+
+    for (command, seed, sandbox) in [
+        ("sh command.sh stderr-failure", "", Some(runtime)),
+        ("sh command.sh permission-denied", "Permission ", None),
+    ] {
+        let (out, log) = run_adopted_task(&ctx, command, seed.as_bytes(), sandbox).await;
+        assert!(
+            !out.content.contains("[sandbox:"),
+            "{command}: unexpected hint"
+        );
+        assert!(!log.contains("[sandbox:"), "{command}: unexpected log hint");
+        let has_sandbox_field = out.display.as_ref().is_some_and(|display| {
+            display.blocks.iter().any(|block| {
+                matches!(
+                    block,
+                    DisplayBlock::Fields { fields, .. }
+                        if fields.iter().any(|field| field.key == "sandbox")
+                )
+            })
+        });
+        assert!(!has_sandbox_field, "{command}: unexpected sandbox field");
+    }
+}
+
+async fn run_adopted_task(
+    ctx: &ToolContext,
+    command: &str,
+    initial_stderr: &[u8],
+    sandbox: Option<Arc<SandboxRuntime>>,
+) -> (crate::ToolOutput, String) {
+    let slot = ctx.tasks.reserve_slot().expect("reserve slot");
+    let mut cmd = build_bash_command(command, &ctx.cwd, None, None).expect("build cmd");
+    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+    let stdout = child.take_stdout();
+    let stderr = child.take_stderr();
+    let mut stderr_capture = StreamCapture::default();
+    stderr_capture.bytes.extend_from_slice(initial_stderr);
+    let started = ctx
+        .tasks
+        .adopt(
+            slot,
+            AdoptTaskRequest {
+                command,
+                description: None,
+                timeout_secs: None,
+                agent_id: None,
+                sandbox,
+                notifications: None,
+                child,
+                stdout,
+                stderr,
+                stdout_capture: StreamCapture::default(),
+                stderr_capture,
+            },
+        )
+        .await
+        .expect("adopt task");
+    let output = execute_output(ctx, json!({ "task_id": started.task_id, "wait_secs": 5 }))
+        .await
+        .expect("read task output");
+    assert!(output.content.contains("status: failed"), "{command}");
+    let log = fs::read_to_string(&started.output_path).expect("read task log");
+    _ = fs::remove_file(&started.output_path);
+    (output, log)
 }

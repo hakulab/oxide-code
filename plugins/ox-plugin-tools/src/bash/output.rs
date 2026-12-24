@@ -88,6 +88,10 @@ impl Termination {
     fn is_success(self) -> bool {
         matches!(self, Self::Exited(0))
     }
+
+    pub(crate) fn exited_unsuccessfully(self) -> bool {
+        matches!(self, Self::Exited(code) if code != 0)
+    }
 }
 
 pub(super) fn build_tool_output(
@@ -115,12 +119,9 @@ pub(super) fn build_tool_output(
         !stdout.is_empty(),
         !stderr.is_empty(),
     );
-    let sandbox_hint = match termination {
-        Termination::Exited(code) if code != 0 => {
-            sandbox.and_then(|runtime| runtime.bash_failure_hint(&stdout, &stderr))
-        }
-        _ => None,
-    };
+    let sandbox_hint = sandbox
+        .filter(|_| termination.exited_unsuccessfully())
+        .and_then(|runtime| runtime.bash_failure_hint(&stdout, &stderr));
     let sandbox_footer = sandbox_hint
         .as_deref()
         .map(|hint| format!("[sandbox: {hint}]"));

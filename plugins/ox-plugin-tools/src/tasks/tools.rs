@@ -175,12 +175,13 @@ pub(super) fn format_task_output(
     snapshot: &TaskSnapshot,
     tail_lines: Option<usize>,
 ) -> ToolOutput {
-    let (status_line, exit_code, preview) = match &snapshot.status {
-        TaskRunStatus::Running => ("running".to_owned(), None, "running".to_owned()),
+    let (status_line, exit_code, preview, sandbox_hint) = match &snapshot.status {
+        TaskRunStatus::Running => ("running".to_owned(), None, "running".to_owned(), None),
         TaskRunStatus::Finished {
             state,
             exit_code,
             summary,
+            sandbox_hint,
         } => {
             let state_label = match state {
                 TaskFinalState::Completed => "completed",
@@ -191,6 +192,7 @@ pub(super) fn format_task_output(
                 format!("{state_label} ({summary})"),
                 *exit_code,
                 summary.clone(),
+                sandbox_hint.as_deref(),
             )
         }
     };
@@ -220,15 +222,17 @@ pub(super) fn format_task_output(
         ""
     };
     let truncation_footer = format!("\n\n[output truncated. Full log at {path_str}{cap_note}]");
-    let content = format_bounded_task_content(
+    let sandbox_footer =
+        sandbox_hint.map_or_else(String::new, |hint| format!("\n\n[sandbox: {hint}]"));
+    let mut content = format_bounded_task_content(
         &header,
         stdout_view,
         stderr_view,
-        stdout_truncated,
-        stderr_truncated,
+        stdout_truncated || stderr_truncated,
         &truncation_footer,
-        MAX_OUTPUT_BYTES,
+        MAX_OUTPUT_BYTES.saturating_sub(sandbox_footer.len()),
     );
+    content.push_str(&sandbox_footer);
 
     let mut display = ToolDisplay::default()
         .with_summary(task_id.to_owned())
@@ -250,12 +254,19 @@ pub(super) fn format_task_output(
             stderr_truncated,
         ));
     }
+    let mut meta_fields = vec![DisplayField {
+        key: "output_path".to_owned(),
+        value: path_str,
+    }];
+    if let Some(hint) = sandbox_hint {
+        meta_fields.push(DisplayField {
+            key: "sandbox".to_owned(),
+            value: hint.to_owned(),
+        });
+    }
     display = display.with_block(DisplayBlock::Fields {
         title: None,
-        fields: vec![DisplayField {
-            key: "output_path".to_owned(),
-            value: path_str,
-        }],
+        fields: meta_fields,
     });
 
     ToolOutput::ok(content).with_display(display)
@@ -282,8 +293,7 @@ fn format_bounded_task_content(
     header: &str,
     stdout_view: &str,
     stderr_view: &str,
-    stdout_truncated: bool,
-    stderr_truncated: bool,
+    already_truncated: bool,
     truncation_footer: &str,
     max_bytes: usize,
 ) -> String {
@@ -297,7 +307,6 @@ fn format_bounded_task_content(
     } else {
         "\n\nstderr:\n".len()
     };
-    let already_truncated = stdout_truncated || stderr_truncated;
     let raw_len = header.len()
         + stdout_overhead
         + stdout_view.len()
