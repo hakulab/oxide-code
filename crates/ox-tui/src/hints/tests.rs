@@ -493,6 +493,12 @@ fn mark_demonstrated_retires_dismisses_persists_and_loads_legacy_json() {
         .expect("legacy contextual hint should still activate");
     assert_eq!(active.id, "tip.legacy");
 
+    assert!(engine.mark_demonstrated("tip.other", Some(&mut store)));
+    assert_eq!(
+        engine.active().map(|hint| hint.id.as_str()),
+        Some("tip.legacy")
+    );
+
     assert!(engine.mark_demonstrated("tip.legacy", Some(&mut store)));
     assert!(engine.active().is_none());
     assert!(!engine.mark_demonstrated("tip.legacy", Some(&mut store)));

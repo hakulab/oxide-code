@@ -15,6 +15,7 @@ use super::{
     App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
     TranscriptEntry,
 };
+use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::keymap::CommandId;
 use crate::input::paste::normalize_pasted_text;
 use crate::input::plain_char;
@@ -324,6 +325,7 @@ impl App {
             CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
 
             CommandId::ToggleExpand => {
+                self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
                 self.set_expanded(!self.expanded());
                 None
             }

@@ -19,6 +19,7 @@ use super::{
     ScrollState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TrackedEntries,
     TranscriptEntry,
 };
+use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::handle_text_cursor_key;
 use crate::notices::{Notice, NoticeSeverity};
@@ -926,6 +927,7 @@ impl App {
         if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
             if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
                 state.expand.toggle_all();
+                self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
             }
             return None;
         }

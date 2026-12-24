@@ -7,7 +7,10 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
 use super::resume::ResumeOutcome;
-use super::{App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture};
+use super::{
+    App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, TranscriptEntry,
+};
+use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{
     EntryViewerFooterAction, HitTarget, PluginViewFooterAction, ResumeFooterAction,
@@ -185,10 +188,17 @@ impl App {
 
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         self.last_click = None;
+                        let is_tool_call = matches!(
+                            self.transcript.entries.get(idx),
+                            Some(TranscriptEntry::ToolCall { .. })
+                        );
                         if idx < self.transcript.entries.len()
                             && let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut()
                         {
                             state.expand.toggle_entry(idx);
+                            if is_tool_call {
+                                self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
+                            }
                         }
                         None
                     }
@@ -203,6 +213,7 @@ impl App {
                         self.last_click = None;
                         if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut() {
                             state.expand.toggle_all();
+                            self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
                         }
                         None
                     }
@@ -464,6 +475,7 @@ impl App {
                 let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
                 match hit {
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
+                        let mut toggled_tool_call = false;
                         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
                             && let Some(record) =
                                 self.tasks.records().iter().find(|r| r.id == state.task_id)
@@ -472,7 +484,14 @@ impl App {
                             let end = start.saturating_add(record.entries.len());
                             if (start..end).contains(&idx) {
                                 state.expand.toggle_entry(idx);
+                                toggled_tool_call = matches!(
+                                    record.entries.get(idx - start),
+                                    Some(TranscriptEntry::ToolCall { .. })
+                                );
                             }
+                        }
+                        if toggled_tool_call {
+                            self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
                         }
                         None
                     }
@@ -485,6 +504,7 @@ impl App {
                     Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand)) => {
                         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
                             state.expand.toggle_all();
+                            self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
                         }
                         None
                     }
@@ -747,7 +767,14 @@ impl App {
             if let Some(HitTarget::TranscriptToggleEntry(idx)) = hit
                 && let Some(side) = self.side_chat.as_mut()
             {
+                let is_tool_call = matches!(
+                    side.entries.get(idx),
+                    Some(TranscriptEntry::ToolCall { .. })
+                );
                 side.toggle_entry_expanded(idx);
+                if is_tool_call {
+                    self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
+                }
             }
             return None;
         }
@@ -783,7 +810,14 @@ impl App {
             Some(HitTarget::TranscriptToggleEntry(idx))
                 if idx >= self.transcript.visible_start() =>
             {
+                let is_tool_call = matches!(
+                    self.transcript.entries.get(idx),
+                    Some(TranscriptEntry::ToolCall { .. })
+                );
                 self.toggle_entry_expanded(idx);
+                if is_tool_call {
+                    self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
+                }
             }
             _ => {}
         }
