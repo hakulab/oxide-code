@@ -55,7 +55,8 @@ pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
 use self::state::{
-    ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
+    ActivityState, ComposerState, ModeSelection, SessionMeta, StatuslineState, TranscriptState,
+    UsageState,
 };
 pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState, TrackedEntries};
 use self::tasks::BackgroundTaskStripState;
@@ -432,14 +433,14 @@ impl App {
     }
 
     #[must_use]
-    pub const fn with_user_selected_session_mode(mut self, selected: bool) -> Self {
-        self.session.user_selected_session_mode = selected;
+    pub const fn with_user_selected_session_mode(mut self) -> Self {
+        self.mark_user_selected_session_mode();
         self
     }
 
     #[must_use]
-    pub const fn with_requested_session_mode(mut self, mode: SessionMode) -> Self {
-        self.session.requested_session_mode = Some(mode);
+    pub const fn with_pending_auto_mode(mut self) -> Self {
+        self.session.mode_selection = ModeSelection::PendingAuto;
         self
     }
 
@@ -466,16 +467,20 @@ impl App {
 
     #[must_use]
     pub const fn user_selected_session_mode(&self) -> bool {
-        self.session.user_selected_session_mode
+        matches!(self.session.mode_selection, ModeSelection::Selected)
     }
 
-    pub(crate) const fn take_requested_session_mode(&mut self) -> Option<SessionMode> {
-        self.session.requested_session_mode.take()
+    pub(crate) const fn take_pending_auto_mode(&mut self) -> bool {
+        if matches!(self.session.mode_selection, ModeSelection::PendingAuto) {
+            self.session.mode_selection = ModeSelection::Default;
+            true
+        } else {
+            false
+        }
     }
 
     pub(super) const fn mark_user_selected_session_mode(&mut self) {
-        self.session.user_selected_session_mode = true;
-        self.session.requested_session_mode = None;
+        self.session.mode_selection = ModeSelection::Selected;
     }
 
     #[must_use]
@@ -490,7 +495,7 @@ impl App {
         let mode = self.session.session_mode;
         if matches!(mode, SessionMode::Manual)
             && matches!(self.plugin_load_kind, Some(PluginLoadKind::Startup))
-            && !self.session.user_selected_session_mode
+            && !self.user_selected_session_mode()
         {
             None
         } else {

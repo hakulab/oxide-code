@@ -93,7 +93,7 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
     if let Err(err) = resolve_initial_session_mode(
         acp.workspace.mode,
         ws.runtime.extensions.session_mode,
-        plugins.hook_runner.has_permission_classifier(),
+        Some(plugins.hook_runner.has_permission_classifier()),
     ) {
         shutdown_plugins(&clients).await;
         return Err(err);
@@ -293,12 +293,9 @@ impl AcpSessionFactory {
         let resolved = resolve_initial_session_mode(
             self.cli_mode,
             self.ws.runtime.extensions.session_mode,
-            self.plugins.hook_runner.has_permission_classifier(),
+            Some(self.plugins.hook_runner.has_permission_classifier()),
         )?;
-        if let Some(warning) = resolved.warning {
-            tracing::warn!("{warning}");
-        }
-        Ok(resolved.mode)
+        Ok(resolved.noninteractive_mode())
     }
 
     fn resolve_session_reasoning_effort(&self, catalog: &ModelCatalog) -> Option<ReasoningEffort> {

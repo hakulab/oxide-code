@@ -453,7 +453,7 @@ async fn acp_session_factory_isolates_session_mode_across_sessions_and_prompts()
         explicit_config: None,
         explicit_system: None,
         cli_reasoning_effort: None,
-        cli_mode: None,
+        cli_mode: Some(PermMode::Yolo),
         max_turns: None,
         trust_flag: true,
     };
@@ -469,50 +469,50 @@ async fn acp_session_factory_isolates_session_mode_across_sessions_and_prompts()
     let mode_a_handle = host_callback
         .session_mode_handle_for(&session_a)
         .expect("session A registered");
-    *mode_a_handle.write().unwrap() = ox_core::permissions::SessionMode::Plan;
+    *mode_a_handle.write().unwrap() = PermMode::Plan;
 
     let session_b = client.new_session(2, dir_b.path()).await;
     assert_eq!(
         *mode_a_handle.read().unwrap(),
-        ox_core::permissions::SessionMode::Plan,
+        PermMode::Plan,
         "creating session B must not wipe session A's Plan mode"
     );
     assert_eq!(
         read_mode(&host_callback, &session_b),
-        ox_core::permissions::SessionMode::Manual,
-        "session B should start in default Manual mode"
+        PermMode::Yolo,
+        "session B should start in the requested YOLO mode"
     );
 
     client.load_session(3, "loaded-session", dir_b.path()).await;
     assert_eq!(
         *mode_a_handle.read().unwrap(),
-        ox_core::permissions::SessionMode::Plan,
+        PermMode::Plan,
         "loading another session must not wipe session A's Plan mode"
     );
 
     client.prompt(4, &session_a, "from A").await;
     assert_eq!(
         read_mode(&host_callback, &session_a),
-        ox_core::permissions::SessionMode::Plan,
+        PermMode::Plan,
         "prompting session A must keep session A's Plan mode on host_callback"
     );
 
     client.prompt(5, &session_b, "from B").await;
     assert_eq!(
         read_mode(&host_callback, &session_b),
-        ox_core::permissions::SessionMode::Manual,
-        "prompting session B must use session B's Manual mode without leaking Plan mode"
+        PermMode::Yolo,
+        "prompting session B must use session B's YOLO mode without leaking Plan mode"
     );
 
     client.prompt(6, "loaded-session", "from loaded").await;
     assert_eq!(
         read_mode(&host_callback, "loaded-session"),
-        ox_core::permissions::SessionMode::Manual,
+        PermMode::Yolo,
         "loaded session should maintain its own independent mode"
     );
     assert_eq!(
         *mode_a_handle.read().unwrap(),
-        ox_core::permissions::SessionMode::Plan,
+        PermMode::Plan,
         "session A's mode must remain Plan throughout"
     );
 
@@ -1018,7 +1018,10 @@ async fn build_chat_agent_resolves_cli_and_config_session_mode_precedence() {
         ("plan", Some(PermMode::Manual), PermMode::Manual),
         ("auto", None, PermMode::Manual),
     ] {
-        let toml = format!("session_mode = \"{config}\"\n{base_toml}");
+        let toml = formatdoc! {r#"
+            session_mode = "{config}"
+            {base_toml}
+        "#};
         std::fs::write(&cfg_path, toml).expect("write config");
         let (agent, app, _) = build_chat_agent(args(cli), None, false)
             .await
@@ -2354,7 +2357,7 @@ async fn shared_model_resolver_propagates_model_switch_to_host_complete_and_relo
             session_store: None,
             team_event_tx: None,
         },
-        None,
+        PermMode::Manual,
     );
 
     let switched_target = ox_core::subagent::ResolvedModelTarget {

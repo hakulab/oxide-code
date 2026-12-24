@@ -105,45 +105,50 @@ pub(crate) struct PreparedSinglePlugin {
     pub(crate) config_name: String,
     pub(crate) client: Result<Arc<PluginClient>, String>,
     pub(crate) prompt_sections: Vec<PromptSection>,
-    pub(crate) reloaded_extensions: Option<WorkspaceExtensions>,
+    pub(crate) reloaded_extensions: WorkspaceExtensions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ResolvedInitialSessionMode {
-    pub(crate) mode: SessionMode,
-    pub(crate) explicit: bool,
-    pub(crate) warning: Option<&'static str>,
+pub(crate) enum InitialSessionMode {
+    Default(SessionMode),
+    Selected(SessionMode),
+    PendingAuto,
+    AutoUnavailable,
 }
 
+impl InitialSessionMode {
+    pub(crate) fn mode(self) -> SessionMode {
+        match self {
+            Self::Default(mode) | Self::Selected(mode) => mode,
+            Self::PendingAuto | Self::AutoUnavailable => SessionMode::Manual,
+        }
+    }
+
+    pub(crate) fn noninteractive_mode(self) -> SessionMode {
+        if self == Self::AutoUnavailable {
+            tracing::warn!("{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE}");
+        }
+        self.mode()
+    }
+}
+
+/// `None` means that plugins are still loading and may provide a classifier.
 pub(crate) fn resolve_initial_session_mode(
     cli_mode: Option<SessionMode>,
     config_mode: Option<SessionMode>,
-    has_classifier: bool,
-) -> Result<ResolvedInitialSessionMode> {
-    if let Some(mode) = cli_mode.or(config_mode) {
-        if mode == SessionMode::Auto && !has_classifier {
-            if cli_mode.is_some() {
-                bail!("{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE}");
-            }
-
-            return Ok(ResolvedInitialSessionMode {
-                mode: SessionMode::Manual,
-                explicit: false,
-                warning: Some(AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE),
-            });
+    has_classifier: Option<bool>,
+) -> Result<InitialSessionMode> {
+    match (cli_mode.or(config_mode), has_classifier) {
+        (Some(SessionMode::Auto), None) => Ok(InitialSessionMode::PendingAuto),
+        (Some(SessionMode::Auto), Some(false)) if cli_mode.is_some() => {
+            bail!("{AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE}")
         }
-        return Ok(ResolvedInitialSessionMode {
-            mode,
-            explicit: true,
-            warning: None,
-        });
+        (Some(SessionMode::Auto), Some(false)) => Ok(InitialSessionMode::AutoUnavailable),
+        (Some(mode), _) => Ok(InitialSessionMode::Selected(mode)),
+        (None, available) => Ok(InitialSessionMode::Default(
+            SessionMode::default_for_classifier(available.unwrap_or(false)),
+        )),
     }
-
-    Ok(ResolvedInitialSessionMode {
-        mode: SessionMode::default_for_classifier(has_classifier),
-        explicit: false,
-        warning: None,
-    })
 }
 
 pub(crate) struct AcpSessionPluginRefresherInputs {
@@ -449,7 +454,7 @@ impl WorkspaceRuntime {
         let resolved = match resolve_initial_session_mode(
             requested_mode,
             self.runtime.extensions.session_mode,
-            plugins.hook_runner.has_permission_classifier(),
+            Some(plugins.hook_runner.has_permission_classifier()),
         ) {
             Ok(resolved) => resolved,
             Err(err) => {
@@ -457,31 +462,25 @@ impl WorkspaceRuntime {
                 return Err(err);
             }
         };
-        if let Some(warning) = resolved.warning {
-            tracing::warn!("{warning}");
-        }
-        Ok(self.assemble_agent_with_plugins(inputs, plugins, Some(resolved.mode)))
+        Ok(self.assemble_agent_with_plugins(inputs, plugins, resolved.noninteractive_mode()))
     }
 
     pub(crate) fn assemble_agent_without_plugins(
         &self,
         mut inputs: AssembleAgentInputs,
-        requested_mode: Option<SessionMode>,
+        mode: SessionMode,
     ) -> AssembledAgent {
         let channels = std::mem::take(&mut inputs.channels);
         let plugins = self.empty_plugins(channels, inputs.model_resolver.clone());
-        self.assemble_agent_with_plugins(inputs, plugins, requested_mode)
+        self.assemble_agent_with_plugins(inputs, plugins, mode)
     }
 
     fn assemble_agent_with_plugins(
         &self,
         mut inputs: AssembleAgentInputs,
         plugins: WorkspacePlugins,
-        requested_mode: Option<SessionMode>,
+        mode: SessionMode,
     ) -> AssembledAgent {
-        let mode = requested_mode.unwrap_or_else(|| {
-            SessionMode::default_for_classifier(plugins.hook_runner.has_permission_classifier())
-        });
         inputs.agent_cfg.session_mode = mode;
         *write_unpoisoned(&plugins.host_callback.session_mode_handle()) = mode;
 
@@ -601,14 +600,10 @@ impl WorkspaceRuntime {
         config_name_override: Option<&str>,
         host_callback: Arc<WorkspaceHostCallback>,
         lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
-        reloaded_extensions: Option<WorkspaceExtensions>,
+        reloaded_extensions: WorkspaceExtensions,
     ) -> Result<PreparedSinglePlugin> {
-        let plugin_configs = reloaded_extensions
-            .as_ref()
-            .map_or(self.runtime.extensions.plugins.as_slice(), |ext| {
-                ext.plugins.as_slice()
-            });
-        let Some(plugin_cfg) = find_plugin_config(plugin_configs, target, config_name_override)
+        let Some(plugin_cfg) =
+            find_plugin_config(&reloaded_extensions.plugins, target, config_name_override)
         else {
             bail!("plugin `{target}` is not configured");
         };

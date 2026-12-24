@@ -197,7 +197,7 @@ pub struct Config {
     /// Optional maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks
     /// allowed in a single agent run.
     pub max_stop_blocks: Option<usize>,
-    /// Optional default session permission mode (`auto`, `plan`, `manual`, `yolo`).
+    /// Default [`SessionMode`] unless overridden by the CLI.
     pub session_mode: Option<SessionMode>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
     pub theme: Option<String>,

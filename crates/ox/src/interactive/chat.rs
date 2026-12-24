@@ -32,9 +32,10 @@ use crate::doctor::DoctorArgs;
 use crate::runtime::{ModelRuntime, resolve_default_config_path};
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, PluginApplyInputs, PluginChannels, PreparedSinglePlugin,
-    PreparedWorkspacePlugins, ResolveWorkspaceOptions, WorkspaceHostCallback, WorkspaceRuntime,
-    discover_skills, resolve_initial_session_mode, shutdown_plugins, start_peer_session_handle,
+    AssembleAgentInputs, InitialSessionMode, PluginApplyInputs, PluginChannels,
+    PreparedSinglePlugin, PreparedWorkspacePlugins, ResolveWorkspaceOptions, WorkspaceHostCallback,
+    WorkspaceRuntime, discover_skills, resolve_initial_session_mode, shutdown_plugins,
+    start_peer_session_handle,
 };
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
@@ -54,64 +55,6 @@ async fn shutdown_team_and_plugins(team: Option<&Arc<TeamHandle>>, plugins: &[Ar
         _ = team.shutdown_all().await;
     }
     shutdown_plugins(plugins).await;
-}
-
-struct ChatStartupSessionMode {
-    initial_mode: PermissionSessionMode,
-    explicit: bool,
-    requested_mode: Option<PermissionSessionMode>,
-    auto_unavailable_warning: bool,
-}
-
-impl ChatStartupSessionMode {
-    fn apply(self, app: App) -> App {
-        let app = app.with_user_selected_session_mode(self.explicit);
-        if let Some(mode) = self.requested_mode {
-            app.with_requested_session_mode(mode)
-        } else if self.auto_unavailable_warning {
-            app.with_auto_mode_unavailable_notice()
-        } else {
-            app
-        }
-    }
-}
-
-fn resolve_chat_startup_session_mode(
-    ws: &WorkspaceRuntime,
-    cli_mode: Option<PermissionSessionMode>,
-    has_plugins: bool,
-) -> Result<ChatStartupSessionMode> {
-    let has_command_classifier = ws
-        .runtime
-        .extensions
-        .hooks
-        .iter()
-        .any(|hook| hook.event == HookEvent::PermissionRequest);
-    if has_plugins
-        && !has_command_classifier
-        && matches!(
-            cli_mode.or(ws.runtime.extensions.session_mode),
-            Some(PermissionSessionMode::Auto)
-        )
-    {
-        return Ok(ChatStartupSessionMode {
-            initial_mode: PermissionSessionMode::Manual,
-            explicit: false,
-            requested_mode: Some(PermissionSessionMode::Auto),
-            auto_unavailable_warning: false,
-        });
-    }
-    let resolved = resolve_initial_session_mode(
-        cli_mode,
-        ws.runtime.extensions.session_mode,
-        has_command_classifier,
-    )?;
-    Ok(ChatStartupSessionMode {
-        initial_mode: resolved.mode,
-        explicit: resolved.explicit,
-        requested_mode: None,
-        auto_unavailable_warning: resolved.warning.is_some(),
-    })
 }
 
 pub(super) async fn build_chat_agent(
@@ -154,7 +97,7 @@ pub(super) async fn build_chat_agent(
             session_store: session_store.clone(),
             team_event_tx: Some(team_event_tx),
         },
-        Some(startup_mode.initial_mode),
+        startup_mode.mode(),
     );
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
     if assembled.team.is_none() {
@@ -180,7 +123,7 @@ pub(super) async fn build_chat_agent(
             mailbox_notify,
         );
         attach_chat_session(
-            startup_mode.apply(app),
+            startup_mode.apply_to_app(app),
             assembled.agent,
             session_store.clone(),
             session_mode.as_ref(),
@@ -240,6 +183,31 @@ async fn resolve_chat_workspace(
     );
     let doctor_args = build_chat_doctor_args(chat, &ws);
     Ok((ws, skills, doctor_args))
+}
+
+fn resolve_chat_startup_session_mode(
+    ws: &WorkspaceRuntime,
+    cli_mode: Option<PermissionSessionMode>,
+    has_plugins: bool,
+) -> Result<InitialSessionMode> {
+    let extensions = &ws.runtime.extensions;
+    let command_classifier = extensions
+        .hooks
+        .iter()
+        .any(|hook| hook.event == HookEvent::PermissionRequest);
+    let available = (command_classifier || !has_plugins).then_some(command_classifier);
+    resolve_initial_session_mode(cli_mode, extensions.session_mode, available)
+}
+
+impl InitialSessionMode {
+    fn apply_to_app(self, app: App) -> App {
+        match self {
+            Self::Default(_) => app,
+            Self::Selected(_) => app.with_user_selected_session_mode(),
+            Self::PendingAuto => app.with_pending_auto_mode(),
+            Self::AutoUnavailable => app.with_auto_mode_unavailable_notice(),
+        }
+    }
 }
 
 fn configure_chat_app_runtime(
@@ -583,13 +551,12 @@ impl PluginReloader for WorkspacePluginReloader {
 
     async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {
         let ws = self.current_ws();
-        let reloaded_extensions = Some(
-            ws.reload_extensions(
+        let reloaded_extensions = ws
+            .reload_extensions(
                 self.config_path.as_deref(),
                 self.default_config_path.as_deref(),
             )
-            .await?,
-        );
+            .await?;
         let config_override = lock_unpoisoned(&self.manifest_to_config).get(name).cloned();
         let prepared = ws
             .prepare_single_plugin(
@@ -609,13 +576,13 @@ impl PluginReloader for WorkspacePluginReloader {
         name: &str,
         prepared: PreparedPlugins,
     ) -> SinglePluginReloadOutcome {
-        let Ok(mut prepared) = prepared.downcast::<PreparedSinglePlugin>() else {
+        let Ok(prepared) = prepared.downcast::<PreparedSinglePlugin>() else {
             return SinglePluginReloadOutcome::Single {
                 client: None,
                 error: Some("internal error: mismatched prepared single plugin payload".to_owned()),
             };
         };
-        let ws = self.swap_reloaded_extensions(prepared.reloaded_extensions.take());
+        let ws = self.swap_reloaded_extensions(Some(prepared.reloaded_extensions));
 
         self.host_callback
             .fail_plugin_tasks(name, "plugin reloaded");

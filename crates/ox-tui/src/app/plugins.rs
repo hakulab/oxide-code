@@ -271,6 +271,12 @@ impl App {
         self.sync_plugin_inspector();
     }
 
+    pub(crate) fn fail_single_plugin_prepare(&mut self, target: &str, reason: &str) {
+        _ = self.reloading_plugins.remove(target);
+        self.sync_plugin_inspector();
+        self.push_system_message(format!("failed to reload plugin `{target}`: {reason}"));
+    }
+
     pub(crate) fn begin_service_restart(&mut self, plugin: String, service: String) {
         _ = self.restarting_services.insert((plugin, service));
         self.sync_plugin_inspector();

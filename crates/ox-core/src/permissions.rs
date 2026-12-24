@@ -19,7 +19,7 @@ use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
 /// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
 /// permission classifier.
-pub const AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE: &str = "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest hook";
+pub const AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE: &str = "Auto mode requires a permission classifier: enable [file_edits] or [auto_classifier] in guard.toml (ox-plugin-guard) or configure a PermissionRequest command hook";
 
 /// Runtime inputs for [`evaluate_tool_permission`] and [`evaluate_permission_request`].
 pub struct PermissionGateContext<'a> {
@@ -238,16 +238,15 @@ async fn evaluate_permission_inner(
 
     let unsandboxed_bash = is_unsandboxed_bash(request);
 
-    let mut matched_permission_hook = false;
-    let hook_outcome = if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
-        let perm_input = build_permission_hook_input(ctx, request);
-        matched_permission_hook = ctx.hooks.has_matching_hook(&perm_input);
-        ctx.hooks
-            .evaluate_permission_cancellable(&perm_input, ctx.cancel)
-            .await
-    } else {
-        None
-    };
+    let (hook_outcome, classifier_matched) =
+        if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
+            let perm_input = build_permission_hook_input(ctx, request);
+            ctx.hooks
+                .evaluate_permission_cancellable(&perm_input, ctx.cancel)
+                .await
+        } else {
+            (None, false)
+        };
 
     if ctx.cancel.is_some_and(CancellationToken::is_cancelled) {
         return PermissionCheckOutcome {
@@ -296,7 +295,7 @@ async fn evaluate_permission_inner(
     let default_reason = requires_approval
         .then_some(default_approval_reason(
             ctx.session_mode,
-            matched_permission_hook,
+            classifier_matched,
         ))
         .filter(|reason| !reason.is_empty());
     let effective_reason = unsandboxed_reason
@@ -341,11 +340,11 @@ fn format_unsandboxed_bash_reason(request: &PermissionRequest<'_>) -> String {
     }
 }
 
-const fn default_approval_reason(mode: SessionMode, matched_permission_hook: bool) -> &'static str {
+const fn default_approval_reason(mode: SessionMode, classifier_matched: bool) -> &'static str {
     match mode {
         SessionMode::Manual => "Manual mode requires approval",
         SessionMode::Auto => {
-            if matched_permission_hook {
+            if classifier_matched {
                 "Auto mode classifier did not approve this tool"
             } else {
                 "Auto mode requires approval (no classifier matched this tool)"

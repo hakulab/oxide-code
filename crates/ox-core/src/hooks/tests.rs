@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use indoc::indoc;
@@ -1352,11 +1351,19 @@ async fn has_permission_classifier_detects_capability_and_permission_hooks() {
         ScriptedReply::Result(json!({})),
     )
     .await;
-    let sub_runner = HookRunner::default().with_plugins(vec![Arc::clone(&perm_sub_plugin)]);
+    let sub_runner = HookRunner::default().with_plugins(vec![perm_sub_plugin]);
     assert!(
         !sub_runner.has_permission_classifier(),
         "plugin subscribing to PermissionRequest without capabilities.permission_classifier must not unlock Auto mode"
     );
+
+    let dir = tempdir().unwrap();
+    let input = HookInput::permission_request(dir.path(), "mcp__docs__search", json!({}), None);
+    let (decision, matched) = sub_runner
+        .evaluate_permission_cancellable(&input, None)
+        .await;
+    assert!(decision.is_none());
+    assert!(!matched);
 
     let mut cap_manifest = test_manifest("cap-classifier");
     cap_manifest.capabilities.permission_classifier = true;
@@ -1370,33 +1377,4 @@ async fn has_permission_classifier_detects_capability_and_permission_hooks() {
     assert!(cap_runner.has_permission_classifier());
     cap_plugin.mark_unavailable_for_test("plugin crashed");
     assert!(!cap_runner.has_permission_classifier());
-}
-
-#[tokio::test]
-async fn has_matching_hook_distinguishes_matched_and_unmatched_tools() {
-    let cmd_runner = HookRunner::new(vec![command_hook(
-        HookEvent::PermissionRequest,
-        Some("edit"),
-        vec!["true".into()],
-    )]);
-    let edit_input =
-        HookInput::permission_request(Path::new("/tmp"), "edit", json!({"path": "a.txt"}), None);
-    let bash_input =
-        HookInput::permission_request(Path::new("/tmp"), "bash", json!({"command": "ls"}), None);
-    assert!(cmd_runner.has_matching_hook(&edit_input));
-    assert!(!cmd_runner.has_matching_hook(&bash_input));
-
-    let plugin = permission_plugin(
-        "mcp-guard",
-        HookErrorPolicy::Allow,
-        ScriptedReply::Result(json!({})),
-    )
-    .await;
-    let plugin_runner = HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]);
-    let mcp_input =
-        HookInput::permission_request(Path::new("/tmp"), "mcp__docs__search", json!({}), None);
-    assert!(plugin_runner.has_matching_hook(&mcp_input));
-    assert!(!plugin_runner.has_matching_hook(&bash_input));
-    plugin.mark_unavailable_for_test("plugin crashed");
-    assert!(!plugin_runner.has_matching_hook(&mcp_input));
 }

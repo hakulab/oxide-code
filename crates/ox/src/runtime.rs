@@ -60,7 +60,8 @@ impl WorkspaceExtensions {
             crate::workspace::merge_inline_plugin_tables(&cfg.plugins, &cfg.mcp, &cfg.guard)
                 .with_context(|| match path {
                     Some(path) => {
-                        format!("invalid inline plugin configuration in {}", path.display())
+                        let path = path.display();
+                        format!("invalid inline plugin configuration in {path}")
                     }
                     None => "invalid inline plugin configuration in bundled packages".to_owned(),
                 })?;
@@ -384,7 +385,10 @@ pub(crate) async fn load_workspace_config(
     let loaded = tokio::task::spawn_blocking(move || source.load_with_bundled(&bundled_dirs))
         .await
         .context("config loader task panicked")?
-        .with_context(|| format!("failed to read config {}", path.display()))?;
+        .with_context(|| {
+            let path = path.display();
+            format!("failed to read config {path}")
+        })?;
     let path = (!is_empty_dir_fallback(is_dir_fallback, &loaded)).then_some(path);
     Ok((loaded, path))
 }

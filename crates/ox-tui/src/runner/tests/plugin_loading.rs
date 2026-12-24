@@ -37,7 +37,7 @@ use super::super::{
 use super::{
     RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost, wait_for_frame, wait_for_frame_containing,
 };
-use crate::app::{App, PluginLoadKind};
+use crate::app::{App, PluginLoadKind, TranscriptEntry};
 use crate::test_support::{ctrl, key};
 
 #[tokio::test]
@@ -55,10 +55,11 @@ async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_read
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
+        assert!(!reload_config);
 
         let loading_frame = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
         assert!(loading_frame.contains("Loading plugins..."));
@@ -127,10 +128,11 @@ async fn submit_while_loading_queues_pending_submit_and_auto_dispatches_on_ready
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
+        assert!(!reload_config);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "hello plugins");
@@ -227,10 +229,11 @@ async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatchin
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
+        assert!(!reload_config);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "cancel me");
@@ -321,10 +324,11 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
         send_text(&event_tx, "/plugin reload");
         _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
 
-        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
             .await
             .expect("reload prepare should start")
             .expect("reload prepare started signal");
+        assert!(reload_config);
         _ = wait_for_frame_containing(&mut frames_rx, "Reloading plugins...").await;
 
         send_text(&event_tx, "still responsive");
@@ -400,10 +404,11 @@ async fn prepare_error_clears_loading_notice_surfaces_error_and_dispatches_queue
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
+        assert!(!reload_config);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         send_text(&event_tx, "proceed anyway");
@@ -483,10 +488,11 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
     let reloader_for_apply = Arc::clone(&reloader);
 
     let driver = async {
-        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+        let reload_config = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
             .await
             .expect("prepare should start")
             .expect("prepare started signal");
+        assert!(!reload_config);
         _ = wait_for_frame_containing(&mut frames_rx, "Loading plugins...").await;
 
         gate_tx
@@ -605,27 +611,36 @@ async fn service_restart_rpc_updates_inspector_in_place_and_falls_back_when_unsu
 }
 
 #[tokio::test]
-async fn prepared_single_plugin_error_retains_existing_client_handle_on_app() {
+async fn failed_single_plugin_preparation_preserves_live_plugin_state() {
     let client = mock_named_plugin("alpha").await;
     let mut app = App::new(TEST_MODEL).with_plugins(vec![Arc::clone(&client)]);
     let mut host = TestHost::<TestBackend>::default();
 
-    apply_single_plugin_task_outcome(
-        &mut app,
-        SinglePluginTaskOutcome {
-            target: "alpha".to_owned(),
-            payload: SinglePluginPayload::Prepared(Err(anyhow!("prepare_one failed"))),
-        },
-        &mut host,
-    );
+    for unavailable in [false, true] {
+        if unavailable {
+            app.mark_plugin_unavailable_with_reason("alpha", "plugin crashed");
+        }
+        app.begin_single_plugin_reload("alpha".to_owned());
+        apply_single_plugin_task_outcome(
+            &mut app,
+            SinglePluginTaskOutcome {
+                target: "alpha".to_owned(),
+                payload: SinglePluginPayload::Prepared(Err(anyhow!("prepare_one failed"))),
+            },
+            &mut host,
+        );
 
-    assert_eq!(app.plugins().len(), 1);
-    assert!(app.plugin_by_name("alpha").is_some());
-    assert!(app.unavailable_plugins().contains("alpha"));
-    assert_eq!(
-        app.unavailable_plugin_reason("alpha"),
-        Some("prepare_one failed")
-    );
+        assert!(!app.is_reloading_plugin("alpha"));
+        assert!(Arc::ptr_eq(&app.plugins()[0], &client));
+        assert_eq!(app.unavailable_plugins().contains("alpha"), unavailable);
+        assert_eq!(
+            app.unavailable_plugin_reason("alpha"),
+            unavailable.then_some("plugin crashed")
+        );
+        assert!(
+            matches!(app.entries().last(), Some(TranscriptEntry::System(msg)) if msg.contains("prepare_one failed"))
+        );
+    }
 }
 
 #[tokio::test]
@@ -752,7 +767,9 @@ fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_re
 
     let recorded = Arc::new(Mutex::new(Vec::new()));
     let mut host = make_host(Arc::clone(&recorded));
-    let mut app = App::new(TEST_MODEL).with_permission_classifier(true);
+    let mut app = App::new(TEST_MODEL)
+        .with_permission_classifier(true)
+        .with_pending_auto_mode();
     app.set_input("/mode manual".into());
     _ = app.handle_key(key(KeyCode::Enter));
     assert!(app.user_selected_session_mode());
@@ -779,7 +796,7 @@ fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_re
     let mut host = make_host(Arc::clone(&recorded));
     let mut app = App::new(TEST_MODEL)
         .with_permission_classifier(false)
-        .with_requested_session_mode(SessionMode::Auto);
+        .with_pending_auto_mode();
     reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Startup);
     assert_eq!(app.session_mode(), SessionMode::Manual);
     assert_eq!(
@@ -797,7 +814,7 @@ fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_re
     let mut host = make_host(Arc::clone(&recorded));
     let mut app = App::new(TEST_MODEL)
         .with_permission_classifier(true)
-        .with_requested_session_mode(SessionMode::Auto);
+        .with_pending_auto_mode();
     reconcile_session_mode_after_plugin_load(&mut app, &mut host, PluginLoadKind::Startup);
     assert_eq!(app.session_mode(), SessionMode::Auto);
     assert_eq!(
@@ -1007,7 +1024,7 @@ async fn service_restart_refreshes_dynamic_prompt_sections() {
 }
 
 struct FakePluginReloader {
-    started_tx: mpsc::UnboundedSender<()>,
+    started_tx: mpsc::UnboundedSender<bool>,
     gates: Mutex<VecDeque<oneshot::Receiver<Result<PluginReloadOutcome>>>>,
     apply_count: AtomicUsize,
 }
@@ -1015,7 +1032,7 @@ struct FakePluginReloader {
 impl FakePluginReloader {
     fn new(
         gates: Vec<oneshot::Receiver<Result<PluginReloadOutcome>>>,
-    ) -> (Arc<Self>, mpsc::UnboundedReceiver<()>) {
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<bool>) {
         let (started_tx, started_rx) = mpsc::unbounded_channel();
         let reloader = Arc::new(Self {
             started_tx,
@@ -1032,8 +1049,8 @@ impl FakePluginReloader {
 
 #[async_trait]
 impl PluginReloader for FakePluginReloader {
-    async fn prepare(&self, _reload_config: bool) -> Result<PreparedPlugins> {
-        _ = self.started_tx.send(());
+    async fn prepare(&self, reload_config: bool) -> Result<PreparedPlugins> {
+        _ = self.started_tx.send(reload_config);
         let rx = self
             .gates
             .lock()

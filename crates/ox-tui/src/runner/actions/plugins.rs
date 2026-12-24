@@ -343,8 +343,7 @@ pub(in crate::runner) fn reconcile_session_mode_after_plugin_load<B, H>(
     H: RunnerHost<B>,
 {
     let has_classifier = app.has_permission_classifier();
-    let requested_auto = kind == PluginLoadKind::Startup
-        && app.take_requested_session_mode() == Some(SessionMode::Auto);
+    let requested_auto = kind == PluginLoadKind::Startup && app.take_pending_auto_mode();
     if kind == PluginLoadKind::Startup && !app.user_selected_session_mode() {
         if has_classifier && app.session_mode() == SessionMode::Manual {
             host.set_session_mode(SessionMode::Auto);
@@ -495,8 +494,7 @@ pub(in crate::runner) fn apply_single_plugin_task_outcome<B, H>(
         }
 
         SinglePluginPayload::Prepared(Err(err)) => {
-            let msg = format!("{err:#}");
-            app.apply_single_plugin_reload(&outcome.target, None, Some(&msg), true);
+            app.fail_single_plugin_prepare(&outcome.target, &format!("{err:#}"));
         }
 
         SinglePluginPayload::InPlace(Ok(client)) => {

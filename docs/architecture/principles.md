@@ -52,8 +52,7 @@ Concrete designs in the current codebase illustrate how overlapping features col
 - **Unified attachments (`ContentBlock::Attachment`)**: File attachments, clipboard images, and large bracketed text pastes (`text/plain` via [`insert_pasted_text`][tokens-rs]) all flow through [`ContentBlock::Attachment`][message-rs] and the content-addressed `blobs` table. Large pastes require no separate paste store, custom replay path, or special token accounting (see [TUI][tui-attachments] and [Sessions]).
 - **Cooperative background promotion (`DetachHandle` + `BackgroundTaskStore`)**: Foreground and background execution share one task model. Arming a [`DetachHandle`][agent-rs] lets an interactive frontend signal `task/detach` (`Ctrl+B Ctrl+B`) to promote a running `bash` command into [`BackgroundTaskStore`][tools-tasks] or promote a foreground `invoke_subagent` call into a background subagent while keeping live output intact (see [Subagents] and [Plugin Methods]).
 - **Opaque UI pass-through (`ox-protocol`)**: Tool `display` payloads (`ToolDisplay`) and fullscreen plugin `view` payloads (`PluginViewPayload`) are defined in [`ox-protocol`][ox-protocol] and pass through `ox-core` as opaque JSON. `ox-core` stays frontend-agnostic while `ox-tui` decodes, sanitizes, and clamps UI payloads to terminal bounds (see [Plugin UI]).
-
-An open RFC in [#1846][issue-1846] (Unified Session Host Daemon) explores extending this orthogonal-primitives decomposition to session hosting (`Session`, `Daemon`, and `Client`) so TUI, CLI, and ACP clients can share one daemon-managed session lifecycle. That proposal is an open design direction and is not shipped.
+- **Shared session host (`SessionHost`)**: [`ox run --daemon` and `ox acp --daemon`][CLI] use the same ACP session host over a Unix socket. The first submits a prompt and streams the result. The second forwards ACP requests from a client.
 
 ## Single Source of Truth and One-Way Projections
 
@@ -91,11 +90,11 @@ In `oxide-code`, familiar concepts from Claude Code, Codex, Cursor, DeepSeek Har
 
 [agent-rs]: ../../crates/ox-core/src/agent.rs
 [Architecture Overview]: overview.md
+[CLI]: ../reference/core/cli.md
 [Compaction]: ../reference/core/compaction.md
 [Configuration]: ../reference/core/configuration.md
 [Guard Plugin]: ../../plugins/ox-plugin-guard/README.md
 [Hooks]: ../reference/extensions/hooks.md
-[issue-1846]: https://github.com/hakulab/oxide-code/issues/1846
 [MCP Plugin]: ../../plugins/ox-plugin-mcp/README.md
 [message-rs]: ../../crates/ox-core/src/message.rs
 [Official Plugins]: ../reference/plugins/index.md

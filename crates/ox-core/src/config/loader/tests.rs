@@ -221,6 +221,7 @@ fn merge_preserves_non_empty_scalars_across_layers() {
         root.join("config.toml"),
         indoc! {r#"
             default_model = "primary"
+            session_mode = "plan"
             theme = "catppuccin-mocha"
         "#},
     )
@@ -230,12 +231,19 @@ fn merge_preserves_non_empty_scalars_across_layers() {
         root.join("config.d/10-override.toml"),
         indoc! {r#"
             default_model = "   "
+            session_mode = "manual"
             theme = ""
         "#},
     )
     .unwrap();
 
-    let loaded = Config::load_from_dir(root).unwrap();
+    fs::write(root.join("config.d/20-empty.toml"), r#"session_mode = """#).unwrap();
+
+    let loaded = Config::load_from_dir_with_bundled(root, &[]).unwrap();
+    assert_eq!(
+        loaded.config.session_mode,
+        Some(crate::permissions::SessionMode::Manual)
+    );
     assert_eq!(loaded.config.default_model.as_deref(), Some("primary"));
     assert_eq!(loaded.config.theme.as_deref(), Some("catppuccin-mocha"));
 }
@@ -621,25 +629,6 @@ fn package_root_rejects_scalar_overrides() {
         );
         fs::remove_file(&target).unwrap();
     }
-}
-
-#[test]
-fn load_from_dir_layers_session_mode_across_config_and_dropins() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::create_dir_all(root.join("config.d")).unwrap();
-    fs::write(root.join("config.toml"), "session_mode = \"plan\"\n").unwrap();
-    fs::write(
-        root.join("config.d/10-mode.toml"),
-        "session_mode = \"manual\"\n",
-    )
-    .unwrap();
-
-    let loaded = Config::load_from_dir_with_bundled(root, &[]).unwrap();
-    assert_eq!(
-        loaded.config.session_mode,
-        Some(crate::permissions::SessionMode::Manual)
-    );
 }
 
 #[test]

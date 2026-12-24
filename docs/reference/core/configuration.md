@@ -181,7 +181,7 @@ env = { RUST_LOG = "info" }
 | ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `default_model`   | `string`  | None    | Key in `[models]` used when neither `--model` nor the selected profile specifies a model                                            |
 | `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
-| `session_mode`    | `string`  | None    | Default [session mode][Permissions] (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`), overridden by `--mode`                           |
+| `session_mode`    | `string`  | None    | Default [session mode][Permissions], overridden by `--mode`                                                                         |
 | `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
 | `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
 

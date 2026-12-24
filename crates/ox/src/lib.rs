@@ -250,7 +250,7 @@ pub(crate) struct WorkspaceArgs {
     /// Trust the working directory to load project-local workspace configuration and extensions.
     #[arg(long)]
     pub(crate) trust: bool,
-    /// Initial session permission mode (auto, plan, manual, yolo).
+    /// Start the session in auto, plan, manual, or yolo mode.
     #[arg(long, value_name = "MODE")]
     pub(crate) mode: Option<ox_core::permissions::SessionMode>,
 }

@@ -22,7 +22,7 @@ An active plugin declaring `capabilities.permission_classifier = true` (such as 
 
 Without a classifier, `ox` defaults to `Manual`, hides `Auto` from the mode picker and `Shift+Tab`, and shows a setup hint on `/mode auto`.
 
-- `--mode auto` fails at startup if no classifier is available.
+- `--mode auto` fails immediately if startup can determine that no classifier is available.
 - `session_mode = "auto"` falls back to `Manual` with a warning.
 - While the TUI loads plugins, either request can start in `Manual` and switch to `Auto` once a classifier loads. If none loads, the TUI warns and stays in `Manual`. A mode you select during startup takes precedence.
 
