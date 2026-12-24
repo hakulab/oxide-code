@@ -15,6 +15,8 @@ let
       pname,
       description,
       buildInputs ? [ ],
+      nativeBuildInputs ? [ ],
+      postFixup ? "",
     }:
     rustPlatform.buildRustPackage {
       inherit
@@ -22,13 +24,15 @@ let
         version
         src
         buildInputs
+        postFixup
         ;
       cargoLock.lockFile = ../Cargo.lock;
       cargoBuildFlags = [
         "-p"
         pname
       ];
-      nativeBuildInputs = pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ];
+      nativeBuildInputs =
+        pkgs.lib.optionals (buildInputs != [ ]) [ pkgs.pkg-config ] ++ nativeBuildInputs;
       # Tests run in CI via cargo test.
       doCheck = false;
       meta = {
@@ -53,6 +57,13 @@ let
       pkgs.aws-lc
       pkgs.sqlite
     ];
+    nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+      pkgs.makeBinaryWrapper
+    ];
+    postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+      wrapProgram $out/bin/ox \
+        --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.bubblewrap ]}
+    '';
   };
 
   workspacePlugins = pkgs.lib.filterAttrs (_: plugin: !plugin.external) plugins;
@@ -82,14 +93,6 @@ let
         cp -r ${pkgs.lib.cleanSource ../packages/default} $out/share/ox/packages/default
       '';
 
-  runtimeDeps = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.bubblewrap ];
-
-  wrapperArgs = [
-    "--prefix PATH : $out/bin"
-    "--prefix XDG_DATA_DIRS : $out/share"
-  ]
-  ++ pkgs.lib.optional (runtimeDeps != [ ]) "--suffix PATH : ${pkgs.lib.makeBinPath runtimeDeps}";
-
   oxWithPlugins = pkgs.symlinkJoin {
     name = "ox-${version}";
     paths = [
@@ -100,7 +103,8 @@ let
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
     postBuild = ''
       wrapProgram $out/bin/ox \
-        ${pkgs.lib.concatStringsSep " \\\n  " wrapperArgs}
+        --prefix PATH : $out/bin \
+        --prefix XDG_DATA_DIRS : $out/share
     '';
     meta = ox.meta // {
       description = "oxide-code with bundled official plugins and resources";
