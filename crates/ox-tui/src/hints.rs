@@ -14,6 +14,7 @@ pub const TUI_HINTS_FILENAME: &str = "tui-hints.json";
 pub const HINT_ID_COLLAPSED_TOOLS: &str = "builtin.collapsed_tools";
 pub const HINT_ID_TOOL_ERROR: &str = "builtin.tool_error";
 pub const HINT_ID_LONG_INPUT: &str = "builtin.long_input";
+pub const HINT_ID_CLEAR_INPUT: &str = "builtin.clear_input";
 pub const HINT_ID_SHELL_PREFIX: &str = "builtin.shell_prefix";
 
 #[must_use]
@@ -287,14 +288,43 @@ impl HintEngine {
         }
 
         let selected = self.select_best(ctx)?;
-        let record = self.records.entry(selected.id.clone()).or_default();
+        Some(self.activate_hint(selected.id, selected.text, ctx.now_ms, store))
+    }
+
+    pub fn try_activate_contextual(
+        &mut self,
+        id: &str,
+        text: impl Into<String>,
+        now_ms: u64,
+        store: Option<&mut HintStore>,
+    ) -> Option<&ActiveHint> {
+        if !self.config.enabled {
+            self.active = None;
+            return None;
+        }
+        if self.active.is_some()
+            || !self.min_interval_elapsed(now_ms)
+            || !self.is_record_eligible(id, self.config.max_shows_per_hint, now_ms)
+        {
+            return None;
+        }
+        Some(self.activate_hint(id.to_owned(), text.into(), now_ms, store))
+    }
+
+    fn activate_hint(
+        &mut self,
+        id: String,
+        text: String,
+        now_ms: u64,
+        store: Option<&mut HintStore>,
+    ) -> &ActiveHint {
+        let record = self.records.entry(id.clone()).or_default();
         record.shown_count = record.shown_count.saturating_add(1);
-        record.last_shown_ms = ctx.now_ms;
-        self.last_any_shown_ms = Some(ctx.now_ms);
+        record.last_shown_ms = now_ms;
+        self.last_any_shown_ms = Some(now_ms);
 
         if let Some(store) = store {
-            let hint_id = selected.id.clone();
-            let now_ms = ctx.now_ms;
+            let hint_id = id.clone();
             store.update(|map| {
                 let entry = map.entry(hint_id).or_default();
                 entry.shown_count = entry.shown_count.saturating_add(1);
@@ -302,11 +332,7 @@ impl HintEngine {
             });
         }
 
-        self.active = Some(ActiveHint {
-            id: selected.id,
-            text: selected.text,
-        });
-        self.active.as_ref()
+        self.active.insert(ActiveHint { id, text })
     }
 
     pub fn dismiss_active(&mut self, store: Option<&mut HintStore>) -> bool {
@@ -400,10 +426,14 @@ impl HintEngine {
         } else {
             self.config.max_shows_per_hint.min(1)
         };
+        self.is_record_eligible(&spec.id, max_shows, ctx.now_ms)
+    }
+
+    fn is_record_eligible(&self, hint_id: &str, max_shows: u32, now_ms: u64) -> bool {
         if max_shows == 0 {
             return false;
         }
-        let Some(record) = self.records.get(&spec.id) else {
+        let Some(record) = self.records.get(hint_id) else {
             return true;
         };
         if record.dismissed || record.demonstrated || record.shown_count >= max_shows {
@@ -413,7 +443,7 @@ impl HintEngine {
             return true;
         }
         let cooldown_ms = self.config.cooldown_secs.saturating_mul(1000);
-        ctx.now_ms.saturating_sub(record.last_shown_ms) >= cooldown_ms
+        now_ms.saturating_sub(record.last_shown_ms) >= cooldown_ms
     }
 }
 

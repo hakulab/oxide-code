@@ -15,7 +15,7 @@ use super::{
     App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
     TranscriptEntry,
 };
-use crate::hints::HINT_ID_COLLAPSED_TOOLS;
+use crate::hints::{HINT_ID_CLEAR_INPUT, HINT_ID_COLLAPSED_TOOLS};
 use crate::input::keymap::CommandId;
 use crate::input::paste::normalize_pasted_text;
 use crate::input::plain_char;
@@ -426,6 +426,9 @@ impl App {
             }
             other => apply_text_input_command(&mut side.input, other),
         };
+        if command == CommandId::ClearInput {
+            self.mark_hint_feature_used(HINT_ID_CLEAR_INPUT);
+        }
         if mutated {
             self.activity.record_typing(now);
         }

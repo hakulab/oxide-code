@@ -23,7 +23,8 @@ use super::super::{
 };
 use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
 use crate::hints::{
-    HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT, HINT_ID_SHELL_PREFIX, HINT_ID_TOOL_ERROR,
+    HINT_ID_CLEAR_INPUT, HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT, HINT_ID_SHELL_PREFIX,
+    HINT_ID_TOOL_ERROR,
 };
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome};
@@ -1287,6 +1288,150 @@ fn editor_action_retires_long_input_hint() {
         editor_app.active_hint().map(|h| h.id.as_str()),
         Some(HINT_ID_SHELL_PREFIX)
     );
+}
+
+#[test]
+fn partial_line_kill_hint_fires_on_multiline_kill_with_active_keybinding() {
+    let mut kill_start_app = test_app_no_hint_cooldown();
+    kill_start_app.set_input("line1\nline2".to_owned());
+    kill_start_app.handle_key(ctrl('u'));
+    assert_eq!(kill_start_app.input(), "line1\n");
+    assert_eq!(
+        kill_start_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_CLEAR_INPUT)
+    );
+    assert_eq!(
+        kill_start_app.active_hint().map(|h| h.text.as_str()),
+        Some("Press Alt+U to clear the entire input")
+    );
+
+    let mut kill_end_app = test_app_no_hint_cooldown();
+    kill_end_app.set_input("line1\nline2".to_owned());
+    kill_end_app.handle_key(key(KeyCode::Home));
+    kill_end_app.handle_key(ctrl('k'));
+    assert_eq!(kill_end_app.input(), "line1\n");
+    assert_eq!(
+        kill_end_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_CLEAR_INPUT)
+    );
+    assert_eq!(
+        kill_end_app.active_hint().map(|h| h.text.as_str()),
+        Some("Press Alt+U to clear the entire input")
+    );
+
+    let rebound_table = toml::toml! {
+        "clear-input" = "ctrl+shift+u"
+    };
+    let rebound_cfg = crate::input::keymap::parse_keybindings_table(rebound_table)
+        .expect("rebound clear-input keybinding should parse");
+    let rebound_keymap =
+        crate::input::keymap::Keymap::from_config(&rebound_cfg).expect("rebound keymap");
+    let mut rebound_app = test_app_no_hint_cooldown().with_keymap(rebound_keymap);
+    rebound_app.set_input("line1\nline2".to_owned());
+    rebound_app.handle_key(ctrl('u'));
+    assert_eq!(
+        rebound_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_CLEAR_INPUT)
+    );
+    assert_eq!(
+        rebound_app.active_hint().map(|h| h.text.as_str()),
+        Some("Press Ctrl+Shift+U to clear the entire input")
+    );
+
+    let unbound_table = toml::toml! {
+        "clear-input" = []
+    };
+    let unbound_cfg = crate::input::keymap::parse_keybindings_table(unbound_table)
+        .expect("unbound clear-input keybinding should parse");
+    let unbound_keymap =
+        crate::input::keymap::Keymap::from_config(&unbound_cfg).expect("unbound keymap");
+    let mut unbound_app = test_app_no_hint_cooldown().with_keymap(unbound_keymap);
+    unbound_app
+        .hint_engine_mut()
+        .push_dynamic("plugin.unrelated", "Unrelated plugin hint", 10);
+    unbound_app.set_input("line1\nline2".to_owned());
+    unbound_app.handle_key(ctrl('u'));
+    assert_eq!(unbound_app.input(), "line1\n");
+    assert!(unbound_app.active_hint().is_none());
+}
+
+#[test]
+fn partial_line_kill_hint_skips_single_line_empty_and_noop_kills() {
+    let mut single_u = test_app_no_hint_cooldown();
+    single_u.set_input("hello world".to_owned());
+    single_u.handle_key(ctrl('u'));
+    assert_eq!(single_u.input(), "");
+    assert!(single_u.active_hint().is_none());
+
+    let mut single_mid_u = test_app_no_hint_cooldown();
+    single_mid_u.set_input("hello world".to_owned());
+    for _ in 0..5 {
+        single_mid_u.handle_key(key(KeyCode::Left));
+    }
+    single_mid_u.handle_key(ctrl('u'));
+    assert_eq!(single_mid_u.input(), "world");
+    assert!(single_mid_u.active_hint().is_none());
+
+    let mut single_k = test_app_no_hint_cooldown();
+    single_k.set_input("hello world".to_owned());
+    single_k.handle_key(ctrl('a'));
+    single_k.handle_key(ctrl('k'));
+    assert_eq!(single_k.input(), "");
+    assert!(single_k.active_hint().is_none());
+
+    let mut empty_multiline = test_app_no_hint_cooldown();
+    empty_multiline.set_input("\n".to_owned());
+    empty_multiline.handle_key(key(KeyCode::Left));
+    empty_multiline.handle_key(ctrl('k'));
+    assert_eq!(empty_multiline.input(), "");
+    assert!(empty_multiline.active_hint().is_none());
+
+    let mut noop_multiline = test_app_no_hint_cooldown();
+    noop_multiline.set_input("line1\n".to_owned());
+    noop_multiline.handle_key(ctrl('u'));
+    assert_eq!(noop_multiline.input(), "line1\n");
+    assert!(noop_multiline.active_hint().is_none());
+}
+
+#[test]
+fn clear_input_action_retires_partial_line_kill_hint() {
+    let mut app = test_app_no_hint_cooldown();
+    app.set_input("line1\nline2".to_owned());
+    app.handle_key(ctrl('u'));
+    assert_eq!(
+        app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_CLEAR_INPUT)
+    );
+
+    app.handle_key(alt('u'));
+    assert_eq!(app.input(), "");
+    assert!(app.active_hint().is_none());
+
+    app.hint_engine_mut()
+        .push_dynamic("plugin.unrelated", "Unrelated plugin hint", 10);
+    app.set_input("again1\nagain2".to_owned());
+    app.handle_key(ctrl('u'));
+    assert_eq!(app.input(), "again1\n");
+    assert!(app.active_hint().is_none());
+
+    let mut side_chat_app = test_app_no_hint_cooldown();
+    side_chat_app.set_input("line1\nline2".to_owned());
+    side_chat_app.handle_key(ctrl('u'));
+    assert_eq!(
+        side_chat_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_CLEAR_INPUT)
+    );
+
+    side_chat_app.open_side_chat(None, "Clear test".into(), Vec::new(), 0);
+    type_text(&mut side_chat_app, "draft");
+    side_chat_app.handle_key(alt('u'));
+    assert!(side_chat_app.active_hint().is_none());
+
+    side_chat_app.close_side_chat();
+    side_chat_app.set_input("again1\nagain2".to_owned());
+    side_chat_app.handle_key(ctrl('u'));
+    assert_eq!(side_chat_app.input(), "again1\n");
+    assert!(side_chat_app.active_hint().is_none());
 }
 
 #[test]
