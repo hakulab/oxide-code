@@ -479,7 +479,7 @@ pub(super) fn render_pending_steering(
 fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
     let prefix = if ascii { "> Queued: " } else { "↳ Queued: " };
     let mut parts = Vec::new();
-    for block in &msg.content {
+    for block in msg.display_content() {
         match block {
             ContentBlock::Text { text } => {
                 if let Some(collapsed) = crate::sanitize_single_line_text(text) {

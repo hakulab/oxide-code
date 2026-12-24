@@ -1129,6 +1129,7 @@ async fn clear_preserves_history_and_the_prompt_queued_during_plugin_loading() {
             text: "follow up".into(),
         }],
         Vec::new(),
+        None,
     );
     app.set_input("/clear".into());
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
@@ -2732,6 +2733,7 @@ fn mailbox_turn_does_not_hijack_or_overwrite_session_title() {
         body: "Background build finished".into(),
         timestamp_ms: 0,
         sender_meta: None,
+        subagent_notification: None,
     };
 
     start_mailbox_turn(

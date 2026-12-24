@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use indoc::{formatdoc, writedoc};
+use ox_core::message::{SubagentNotification, SubagentNotificationStatus};
 
 use crate::app::{ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
@@ -128,6 +129,10 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
             </details>
         "}),
 
+        TranscriptEntry::SubagentNotification { notifications } => {
+            format_subagent_notifications(notifications)
+        }
+
         TranscriptEntry::Thinking(_)
         | TranscriptEntry::System(_)
         | TranscriptEntry::Markdown(_)
@@ -235,6 +240,56 @@ fn format_shell_entry(command: &str, output: &str, exit_code: Option<i32>) -> St
     }
 
     out
+}
+
+fn format_subagent_notifications(notifications: &[SubagentNotification]) -> Option<String> {
+    if notifications.is_empty() {
+        return None;
+    }
+    let sections: Vec<String> = notifications
+        .iter()
+        .map(|item| {
+            let name = &item.agent_name;
+            let status_label = item.status.as_str();
+            let mut out = formatdoc! {"
+                <details>
+                <summary>Subagent: <code>{name}</code> ({status_label})</summary>
+            "};
+            let body = if item.detail.trim().is_empty() {
+                item.summary.trim()
+            } else {
+                item.detail.trim()
+            };
+            if !body.is_empty() {
+                match item.status {
+                    SubagentNotificationStatus::Completed => {
+                        _ = writedoc!(
+                            out,
+                            "
+
+                            {body}
+                            "
+                        );
+                    }
+                    SubagentNotificationStatus::Failed => {
+                        let fence = safe_fence(body);
+                        _ = writedoc!(
+                            out,
+                            "
+
+                            {fence}
+                            {body}
+                            {fence}
+                            "
+                        );
+                    }
+                }
+            }
+            out.push_str("\n</details>\n");
+            out
+        })
+        .collect();
+    Some(sections.join("\n"))
 }
 
 fn safe_fence(content: &str) -> String {
@@ -469,5 +524,78 @@ mod tests {
         for (name, content, expected) in cases {
             assert_eq!(safe_fence(content), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn format_transcript_markdown_exports_subagent_notifications_as_details() {
+        let meta = ExportMetadata {
+            model: TEST_MODEL,
+            session_id: None,
+        };
+        assert_eq!(
+            format_transcript_markdown(
+                &[TranscriptEntry::SubagentNotification {
+                    notifications: Vec::new(),
+                }],
+                &meta,
+            ),
+            None
+        );
+
+        let entries = vec![TranscriptEntry::SubagentNotification {
+            notifications: vec![
+                SubagentNotification {
+                    agent_name: "researcher-1".into(),
+                    description: "Audit".into(),
+                    status: SubagentNotificationStatus::Completed,
+                    summary: "Found 2 items".into(),
+                    detail: "Found **2** items.".into(),
+                },
+                SubagentNotification {
+                    agent_name: "worker-2".into(),
+                    description: "Build".into(),
+                    status: SubagentNotificationStatus::Failed,
+                    summary: "API error 500".into(),
+                    detail: r#"{"error":"boom"}"#.into(),
+                },
+                SubagentNotification {
+                    agent_name: "quiet-3".into(),
+                    description: "Ping".into(),
+                    status: SubagentNotificationStatus::Completed,
+                    summary: "Fallback summary".into(),
+                    detail: "   ".into(),
+                },
+            ],
+        }];
+        let rendered = format_transcript_markdown(&entries, &meta).expect("export markdown");
+        let expected = formatdoc! {r#"
+            # Conversation Export
+
+            - **Model**: `{TEST_MODEL}`
+
+            <details>
+            <summary>Subagent: <code>researcher-1</code> (completed)</summary>
+
+            Found **2** items.
+
+            </details>
+
+            <details>
+            <summary>Subagent: <code>worker-2</code> (failed)</summary>
+
+            ```
+            {{"error":"boom"}}
+            ```
+
+            </details>
+
+            <details>
+            <summary>Subagent: <code>quiet-3</code> (completed)</summary>
+
+            Fallback summary
+
+            </details>
+        "#};
+        assert_eq!(rendered, expected);
     }
 }

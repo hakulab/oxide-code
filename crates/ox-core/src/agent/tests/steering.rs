@@ -688,6 +688,59 @@ fn steering_sender_pop_last_and_drain_are_atomic() {
 }
 
 #[test]
+fn pop_last_user_skips_peer_mail_and_preserves_fifo_order() {
+    let (tx, mut rx) = steering_channel();
+    tx.send(SteeringMessage::text("user-1"), SteeringMode::Queue)
+        .expect("queue user-1");
+    tx.send(SteeringMessage::peer_mail("peer-1"), SteeringMode::Queue)
+        .expect("queue peer-1");
+    tx.send(SteeringMessage::text("user-2"), SteeringMode::Interrupt)
+        .expect("queue user-2");
+    tx.send(SteeringMessage::peer_mail("peer-2"), SteeringMode::Queue)
+        .expect("queue peer-2");
+
+    assert_eq!(
+        tx.pop_last_user(),
+        Some((SteeringMessage::text("user-2"), SteeringMode::Interrupt))
+    );
+    assert_eq!(
+        tx.pop_last_user(),
+        Some((SteeringMessage::text("user-1"), SteeringMode::Queue))
+    );
+    assert_eq!(tx.pop_last_user(), None);
+
+    let remaining = rx.drain_and_reset();
+    assert_eq!(
+        remaining,
+        vec![
+            (SteeringMessage::peer_mail("peer-1"), SteeringMode::Queue),
+            (SteeringMessage::peer_mail("peer-2"), SteeringMode::Queue),
+        ]
+    );
+}
+
+#[test]
+fn steering_message_preserves_display_metadata_into_message() {
+    let raw = vec![ContentBlock::Text {
+        text: "run $review".into(),
+    }];
+    let steering = SteeringMessage::text("<skill name=\"review\">body</skill>\n\nrun $review")
+        .with_loaded_skills(vec!["review".into()])
+        .with_display(crate::message::MessageDisplay::UserPrompt {
+            content: raw.clone(),
+        });
+
+    assert_eq!(steering.display_content(), raw.as_slice());
+    let cloned_msg = steering.to_message();
+    assert_eq!(cloned_msg.display_content(), raw.as_slice());
+    assert_eq!(cloned_msg.loaded_skills, vec!["review"]);
+
+    let consumed_msg = steering.clone().into_message();
+    assert_eq!(consumed_msg, cloned_msg);
+    assert_eq!(steering.into_display_content(), raw);
+}
+
+#[test]
 fn steering_channel_close_semantics() {
     // Dropping receiver marks sender closed and returns Err with the payload.
     let (tx, rx) = steering_channel();

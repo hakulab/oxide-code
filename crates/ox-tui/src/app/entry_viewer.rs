@@ -124,6 +124,28 @@ pub(crate) fn entry_viewer_copy_text(entry: &TranscriptEntry) -> Option<String> 
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
 
+        TranscriptEntry::SubagentNotification { notifications } => {
+            let parts: Vec<String> = notifications
+                .iter()
+                .filter_map(|item| {
+                    let body = if item.detail.trim().is_empty() {
+                        item.summary.trim()
+                    } else {
+                        item.detail.trim()
+                    };
+                    if body.is_empty() {
+                        None
+                    } else if notifications.len() > 1 {
+                        let name = &item.agent_name;
+                        Some(format!("[{name}]\n{body}"))
+                    } else {
+                        Some(body.to_owned())
+                    }
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n\n"))
+        }
+
         TranscriptEntry::User(text)
         | TranscriptEntry::Assistant(text)
         | TranscriptEntry::System(text)

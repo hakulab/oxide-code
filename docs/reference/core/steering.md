@@ -36,8 +36,8 @@ Each queued steering entry pairs ordered text and attachment content blocks with
 
 Pending steering messages live in a single synchronized queue shared between the frontend and the active run:
 
-- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, queued items appear in a compact strip above the input box displaying their ordered text and attachment labels inline until injected or cleared.
-- **Atomic recall**: Popping the latest queued message happens atomically so it never races with the agent draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer recalls the queued item back into the composer with its inline attachment tokens in place for editing. When a turn ends with unfinished steering messages still queued, the TUI restores them in their inline order ahead of any existing draft.
+- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, the pending-steering strip above the input box filters to `SteeringOrigin::User`, displaying ordered user text and attachment labels inline until injected or cleared while leaving peer-mail entries hidden.
+- **Atomic recall**: Popping the latest queued message happens atomically so it never races with the agent draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer pops the latest `SteeringOrigin::User` item back into the composer with its inline attachment tokens in place for editing, leaving queued peer-mail entries untouched in FIFO order. When a turn ends with unfinished steering messages still queued, the TUI restores user-originated items in their inline order ahead of any existing draft.
 
 ## Persistence and Events
 

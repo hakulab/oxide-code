@@ -371,7 +371,7 @@ fn render_message(message: &Message) -> String {
     };
 
     let mut out = format!("[{role}]");
-    for block in &message.content {
+    for block in message.display_content() {
         match block {
             ContentBlock::Text { text } => {
                 _ = write!(out, "\n{text}");

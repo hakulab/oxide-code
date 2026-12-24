@@ -120,6 +120,7 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     }
 
     ensure_compaction_columns(&tx)?;
+    ensure_message_columns(&tx)?;
 
     tx.commit()?;
     Ok(())
@@ -133,6 +134,8 @@ const COMPACTION_V2_COLUMNS: &[(&str, &str)] = &[
     ("modified_files", "TEXT NOT NULL DEFAULT '[]'"),
     ("read_files", "TEXT NOT NULL DEFAULT '[]'"),
 ];
+
+const MESSAGE_V2_COLUMNS: &[(&str, &str)] = &[("display", "TEXT")];
 
 fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionError> {
     let mut select = tx.prepare("SELECT id, summary FROM compactions")?;
@@ -155,21 +158,48 @@ fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionErr
 }
 
 fn ensure_compaction_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
-    let mut stmt = tx.prepare("PRAGMA table_info(compactions)")?;
+    ensure_table_columns(tx, "compactions", COMPACTION_V2_COLUMNS)
+}
+
+fn ensure_message_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
+    ensure_table_columns(tx, "messages", MESSAGE_V2_COLUMNS)
+}
+
+fn ensure_table_columns(
+    tx: &Transaction<'_>,
+    table: &str,
+    columns: &[(&str, &str)],
+) -> Result<(), SessionError> {
+    let mut stmt = tx.prepare(&format!("PRAGMA table_info({table})"))?;
     let existing: HashSet<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
         .collect::<Result<_, _>>()?;
     drop(stmt);
 
-    for (name, definition) in COMPACTION_V2_COLUMNS {
+    for (name, definition) in columns {
         if !existing.contains(*name) {
             tx.execute_batch(&format!(
-                "ALTER TABLE compactions ADD COLUMN {name} {definition};"
+                "ALTER TABLE {table} ADD COLUMN {name} {definition};"
             ))?;
         }
     }
 
     Ok(())
+}
+
+pub(super) fn has_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+) -> Result<bool, SessionError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub(super) fn store_message_blobs(
@@ -396,6 +426,9 @@ mod tests {
         assert_eq!(row.subagent_outputs, "[]");
         assert_eq!(row.modified_files, "[]");
         assert_eq!(row.read_files, "[]");
+        assert!(
+            super::has_column(&conn, "messages", "display").expect("check messages.display column")
+        );
     }
 
     struct MigratedCompactionRow {

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::StreamExt as _;
+use ox_protocol::display::sanitize_single_line_checked;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -23,10 +24,11 @@ use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
     ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME, SESSION_PEER_PREFIX, SendMessageTool,
 };
-use crate::message::Message;
+use crate::message::{Message, SubagentNotification, SubagentNotificationStatus};
 use crate::tools::ToolProgressSink;
 
 const MAX_PROMOTION_EVENT_BUFFER: usize = 128;
+const MAX_NOTIFICATION_SUMMARY_CHARS: usize = 120;
 
 /// Lifecycle state of an agent managed by a [`TeamHandle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1364,16 +1366,85 @@ async fn finalize_agent(
         && let Some(outcome) = oneshot_notification
     {
         let name = &ctx.name;
-        let body = match outcome {
-            Ok(text) if !text.is_empty() => {
-                format!("Background subagent `{name}` completed:\n\n{text}")
+        let description = lock_unpoisoned(&ctx.agents)
+            .get(name)
+            .map(|entry| entry.snapshot.description.clone())
+            .unwrap_or_default();
+        let (body, notification) = match outcome {
+            Ok(text) => {
+                let body = if text.is_empty() {
+                    format!("Background subagent `{name}` completed with no text output.")
+                } else {
+                    format!("Background subagent `{name}` completed:\n\n{text}")
+                };
+                let summary = summarize_subagent_completion(&text, &description);
+                let notification = SubagentNotification {
+                    agent_name: name.clone(),
+                    description,
+                    status: SubagentNotificationStatus::Completed,
+                    summary,
+                    detail: text,
+                };
+                (body, notification)
             }
-            Ok(_) => format!("Background subagent `{name}` completed with no text output."),
-            Err(err) => format!("Background subagent `{name}` failed: {err}"),
+            Err(err) => {
+                let body = format!("Background subagent `{name}` failed: {err}");
+                let summary = summarize_subagent_error(&err);
+                let notification = SubagentNotification {
+                    agent_name: name.clone(),
+                    description,
+                    status: SubagentNotificationStatus::Failed,
+                    summary,
+                    detail: err,
+                };
+                (body, notification)
+            }
         };
-        _ = ctx.mailbox.send(name, peer, body);
+        _ = ctx
+            .mailbox
+            .send_subagent_notification(name, peer, body, notification);
     }
     guard.finish(final_state);
+}
+
+fn summarize_subagent_completion(text: &str, description: &str) -> String {
+    let first_line = text
+        .lines()
+        .find_map(|line| sanitize_single_line_checked(line, MAX_NOTIFICATION_SUMMARY_CHARS).0);
+    if let Some(summary) = first_line {
+        return summary;
+    }
+    if let Some(desc) = sanitize_single_line_checked(description, MAX_NOTIFICATION_SUMMARY_CHARS).0
+    {
+        return desc;
+    }
+    "completed with no text output".to_owned()
+}
+
+fn summarize_subagent_error(err: &str) -> String {
+    if let Some(idx) = err.find('{')
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&err[idx..])
+        && let Some(message) = val
+            .get("error")
+            .and_then(|inner| inner.get("message"))
+            .or_else(|| val.get("message"))
+            .and_then(serde_json::Value::as_str)
+    {
+        let prefix = err[..idx].trim();
+        let combined = if prefix.is_empty() {
+            message.to_owned()
+        } else {
+            format!("{prefix} {message}")
+        };
+        if let Some(clean) =
+            sanitize_single_line_checked(&combined, MAX_NOTIFICATION_SUMMARY_CHARS).0
+        {
+            return clean;
+        }
+    }
+    sanitize_single_line_checked(err, MAX_NOTIFICATION_SUMMARY_CHARS)
+        .0
+        .unwrap_or_else(|| "subagent failed".to_owned())
 }
 
 fn finish_foreground_agent(ctx: &AgentTaskContext) {

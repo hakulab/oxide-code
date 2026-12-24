@@ -405,6 +405,16 @@ async fn oneshot_agent_auto_names_notifies_peer_streams_events_and_fires_subagen
     assert_eq!(inbox.len(), 1);
     assert_eq!(inbox[0].from, name);
     assert!(inbox[0].body.contains("audit complete"));
+    assert_eq!(
+        inbox[0].subagent_notification,
+        Some(crate::message::SubagentNotification {
+            agent_name: name.clone(),
+            description: "audit crate".to_owned(),
+            status: crate::message::SubagentNotificationStatus::Completed,
+            summary: "audit complete".to_owned(),
+            detail: "audit complete".to_owned(),
+        })
+    );
 
     _ = team.shutdown().await;
 
@@ -1159,4 +1169,36 @@ impl Wire for StreamingThenHangingWire {
         });
         Ok(Box::pin(s))
     }
+}
+
+#[test]
+fn subagent_notification_summaries_extract_json_errors_and_fall_back_safely() {
+    assert_eq!(
+        super::summarize_subagent_error(
+            r#"API error 429: {"error":{"message":"Rate limit exceeded"}}"#
+        ),
+        "API error 429: Rate limit exceeded"
+    );
+    assert_eq!(
+        super::summarize_subagent_error(r#"{"message":"bad gateway"}"#),
+        "bad gateway"
+    );
+    assert_eq!(
+        super::summarize_subagent_error("line one\nline two"),
+        "line one line two"
+    );
+    assert_eq!(super::summarize_subagent_error("   "), "subagent failed");
+
+    assert_eq!(
+        super::summarize_subagent_completion("\n\nFirst finding\nMore detail", "Audit"),
+        "First finding"
+    );
+    assert_eq!(
+        super::summarize_subagent_completion("   ", "Audit"),
+        "Audit"
+    );
+    assert_eq!(
+        super::summarize_subagent_completion("", ""),
+        "completed with no text output"
+    );
 }

@@ -91,6 +91,79 @@ pub enum ContentBlock {
     },
 }
 
+/// Completion outcome of a background subagent notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentNotificationStatus {
+    /// Subagent completed its turn normally.
+    Completed,
+    /// Subagent terminated with an error.
+    Failed,
+}
+
+impl SubagentNotificationStatus {
+    /// Returns the lowercase status label (`"completed"` or `"failed"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Structured display metadata for a background subagent completion or failure notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentNotification {
+    /// Name of the background subagent that produced the notification.
+    pub agent_name: String,
+    /// Short task description assigned to the subagent.
+    pub description: String,
+    /// Terminal outcome of the subagent run.
+    pub status: SubagentNotificationStatus,
+    /// Concise single-line summary shown in collapsed transcript rows.
+    pub summary: String,
+    /// Full completion output or error detail shown when expanded.
+    pub detail: String,
+}
+
+/// Host-tracked display metadata for rendering a [`Message`] in frontends without altering the
+/// wire content sent to model providers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MessageDisplay {
+    /// Raw user prompt blocks preserved before inline skill expansion.
+    UserPrompt {
+        /// Unexpanded content blocks as entered by the user.
+        content: Vec<ContentBlock>,
+    },
+    /// Structured completion or failure notifications delivered from background subagents.
+    SubagentNotifications {
+        /// Ordered subagent notifications carried by this message.
+        notifications: Vec<SubagentNotification>,
+    },
+}
+
+impl MessageDisplay {
+    /// Returns the raw user prompt blocks when this display metadata is [`Self::UserPrompt`].
+    #[must_use]
+    pub fn as_user_prompt(&self) -> Option<&[ContentBlock]> {
+        match self {
+            Self::UserPrompt { content } => Some(content),
+            Self::SubagentNotifications { .. } => None,
+        }
+    }
+
+    /// Consumes this metadata and returns its raw user prompt blocks for [`Self::UserPrompt`].
+    #[must_use]
+    pub fn into_user_prompt(self) -> Option<Vec<ContentBlock>> {
+        match self {
+            Self::UserPrompt { content } => Some(content),
+            Self::SubagentNotifications { .. } => None,
+        }
+    }
+}
+
 /// A single conversation turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
@@ -105,6 +178,9 @@ pub struct Message {
     /// serialized onto provider wires).
     #[serde(skip)]
     pub compaction: Option<Box<CompactionMetadata>>,
+    /// Host-tracked display metadata for rendering this message (omitted from provider wires).
+    #[serde(skip)]
+    pub display: Option<Box<MessageDisplay>>,
 }
 
 impl Message {
@@ -116,6 +192,7 @@ impl Message {
             content,
             loaded_skills: Vec::new(),
             compaction: None,
+            display: None,
         }
     }
 
@@ -137,6 +214,38 @@ impl Message {
     #[must_use]
     pub fn compaction_metadata(&self) -> Option<&CompactionMetadata> {
         self.compaction.as_deref()
+    }
+
+    /// Attaches host-tracked display metadata to this message.
+    #[must_use]
+    pub fn with_display(mut self, display: MessageDisplay) -> Self {
+        self.display = Some(Box::new(display));
+        self
+    }
+
+    /// Returns the host-tracked display metadata attached to this message, if any.
+    #[must_use]
+    pub fn display_metadata(&self) -> Option<&MessageDisplay> {
+        self.display.as_deref()
+    }
+
+    /// Returns the user-facing content blocks for rendering or editing this message, falling back
+    /// to [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is present.
+    #[must_use]
+    pub fn display_content(&self) -> &[ContentBlock] {
+        self.display
+            .as_deref()
+            .and_then(MessageDisplay::as_user_prompt)
+            .unwrap_or(&self.content)
+    }
+
+    /// Consumes this message and returns its user-facing content blocks, falling back to
+    /// [`Self::content`] when no [`MessageDisplay::UserPrompt`] override is present.
+    #[must_use]
+    pub fn into_display_content(self) -> Vec<ContentBlock> {
+        self.display
+            .and_then(|display| display.into_user_prompt())
+            .unwrap_or(self.content)
     }
 
     /// Creates a user message containing a single text block.
@@ -313,6 +422,32 @@ mod tests {
         assert!(value.get("loaded_skills").is_none());
         let decoded: Message = serde_json::from_value(value).unwrap();
         assert_eq!(decoded.loaded_skills, Vec::<String>::new());
+    }
+
+    #[test]
+    fn display_is_omitted_from_wire_json_and_overrides_display_content() {
+        let raw_blocks = vec![ContentBlock::Text {
+            text: "please $review this".into(),
+        }];
+        let msg = Message::user("<skill name=\"review\">\nBody\n</skill>\n\nplease $review this")
+            .with_display(MessageDisplay::UserPrompt {
+                content: raw_blocks.clone(),
+            });
+
+        let value = serde_json::to_value(&msg).unwrap();
+        assert!(value.get("display").is_none());
+        let decoded: Message = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.display, None);
+        assert_eq!(decoded.display_content(), decoded.content.as_slice());
+
+        assert_eq!(
+            msg.display_metadata(),
+            Some(&MessageDisplay::UserPrompt {
+                content: raw_blocks.clone(),
+            })
+        );
+        assert_eq!(msg.display_content(), raw_blocks.as_slice());
+        assert_eq!(msg.into_display_content(), raw_blocks);
     }
 
     #[test]

@@ -167,6 +167,7 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
     let Some(AppAction::Submit {
         content,
         loaded_skills,
+        ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected submit action");
@@ -198,6 +199,7 @@ fn completion_popup_completes_and_expands_inline_skill_after_cjk_text() {
     let Some(AppAction::Submit {
         content,
         loaded_skills,
+        ..
     }) = app.handle_key(key(KeyCode::Enter))
     else {
         panic!("expected submit action");

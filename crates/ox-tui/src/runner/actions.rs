@@ -85,7 +85,8 @@ where
         AppAction::Submit {
             content,
             loaded_skills,
-        } => handle_submit_action(ctx, content, loaded_skills),
+            display_content,
+        } => handle_submit_action(ctx, content, loaded_skills, display_content),
         AppAction::Steer { message, mode } => handle_steer_action(ctx, message, mode),
         AppAction::AskSideQuestion(question) => {
             start_btw_question(ctx.app, &question, &mut ctx.state.active_btw, ctx.host);

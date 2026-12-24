@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
 use ox_core::compaction::has_leading_compaction_summary;
-use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::message::{ContentBlock, Message, MessageDisplay, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_protocol::display::{ToolDisplay, sanitize_single_line};
@@ -31,17 +31,22 @@ struct ToolResultUpdate {
 
 impl App {
     pub fn submit_user_blocks(&mut self, content: Vec<ContentBlock>) -> Vec<Message> {
-        self.submit_user_blocks_with_skills(content, Vec::new())
+        self.submit_user_blocks_with_display(content, Vec::new(), None)
     }
 
-    pub fn submit_user_blocks_with_skills(
+    pub fn submit_user_blocks_with_display(
         &mut self,
         content: Vec<ContentBlock>,
         loaded_skills: Vec<String>,
+        display_content: Option<Vec<ContentBlock>>,
     ) -> Vec<Message> {
-        self.record_submitted_user_message(
-            Message::user_blocks(content).with_loaded_skills(loaded_skills),
-        )
+        let mut message = Message::user_blocks(content).with_loaded_skills(loaded_skills);
+        if let Some(display_content) = display_content {
+            message = message.with_display(MessageDisplay::UserPrompt {
+                content: display_content,
+            });
+        }
+        self.record_submitted_user_message(message)
     }
 
     pub fn submit_user_message(
@@ -61,6 +66,10 @@ impl App {
         self.record_submitted_user_message(
             Message::user_with_attachments(text, attachments).with_loaded_skills(loaded_skills),
         )
+    }
+
+    pub fn submit_prebuilt_user_message(&mut self, message: Message) -> Vec<Message> {
+        self.record_submitted_user_message(message)
     }
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
@@ -159,8 +168,8 @@ impl App {
     }
 
     fn push_user_message(&mut self, message: Message) {
-        let display = message_text(&message);
-        self.transcript.entries.push(TranscriptEntry::User(display));
+        let entry = user_message_to_transcript_entry(&message);
+        self.transcript.entries.push(entry);
         self.transcript.messages.push(message);
         self.transcript.scroll.reset();
     }
@@ -285,7 +294,7 @@ impl App {
                     text: "\n".to_owned(),
                 });
             }
-            blocks.extend(msg.content);
+            blocks.extend(msg.into_display_content());
         }
         if !blocks.is_empty() {
             self.composer
@@ -380,7 +389,7 @@ impl App {
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
             self.composer
-                .load_blocks(removed.content, &self.tui_config.glyphs);
+                .load_blocks(removed.into_display_content(), &self.tui_config.glyphs);
         }
         self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
         Some(prompt)
@@ -674,6 +683,25 @@ pub(super) fn compaction_summary_entry(message: &Message) -> TranscriptEntry {
     }
 }
 
+pub(super) fn user_message_to_transcript_entry(message: &Message) -> TranscriptEntry {
+    if let Some(MessageDisplay::SubagentNotifications { notifications }) =
+        message.display_metadata()
+        && !notifications.is_empty()
+    {
+        return TranscriptEntry::SubagentNotification {
+            notifications: notifications.clone(),
+        };
+    }
+    TranscriptEntry::User(message_text(message))
+}
+
+pub(super) fn non_empty_user_message_to_transcript_entry(
+    message: &Message,
+) -> Option<TranscriptEntry> {
+    let entry = user_message_to_transcript_entry(message);
+    (!matches!(&entry, TranscriptEntry::User(text) if text.is_empty())).then_some(entry)
+}
+
 pub(super) fn messages_to_transcript_entries(
     messages: &[Message],
     has_leading_compaction_summary: bool,
@@ -684,20 +712,25 @@ pub(super) fn messages_to_transcript_entries(
             entries.push(compaction_summary_entry(msg));
             continue;
         }
-        let text = message_text(msg);
-        if text.is_empty() {
-            continue;
-        }
         match msg.role {
-            Role::User => entries.push(TranscriptEntry::User(text)),
-            Role::Assistant => entries.push(TranscriptEntry::Assistant(text)),
+            Role::User => {
+                if let Some(entry) = non_empty_user_message_to_transcript_entry(msg) {
+                    entries.push(entry);
+                }
+            }
+            Role::Assistant => {
+                let text = message_text(msg);
+                if !text.is_empty() {
+                    entries.push(TranscriptEntry::Assistant(text));
+                }
+            }
         }
     }
     entries
 }
 
 pub(super) fn message_text(message: &Message) -> String {
-    format_blocks_inline(&message.content, |block| match block {
+    format_blocks_inline(message.display_content(), |block| match block {
         ContentBlock::Attachment {
             media_type,
             filename,

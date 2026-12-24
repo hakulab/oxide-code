@@ -25,7 +25,7 @@ pub(crate) async fn replay_session_history(
 ) -> Result<WriteStatus> {
     let mut tool_calls: HashMap<String, InFlightToolCall> = HashMap::new();
     for message in messages {
-        for block in &message.content {
+        for block in message.display_content() {
             let status = match (message.role, block) {
                 (Role::User, ContentBlock::Text { text }) => {
                     write_text_chunk(writer, session_id, "user_message_chunk", text).await

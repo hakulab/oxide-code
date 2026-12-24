@@ -316,7 +316,7 @@ impl App {
                 .enumerate()
                 .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
                 .nth(state.selected_turn)
-                .map(|(_, msg)| msg.content.clone())
+                .map(|(_, msg)| msg.display_content().to_vec())
         } else {
             None
         };

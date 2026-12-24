@@ -171,18 +171,19 @@ impl TriggerRouter {
     }
 
     /// Prepends `<skill>` blocks for unique `user_invocable` `<skill><name>` tokens across text
-    /// blocks in order of first appearance, returning the loaded skill names. Prepends into
-    /// `content[0]` when it is a text block, otherwise inserts a leading text block. Leaves
-    /// unknown tokens and shell-prefixed inputs untouched.
+    /// blocks in order of first appearance, returning the loaded skill names and a snapshot of the
+    /// raw blocks before expansion when at least one skill expanded. Prepends into `content[0]`
+    /// when it is a text block, otherwise inserts a leading text block. Leaves unknown tokens and
+    /// shell-prefixed inputs untouched.
     pub(crate) fn expand_inline_skills_in_blocks(
         &self,
         content: &mut Vec<ContentBlock>,
         skills: &SkillRegistry,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Option<Vec<ContentBlock>>) {
         if let Some(ContentBlock::Text { text }) = content.first()
             && text.trim_start().starts_with(self.config.shell)
         {
-            return Vec::new();
+            return (Vec::new(), None);
         }
 
         let (blocks, loaded_skills) = collect_inline_skill_blocks(
@@ -194,16 +195,17 @@ impl TriggerRouter {
             skills,
         );
         if blocks.is_empty() {
-            return Vec::new();
+            return (Vec::new(), None);
         }
 
+        let raw_content = content.clone();
         let joined = blocks.join("\n\n");
         if let Some(ContentBlock::Text { text }) = content.first_mut() {
             *text = format!("{joined}\n\n{text}");
         } else {
             content.insert(0, ContentBlock::Text { text: joined });
         }
-        loaded_skills
+        (loaded_skills, Some(raw_content))
     }
 
     #[cfg(test)]
@@ -1122,7 +1124,8 @@ mod tests {
         let mut content = vec![super::ContentBlock::Text {
             text: text.to_owned(),
         }];
-        let loaded = router.expand_inline_skills_in_blocks(&mut content, skills);
+        let (loaded, raw) = router.expand_inline_skills_in_blocks(&mut content, skills);
+        assert_eq!(raw.is_some(), !loaded.is_empty());
         let [super::ContentBlock::Text { text }] = content.as_slice() else {
             panic!("expected single text block, got {content:?}");
         };

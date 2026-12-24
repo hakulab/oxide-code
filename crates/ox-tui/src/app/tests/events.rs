@@ -1102,6 +1102,7 @@ fn finish_plugin_load_preserves_pending_submit_during_manual_compaction() {
             text: "after both".into(),
         }],
         Vec::new(),
+        None,
     );
 
     assert!(
@@ -1144,6 +1145,7 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
             text: "first".into(),
         }],
         vec!["review".into()],
+        None,
     );
     text_merge.queue_pending_submit(
         vec![
@@ -1153,6 +1155,7 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
             img.clone(),
         ],
         vec!["review".into(), "lint".into()],
+        None,
     );
     let merged = text_merge.finish_plugin_load().expect("merged submit");
     assert_eq!(
@@ -1168,8 +1171,8 @@ fn pending_submit_merges_text_and_attachment_boundaries_and_cancel_restores_toke
 
     let mut att_boundary = test_app();
     att_boundary.begin_plugin_load(crate::app::PluginLoadKind::Startup);
-    att_boundary.queue_pending_submit(vec![img.clone()], Vec::new());
-    att_boundary.queue_pending_submit(vec![pdf.clone()], Vec::new());
+    att_boundary.queue_pending_submit(vec![img.clone()], Vec::new(), None);
+    att_boundary.queue_pending_submit(vec![pdf.clone()], Vec::new(), None);
     assert!(att_boundary.cancel_pending_submit());
     assert_eq!(
         att_boundary.input(),
