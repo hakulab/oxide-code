@@ -83,6 +83,7 @@ impl App {
         &mut self,
         pressed: KeyChord,
         next: KeyChord,
+        esc_cancels: bool,
         now: Instant,
     ) {
         let message = if next == pressed {
@@ -90,12 +91,13 @@ impl App {
         } else {
             format!("Press {next} to move running task to background")
         };
-        self.notices.upsert_at(
-            Notice::new(DETACH_PENDING_NOTICE_KEY, NoticeSeverity::Info, message)
-                .with_urgent(true)
-                .transient_until(now + DETACH_CONFIRM_WINDOW),
-            now,
-        );
+        let mut notice = Notice::new(DETACH_PENDING_NOTICE_KEY, NoticeSeverity::Info, message)
+            .with_urgent(true)
+            .transient_until(now + DETACH_CONFIRM_WINDOW);
+        if esc_cancels {
+            notice = notice.with_action_hint("Esc to cancel");
+        }
+        self.notices.upsert_at(notice, now);
     }
 
     pub(super) fn clear_pending_detach_notice_at(&mut self, now: Instant) -> bool {

@@ -46,6 +46,7 @@ pub(super) enum ChordStep {
         chords: Vec<KeyChord>,
     },
     Prefix,
+    Cancelled,
     None {
         had_pending: bool,
         fallback: Option<CommandId>,
@@ -903,7 +904,7 @@ impl App {
                 });
                 ChordDispatch::Handled(None)
             }
-            ChordStep::Prefix => {
+            ChordStep::Prefix | ChordStep::Cancelled => {
                 _ = self.clear_pending_quit_at(now);
                 ChordDispatch::Handled(None)
             }
@@ -929,15 +930,21 @@ impl App {
 
     pub(super) fn resolve_chord_step(&mut self, key: KeyEvent, now: Instant) -> ChordStep {
         let chord = KeyChord::from(&key);
-        let (had_pending, fallback, mut candidate) = match self.pending_chord.take() {
-            Some(pending) => {
-                if pending.is_detach_confirm {
-                    _ = self.clear_pending_detach_notice_at(now);
+        let (had_pending, was_detach_confirm, fallback, mut candidate) =
+            match self.pending_chord.take() {
+                Some(pending) => {
+                    if pending.is_detach_confirm {
+                        _ = self.clear_pending_detach_notice_at(now);
+                    }
+                    (
+                        true,
+                        pending.is_detach_confirm,
+                        pending.fallback,
+                        pending.chords,
+                    )
                 }
-                (true, pending.fallback, pending.chords)
-            }
-            None => (false, None, Vec::new()),
-        };
+                None => (false, false, None, Vec::new()),
+            };
         candidate.push(chord);
 
         match self.keymap.resolve_sequence(&candidate) {
@@ -956,7 +963,11 @@ impl App {
                     .flatten();
                 let is_detach_confirm = next_detach_chord.is_some();
                 let timeout = if let Some(next_chord) = next_detach_chord {
-                    self.arm_pending_detach_notice(chord, next_chord, now);
+                    let mut esc_probe = candidate.clone();
+                    esc_probe.push(KeyChord::plain(KeyCode::Esc));
+                    let esc_cancels =
+                        matches!(self.keymap.resolve_sequence(&esc_probe), KeyMatch::None);
+                    self.arm_pending_detach_notice(chord, next_chord, esc_cancels, now);
                     DETACH_CONFIRM_WINDOW
                 } else {
                     Duration::from_millis(self.tui_config.input.chord_timeout_ms)
@@ -969,6 +980,9 @@ impl App {
                     is_detach_confirm,
                 });
                 ChordStep::Prefix
+            }
+            KeyMatch::None if was_detach_confirm && chord == KeyChord::plain(KeyCode::Esc) => {
+                ChordStep::Cancelled
             }
             KeyMatch::None => ChordStep::None {
                 had_pending,

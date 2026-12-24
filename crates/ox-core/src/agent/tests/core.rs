@@ -1693,3 +1693,25 @@ async fn detach_handle_arms_backgroundable_tool_and_disarms_after_detach() {
     assert_eq!(final_text, "continued after detach");
     assert!(!detach.can_detach(), "DetachGuard must disarm on tool exit");
 }
+
+#[test]
+fn detach_handle_disarms_immediately_on_request_detach_while_guard_alive() {
+    let detach = crate::agent::DetachHandle::new();
+    let token = crate::agent::CancellationToken::new();
+    let guard = detach.arm_for_test(token.clone());
+
+    assert!(detach.can_detach());
+    assert!(detach.request_detach());
+    assert!(token.is_cancelled());
+    assert!(
+        !detach.can_detach(),
+        "can_detach must become false immediately after request_detach while guard is alive"
+    );
+    assert!(
+        !detach.request_detach(),
+        "repeated request_detach while guard is alive must return false"
+    );
+
+    drop(guard);
+    assert!(!detach.can_detach());
+}

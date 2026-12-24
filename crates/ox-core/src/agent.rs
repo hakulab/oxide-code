@@ -263,21 +263,23 @@ impl DetachHandle {
     /// Returns `true` when a foreground tool call is armed for background promotion.
     #[must_use]
     pub fn can_detach(&self) -> bool {
-        !lock_unpoisoned(&self.tokens).is_empty()
+        lock_unpoisoned(&self.tokens)
+            .values()
+            .any(|token| !token.is_cancelled())
     }
 
     /// Signals every armed foreground tool call to move to the background.
     #[must_use]
     pub fn request_detach(&self) -> bool {
-        let tokens: Vec<CancellationToken> =
-            lock_unpoisoned(&self.tokens).values().cloned().collect();
-        if tokens.is_empty() {
-            return false;
+        let tokens = std::mem::take(&mut *lock_unpoisoned(&self.tokens));
+        let mut signalled = false;
+        for token in tokens.into_values() {
+            if !token.is_cancelled() {
+                token.cancel();
+                signalled = true;
+            }
         }
-        for token in tokens {
-            token.cancel();
-        }
-        true
+        signalled
     }
 
     #[cfg(any(test, feature = "test-support"))]

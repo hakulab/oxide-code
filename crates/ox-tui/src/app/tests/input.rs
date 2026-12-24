@@ -2224,12 +2224,14 @@ fn detach_task_double_press_ctrl_b_shows_urgent_notice_and_emits_action() {
     assert!(app.can_detach_running_task());
 
     assert_eq!(app.handle_key_at(ctrl('b'), now), None);
+    assert!(app.is_detach_confirm_pending());
     let notice = app.notices().primary().expect("urgent detach notice");
     assert!(notice.urgent);
     assert_eq!(
         notice.message,
         "Press Ctrl+B again to move running task to background"
     );
+    assert_eq!(notice.action_hint.as_deref(), Some("Esc to cancel"));
     assert_eq!(
         app.next_transient_expiry(now),
         Some(now + DETACH_CONFIRM_WINDOW)
@@ -2237,6 +2239,7 @@ fn detach_task_double_press_ctrl_b_shows_urgent_notice_and_emits_action() {
 
     let expired_at = now + DETACH_CONFIRM_WINDOW + Duration::from_millis(1);
     assert!(app.expire_transients(expired_at));
+    assert!(!app.is_detach_confirm_pending());
     assert!(app.notices().primary().is_none());
     assert_eq!(app.next_transient_expiry(expired_at), None);
 
@@ -2247,6 +2250,7 @@ fn detach_task_double_press_ctrl_b_shows_urgent_notice_and_emits_action() {
         app.handle_key_at(ctrl('b'), second_start + Duration::from_millis(100)),
         Some(AppAction::DetachRunningTask)
     );
+    assert!(!app.is_detach_confirm_pending());
     assert!(app.notices().primary().is_none());
 
     _ = app.open_diff_pane(true);
@@ -2275,10 +2279,106 @@ fn detach_task_double_press_ctrl_b_shows_urgent_notice_and_emits_action() {
         custom_notice.message,
         "Press Ctrl+B to move running task to background"
     );
+    assert_eq!(custom_notice.action_hint.as_deref(), Some("Esc to cancel"));
     assert_eq!(
         custom_app.handle_key_at(ctrl('b'), now + Duration::from_millis(100)),
         Some(AppAction::DetachRunningTask)
     );
+}
+
+#[test]
+fn esc_cancels_pending_detach_chord_without_fallthrough_and_other_keys_redispatch() {
+    let mut app = test_app();
+    let now = Instant::now();
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+    app.set_active_detach(Some(detach));
+    app.hint_engine_mut()
+        .push_dynamic("test.detach_esc", "Keep this hint active", 100);
+    app.evaluate_hints();
+    assert!(app.active_hint().is_some());
+
+    assert_eq!(app.handle_key_at(ctrl('b'), now), None);
+    assert!(app.is_detach_confirm_pending());
+    assert!(app.notices().primary().is_some());
+
+    let esc_time = now + Duration::from_millis(50);
+    assert_eq!(app.handle_key_at(key(KeyCode::Esc), esc_time), None);
+    assert!(!app.is_detach_confirm_pending());
+    assert!(app.notices().primary().is_none());
+    assert!(
+        app.active_hint().is_some(),
+        "Esc cancelling pending detach chord must not dismiss active hint"
+    );
+    assert!(
+        app.fullscreen().is_none(),
+        "Esc cancelling pending detach chord must not open rewind"
+    );
+
+    let rearm_time = esc_time + Duration::from_millis(50);
+    assert_eq!(app.handle_key_at(ctrl('b'), rearm_time), None);
+    assert!(app.is_detach_confirm_pending());
+    assert_eq!(
+        app.handle_key_at(key('z'), rearm_time + Duration::from_millis(50)),
+        None
+    );
+    assert!(!app.is_detach_confirm_pending());
+    assert!(app.notices().primary().is_none());
+    assert_eq!(app.input(), "z");
+
+    _ = app.open_diff_pane(true);
+    assert!(app.is_diff_pane_focused());
+    let diff_arm_time = rearm_time + Duration::from_millis(100);
+    assert_eq!(app.handle_key_at(ctrl('b'), diff_arm_time), None);
+    assert!(app.is_detach_confirm_pending());
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Esc), diff_arm_time + Duration::from_millis(50)),
+        None
+    );
+    assert!(!app.is_detach_confirm_pending());
+    assert!(app.notices().primary().is_none());
+    assert!(
+        app.is_diff_pane_focused(),
+        "Esc cancelling pending detach chord must keep DiffPane focused"
+    );
+
+    let clear_time = diff_arm_time + Duration::from_millis(100);
+    assert_eq!(app.handle_key_at(ctrl('b'), clear_time), None);
+    assert!(app.is_detach_confirm_pending());
+    app.set_active_detach(None);
+    assert!(!app.is_detach_confirm_pending());
+    assert!(app.notices().primary().is_none());
+}
+
+#[test]
+fn detach_chord_ending_in_esc_omits_cancel_hint_and_executes_detach() {
+    let now = Instant::now();
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+    let custom_toml = toml::toml! {
+        "detach-task" = "ctrl+b esc"
+    };
+    let cfg = crate::input::keymap::parse_keybindings_table(custom_toml)
+        .expect("custom detach keybinding should parse");
+    let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
+    let mut app = test_app().with_keymap(keymap);
+    app.set_active_detach(Some(detach));
+
+    assert_eq!(app.handle_key_at(ctrl('b'), now), None);
+    assert!(app.is_detach_confirm_pending());
+    let notice = app.notices().primary().expect("urgent detach notice");
+    assert_eq!(
+        notice.message,
+        "Press Esc to move running task to background"
+    );
+    assert_eq!(notice.action_hint, None);
+
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Esc), now + Duration::from_millis(50)),
+        Some(AppAction::DetachRunningTask)
+    );
+    assert!(!app.is_detach_confirm_pending());
+    assert!(app.notices().primary().is_none());
 }
 
 #[test]

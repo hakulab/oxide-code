@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::time::Duration;
 
 use ox_core::agent::SteeringMessage;
 use ox_core::message::ContentBlock;
@@ -11,7 +12,10 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar, hint_separator};
 use super::primitives::format_session_mode_badge;
-use crate::app::{App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label};
+use crate::app::{
+    App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label, format_elapsed_compact,
+};
+use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{
@@ -265,6 +269,7 @@ pub(super) struct ActivityParts<'a> {
     spinner_prefix: String,
     label: String,
     elapsed: Option<String>,
+    detach_hint: Option<String>,
 }
 
 impl ActivityParts<'_> {
@@ -272,6 +277,7 @@ impl ActivityParts<'_> {
         self.spinner_prefix.width()
             + self.label.width()
             + self.elapsed.as_deref().map_or(0, str::width)
+            + self.detach_hint.as_deref().map_or(0, str::width)
     }
 }
 
@@ -299,11 +305,26 @@ pub(super) fn build_activity_parts<'a>(
         }
     };
     let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+    let elapsed = app.elapsed_turn_secs().map(|secs| {
+        let formatted = format_elapsed_compact(Duration::from_secs(secs));
+        format!(" ({formatted})")
+    });
+    let sep = &config.glyphs.status_separator;
+    let detach_hint = (app.can_detach_running_task() && !app.is_detach_confirm_pending())
+        .then(|| {
+            app.keymap()
+                .sequences_for(CommandId::DetachTask)
+                .into_iter()
+                .next()
+                .map(|seq| format!("{sep}{seq} background"))
+        })
+        .flatten();
     Some(ActivityParts {
         spinner,
         spinner_prefix: format!("{spinner} "),
         label,
-        elapsed: app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)")),
+        elapsed,
+        detach_hint,
     })
 }
 
@@ -378,15 +399,25 @@ pub(super) fn render_activity_indicator(
     }
 
     let remaining = width - prefix_w;
+    let label_w = parts.label.width();
+    let elapsed_w = parts.elapsed.as_deref().map_or(0, str::width);
+    let detach_w = parts.detach_hint.as_deref().map_or(0, str::width);
     let mut spans = vec![Span::styled(
         parts.spinner_prefix.clone(),
         ctx.theme.tool.running,
     )];
-    if let Some(secs_text) = &parts.elapsed
-        && (parts.label.width() + secs_text.width() <= remaining
-            || secs_text.width() + 4 <= remaining)
+    if let Some(detach_hint) = &parts.detach_hint
+        && label_w + elapsed_w + detach_w <= remaining
     {
-        let label_budget = remaining - secs_text.width();
+        spans.push(Span::styled(parts.label.clone(), ctx.theme.overlay.title));
+        if let Some(secs_text) = &parts.elapsed {
+            spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
+        }
+        spans.push(Span::styled(detach_hint.clone(), ctx.theme.chrome.muted));
+    } else if let Some(secs_text) = &parts.elapsed
+        && (label_w + elapsed_w <= remaining || elapsed_w + 4 <= remaining)
+    {
+        let label_budget = remaining - elapsed_w;
         spans.push(Span::styled(
             truncate_to_width(&parts.label, label_budget, ascii),
             ctx.theme.overlay.title,

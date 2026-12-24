@@ -167,7 +167,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`), including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
 
-Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, manual compaction, or queued submission or compaction handles it (including while the agent is busy). Display counts and dismissals persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
+Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, or queued submission or compaction handles it (including while the agent is busy). Display counts and dismissals persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
 
 | Field                | Type      | Default | Description                                                |
 | -------------------- | --------- | ------- | ---------------------------------------------------------- |
