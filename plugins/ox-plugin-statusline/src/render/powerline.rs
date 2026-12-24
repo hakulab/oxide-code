@@ -14,10 +14,10 @@ pub(super) fn render_powerline_bar(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
-    let (left_chevron, right_chevron) = if !ctx.ascii && ctx.nerd {
-        ("\u{e0b0}", "\u{e0b2}")
+    let (left_chevrons, right_chevrons) = if !ctx.ascii && ctx.nerd {
+        (("\u{e0b0}", "\u{e0b1}"), ("\u{e0b2}", "\u{e0b3}"))
     } else {
-        (">", "<")
+        ((">", ">"), ("<", "<"))
     };
     let layout = BarLayout {
         available: usize::from(ctx.width),
@@ -42,11 +42,11 @@ pub(super) fn render_powerline_bar(
             })
         },
         |slots, side| {
-            let chevron = match side {
-                Side::Left => left_chevron,
-                Side::Right => right_chevron,
+            let (chevron, thin_chevron) = match side {
+                Side::Left => left_chevrons,
+                Side::Right => right_chevrons,
             };
-            build_powerline_side(slots, side, chevron, theme)
+            build_powerline_side(slots, side, chevron, thin_chevron, theme)
         },
     )
 }
@@ -55,21 +55,28 @@ fn build_powerline_side(
     slots: &[SegmentSlot<RenderedSegment>],
     side: Side,
     chevron: &'static str,
+    thin_chevron: &'static str,
     theme: &ResolvedTheme,
 ) -> RenderedBar {
     let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
-        let pill = slot_pill_style(idx, slot, theme);
+        let pill = slot_pill_style(slot, theme);
         let neighbor = match side {
-            Side::Left => slots
-                .get(idx + 1)
-                .map(|next| slot_pill_style(idx + 1, next, theme)),
+            Side::Left => slots.get(idx + 1).map(|next| slot_pill_style(next, theme)),
             Side::Right => idx
                 .checked_sub(1)
-                .map(|prev| slot_pill_style(prev, &slots[prev], theme)),
+                .map(|prev| slot_pill_style(&slots[prev], theme)),
         }
         .unwrap_or(theme.status_bar);
-        let cap = StyledSpan::styled(chevron, chevron_style(pill, neighbor));
+        let cap = if pill.bg == neighbor.bg {
+            let style = match pill.bg {
+                Some(bg) => Style::new().bg(bg).fg(contrast_fg_for(bg, theme.muted.fg)),
+                None => theme.muted,
+            };
+            StyledSpan::styled(thin_chevron, style)
+        } else {
+            StyledSpan::styled(chevron, chevron_style(pill, neighbor))
+        };
         let content_spans = build_powerline_content(slot, pill, theme);
         let push_segment = |bar: &mut RenderedBar| {
             bar.push_region(slot.action.as_ref(), |bar| {
@@ -93,29 +100,18 @@ fn build_powerline_side(
     bar
 }
 
-fn slot_pill_style(
-    index: usize,
-    slot: &SegmentSlot<RenderedSegment>,
-    theme: &ResolvedTheme,
-) -> Style {
-    let mut pill = powerline_pill_style(index, theme);
+fn slot_pill_style(slot: &SegmentSlot<RenderedSegment>, theme: &ResolvedTheme) -> Style {
+    let mut pill = theme.status_bar;
     if let Some(bg) = slot
         .payload
         .override_style
         .and_then(|s| s.bg)
         .or(slot.payload.semantic_bg)
+        .or(theme.border.fg)
     {
         pill = pill.bg(bg);
     }
     pill
-}
-
-const fn powerline_pill_style(index: usize, theme: &ResolvedTheme) -> Style {
-    if index.is_multiple_of(2) {
-        theme.selected
-    } else {
-        theme.status_bar
-    }
 }
 
 const fn chevron_style(from_style: Style, to_style: Style) -> Style {
@@ -157,11 +153,12 @@ fn resolve_powerline_content_style(
     let custom_background =
         payload.override_style.is_some_and(|s| s.bg.is_some()) || payload.semantic_bg.is_some();
     if !explicit_foreground && let Some(bg) = pill_style.bg {
-        if custom_background {
-            style = style.fg(contrast_fg_for(bg, None));
-        } else if pill_style.bg == theme.selected.bg {
-            style = style.fg(contrast_fg_for(bg, theme.selected.fg));
-        }
+        let preferred = if custom_background {
+            theme.selected.fg
+        } else {
+            theme.status_bar.fg
+        };
+        style = style.fg(contrast_fg_for(bg, preferred));
     }
     style
 }
@@ -176,7 +173,9 @@ mod tests {
 
     use super::super::render_statusline_line;
     use super::super::tests::{assert_no_pua_chrome, sample_input, strip_ansi};
-    use crate::config::{StatusLineConfig, StatusLineStyle};
+    use crate::color::{contrast_fg_for, parse_ansi_spans};
+    use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
+    use crate::protocol::resolve_theme;
 
     #[test]
     fn powerline_mode_snapshots_unicode_nerd_and_ascii_with_full_row_padding() {
@@ -214,5 +213,41 @@ mod tests {
         ascii:   | Test Model > Ctx: 21% >                          |
         "
         );
+    }
+
+    #[test]
+    fn powerline_same_bg_neighbors_use_thin_chevrons_with_contrasting_fg() {
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::dir(), StatusSegment::cost()],
+            vec![StatusSegment::cost(), StatusSegment::expanded()],
+        )
+        .with_style(StatusLineStyle::Powerline);
+        let mut input = sample_input();
+        input.cwd = "/tmp/oxide-code".to_owned();
+        input.cost_usd = Some(0.42);
+        input.width = 60;
+        input.glyphs.nerd = true;
+
+        let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+        let spans = parse_ansi_spans(&line);
+        let theme = resolve_theme(&input.theme);
+        let neutral_bg = theme.border.fg.expect("default theme border.fg");
+        let expected_fg = contrast_fg_for(neutral_bg, theme.muted.fg);
+
+        let left_thin = spans
+            .iter()
+            .find(|s| s.text == "\u{e0b1}")
+            .expect("left thin powerline chevron");
+        assert_eq!(left_thin.style.bg, Some(neutral_bg));
+        assert_eq!(left_thin.style.fg, Some(expected_fg));
+        assert_ne!(left_thin.style.fg, Some(neutral_bg));
+
+        let right_thin = spans
+            .iter()
+            .find(|s| s.text == "\u{e0b3}")
+            .expect("right thin powerline chevron");
+        assert_eq!(right_thin.style.bg, Some(neutral_bg));
+        assert_eq!(right_thin.style.fg, Some(expected_fg));
+        assert_ne!(right_thin.style.fg, Some(neutral_bg));
     }
 }

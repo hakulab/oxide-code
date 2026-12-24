@@ -323,12 +323,15 @@ pub struct ThemeInput {
     /// Focused border accent used for the plain model label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub border_focused: Option<ThemeStyle>,
-    /// Highlighted selection style used for the primary model pill and alternating powerline pills.
+    /// Highlighted selection style used for the primary model segment in pill and powerline styles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selected: Option<ThemeStyle>,
     /// Healthy / ok semantic color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_ok: Option<ThemeStyle>,
+    /// Positive / clean semantic color (for example clean Git status).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub success: Option<ThemeStyle>,
     /// Active / warning semantic color.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_running: Option<ThemeStyle>,

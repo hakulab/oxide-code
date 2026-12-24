@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_once_renders_two_rows_for_git_repo_subdirectory() {
+    async fn execute_once_renders_single_row_for_git_repo_subdirectory() {
         let dir = tempfile::tempdir().expect("tempdir");
         let repo = dir.path().join("demo-repo");
         let subdir = repo.join("sub");
@@ -288,7 +288,7 @@ mod tests {
             "cwd": subdir.to_string_lossy(),
             "model": { "id": "test-model", "display_name": "Test Model" },
             "context": { "used_tokens": 5_000, "window_size": 100_000 },
-            "width": 60,
+            "width": 80,
             "glyphs": { "ascii": true },
             "config": { "dir": { "style": "relative_to_git" } }
         })
@@ -307,10 +307,10 @@ mod tests {
         assert_eq!(code, ExitCode::SUCCESS);
         let rendered = String::from_utf8(stdout).expect("utf-8 stdout");
         let lines: Vec<&str> = rendered.lines().collect();
-        assert_eq!(lines.len(), 2, "rendered={rendered:?}");
+        assert_eq!(lines.len(), 1, "rendered={rendered:?}");
         assert!(lines[0].contains("demo-repo/sub"), "row0={:?}", lines[0]);
         assert!(lines[0].contains("main"), "row0={:?}", lines[0]);
-        assert!(lines[1].contains("Test Model"), "row1={:?}", lines[1]);
+        assert!(lines[0].contains("Test Model"), "row0={:?}", lines[0]);
         assert_eq!(String::from_utf8_lossy(&stderr), "");
     }
 

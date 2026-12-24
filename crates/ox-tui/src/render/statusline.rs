@@ -14,6 +14,7 @@ pub use ox_protocol::tui::{
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::Line;
 use serde_json::Value;
 
@@ -68,6 +69,12 @@ impl RenderedStatusline {
 }
 
 pub fn theme_input_from_theme(theme: &Theme) -> ThemeInput {
+    let success = theme
+        .diff
+        .added
+        .fg
+        .or(theme.code.string.fg)
+        .map(|fg| theme_style_from_style(Style::default().fg(fg)));
     ThemeInput {
         status_bar: Some(theme_style_from_style(theme.chrome.status_bar)),
         muted: Some(theme_style_from_style(theme.chrome.muted)),
@@ -75,6 +82,7 @@ pub fn theme_input_from_theme(theme: &Theme) -> ThemeInput {
         border_focused: Some(theme_style_from_style(theme.chrome.border_focused)),
         selected: Some(theme_style_from_style(theme.overlay.selected)),
         tool_ok: Some(theme_style_from_style(theme.tool.ok)),
+        success,
         tool_running: Some(theme_style_from_style(theme.tool.running)),
         tool_error: Some(theme_style_from_style(theme.tool.error)),
         model: theme.statusline.model.map(theme_style_from_style),

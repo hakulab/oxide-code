@@ -232,7 +232,7 @@ fn render_rows_with_env(
     let mut regions = Vec::new();
 
     for row in rows {
-        let rendered = match config.style {
+        let rendered = match row.style.unwrap_or(config.style) {
             StatusLineStyle::Pill => pill::render_pill_bar(config, row, &ctx, &theme),
             StatusLineStyle::Plain => plain::render_plain_bar(config, row, &ctx, &theme),
             StatusLineStyle::Powerline => {
@@ -402,6 +402,12 @@ struct RightAlignOpts {
     trailing_pad: usize,
     min_gap: usize,
     gap_style: Style,
+}
+
+const fn transparent_bar_style(theme: &ResolvedTheme) -> Style {
+    let mut style = theme.status_bar;
+    style.bg = None;
+    style
 }
 
 fn render_bar<T>(
@@ -645,19 +651,25 @@ fn render_text_segment(
             if let Some(fg) = theme.border_focused.fg.or(theme.status_bar.fg) {
                 style = style.fg(fg);
             }
-            (ctx.model_display.to_owned(), style, Vec::new(), None)
+            (
+                ctx.model_display.to_owned(),
+                style,
+                Vec::new(),
+                theme.selected.bg,
+            )
         }
 
         StatusSegmentKind::Mode => {
             let mode = ctx.session_mode?;
             let label = format_mode_label(mode, ctx.ascii).to_owned();
-            let base = mode_accent_style(mode, theme).unwrap_or(theme.muted);
-            let (style, bg) = if mode == SessionMode::Yolo {
-                (base.add_effect(Effects::BOLD), base.fg)
+            let accent = mode_accent_style(mode, theme);
+            let base = accent.unwrap_or(theme.muted);
+            let style = if mode == SessionMode::Yolo {
+                base.add_effect(Effects::BOLD)
             } else {
-                (base, None)
+                base
             };
-            (label, style, Vec::new(), bg)
+            (label, style, Vec::new(), accent.and_then(|s| s.fg))
         }
 
         StatusSegmentKind::Dir => {
@@ -675,14 +687,17 @@ fn render_text_segment(
             } else {
                 Vec::new()
             };
-            (label, style, spans, None)
+            (label, style, spans, style.fg)
         }
 
         StatusSegmentKind::Context => {
             match resolve_context_usage(config.context_thresholds, ctx, theme) {
-                ContextUsage::Percent { pct, tier_style } => {
-                    (format!("Ctx: {pct}%"), tier_style, Vec::new(), None)
-                }
+                ContextUsage::Percent { pct, tier_style } => (
+                    format!("Ctx: {pct}%"),
+                    tier_style,
+                    Vec::new(),
+                    tier_style.fg,
+                ),
                 ContextUsage::Tokens(used) => {
                     (format!("Ctx: {used}"), theme.status_bar, Vec::new(), None)
                 }
@@ -701,14 +716,10 @@ fn render_text_segment(
             ("expanded".to_owned(), theme.muted, Vec::new(), None)
         }
 
-        StatusSegmentKind::Status => match ctx.status {
-            ParsedStatus::Idle => return None,
-            ParsedStatus::Thinking => ("thinking".to_owned(), theme.tool_running, Vec::new(), None),
-            ParsedStatus::Streaming => ("streaming".to_owned(), theme.tool_ok, Vec::new(), None),
-            ParsedStatus::RunningTool(name) => {
-                (name.to_owned(), theme.tool_running, Vec::new(), None)
-            }
-        },
+        StatusSegmentKind::Status => {
+            let (label, style) = render_text_status(ctx.status, theme)?;
+            (label, style, Vec::new(), style.fg)
+        }
 
         StatusSegmentKind::Command(cmd) => {
             let (plain, ansi_spans) = resolve_command_segment(cmd, ctx, override_style)?;
@@ -901,7 +912,7 @@ fn format_git_parts(
 
 const fn git_state_style(state: GitState, theme: &ResolvedTheme) -> Style {
     match state {
-        GitState::Clean => theme.tool_ok,
+        GitState::Clean => theme.success,
         GitState::Dirty => theme.tool_running,
         GitState::Conflicts => theme.tool_error,
     }
@@ -954,6 +965,15 @@ fn format_tokens_k(tokens: u64) -> String {
 fn format_cost_label(cost_usd: Option<f64>) -> Option<String> {
     let usd = cost_usd.filter(|val| val.is_finite() && *val >= 0.005)?;
     Some(format!("${usd:.2}"))
+}
+
+fn render_text_status(status: ParsedStatus<'_>, theme: &ResolvedTheme) -> Option<(String, Style)> {
+    match status {
+        ParsedStatus::Idle => None,
+        ParsedStatus::Thinking => Some(("thinking".to_owned(), theme.tool_running)),
+        ParsedStatus::Streaming => Some(("streaming".to_owned(), theme.tool_ok)),
+        ParsedStatus::RunningTool(name) => Some((name.to_owned(), theme.tool_running)),
+    }
 }
 
 fn resolve_command_segment(

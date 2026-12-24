@@ -492,11 +492,11 @@ fn build_statusline_styles_svg() -> String {
     };
     let rows = [
         ("pill (default)", "pill", 1_u16),
-        ("plain", "plain", 5_u16),
-        ("powerline", "powerline", 9_u16),
+        ("plain", "plain", 4_u16),
+        ("powerline", "powerline", 7_u16),
     ];
 
-    let backend = CursorTrackingBackend::new(PREVIEW_COLS, 13);
+    let backend = CursorTrackingBackend::new(PREVIEW_COLS, 10);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
         .draw(|frame| {
@@ -519,7 +519,7 @@ fn build_statusline_styles_svg() -> String {
                     Paragraph::new(Line::from(Span::styled(label, label_style))),
                     Rect::new(0, y, PREVIEW_COLS, 1),
                 );
-                render_statusline(&app, frame, Rect::new(0, y + 1, PREVIEW_COLS, 2));
+                render_statusline(&app, frame, Rect::new(0, y + 1, PREVIEW_COLS, 1));
             }
         })
         .expect("statusline comparison frame must render");
