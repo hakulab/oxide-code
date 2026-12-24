@@ -31,14 +31,16 @@ use self::callback::ReloadedRuntimeUpdate;
 pub(crate) use self::callback::{SessionContextUpdate, WorkspaceHostCallback};
 pub(crate) use self::plugins::{
     PluginDiscoveryContext, PluginSpawnInputs, SessionToolOverlay, SubagentWiring,
-    build_attachment_resolver, build_tool_registry, build_tool_registry_with_overlay,
-    collect_plugin_prompt_sections, collect_plugin_prompt_sections_by_plugin,
-    flatten_plugin_prompt_sections, fold_configured_plugins, inject_tools_sandbox_config,
-    is_daemon_global_plugin, merge_inline_plugin_tables, resolve_effective_plugins,
-    resolve_effective_plugins_with_ctx, resolve_official_plugin_binary, shutdown_plugins,
-    spawn_plugins_and_hooks, spawn_single_plugin,
+    build_attachment_resolver, build_tool_registry_with_overlay,
+    collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
+    fold_configured_plugins, is_daemon_global_plugin, merge_inline_plugin_tables,
+    resolve_effective_plugins, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
+    shutdown_plugins, spawn_plugins_and_hooks, spawn_single_plugin,
 };
-use self::plugins::{attach_optional_plugins, find_plugin_config, spawn_plugins_best_effort};
+use self::plugins::{
+    attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
+    find_plugin_config, inject_tools_sandbox_config, spawn_plugins_best_effort,
+};
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
