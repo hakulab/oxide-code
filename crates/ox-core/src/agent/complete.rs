@@ -317,7 +317,7 @@ mod tests {
     use super::{HostCompleteError, run_host_complete_cancellable};
     use crate::agent::{Agent, AgentConfig};
     use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
-    use crate::subagent::{ModelResolver, ResolvedModelTarget, SpawnError};
+    use crate::subagent::{ModelResolution, ModelResolver, ResolvedModelTarget, SpawnError};
     use crate::test_support::{ScriptedWire, TEST_MODEL};
     use crate::tools::{ToolContext, ToolRegistry};
 
@@ -557,6 +557,7 @@ mod tests {
                 max_output_tokens: None,
                 reasoning_effort: None,
                 catalog_model: None,
+                resolution: ModelResolution::Inherited,
             })
         }
     }
