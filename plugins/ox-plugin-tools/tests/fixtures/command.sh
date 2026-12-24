@@ -13,6 +13,11 @@ case "$1" in
     printf 'TAIL_MARKER' >&2
     exit 1
     ;;
+  permission-denied)
+    printf 'denied\n' >&2
+    awk 'BEGIN { for (i = 0; i < 80000; i++) printf "e" }' >&2
+    exit 1
+    ;;
   signal)
     printf 'before\n'
     kill -9 "$$"

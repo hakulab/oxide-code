@@ -11,11 +11,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::Agent;
 use crate::cancelled_or_pending;
-use crate::client::{Request, ResponseEvent, Wire};
+use crate::client::{ClientError, Request, ResponseEvent, Wire};
 use crate::message::Message;
 use crate::subagent::{
-    ModelResolution, ModelResolver, SpawnError, format_raw_model_fallback_error,
-    log_raw_model_fallback,
+    ModelResolution, ModelResolver, ResolvedModelTarget, SpawnError, log_raw_model_fallback,
+    raw_model_fallback_note,
 };
 
 /// Errors produced while resolving or executing a `host/complete` request.
@@ -52,9 +52,8 @@ impl CompleteStage {
 struct ResolvedCompleteTarget {
     wire: Arc<dyn Wire>,
     req: Request,
-    provider: Option<String>,
-    resolution: ModelResolution,
-    available_keys: Vec<(String, String)>,
+    provider: String,
+    fallback_note: Option<String>,
     timeout_ms: Option<u64>,
 }
 
@@ -136,110 +135,79 @@ fn resolve_complete_target(
     }
 
     let has_target = params.profile.is_some() || params.model.is_some();
-    let (wire, model, provider, max_output_tokens, reasoning_effort, resolution, available_keys) =
-        if let Some(resolver) = resolver
-            && (has_target || params.reasoning_effort.is_some())
-        {
-            let target = resolver
-                .resolve(
-                    params.profile.as_deref(),
-                    params.model.as_deref(),
-                    params.reasoning_effort,
-                )
-                .map_err(|err| match err {
-                    SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
-                        HostCompleteError::InvalidParams(err.to_string())
-                    }
-                    other => HostCompleteError::Internal(other.to_string()),
-                })?;
-            let max_output_tokens = if has_target {
-                params.max_tokens.or(target.max_output_tokens)
-            } else {
-                params.max_tokens
-            };
-            let available_keys = fallback_available_keys(resolver, &target.resolution);
-            (
-                target.wire,
-                target.model,
-                target.provider,
-                max_output_tokens,
-                target.reasoning_effort,
-                target.resolution,
-                available_keys,
+    let explicit = has_target || params.reasoning_effort.is_some();
+    let target = match (resolver, params.profile.as_deref()) {
+        (Some(resolver), _) if explicit => resolver
+            .resolve(
+                params.profile.as_deref(),
+                params.model.as_deref(),
+                params.reasoning_effort,
             )
-        } else if let Some(profile) = params.profile.as_deref() {
+            .map_err(|err| match err {
+                SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
+                    HostCompleteError::InvalidParams(err.to_string())
+                }
+                other => HostCompleteError::Internal(other.to_string()),
+            })?,
+        (None, Some(profile)) => {
             return Err(HostCompleteError::InvalidParams(format!(
                 "unknown profile `{profile}`"
             )));
-        } else if let Some(target) = resolver.and_then(|res| res.resolve(None, None, None).ok()) {
-            (
-                target.wire,
-                target.model,
-                target
-                    .provider
-                    .or_else(|| default_provider.map(str::to_owned)),
-                params.max_tokens,
-                params.reasoning_effort,
-                target.resolution,
-                Vec::new(),
-            )
-        } else {
-            let resolution =
-                params
-                    .model
-                    .as_deref()
-                    .map_or(ModelResolution::Inherited, |requested| {
-                        ModelResolution::RawFallback {
-                            requested: requested.to_owned(),
-                            session_provider_alias: None,
-                            matching_configured_keys: Vec::new(),
-                        }
-                    });
-            (
-                default_wire,
-                params
+        }
+        _ => resolver
+            .and_then(|res| res.resolve(None, None, None).ok())
+            .unwrap_or_else(|| ResolvedModelTarget {
+                wire: default_wire,
+                model: params
                     .model
                     .clone()
                     .unwrap_or_else(|| default_model.to_owned()),
-                default_provider.map(str::to_owned),
-                params.max_tokens,
-                params.reasoning_effort,
-                resolution,
-                Vec::new(),
-            )
-        };
-
-    log_raw_model_fallback(&resolution, provider.as_deref(), "host/complete");
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: params.reasoning_effort,
+                catalog_model: None,
+                resolution: ModelResolution::without_resolver(params.model.as_deref()),
+            }),
+    };
+    let provider = target
+        .provider
+        .as_deref()
+        .or(if explicit && resolver.is_some() {
+            None
+        } else {
+            default_provider
+        })
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    log_raw_model_fallback(&target.resolution, provider, "host/complete");
+    let fallback_note = raw_model_fallback_note(&target.resolution, provider, resolver);
 
     let req = Request {
-        model,
+        model: target.model,
         system: params.system.clone(),
         messages: vec![Message::user(params.prompt.clone())],
         tools: Vec::new(),
-        max_output_tokens,
-        reasoning_effort,
+        max_output_tokens: if has_target {
+            params.max_tokens.or(target.max_output_tokens)
+        } else {
+            params.max_tokens
+        },
+        reasoning_effort: if explicit {
+            target.reasoning_effort
+        } else {
+            None
+        },
     };
     Ok(ResolvedCompleteTarget {
-        wire,
+        wire: target.wire,
         req,
-        provider,
-        resolution,
-        available_keys,
+        provider: provider.unwrap_or("unknown").to_owned(),
+        fallback_note,
         timeout_ms: params.timeout_ms.filter(|&ms| ms > 0),
     })
-}
-
-fn fallback_available_keys(
-    resolver: &dyn ModelResolver,
-    resolution: &ModelResolution,
-) -> Vec<(String, String)> {
-    match resolution {
-        ModelResolution::RawFallback {
-            matching_configured_keys,
-            ..
-        } if matching_configured_keys.is_empty() => resolver.configured_model_keys(),
-        _ => Vec::new(),
-    }
 }
 
 async fn execute_complete_request(
@@ -252,18 +220,19 @@ async fn execute_complete_request(
 
     let started = tokio::time::Instant::now();
     let model = target.req.model.clone();
-    let provider = target
-        .provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("unknown")
-        .to_owned();
+    let provider = &target.provider;
     let budget_ms = target.timeout_ms;
     let mut stage = CompleteStage::Connect;
 
     let outcome = {
-        let run = execute_complete_stream(target, &mut stage);
+        let run = execute_complete_stream(
+            target.wire,
+            target.req,
+            &model,
+            provider,
+            target.fallback_note.as_deref(),
+            &mut stage,
+        );
         let timeout = sleep_or_pending(budget_ms.map(Duration::from_millis));
         tokio::pin!(run);
         tokio::pin!(timeout);
@@ -290,54 +259,39 @@ async fn execute_complete_request(
 }
 
 async fn execute_complete_stream(
-    target: ResolvedCompleteTarget,
+    wire: Arc<dyn Wire>,
+    req: Request,
+    model: &str,
+    provider: &str,
+    fallback_note: Option<&str>,
     stage: &mut CompleteStage,
 ) -> Result<HostCompleteResult, HostCompleteError> {
-    let ResolvedCompleteTarget {
-        wire,
-        req,
-        provider,
-        resolution,
-        available_keys,
-        ..
-    } = target;
-    let model = req.model.clone();
-    let provider_wire = provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty());
-    let provider_label = provider_wire.unwrap_or("unknown");
-
-    *stage = CompleteStage::Connect;
-    let mut stream = wire.stream(req).await.map_err(|err| {
-        let stage_name = stage.as_str();
+    let failure = |step: CompleteStage, err: ClientError| {
+        let operation = if step == CompleteStage::Connect {
+            "request"
+        } else {
+            "stream"
+        };
+        let stage_name = step.as_str();
         let base = format!(
-            "completion request failed: {err} (stage={stage_name}, model={model}, provider={provider_label})"
+            "completion {operation} failed: {err} (stage={stage_name}, model={model}, provider={provider})"
         );
-        HostCompleteError::Internal(format_raw_model_fallback_error(
-            &base,
-            &resolution,
-            provider_wire,
-            &available_keys,
-        ))
-    })?;
+        // Guard truncates diagnostics, so keep routing advice ahead of provider response bodies.
+        match fallback_note {
+            Some(note) if step != CompleteStage::Streaming => {
+                HostCompleteError::Internal(format!("{note}\n{base}"))
+            }
+            _ => HostCompleteError::Internal(base),
+        }
+    };
+    *stage = CompleteStage::Connect;
+    let mut stream = wire.stream(req).await.map_err(|err| failure(*stage, err))?;
 
     *stage = CompleteStage::FirstToken;
     let mut content = String::new();
     let mut stop_reason = None;
     while let Some(event) = stream.next().await {
-        let event = event.map_err(|err| {
-            let stage_name = stage.as_str();
-            let base = format!(
-                "completion stream failed: {err} (stage={stage_name}, model={model}, provider={provider_label})"
-            );
-            let msg = if *stage == CompleteStage::FirstToken {
-                format_raw_model_fallback_error(&base, &resolution, provider_wire, &available_keys)
-            } else {
-                base
-            };
-            HostCompleteError::Internal(msg)
-        })?;
+        let event = event.map_err(|err| failure(*stage, err))?;
         match event {
             ResponseEvent::TextDelta(delta) => {
                 *stage = CompleteStage::Streaming;
@@ -599,13 +553,15 @@ mod tests {
         }
     }
 
-    struct FixedProviderResolver {
+    struct TestResolver {
         wire: Arc<dyn Wire>,
         model: String,
-        provider: String,
+        provider: Option<String>,
+        resolution: ModelResolution,
+        configured_keys: Vec<(String, String)>,
     }
 
-    impl ModelResolver for FixedProviderResolver {
+    impl ModelResolver for TestResolver {
         fn resolve(
             &self,
             _profile: Option<&str>,
@@ -615,15 +571,19 @@ mod tests {
             Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.wire),
                 model: self.model.clone(),
-                provider: Some(self.provider.clone()),
+                provider: self.provider.clone(),
                 pricing: None,
                 display_name: None,
                 context_window: None,
                 max_output_tokens: None,
                 reasoning_effort: None,
                 catalog_model: None,
-                resolution: ModelResolution::Inherited,
+                resolution: self.resolution.clone(),
             })
+        }
+
+        fn configured_model_keys(&self) -> Vec<(String, String)> {
+            self.configured_keys.clone()
         }
     }
 
@@ -640,10 +600,12 @@ mod tests {
                 dropped: Arc::clone(&dropped),
                 started: Arc::new(Notify::new()),
             });
-            let resolver = FixedProviderResolver {
+            let resolver = TestResolver {
                 wire: Arc::clone(&wire),
                 model: TEST_MODEL.into(),
-                provider: "anthropic".into(),
+                provider: Some("anthropic".into()),
+                resolution: ModelResolution::Inherited,
+                configured_keys: Vec::new(),
             };
             let params = HostCompleteParams {
                 prompt: "Classify".into(),
@@ -720,48 +682,14 @@ mod tests {
         );
     }
 
-    struct ResolutionResolver {
-        wire: Arc<dyn Wire>,
-        model: String,
-        provider: Option<String>,
-        resolution: ModelResolution,
-        configured_keys: Vec<(String, String)>,
-    }
-
-    impl ModelResolver for ResolutionResolver {
-        fn resolve(
-            &self,
-            _profile: Option<&str>,
-            _model: Option<&str>,
-            _reasoning_effort: Option<crate::client::ReasoningEffort>,
-        ) -> Result<ResolvedModelTarget, SpawnError> {
-            Ok(ResolvedModelTarget {
-                wire: Arc::clone(&self.wire),
-                model: self.model.clone(),
-                provider: self.provider.clone(),
-                pricing: None,
-                display_name: None,
-                context_window: None,
-                max_output_tokens: None,
-                reasoning_effort: None,
-                catalog_model: None,
-                resolution: self.resolution.clone(),
-            })
-        }
-
-        fn configured_model_keys(&self) -> Vec<(String, String)> {
-            self.configured_keys.clone()
-        }
-    }
-
     #[tokio::test]
     async fn run_host_complete_annotates_raw_fallback_errors_with_configured_key_guidance() {
         let matching_wire: Arc<dyn Wire> =
             Arc::new(ScriptedWire::new(vec![Err(ClientError::HttpStatus {
                 status: 400,
-                body: "unknown model: raw-fast-wire-id".into(),
+                body: "unknown model: raw-fast-wire-id".repeat(25),
             })]));
-        let matching_resolver = ResolutionResolver {
+        let matching_resolver = TestResolver {
             wire: Arc::clone(&matching_wire),
             model: "raw-fast-wire-id".into(),
             provider: Some("openai_responses".into()),
@@ -784,6 +712,10 @@ mod tests {
         .await
         .expect_err("raw fallback wire error should fail")
         .to_string();
+        // Guard caps classifier diagnostics at 512 characters.
+        let prefix: String = matching_err.chars().take(512).collect();
+        assert!(prefix.contains("`fast` (provider: google)"), "{prefix}");
+        assert!(matching_err.contains("unknown model: raw-fast-wire-id"));
         assert!(
             matching_err.contains("`raw-fast-wire-id` is not a configured `[models.<key>]` alias"),
             "got: {matching_err}"
@@ -803,7 +735,7 @@ mod tests {
                 status: 400,
                 body: "unknown model: custom-raw-id".into(),
             })]));
-        let fallback_resolver = ResolutionResolver {
+        let fallback_resolver = TestResolver {
             wire: Arc::clone(&fallback_wire),
             model: "custom-raw-id".into(),
             provider: Some("openai_responses".into()),
@@ -850,7 +782,7 @@ mod tests {
                 }),
             ]),
         ]));
-        let stream_resolver = ResolutionResolver {
+        let stream_resolver = TestResolver {
             wire: Arc::clone(&stream_wire),
             model: "raw-fast-wire-id".into(),
             provider: Some("openai_responses".into()),
@@ -921,7 +853,7 @@ mod tests {
                     status: 400,
                     body: "bad request".into(),
                 })]));
-            let resolver = ResolutionResolver {
+            let resolver = TestResolver {
                 wire: Arc::clone(&wire),
                 model: TEST_MODEL.into(),
                 provider: Some("anthropic".into()),

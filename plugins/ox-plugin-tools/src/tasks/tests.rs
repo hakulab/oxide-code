@@ -16,12 +16,12 @@ const CLOSE_STDOUT: &str = include_str!("../../tests/fixtures/close_stdout.sh");
 
 #[test]
 fn tail_ring_buffer_retains_latest_bytes_and_marks_truncation() {
-    let mut exact = TailRingBuffer::new(4);
+    let mut exact = TailRingBuffer::new(4, false);
     exact.push(b"1234");
     assert!(!exact.truncated);
     assert_eq!(exact.to_lossy_string(), "1234");
 
-    let mut ring = TailRingBuffer::new(8);
+    let mut ring = TailRingBuffer::new(8, false);
     ring.push(b"1234");
     assert!(!ring.truncated);
     assert_eq!(ring.to_lossy_string(), "1234");
@@ -34,12 +34,12 @@ fn tail_ring_buffer_retains_latest_bytes_and_marks_truncation() {
     assert!(ring.truncated);
     assert_eq!(ring.to_lossy_string(), "456789ab");
 
-    let mut utf8_ring = TailRingBuffer::new(4);
+    let mut utf8_ring = TailRingBuffer::new(4, false);
     utf8_ring.push("café!".as_bytes());
     assert!(utf8_ring.truncated);
     assert_eq!(utf8_ring.to_lossy_string(), "fé!");
 
-    let mut split_ring = TailRingBuffer::new(2);
+    let mut split_ring = TailRingBuffer::new(2, false);
     split_ring.push("é!".as_bytes());
     assert!(split_ring.truncated);
     assert_eq!(split_ring.to_lossy_string(), "!");
@@ -266,13 +266,13 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
     stdout.push_str(&"a".repeat(MAX_OUTPUT_BYTES));
     stdout.push_str("\nnewest-marker\n");
 
-    let snapshot = TaskSnapshot {
+    let mut snapshot = TaskSnapshot {
         status: TaskRunStatus::Finished {
             state: TaskFinalState::Failed,
             exit_code: Some(1),
             summary: "exit 1".to_owned(),
+            sandbox_hint: None,
         },
-        sandbox_hint: None,
         elapsed: Duration::from_secs(2),
         output_path: PathBuf::from("/tmp/ox-bg-test.log"),
         stdout,
@@ -294,15 +294,11 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
             .ends_with("\n\n[output truncated. Full log at /tmp/ox-bg-test.log]")
     );
 
-    let sandbox_snapshot = TaskSnapshot {
-        sandbox_hint: Some("Command ran inside the sandbox.".to_owned()),
-        stdout: snapshot.stdout.clone(),
-        stderr: snapshot.stderr.clone(),
-        output_path: snapshot.output_path.clone(),
-        status: snapshot.status.clone(),
-        ..snapshot
+    let TaskRunStatus::Finished { sandbox_hint, .. } = &mut snapshot.status else {
+        unreachable!()
     };
-    let sandbox_out = format_task_output("bash-1", &sandbox_snapshot, None);
+    *sandbox_hint = Some("Command ran inside the sandbox.".to_owned());
+    let sandbox_out = format_task_output("bash-1", &snapshot, None);
     assert!(sandbox_out.content.len() <= MAX_OUTPUT_BYTES);
     assert!(
         sandbox_out
@@ -326,47 +322,9 @@ fn format_task_output_preserves_newest_stdout_stderr_and_spill_footer_when_stdou
     assert!(stdout_only.content.contains("newest-marker"));
 }
 
-async fn run_adopted_task(
-    ctx: &ToolContext,
-    command: &str,
-    sandbox: Option<Arc<SandboxRuntime>>,
-) -> (crate::ToolOutput, String) {
-    let slot = ctx.tasks.reserve_slot().expect("reserve slot");
-    let mut cmd = build_bash_command(command, &ctx.cwd, None, None).expect("build cmd");
-    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
-    let stdout = child.take_stdout();
-    let stderr = child.take_stderr();
-    let started = ctx
-        .tasks
-        .adopt(
-            slot,
-            AdoptTaskRequest {
-                command,
-                description: None,
-                timeout_secs: None,
-                agent_id: None,
-                sandbox,
-                notifications: None,
-                child,
-                stdout,
-                stderr,
-                stdout_capture: StreamCapture::default(),
-                stderr_capture: StreamCapture::default(),
-            },
-        )
-        .await
-        .expect("adopt task");
-    let output = execute_output(ctx, json!({ "task_id": started.task_id, "wait_secs": 5 }))
-        .await
-        .expect("read finished task output");
-    let log = fs::read_to_string(&started.output_path).expect("read task log");
-    _ = fs::remove_file(&started.output_path);
-    (output, log)
-}
-
 #[tokio::test]
 async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permission_errors() {
-    let dir = tempdir().expect("tempdir");
+    let dir = crate::test_support::bash_fixture_dir();
     let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
     let runtime = Arc::new(SandboxRuntime::new(
         SandboxSpec {
@@ -384,7 +342,8 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
 
     let (denied_out, denied_log) = run_adopted_task(
         &ctx,
-        "printf 'error: io error: Permission denied (os error 13)\\n' >&2; exit 1",
+        "sh command.sh permission-denied",
+        b"Permission ",
         Some(Arc::clone(&runtime)),
     )
     .await;
@@ -400,6 +359,8 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
         "expected writable_paths guidance in bash_output: {}",
         denied_out.content
     );
+    assert!(!denied_out.content.contains("Permission denied"));
+    assert!(denied_log.contains("Permission denied"));
     let sandbox_field = display_field(&denied_out, "sandbox");
     assert!(sandbox_field.contains("[sandbox].writable_paths"));
     assert!(sandbox_field.contains("sandbox: false"));
@@ -410,7 +371,8 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
 
     let (normal_out, normal_log) = run_adopted_task(
         &ctx,
-        "printf 'assertion failed\\n' >&2; exit 1",
+        "sh command.sh stderr-failure",
+        b"",
         Some(Arc::clone(&runtime)),
     )
     .await;
@@ -439,7 +401,8 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
 
     let (unsandboxed_out, unsandboxed_log) = run_adopted_task(
         &ctx,
-        "printf 'error: io error: Permission denied (os error 13)\\n' >&2; exit 1",
+        "sh command.sh permission-denied",
+        b"Permission ",
         None,
     )
     .await;
@@ -452,4 +415,45 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
         !unsandboxed_log.contains("[sandbox:"),
         "unsandboxed failure log must not emit sandbox hint: {unsandboxed_log}"
     );
+}
+
+async fn run_adopted_task(
+    ctx: &ToolContext,
+    command: &str,
+    initial_stderr: &[u8],
+    sandbox: Option<Arc<SandboxRuntime>>,
+) -> (crate::ToolOutput, String) {
+    let slot = ctx.tasks.reserve_slot().expect("reserve slot");
+    let mut cmd = build_bash_command(command, &ctx.cwd, None, None).expect("build cmd");
+    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+    let stdout = child.take_stdout();
+    let stderr = child.take_stderr();
+    let mut stderr_capture = StreamCapture::default();
+    stderr_capture.bytes.extend_from_slice(initial_stderr);
+    let started = ctx
+        .tasks
+        .adopt(
+            slot,
+            AdoptTaskRequest {
+                command,
+                description: None,
+                timeout_secs: None,
+                agent_id: None,
+                sandbox,
+                notifications: None,
+                child,
+                stdout,
+                stderr,
+                stdout_capture: StreamCapture::default(),
+                stderr_capture,
+            },
+        )
+        .await
+        .expect("adopt task");
+    let output = execute_output(ctx, json!({ "task_id": started.task_id, "wait_secs": 5 }))
+        .await
+        .expect("read finished task output");
+    let log = fs::read_to_string(&started.output_path).expect("read task log");
+    _ = fs::remove_file(&started.output_path);
+    (output, log)
 }

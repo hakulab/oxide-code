@@ -157,30 +157,27 @@ impl SandboxRuntime {
     /// Returns a home-redacted diagnostic hint when a failed sandboxed `bash` command reports a
     /// permission or read-only filesystem error.
     pub(crate) fn bash_failure_hint(&self, stdout: &str, stderr: &str) -> Option<String> {
+        (looks_like_sandbox_denial(stderr) || looks_like_sandbox_denial(stdout))
+            .then(|| self.bash_denial_hint())
+    }
+
+    pub(crate) fn bash_denial_hint(&self) -> String {
         let home = env::var_os("HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        self.bash_failure_hint_with_home(stdout, stderr, home.as_deref())
+        self.bash_denial_hint_with_home(home.as_deref())
     }
 
-    fn bash_failure_hint_with_home(
-        &self,
-        stdout: &str,
-        stderr: &str,
-        home: Option<&Path>,
-    ) -> Option<String> {
-        if !looks_like_sandbox_denial(stderr) && !looks_like_sandbox_denial(stdout) {
-            return None;
-        }
+    fn bash_denial_hint_with_home(&self, home: Option<&Path>) -> String {
         let canonical_home = home.map(|dir| {
             ox_sys::fs::canonicalize_best_effort(dir).unwrap_or_else(|| dir.to_path_buf())
         });
         let backend = ox_sys::sandbox::active_backend_label(self.spec.linux_backend);
         let roots =
             format_hint_writable_roots(&self.spec.writable_roots, canonical_home.as_deref());
-        Some(format!(
+        format!(
             "Command ran inside the {backend} sandbox (writable roots: {roots}). If this failed due to sandbox write restrictions, add a narrow directory to [sandbox].writable_paths in config.toml, or retry once with sandbox: false and a reason."
-        ))
+        )
     }
 
     fn is_canonical_read_denied(&self, canonical: &Path) -> bool {
@@ -219,6 +216,35 @@ fn component_eq_ignore_case(a: Component<'_>, b: Component<'_>) -> bool {
             _ => lhs == rhs,
         },
         _ => a == b,
+    }
+}
+
+/// Keeps a denial match even after the task output tail rolls over.
+#[derive(Debug, Default)]
+pub(crate) struct DenialDetector {
+    overlap: Vec<u8>,
+    matched: bool,
+}
+
+impl DenialDetector {
+    pub(crate) fn observe(&mut self, chunk: &[u8]) {
+        if self.matched {
+            return;
+        }
+        self.overlap.extend_from_slice(chunk);
+        self.matched = looks_like_sandbox_denial(&String::from_utf8_lossy(&self.overlap));
+        // A pattern can straddle the foreground handoff or any two stream reads.
+        let longest = SANDBOX_ERROR_PATTERNS
+            .iter()
+            .map(|s| s.len())
+            .max()
+            .unwrap_or(1);
+        let discard = self.overlap.len().saturating_sub(longest - 1);
+        self.overlap.drain(..discard);
+    }
+
+    pub(crate) fn matched(&self) -> bool {
+        self.matched
     }
 }
 
@@ -446,7 +472,7 @@ mod tests {
 
         for (label, stdout, stderr) in matching_cases {
             let hint = runtime
-                .bash_failure_hint_with_home(stdout, stderr, None)
+                .bash_failure_hint(stdout, stderr)
                 .unwrap_or_else(|| panic!("expected hint for case `{label}`"));
             assert!(
                 hint.contains("[sandbox].writable_paths"),
@@ -468,7 +494,7 @@ mod tests {
 
         for (label, stdout, stderr) in non_matching_cases {
             assert_eq!(
-                runtime.bash_failure_hint_with_home(stdout, stderr, None),
+                runtime.bash_failure_hint(stdout, stderr),
                 None,
                 "case `{label}` should not trigger sandbox hint"
             );
@@ -504,9 +530,7 @@ mod tests {
         };
         let runtime = SandboxRuntime::new(spec, None);
 
-        let hint = runtime
-            .bash_failure_hint_with_home("", "Operation not permitted", Some(&home))
-            .expect("sandbox hint");
+        let hint = runtime.bash_denial_hint_with_home(Some(&home));
 
         assert!(
             hint.contains("~/src/app, ~/.local/share/agent-memory, ~/.cache, /tmp, /var/tmp/r1, /var/tmp/r2, +2 more"),
@@ -528,9 +552,7 @@ mod tests {
             },
             None,
         );
-        let empty_hint = empty_runtime
-            .bash_failure_hint_with_home("", "Permission denied", Some(&home))
-            .expect("empty roots hint");
+        let empty_hint = empty_runtime.bash_denial_hint_with_home(Some(&home));
         assert!(
             empty_hint.contains("writable roots: (none)"),
             "empty roots must render as (none): {empty_hint}"
@@ -545,9 +567,7 @@ mod tests {
             },
             None,
         );
-        let exact_cap_hint = exact_cap_runtime
-            .bash_failure_hint_with_home("", "Permission denied", Some(&home))
-            .expect("exact cap hint");
+        let exact_cap_hint = exact_cap_runtime.bash_denial_hint_with_home(Some(&home));
         assert!(
             exact_cap_hint.contains(
                 "writable roots: /var/tmp/r1, /var/tmp/r2, /var/tmp/r3, /var/tmp/r4, /var/tmp/r5, /var/tmp/r6)"

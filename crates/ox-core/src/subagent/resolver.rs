@@ -38,6 +38,16 @@ pub enum ModelResolution {
     },
 }
 
+impl ModelResolution {
+    pub(crate) fn without_resolver(model: Option<&str>) -> Self {
+        model.map_or(Self::Inherited, |requested| Self::RawFallback {
+            requested: requested.to_owned(),
+            session_provider_alias: None,
+            matching_configured_keys: Vec::new(),
+        })
+    }
+}
+
 /// Resolved streaming wire and model parameters for a spawned subagent.
 #[derive(Clone)]
 pub struct ResolvedModelTarget {
@@ -435,19 +445,18 @@ pub(crate) fn log_raw_model_fallback(
     }
 }
 
-pub(crate) fn format_raw_model_fallback_error(
-    err: &str,
+pub(crate) fn raw_model_fallback_note(
     resolution: &ModelResolution,
     provider_wire: Option<&str>,
-    available_keys: &[(String, String)],
-) -> String {
+    resolver: Option<&dyn ModelResolver>,
+) -> Option<String> {
     let ModelResolution::RawFallback {
         requested,
         session_provider_alias,
         matching_configured_keys,
     } = resolution
     else {
-        return err.to_owned();
+        return None;
     };
 
     let target_provider = match (session_provider_alias.as_deref(), provider_wire) {
@@ -467,13 +476,15 @@ pub(crate) fn format_raw_model_fallback_error(
         sentences.push(format!(
             "Configured model keys for this wire ID: {formatted}. Pass one of those keys to route to its configured provider."
         ));
-    } else if !available_keys.is_empty() {
-        let formatted = format_model_key_list(available_keys, MAX_ERROR_AVAILABLE_KEYS);
-        sentences.push(format!("Available configured model keys: {formatted}."));
+    } else if let Some(resolver) = resolver {
+        let available_keys = resolver.configured_model_keys();
+        if !available_keys.is_empty() {
+            let formatted = format_model_key_list(&available_keys, MAX_ERROR_AVAILABLE_KEYS);
+            sentences.push(format!("Available configured model keys: {formatted}."));
+        }
     }
 
-    let note = sentences.join(" ");
-    format!("{err}\n{note}")
+    Some(sentences.join(" "))
 }
 
 fn format_model_key_list(keys: &[(String, String)], limit: usize) -> String {

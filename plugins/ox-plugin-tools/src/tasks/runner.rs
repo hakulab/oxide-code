@@ -124,8 +124,8 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
             state: final_state,
             exit_code,
             summary,
+            sandbox_hint,
         };
-        state.sandbox_hint = sandbox_hint;
         state.finished_at = Some(Instant::now());
     }
 
@@ -144,37 +144,6 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
     );
 
     _ = done_tx.send(true);
-}
-
-async fn finish_log_with_sandbox_hint(
-    termination: Termination,
-    sandbox: Option<&SandboxRuntime>,
-    entry: &TaskEntry,
-    log_writer: &AsyncMutex<BoundedLogWriter>,
-) -> Option<String> {
-    let sandbox_hint = match termination {
-        Termination::Exited(code) if code != 0 => sandbox.and_then(|runtime| {
-            let (stdout, stderr) = {
-                let state = lock_unpoisoned(&entry.state);
-                (
-                    state.stdout_tail.to_lossy_string(),
-                    state.stderr_tail.to_lossy_string(),
-                )
-            };
-            runtime.bash_failure_hint(&stdout, &stderr)
-        }),
-        _ => None,
-    };
-
-    let mut writer = log_writer.lock().await;
-    if let Some(hint) = &sandbox_hint {
-        let footer = format!("\n[sandbox: {hint}]\n");
-        if writer.write_chunk(footer.as_bytes()).await {
-            lock_unpoisoned(&entry.state).log_capped = true;
-        }
-    }
-    _ = writer.finish().await;
-    sandbox_hint
 }
 
 async fn read_background_stream<R: AsyncRead + Unpin>(
@@ -248,6 +217,33 @@ async fn read_background_stream<R: AsyncRead + Unpin>(
 
 async fn drain_readers(readers: &mut JoinSet<()>) {
     while readers.join_next().await.is_some() {}
+}
+
+async fn finish_log_with_sandbox_hint(
+    termination: Termination,
+    sandbox: Option<&SandboxRuntime>,
+    entry: &TaskEntry,
+    log_writer: &AsyncMutex<BoundedLogWriter>,
+) -> Option<String> {
+    let sandbox_hint = sandbox
+        .filter(|_| termination.exited_unsuccessfully())
+        .and_then(|runtime| {
+            let denied = {
+                let state = lock_unpoisoned(&entry.state);
+                state.stdout_tail.saw_denial() || state.stderr_tail.saw_denial()
+            };
+            denied.then(|| runtime.bash_denial_hint())
+        });
+
+    let mut writer = log_writer.lock().await;
+    if let Some(hint) = &sandbox_hint {
+        let footer = format!("\n[sandbox: {hint}]\n");
+        if writer.write_chunk(footer.as_bytes()).await {
+            lock_unpoisoned(&entry.state).log_capped = true;
+        }
+    }
+    _ = writer.finish().await;
+    sandbox_hint
 }
 
 fn classify_termination(termination: Termination) -> (TaskFinalState, Option<i32>, String) {

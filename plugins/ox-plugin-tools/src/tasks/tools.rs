@@ -175,12 +175,13 @@ pub(super) fn format_task_output(
     snapshot: &TaskSnapshot,
     tail_lines: Option<usize>,
 ) -> ToolOutput {
-    let (status_line, exit_code, preview) = match &snapshot.status {
-        TaskRunStatus::Running => ("running".to_owned(), None, "running".to_owned()),
+    let (status_line, exit_code, preview, sandbox_hint) = match &snapshot.status {
+        TaskRunStatus::Running => ("running".to_owned(), None, "running".to_owned(), None),
         TaskRunStatus::Finished {
             state,
             exit_code,
             summary,
+            sandbox_hint,
         } => {
             let state_label = match state {
                 TaskFinalState::Completed => "completed",
@@ -191,6 +192,7 @@ pub(super) fn format_task_output(
                 format!("{state_label} ({summary})"),
                 *exit_code,
                 summary.clone(),
+                sandbox_hint.as_deref(),
             )
         }
     };
@@ -220,22 +222,17 @@ pub(super) fn format_task_output(
         ""
     };
     let truncation_footer = format!("\n\n[output truncated. Full log at {path_str}{cap_note}]");
-    let sandbox_footer = snapshot
-        .sandbox_hint
-        .as_deref()
-        .map(|hint| format!("\n\n[sandbox: {hint}]"));
-    let content = format_bounded_task_content(
-        &BoundedTaskContent {
-            header: &header,
-            stdout_view,
-            stderr_view,
-            stdout_truncated,
-            stderr_truncated,
-            truncation_footer: &truncation_footer,
-            sandbox_footer: sandbox_footer.as_deref(),
-        },
-        MAX_OUTPUT_BYTES,
+    let sandbox_footer =
+        sandbox_hint.map_or_else(String::new, |hint| format!("\n\n[sandbox: {hint}]"));
+    let mut content = format_bounded_task_content(
+        &header,
+        stdout_view,
+        stderr_view,
+        stdout_truncated || stderr_truncated,
+        &truncation_footer,
+        MAX_OUTPUT_BYTES.saturating_sub(sandbox_footer.len()),
     );
+    content.push_str(&sandbox_footer);
 
     let mut display = ToolDisplay::default()
         .with_summary(task_id.to_owned())
@@ -261,10 +258,10 @@ pub(super) fn format_task_output(
         key: "output_path".to_owned(),
         value: path_str,
     }];
-    if let Some(hint) = &snapshot.sandbox_hint {
+    if let Some(hint) = sandbox_hint {
         meta_fields.push(DisplayField {
             key: "sandbox".to_owned(),
-            value: hint.clone(),
+            value: hint.to_owned(),
         });
     }
     display = display.with_block(DisplayBlock::Fields {
@@ -292,26 +289,14 @@ fn slice_tail_lines(text: &str, tail_lines: Option<usize>) -> (&str, bool) {
     (&text[start..], true)
 }
 
-struct BoundedTaskContent<'a> {
-    header: &'a str,
-    stdout_view: &'a str,
-    stderr_view: &'a str,
-    stdout_truncated: bool,
-    stderr_truncated: bool,
-    truncation_footer: &'a str,
-    sandbox_footer: Option<&'a str>,
-}
-
-fn format_bounded_task_content(input: &BoundedTaskContent<'_>, max_bytes: usize) -> String {
-    let &BoundedTaskContent {
-        header,
-        stdout_view,
-        stderr_view,
-        stdout_truncated,
-        stderr_truncated,
-        truncation_footer,
-        sandbox_footer,
-    } = input;
+fn format_bounded_task_content(
+    header: &str,
+    stdout_view: &str,
+    stderr_view: &str,
+    already_truncated: bool,
+    truncation_footer: &str,
+    max_bytes: usize,
+) -> String {
     let stdout_overhead = if stdout_view.is_empty() {
         0
     } else {
@@ -322,8 +307,6 @@ fn format_bounded_task_content(input: &BoundedTaskContent<'_>, max_bytes: usize)
     } else {
         "\n\nstderr:\n".len()
     };
-    let already_truncated = stdout_truncated || stderr_truncated;
-    let sandbox_len = sandbox_footer.map_or(0, str::len);
     let raw_len = header.len()
         + stdout_overhead
         + stdout_view.len()
@@ -333,8 +316,7 @@ fn format_bounded_task_content(input: &BoundedTaskContent<'_>, max_bytes: usize)
             truncation_footer.len()
         } else {
             0
-        }
-        + sandbox_len;
+        };
 
     let mut content = String::from(header);
     if raw_len <= max_bytes {
@@ -347,14 +329,10 @@ fn format_bounded_task_content(input: &BoundedTaskContent<'_>, max_bytes: usize)
         if already_truncated {
             content.push_str(truncation_footer);
         }
-        if let Some(footer) = sandbox_footer {
-            content.push_str(footer);
-        }
         return content;
     }
 
-    let body_budget =
-        max_bytes.saturating_sub(header.len() + truncation_footer.len() + sandbox_len);
+    let body_budget = max_bytes.saturating_sub(header.len() + truncation_footer.len());
     match (stdout_view.is_empty(), stderr_view.is_empty()) {
         (false, false) if body_budget >= stdout_overhead + stderr_overhead => {
             let content_budget = body_budget - stdout_overhead - stderr_overhead;
@@ -380,9 +358,6 @@ fn format_bounded_task_content(input: &BoundedTaskContent<'_>, max_bytes: usize)
     }
 
     content.push_str(truncation_footer);
-    if let Some(footer) = sandbox_footer {
-        content.push_str(footer);
-    }
     content
 }
 

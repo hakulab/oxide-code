@@ -38,7 +38,7 @@ use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 pub use self::resolver::{
     ConfigModelResolver, ModelResolution, ModelResolver, ResolvedModelTarget,
 };
-pub(crate) use self::resolver::{format_raw_model_fallback_error, log_raw_model_fallback};
+pub(crate) use self::resolver::{log_raw_model_fallback, raw_model_fallback_note};
 pub use self::spec::{
     DEFAULT_MAX_DEPTH, ForkedSession, SpawnContext, SpawnError, SpawnLifecycle, SpawnPersistence,
     SpawnResult, SpawnRun, SpawnSpec,
@@ -656,19 +656,10 @@ impl AgentSpawner {
         if has_completed_turn {
             return err;
         }
-        let ModelResolution::RawFallback {
-            matching_configured_keys,
-            ..
-        } = resolution
-        else {
-            return err;
-        };
-        let available_keys = if matching_configured_keys.is_empty() {
-            self.configured_model_keys()
-        } else {
-            Vec::new()
-        };
-        format_raw_model_fallback_error(&err, resolution, provider_wire, &available_keys)
+        match raw_model_fallback_note(resolution, provider_wire, self.model_resolver.as_deref()) {
+            Some(note) => format!("{err}\n{note}"),
+            None => err,
+        }
     }
 
     pub(super) fn configured_model_keys(&self) -> Vec<(String, String)> {
@@ -702,14 +693,6 @@ impl AgentSpawner {
             resolved_effort = reasoning_effort.or(agent_profile.reasoning_effort);
         }
 
-        let resolution = resolved_model.map_or(ModelResolution::Inherited, |requested| {
-            ModelResolution::RawFallback {
-                requested: requested.to_owned(),
-                session_provider_alias: None,
-                matching_configured_keys: Vec::new(),
-            }
-        });
-
         Ok(ResolvedModelTarget {
             wire: Arc::clone(&self.wire),
             model: resolved_model.map_or_else(|| self.default_model.clone(), str::to_owned),
@@ -720,7 +703,7 @@ impl AgentSpawner {
             max_output_tokens: self.default_max_output_tokens,
             reasoning_effort: resolved_effort.or(self.default_reasoning_effort),
             catalog_model: None,
-            resolution,
+            resolution: ModelResolution::without_resolver(resolved_model),
         })
     }
 

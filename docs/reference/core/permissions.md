@@ -108,7 +108,9 @@ Interactive session choices are ephemeral and never written to disk. Teams or wo
 
 ## Sandbox Control-Surface Invariants
 
-When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and escalates past `PermissionRequest` `allow` hooks to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active. When a sandboxed `bash` command (foreground or background) exits non-zero with a permission or read-only filesystem error, `ox` appends a home-redacted diagnostic hint listing the active sandbox backend, writable roots, and recovery options (`[sandbox].writable_paths` or one-off `sandbox: false`).
+When OS-level sandboxing (`[sandbox]` in [Configuration][configuration-sandbox]) is enabled, `ox` runs `bash` commands inside the host OS sandbox (macOS Seatbelt or Linux `bwrap` + Landlock + seccomp) and enforces path boundaries in built-in file tools when `enforce_file_tools = true`. Calling `bash` with `sandbox: false` requires a non-empty `reason` and escalates past `PermissionRequest` `allow` hooks to interactive approval (with its separate `bash (unsandboxed): <prefix>` session cache key) or fails closed in headless runs, unless `YOLO` mode is active.
+
+If a sandboxed `bash` command exits non-zero and `ox` detects a permission or read-only filesystem error in the captured output, it reports the sandbox backend, writable roots, and recovery options (`[sandbox].writable_paths` or one-off `sandbox: false`). The hint redacts your home directory. For background tasks, `bash_output` retains the hint even when the error scrolls out of the output tail.
 
 When running `ox` alongside OS-level or container sandboxes, treat the host policy and persistence files as control surfaces outside the sandboxed write boundary:
 
