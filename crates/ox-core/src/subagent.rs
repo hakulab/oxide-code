@@ -337,7 +337,7 @@ impl AgentSpawner {
         let mut progress = progress.map(SubagentProgressTracker::started);
 
         let mut usage = Usage::default();
-        let mut turns_completed = 0usize;
+        let mut has_completed_turn = false;
         let mut fallback_text = String::new();
         let mut compacted = false;
         let mut outcome = Err(SpawnError::UnexpectedEnd);
@@ -352,11 +352,11 @@ impl AgentSpawner {
 
                 AgentEvent::TurnUsage(turn_usage) => {
                     usage += turn_usage;
-                    turns_completed += 1;
+                    has_completed_turn = true;
                 }
 
                 AgentEvent::ToolResult { .. } => {
-                    turns_completed = turns_completed.max(1);
+                    has_completed_turn = true;
                 }
 
                 AgentEvent::Compacted { .. } => compacted = true,
@@ -396,7 +396,7 @@ impl AgentSpawner {
                 AgentEvent::Error(err) => {
                     let formatted = self.format_agent_error(
                         err,
-                        turns_completed,
+                        has_completed_turn,
                         &resolution,
                         provider.as_deref(),
                     );
@@ -642,26 +642,36 @@ impl AgentSpawner {
             .await;
     }
 
+    pub(super) fn format_agent_error(
+        &self,
+        err: String,
+        has_completed_turn: bool,
+        resolution: &ModelResolution,
+        provider_wire: Option<&str>,
+    ) -> String {
+        if has_completed_turn {
+            return err;
+        }
+        let ModelResolution::RawFallback {
+            matching_configured_keys,
+            ..
+        } = resolution
+        else {
+            return err;
+        };
+        let available_keys = if matching_configured_keys.is_empty() {
+            self.configured_model_keys()
+        } else {
+            Vec::new()
+        };
+        format_subagent_agent_error(&err, resolution, provider_wire, &available_keys)
+    }
+
     pub(super) fn configured_model_keys(&self) -> Vec<(String, String)> {
         self.model_resolver
             .as_ref()
             .map(|resolver| resolver.configured_model_keys())
             .unwrap_or_default()
-    }
-
-    fn format_agent_error(
-        &self,
-        err: String,
-        turns_completed: usize,
-        resolution: &ModelResolution,
-        provider_wire: Option<&str>,
-    ) -> String {
-        if turns_completed == 0 {
-            let available_keys = self.configured_model_keys();
-            format_subagent_agent_error(&err, resolution, provider_wire, &available_keys)
-        } else {
-            err
-        }
     }
 
     fn resolve_model_target(
@@ -852,7 +862,7 @@ fn log_raw_model_fallback(resolution: &ModelResolution, provider_wire: Option<&s
     }
 }
 
-pub(super) fn format_subagent_agent_error(
+fn format_subagent_agent_error(
     err: &str,
     resolution: &ModelResolution,
     provider_wire: Option<&str>,
@@ -874,23 +884,22 @@ pub(super) fn format_subagent_agent_error(
         (None, None) => "the current session's provider".to_owned(),
     };
 
-    let mut note = format!(
+    let mut sentences = vec![format!(
         "Note: `{requested}` is not a configured `[models.<key>]` alias, so it was sent as a raw wire model ID to {target_provider}."
-    );
+    )];
 
     if !matching_configured_keys.is_empty() {
         let formatted =
             format_model_key_list(matching_configured_keys, matching_configured_keys.len());
-        note.push_str(" Configured model keys for this wire ID: ");
-        note.push_str(&formatted);
-        note.push_str(". Pass one of those keys to route to its configured provider.");
+        sentences.push(format!(
+            "Configured model keys for this wire ID: {formatted}. Pass one of those keys to route to its configured provider."
+        ));
     } else if !available_keys.is_empty() {
         let formatted = format_model_key_list(available_keys, MAX_ERROR_AVAILABLE_KEYS);
-        note.push_str(" Available configured model keys: ");
-        note.push_str(&formatted);
-        note.push('.');
+        sentences.push(format!("Available configured model keys: {formatted}."));
     }
 
+    let note = sentences.join(" ");
     format!("{err}\n{note}")
 }
 

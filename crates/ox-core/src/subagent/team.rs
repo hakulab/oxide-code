@@ -897,12 +897,8 @@ async fn run_agent_loop(
     let (final_state, oneshot_notification) = loop {
         let (outcome, steering_injected) = drive_turn_stream(
             current_run,
-            &ctx.name,
-            &ctx.spawner,
-            total_turns,
-            &ctx.cancel,
-            ctx.event_tx.as_ref(),
-            ctx.foreground_bridge(),
+            &ctx,
+            total_turns > 0,
             &mut progress_tracker,
             &cancelled_messages,
         )
@@ -1070,42 +1066,33 @@ async fn complete_foreground_turn(
     guard.finish_foreground();
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal stream driver forwards loop state without allocating a wrapper struct"
-)]
 async fn drive_turn_stream(
     mut run: SpawnRun,
-    name: &str,
-    spawner: &AgentSpawner,
-    prior_turns: usize,
-    cancel: &CancellationToken,
-    event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
-    foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
+    ctx: &AgentTaskContext,
+    prior_turn_completed: bool,
     progress: &mut Option<SubagentProgressTracker>,
     cancelled_messages: &Mutex<Option<Vec<Message>>>,
 ) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
     let mut compacted = false;
     let mut usage = Usage::default();
-    let mut turns_completed = prior_turns;
+    let mut has_completed_turn = prior_turn_completed;
     let mut fallback_text = String::new();
     let mut partial_turn_text = String::new();
 
     while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
         let event = match event {
-            AgentEvent::Error(err) if !cancel.is_cancelled() && turns_completed == 0 => {
-                let available_keys = spawner.configured_model_keys();
-                AgentEvent::Error(super::format_subagent_agent_error(
-                    &err,
+            AgentEvent::Error(err) if !ctx.cancel.is_cancelled() => {
+                AgentEvent::Error(ctx.spawner.format_agent_error(
+                    err,
+                    has_completed_turn,
                     &run.resolution,
                     run.provider.as_deref(),
-                    &available_keys,
                 ))
             }
             other => other,
         };
-        forward_stream_event(name, &event, event_tx, foreground_bridge, progress);
+        forward_stream_event(ctx, &event, progress);
 
         match event {
             AgentEvent::TextDelta(delta) => {
@@ -1115,14 +1102,14 @@ async fn drive_turn_stream(
 
             AgentEvent::TurnUsage(turn_usage) => {
                 usage += turn_usage;
-                turns_completed += 1;
+                has_completed_turn = true;
                 partial_turn_text.clear();
             }
 
             AgentEvent::ToolCallStart { .. } => partial_turn_text.clear(),
 
             AgentEvent::ToolResult { .. } => {
-                turns_completed = turns_completed.max(1);
+                has_completed_turn = true;
             }
 
             AgentEvent::SteeringInjected { .. } => steering_injected += 1,
@@ -1151,28 +1138,28 @@ async fn drive_turn_stream(
             }
 
             AgentEvent::PromptRejected { reason } => {
-                let outcome = if cancel.is_cancelled() {
-                    while run.stream.next().await.is_some() {}
-                    TurnOutcome::Cancelled {
-                        messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
-                        compacted,
-                    }
-                } else {
-                    TurnOutcome::Failed(format!("Blocked by hook: {reason}"))
-                };
+                let outcome = finish_stream_failure(
+                    &mut run.stream,
+                    &ctx.cancel,
+                    cancelled_messages,
+                    partial_turn_text,
+                    compacted,
+                    format!("Blocked by hook: {reason}"),
+                )
+                .await;
                 return (outcome, steering_injected);
             }
 
             AgentEvent::Error(err) => {
-                let outcome = if cancel.is_cancelled() {
-                    while run.stream.next().await.is_some() {}
-                    TurnOutcome::Cancelled {
-                        messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
-                        compacted,
-                    }
-                } else {
-                    TurnOutcome::Failed(err)
-                };
+                let outcome = finish_stream_failure(
+                    &mut run.stream,
+                    &ctx.cancel,
+                    cancelled_messages,
+                    partial_turn_text,
+                    compacted,
+                    err,
+                )
+                .await;
                 return (outcome, steering_injected);
             }
 
@@ -1186,7 +1173,7 @@ async fn drive_turn_stream(
         }
     }
 
-    let outcome = if cancel.is_cancelled() {
+    let outcome = if ctx.cancel.is_cancelled() {
         TurnOutcome::Cancelled {
             messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
             compacted,
@@ -1195,6 +1182,25 @@ async fn drive_turn_stream(
         TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
     };
     (outcome, steering_injected)
+}
+
+async fn finish_stream_failure(
+    stream: &mut crate::agent::AgentEventStream,
+    cancel: &CancellationToken,
+    cancelled_messages: &Mutex<Option<Vec<Message>>>,
+    partial_turn_text: String,
+    compacted: bool,
+    err: String,
+) -> TurnOutcome {
+    if cancel.is_cancelled() {
+        while stream.next().await.is_some() {}
+        TurnOutcome::Cancelled {
+            messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
+            compacted,
+        }
+    } else {
+        TurnOutcome::Failed(err)
+    }
 }
 
 fn take_cancelled_messages(
@@ -1211,12 +1217,13 @@ fn take_cancelled_messages(
 }
 
 fn forward_stream_event(
-    name: &str,
+    ctx: &AgentTaskContext,
     event: &AgentEvent,
-    event_tx: Option<&mpsc::UnboundedSender<TeamEvent>>,
-    foreground_bridge: Option<&Arc<Mutex<ForegroundBridge>>>,
     progress: &mut Option<SubagentProgressTracker>,
 ) {
+    let name = &ctx.name;
+    let event_tx = ctx.event_tx.as_ref();
+    let foreground_bridge = ctx.foreground_bridge();
     let still_foreground = if let Some(bridge) = foreground_bridge {
         let mut guard = lock_unpoisoned(bridge);
         match &mut guard.mode {

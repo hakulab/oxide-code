@@ -32,8 +32,7 @@ pub enum ModelResolution {
         requested: String,
         /// Configured provider alias active on the current session, if known.
         session_provider_alias: Option<String>,
-        /// Up to 5 configured `(model_key, provider_alias)` pairs whose wire model ID matches
-        /// `requested`.
+        /// Bounded configured `(model_key, provider_alias)` pairs matching `requested`.
         matching_configured_keys: Vec<(String, String)>,
     },
 }
@@ -59,7 +58,7 @@ pub struct ResolvedModelTarget {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional catalog model metadata used to refresh attachment resolution.
     pub catalog_model: Option<CatalogModel>,
-    /// How this target was selected (inherited, configured alias, or raw wire fallback).
+    /// How this target was selected.
     pub resolution: ModelResolution,
 }
 
@@ -162,6 +161,7 @@ impl ConfigModelResolver {
         target: ResolvedModelTarget,
         model_key: Option<String>,
     ) {
+        let mut guard = write_unpoisoned(&self.default_target);
         let provider_alias = match &target.resolution {
             ModelResolution::ConfiguredKey { provider_alias, .. } => Some(provider_alias.clone()),
             ModelResolution::RawFallback {
@@ -173,12 +173,17 @@ impl ConfigModelResolver {
                 .and_then(|key| self.models.get(key))
                 .map(|cfg| cfg.provider.clone())
                 .or_else(|| {
+                    Arc::ptr_eq(&target.wire, &guard.target.wire)
+                        .then(|| guard.provider_alias.clone())
+                        .flatten()
+                })
+                .or_else(|| {
                     Arc::ptr_eq(&target.wire, &self.parent_wire)
                         .then(|| self.parent_provider.clone())
                         .flatten()
                 }),
         };
-        *write_unpoisoned(&self.default_target) = DefaultTargetState {
+        *guard = DefaultTargetState {
             target,
             model_key,
             provider_alias,
@@ -674,42 +679,9 @@ mod tests {
         assert_eq!(inherited.resolution, ModelResolution::Inherited);
     }
 
-    fn test_target(
-        wire: &Arc<dyn Wire>,
-        model: &str,
-        provider: &str,
-        resolution: ModelResolution,
-    ) -> ResolvedModelTarget {
-        ResolvedModelTarget {
-            wire: Arc::clone(wire),
-            model: model.to_owned(),
-            provider: Some(provider.to_owned()),
-            pricing: None,
-            display_name: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            catalog_model: None,
-            resolution,
-        }
-    }
-
-    fn test_model(provider: &str, wire_model: &str) -> ModelConfig {
-        ModelConfig {
-            provider: provider.to_owned(),
-            model: wire_model.to_owned(),
-            extends: None,
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: None,
-            pricing: None,
-        }
-    }
-
     #[test]
-    fn resolve_tracks_provenance_matching_keys_and_switched_session_provider_alias() {
+    fn resolve_tracks_provenance_matching_keys_and_configured_model_keys() {
         let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-        let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
         let providers = BTreeMap::from([
             (
                 "primary".to_owned(),
@@ -779,6 +751,40 @@ mod tests {
             }
         );
 
+        assert_eq!(
+            resolver.configured_model_keys(),
+            vec![
+                ("a-match".to_owned(), "secondary".to_owned()),
+                ("alt".to_owned(), "secondary".to_owned()),
+                ("b-match".to_owned(), "primary".to_owned()),
+                ("c-match".to_owned(), "secondary".to_owned()),
+                ("d-match".to_owned(), "primary".to_owned()),
+                ("e-match".to_owned(), "secondary".to_owned()),
+                ("f-match".to_owned(), "primary".to_owned()),
+                ("main".to_owned(), "primary".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn set_default_target_with_key_updates_and_preserves_session_provider_alias() {
+        let initial_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let switched_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let resolver = ConfigModelResolver::new(
+            Arc::clone(&initial_wire),
+            Some("primary".to_owned()),
+            test_target(
+                &initial_wire,
+                TEST_MODEL,
+                "openai",
+                ModelResolution::Inherited,
+            ),
+            BTreeMap::new(),
+            BTreeMap::from([("alt".to_owned(), test_model("secondary", TEST_MODEL_ALT))]),
+            BTreeMap::new(),
+            ModelCatalog::default(),
+        );
+
         let switched_target = test_target(
             &switched_wire,
             TEST_MODEL_ALT,
@@ -807,6 +813,57 @@ mod tests {
                 matching_configured_keys: Vec::new(),
             }
         );
-        assert_eq!(resolver.configured_model_keys().len(), 8);
+
+        // Updating the default target on the same switched wire with Inherited resolution
+        // preserves the current session provider alias.
+        resolver.set_default_target(test_target(
+            &switched_wire,
+            "switched-raw-2",
+            "anthropic",
+            ModelResolution::Inherited,
+        ));
+        let raw_preserved = resolver
+            .resolve(None, Some("unlisted-wire"), None)
+            .expect("raw resolves after same-wire inherited update");
+        assert_eq!(
+            raw_preserved.resolution,
+            ModelResolution::RawFallback {
+                requested: "unlisted-wire".to_owned(),
+                session_provider_alias: Some("secondary".to_owned()),
+                matching_configured_keys: Vec::new(),
+            }
+        );
+    }
+
+    fn test_model(provider: &str, wire_model: &str) -> ModelConfig {
+        ModelConfig {
+            provider: provider.to_owned(),
+            model: wire_model.to_owned(),
+            extends: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            pricing: None,
+        }
+    }
+
+    fn test_target(
+        wire: &Arc<dyn Wire>,
+        model: &str,
+        provider: &str,
+        resolution: ModelResolution,
+    ) -> ResolvedModelTarget {
+        ResolvedModelTarget {
+            wire: Arc::clone(wire),
+            model: model.to_owned(),
+            provider: Some(provider.to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+            catalog_model: None,
+            resolution,
+        }
     }
 }
