@@ -1920,20 +1920,48 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
 
     app.set_session_mode(SessionMode::Auto);
     assert_solid_badge(&app, " AUTO ");
-    let auto_screen = render_to_string(&app, 80, 16);
+    let auto_screen = render_to_string(&app, 100, 16);
     assert!(!auto_screen.contains(" PLAN "));
     assert!(!auto_screen.contains("YOLO"));
+    assert!(
+        auto_screen.contains("Shift+Tab or /mode"),
+        "non-YOLO mode notice should include mode-switching hint:\n{auto_screen}"
+    );
 
     app.set_session_mode(SessionMode::Plan);
     assert_solid_badge(&app, " PLAN ");
+    assert_eq!(
+        app.notices()
+            .primary()
+            .and_then(|notice| notice.action_hint.as_deref()),
+        Some("Shift+Tab or /mode")
+    );
 
     app.set_session_mode(SessionMode::Manual);
     assert_solid_badge(&app, " MANUAL ");
+    assert_eq!(
+        app.notices()
+            .primary()
+            .and_then(|notice| notice.action_hint.as_deref()),
+        Some("Shift+Tab or /mode")
+    );
 
     app.set_session_mode(SessionMode::Yolo);
     assert_solid_badge(&app, " ⚠ YOLO ");
-    let yolo_screen = render_to_string(&app, 80, 16);
-    assert!(yolo_screen.contains("YOLO mode active"));
+    assert_eq!(
+        app.notices().primary().map(|notice| notice.severity),
+        Some(NoticeSeverity::Warn)
+    );
+    let yolo_screen = render_to_string(&app, 100, 16);
+    assert!(
+        yolo_screen.contains("⚠ YOLO mode active"),
+        "YOLO notice should use warning icon matching composer badge:\n{yolo_screen}"
+    );
+    assert!(
+        !yolo_screen.contains("× YOLO mode active"),
+        "YOLO notice must not use error icon:\n{yolo_screen}"
+    );
+    assert!(yolo_screen.contains("Shift+Tab or /mode"));
 
     app.open_mode_picker();
     let picker_screen = render_to_string(&app, 80, 20);

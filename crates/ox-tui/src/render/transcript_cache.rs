@@ -442,9 +442,11 @@ impl TranscriptRenderCache {
                 .and_then(|t| sync.rewind_file_counts.get(t).copied())
                 .unwrap_or(0);
 
+            let entry_default_expanded =
+                sync.default_expanded || matches!(entry, TranscriptEntry::Recap { .. });
             let expanded = sync
                 .expand_overrides
-                .is_expanded(sync.default_expanded, abs_idx);
+                .is_expanded(entry_default_expanded, abs_idx);
             let copied_block_idx = sync
                 .surface_copied_block
                 .and_then(|copied| (copied.entry_idx == abs_idx).then_some(copied.block_idx));

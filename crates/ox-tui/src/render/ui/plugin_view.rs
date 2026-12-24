@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
+use super::hint_bar::{HintItem, hint_separator, nav_vertical_key, render_interactive_hint_bar};
 use super::primitives::{
     ScrollSummary, inset_x, render_divider, render_footer_with_scroll,
     render_fullscreen_notice_footer, render_scrolled_lines, split_fullscreen_content,
@@ -422,6 +422,8 @@ fn render_footer(
             if let Some(notice) = view.notice {
                 render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
             } else {
+                let ascii = view.config.glyphs.is_ascii();
+                let scroll_hint = format!("{} scroll", nav_vertical_key(ascii));
                 let prefix = format!("/{}", view.state.command_name);
                 let mut items: Vec<(HintItem<'_>, Option<HitTarget>)> = Vec::new();
                 let tab_hint =
@@ -442,7 +444,7 @@ fn render_footer(
                         )),
                     ));
                 }
-                items.push((HintItem::new("j/k scroll", 3), None));
+                items.push((HintItem::new(&scroll_hint, 3), None));
                 items.push((
                     HintItem::new("c copy", 4),
                     Some(HitTarget::PluginViewAction(PluginViewFooterAction::Copy)),
@@ -463,7 +465,7 @@ fn render_footer(
                     Some((&prefix, view.render.theme.overlay.title)),
                     &items,
                     view.render.theme.chrome.muted,
-                    view.config.glyphs.is_ascii(),
+                    ascii,
                     frame,
                     hint_area,
                     hits,

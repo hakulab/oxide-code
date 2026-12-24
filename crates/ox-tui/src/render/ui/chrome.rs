@@ -13,7 +13,8 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, fit_hint_bar, hint_separator};
 use super::primitives::format_session_mode_badge;
 use crate::app::{
-    App, AppStatus, YOLO_MODE_NOTICE_KEY, format_attachment_label, format_elapsed_compact,
+    App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, YOLO_MODE_NOTICE_KEY,
+    format_attachment_label, format_elapsed_compact,
 };
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
@@ -331,6 +332,44 @@ pub(super) fn build_activity_parts<'a>(
     })
 }
 
+pub(super) fn build_side_chat_activity_parts<'a>(
+    app: &App,
+    side: &SideChatState,
+    config: &'a TuiConfig,
+) -> Option<ActivityParts<'a>> {
+    if !side.streaming {
+        return None;
+    }
+    let label = side
+        .entries
+        .iter()
+        .rev()
+        .find_map(|entry| match entry {
+            TranscriptEntry::ToolCall {
+                name,
+                status: ToolCallStatus::Running(_),
+                ..
+            } => {
+                let name = crate::sanitize_body_line(name);
+                Some(format!("Running {name}..."))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "Thinking...".to_owned());
+    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+    let elapsed = side.elapsed_turn_secs(app.task_clock_now()).map(|secs| {
+        let formatted = format_elapsed_compact(Duration::from_secs(secs));
+        format!(" ({formatted})")
+    });
+    Some(ActivityParts {
+        spinner,
+        spinner_prefix: format!("{spinner} "),
+        label,
+        elapsed,
+        detach_hint: None,
+    })
+}
+
 pub(super) fn resolve_activity_notice_layout(
     activity: Option<&ActivityParts<'_>>,
     notice: Option<&NoticeBarParts<'_>>,
@@ -628,7 +667,7 @@ fn notice_indicator_and_styles<'a>(
     ascii: bool,
 ) -> (&'a str, Style, Style) {
     let message_style = match notice.severity {
-        NoticeSeverity::Error if notice.key == YOLO_MODE_NOTICE_KEY => ctx
+        NoticeSeverity::Warn if notice.key == YOLO_MODE_NOTICE_KEY => ctx
             .theme
             .tool
             .error

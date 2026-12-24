@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
+use super::chrome::{build_side_chat_activity_parts, render_activity_indicator};
 use super::hint_bar::join_hints;
 use super::input::{
     CursorLayout, PromptInputStyles, build_prompted_input_lines, compute_input_cursor,
@@ -15,6 +16,7 @@ use super::primitives::render_divider;
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use super::transcript::{EntriesView, render_entries};
 use crate::app::{App, SideChatState, SidePane};
+use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
@@ -64,8 +66,37 @@ pub(super) fn render_side_chat(
         inner.width,
         inner.height,
     );
+    let activity = (side.streaming && config.chrome.activity_indicator)
+        .then(|| build_side_chat_activity_parts(app, side, config))
+        .flatten();
 
-    if inner.height >= composer_h + 4 {
+    if let Some(activity) = activity
+        && inner.height >= composer_h + 5
+    {
+        let [
+            header_area,
+            top_div,
+            transcript_area,
+            activity_area,
+            bottom_div,
+            composer_area,
+        ] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(composer_h),
+        ])
+        .areas(inner);
+
+        render_side_header(view, ctx, focused, false, frame, header_area);
+        render_divider(border_style, ascii, None, frame, top_div);
+        render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
+        render_activity_indicator(&activity, ctx, ascii, frame, activity_area);
+        render_divider(border_style, ascii, None, frame, bottom_div);
+        render_side_composer(side, ctx, config, focused, frame, composer_area);
+    } else if inner.height >= composer_h + 4 {
         let [
             header_area,
             top_div,
@@ -81,7 +112,7 @@ pub(super) fn render_side_chat(
         ])
         .areas(inner);
 
-        render_side_header(view, ctx, focused, frame, header_area);
+        render_side_header(view, ctx, focused, side.streaming, frame, header_area);
         render_divider(border_style, ascii, None, frame, top_div);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
         render_divider(border_style, ascii, None, frame, bottom_div);
@@ -94,14 +125,14 @@ pub(super) fn render_side_chat(
         ])
         .areas(inner);
 
-        render_side_header(view, ctx, focused, frame, header_area);
+        render_side_header(view, ctx, focused, side.streaming, frame, header_area);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
         render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else {
         let [header_area, composer_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
 
-        render_side_header(view, ctx, focused, frame, header_area);
+        render_side_header(view, ctx, focused, side.streaming, frame, header_area);
         if composer_area.height > 0 {
             render_side_composer(side, ctx, config, focused, frame, composer_area);
         }
@@ -125,6 +156,7 @@ fn render_side_header(
     view: SideChatRenderCtx<'_>,
     ctx: RenderCtx<'_>,
     focused: bool,
+    show_spinner: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
@@ -137,10 +169,8 @@ fn render_side_header(
     let side = view.side;
     let config = view.config;
     let ascii = config.glyphs.is_ascii();
-    let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
-    let hint = join_hints(&["Alt+S switch", esc_hint], ascii);
     let (mut spans, prefix_w, title_style) =
-        begin_side_pane_header(app, ctx, config, focused, side.streaming);
+        begin_side_pane_header(app, ctx, config, focused, show_spinner);
     let clean_title = crate::sanitize_body_line(&side.title);
     let trimmed = clean_title.trim();
     let title_text = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("side chat") {
@@ -153,11 +183,30 @@ fn render_side_header(
     } else {
         format!("Side: {trimmed}")
     };
-    let hint_w = hint.width();
 
     let remaining = width.saturating_sub(prefix_w);
-    if remaining > hint_w + 6 {
-        let title_budget = remaining - hint_w - 2;
+    let selected_hint = if view.wide {
+        let close_hint = app
+            .keymap()
+            .sequences_for(CommandId::Interrupt)
+            .into_iter()
+            .next()
+            .map_or_else(|| "Ctrl+C close".to_owned(), |seq| format!("{seq} close"));
+        let full_hint = join_hints(&["Alt+S switch", "Esc main", &close_hint], ascii);
+        let title_reserve = title_text.width().min(10) + 2;
+        if remaining >= full_hint.width() + title_reserve {
+            Some(full_hint)
+        } else {
+            let compact_hint = join_hints(&["Alt+S switch", "Esc main"], ascii);
+            (remaining > compact_hint.width() + 6).then_some(compact_hint)
+        }
+    } else {
+        let narrow_hint = join_hints(&["Alt+S switch", "Esc hide"], ascii);
+        (remaining > narrow_hint.width() + 6).then_some(narrow_hint)
+    };
+
+    if let Some(hint) = selected_hint {
+        let title_budget = remaining - hint.width() - 2;
         let fitted_title = truncate_to_width(&title_text, title_budget, ascii);
         let left_w = fitted_title.width();
         spans.push(Span::styled(fitted_title, title_style));
@@ -222,7 +271,7 @@ fn render_side_composer(
     let continuation_pad = " ".repeat(usize::from(prompt_width));
 
     let placeholder = if side.streaming {
-        "Thinking..."
+        "Working..."
     } else {
         "Ask a side question..."
     };

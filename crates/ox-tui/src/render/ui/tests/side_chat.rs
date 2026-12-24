@@ -246,6 +246,7 @@ fn side_chat_renders_streaming_spinner_multiline_composer_and_compact_heights() 
 
     let streaming_wide = render_to_string(&app, 110, 24);
     assert!(streaming_wide.contains("Thinking..."));
+    assert!(streaming_wide.contains("Working..."));
 
     let compact_mid = render_to_string(&app, 60, 6);
     assert!(compact_mid.contains("Side: Stream"));
@@ -259,6 +260,43 @@ fn side_chat_renders_streaming_spinner_multiline_composer_and_compact_heights() 
     assert!(
         header.contains("Side"),
         "streaming narrow header must show side badge with spinner, got: {header:?}"
+    );
+}
+
+#[test]
+fn side_chat_busy_activity_row_elapsed_time_working_placeholder_and_wide_close_hint() {
+    let mut app = test_app().with_messages(vec![Message::user("main hello")]);
+    app.open_side_chat(None, "Side chat".into(), app.messages().to_vec(), 1);
+
+    let wide_idle = render_to_string(&app, 150, 24);
+    assert!(
+        wide_idle.contains("Alt+S switch · Esc main · Ctrl+C close"),
+        "wide side chat header must advertise close shortcut:\n{wide_idle}"
+    );
+
+    app.handle_paste("check cache".into());
+    _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
+
+    let wide_busy = render_to_string(&app, 150, 24);
+    assert!(
+        wide_busy.contains("Thinking... (0s)"),
+        "busy side chat must show activity row with elapsed time:\n{wide_busy}"
+    );
+    assert!(
+        wide_busy.contains("Working..."),
+        "busy side chat composer placeholder must match main session:\n{wide_busy}"
+    );
+
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "call_1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "lib.rs"}),
+        summary: Some("lib.rs".into()),
+    });
+    let wide_tool = render_to_string(&app, 150, 24);
+    assert!(
+        wide_tool.contains("Running read... (0s)"),
+        "busy side chat running a tool must show tool activity label:\n{wide_tool}"
     );
 }
 

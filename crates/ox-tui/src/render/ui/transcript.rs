@@ -567,7 +567,7 @@ fn render_transcript_entry(
         }
         TranscriptEntry::Recap { content } => {
             render_recap_card_entry(lines, code_hits, content, entry_idx, cache, ctx);
-            (false, None)
+            (true, None)
         }
     }
 }
@@ -1435,7 +1435,11 @@ fn render_recap_card_entry(
 ) {
     let glyphs = &ctx.config.glyphs;
     let theme = ctx.render.theme;
-    let marker = glyphs.tool_expanded.as_str();
+    let marker = if ctx.render.expanded {
+        glyphs.tool_expanded.as_str()
+    } else {
+        glyphs.tool_collapsed.as_str()
+    };
 
     out.push(super::tool_call::build_header_line(
         super::tool_call::HeaderParts {
@@ -1456,6 +1460,10 @@ fn render_recap_card_entry(
         usize::from(ctx.inner_width),
         ctx.ascii,
     ));
+
+    if !ctx.render.expanded {
+        return;
+    }
 
     let gutter_ctx =
         super::tool_call::GutterCtx::new(theme, marker, false, ctx.inner_width, ctx.ascii, None);

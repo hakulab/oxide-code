@@ -33,6 +33,8 @@ fn render_plugin_view_draws_chrome_ansi_lines_and_registers_hits() {
     assert!(screen.contains("[30d]"));
     assert!(screen.contains("Overview Header"));
     assert!(screen.contains("[/] filter"));
+    assert!(screen.contains("↑/↓ scroll"));
+    assert!(!screen.contains("j/k scroll"));
     assert!(screen.contains("c copy"));
     assert!(screen.contains("q/Esc close"));
 

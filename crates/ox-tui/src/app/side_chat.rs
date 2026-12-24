@@ -37,6 +37,7 @@ pub struct SideChatState {
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     pub(crate) render_cache: RefCell<TranscriptRenderCache>,
     pub streaming: bool,
+    turn_started_at: Option<Instant>,
     pub visible: bool,
 }
 
@@ -69,6 +70,7 @@ impl SideChatState {
             markdown_caches: RefCell::new(Vec::new()),
             render_cache: RefCell::new(TranscriptRenderCache::new()),
             streaming: false,
+            turn_started_at: None,
             visible: true,
         }
     }
@@ -127,6 +129,12 @@ impl SideChatState {
         self.scroll.scroll_by(lines, up);
     }
 
+    #[must_use]
+    pub(crate) fn elapsed_turn_secs(&self, now: Instant) -> Option<u64> {
+        self.turn_started_at
+            .map(|started| now.saturating_duration_since(started).as_secs())
+    }
+
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         self.apply_agent_event_at(event, Instant::now());
     }
@@ -140,6 +148,7 @@ impl SideChatState {
             }) => {
                 self.messages = messages;
                 self.streaming = false;
+                self.turn_started_at = None;
                 if matches!(reason, AgentStopReason::MaxTurnsReached) {
                     self.entries.push(TranscriptEntry::System(format!(
                         "max turns ({turns}) reached"
@@ -149,6 +158,7 @@ impl SideChatState {
 
             Err(AgentEvent::PromptRejected { reason }) => {
                 self.streaming = false;
+                self.turn_started_at = None;
                 if let Some(pos) = self
                     .entries
                     .iter()
@@ -174,6 +184,7 @@ impl SideChatState {
 
             Err(AgentEvent::Error(err)) => {
                 self.streaming = false;
+                self.turn_started_at = None;
                 self.entries
                     .push(TranscriptEntry::System(format!("error: {err}")));
             }
@@ -205,6 +216,7 @@ impl SideChatState {
 
     fn interrupt_at(&mut self, now: Instant) {
         self.streaming = false;
+        self.turn_started_at = None;
         cancel_running_tool_calls(&mut self.entries, now);
         self.push_system_message("Interrupted.");
     }
@@ -381,6 +393,7 @@ impl App {
     }
 
     fn submit_side_chat_input(&mut self) -> Option<AppAction> {
+        let now = self.task_clock_now();
         let side = self.side_chat.as_mut()?;
         if side.streaming {
             return None;
@@ -393,6 +406,7 @@ impl App {
         self.activity.clear_typing();
         side.entries.push(TranscriptEntry::User(prompt.clone()));
         side.streaming = true;
+        side.turn_started_at = Some(now);
         side.scroll.reset();
         Some(AppAction::SubmitSideChat { prompt })
     }

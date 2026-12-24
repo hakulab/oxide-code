@@ -503,7 +503,7 @@ impl App {
             self.remove_notice(SESSION_MODE_NOTICE_KEY);
             self.notify_session_only_switch(
                 YOLO_MODE_NOTICE_KEY,
-                NoticeSeverity::Error,
+                NoticeSeverity::Warn,
                 "YOLO mode active, all permission checks bypassed",
                 None,
                 Some("Shift+Tab or /mode"),
@@ -515,7 +515,7 @@ impl App {
                 NoticeSeverity::Info,
                 format!("Session mode: {}", mode.display_name()),
                 None,
-                None,
+                Some("Shift+Tab or /mode"),
             );
         }
         self.sync_live_overlay();

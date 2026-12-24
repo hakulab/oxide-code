@@ -11,7 +11,7 @@ use super::{
     ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
     test_app, type_text,
 };
-use crate::app::{App, AppAction};
+use crate::app::{App, AppAction, TranscriptEntry};
 use crate::render::hit_map::HitTarget;
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
@@ -1103,6 +1103,70 @@ fn render_recap_card_is_read_only_and_does_not_mutate_history() {
         screen.contains("Goal: audit cache invalidation")
             && screen.contains("Next: verify TTL behavior"),
         "expected recap body in:\n{screen}"
+    );
+}
+
+#[test]
+fn clicking_session_recap_card_collapses_and_expands_body() {
+    let mut app = test_app();
+    _ = app.submit_user_message("audit cache invalidation".into(), Vec::new());
+    app.push_recap_card("- Goal: audit cache invalidation\n- Next: verify TTL behavior");
+    let recap_idx = app
+        .entries()
+        .iter()
+        .position(|entry| matches!(entry, TranscriptEntry::Recap { .. }))
+        .expect("recap entry index");
+
+    let expanded_marker = app.tui_config().glyphs.tool_expanded.clone();
+    let collapsed_marker = app.tui_config().glyphs.tool_collapsed.clone();
+
+    let expanded = render_to_string(&app, 80, 14);
+    assert!(
+        expanded.contains(&expanded_marker) && expanded.contains("Goal: audit cache invalidation"),
+        "recap card should start expanded:\n{expanded}"
+    );
+
+    let (col, row) = (0..14u16)
+        .find_map(|y| {
+            (0..80u16).find_map(|x| {
+                (app.hit_map().borrow().hit_test(x, y)
+                    == Some(HitTarget::TranscriptToggleEntry(recap_idx)))
+                .then_some((x, y))
+            })
+        })
+        .expect("recap card should register TranscriptToggleEntry hit target");
+
+    let click = |app: &mut App, x: u16, y: u16| {
+        _ = app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        });
+        _ = app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        });
+    };
+
+    click(&mut app, col, row);
+    let collapsed = render_to_string(&app, 80, 14);
+    assert!(
+        collapsed.contains(&collapsed_marker) && collapsed.contains("Session recap"),
+        "clicking recap card must collapse to compact header:\n{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("Goal: audit cache invalidation"),
+        "collapsed recap card must hide body:\n{collapsed}"
+    );
+
+    click(&mut app, col, row);
+    let reopened = render_to_string(&app, 80, 14);
+    assert!(
+        reopened.contains(&expanded_marker) && reopened.contains("Goal: audit cache invalidation"),
+        "clicking collapsed recap card must expand body again:\n{reopened}"
     );
 }
 

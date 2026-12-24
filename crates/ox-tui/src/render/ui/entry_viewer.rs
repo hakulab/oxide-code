@@ -7,7 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::disclosure::{ENTRY_VIEWER_MAX_LINES, push_capped_lines};
-use super::hint_bar::{HintItem, render_interactive_hint_bar};
+use super::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
 use super::primitives::{
     ScrollSummary, render_divider, render_footer_with_scroll, render_fullscreen_notice_footer,
     render_scrolled_lines, render_split_header, split_fullscreen_content,
@@ -470,10 +470,12 @@ fn render_footer(
             if let Some(notice) = view.app.fullscreen_notice() {
                 render_fullscreen_notice_footer(notice, view.render, view.config, frame, hint_area);
             } else {
+                let nav = nav_vertical_key(ascii);
+                let scroll_hint = format!("{nav} scroll");
                 let items = [
-                    (HintItem::new("j/k scroll", 2), None),
+                    (HintItem::new(&scroll_hint, 2), None),
                     (HintItem::new("PgUp/PgDn page", 4), None),
-                    (HintItem::new("g/G top/end", 3), None),
+                    (HintItem::new("Home/End top/end", 3), None),
                     (
                         HintItem::new("c copy", 1),
                         Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Copy)),

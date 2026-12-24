@@ -1,5 +1,6 @@
 //! Unified configurable trigger router for slash commands, skills, and workspace files.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -294,8 +295,11 @@ fn command_candidates(
             ))
         })
         .collect();
-    ranked
-        .sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| a.label.cmp(&b.label)));
+    ranked.sort_by(|(a_rank, a), (b_rank, b)| {
+        a_rank
+            .cmp(b_rank)
+            .then_with(|| cmp_label_case_insensitive(&a.label, &b.label))
+    });
     ranked.into_iter().map(|(_, candidate)| candidate).collect()
 }
 
@@ -410,8 +414,17 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
             .as_bytes()
             .get(..needle_bytes.len())
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(needle_bytes));
-        b_starts.cmp(&a_starts).then_with(|| a.label.cmp(&b.label))
+        b_starts
+            .cmp(&a_starts)
+            .then_with(|| cmp_label_case_insensitive(&a.label, &b.label))
     });
+}
+
+fn cmp_label_case_insensitive(a: &str, b: &str) -> Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+        .then_with(|| a.cmp(b))
 }
 
 /// Collects `<skill>` blocks and loaded skill names for unique `user_invocable` `<trigger><name>`
@@ -1156,6 +1169,82 @@ mod tests {
         let files = super::collect_workspace_files(&symlink_root);
 
         assert_eq!(files, vec!["src/main.rs"]);
+    }
+
+    #[tokio::test]
+    async fn slash_and_skill_completions_sort_case_insensitively_with_deterministic_tie_break() {
+        let mut ws = TestWorkspace::new();
+        let mcp_a = mock_plugin(
+            "mcp-a",
+            vec![
+                plugin_cmd("Bifrost:search", "Search Bifrost"),
+                plugin_cmd("Exa:web", "Web search"),
+                plugin_cmd("GitHub:issue", "Inspect issue"),
+            ],
+        )
+        .await;
+        let mcp_b = mock_plugin(
+            "mcp-b",
+            vec![
+                plugin_cmd("Alpha", "Uppercase Alpha"),
+                plugin_cmd("alpha", "Lowercase alpha"),
+            ],
+        )
+        .await;
+        ws.commands.register_plugin_commands(&[mcp_a, mcp_b]);
+        let ctx = ws.ctx();
+
+        let trigger = ws.router.detect("/", 1, &ctx).expect("slash trigger");
+        let labels: Vec<&str> = trigger
+            .candidates
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect();
+        let pos = |name: &str| {
+            labels
+                .iter()
+                .position(|&label| label == name)
+                .unwrap_or_else(|| panic!("expected {name:?} in {labels:?}"))
+        };
+
+        assert!(pos("archive") < pos("Bifrost:search"));
+        assert!(pos("Bifrost:search") < pos("compact"));
+        assert!(pos("compact") < pos("Exa:web"));
+        assert!(pos("Exa:web") < pos("GitHub:issue"));
+        assert!(pos("GitHub:issue") < pos("help"));
+        assert!(pos("help") < pos("mcp-b:Alpha"));
+        assert!(pos("mcp-b:Alpha") < pos("mcp-b:alpha"));
+        assert!(pos("mcp-b:alpha") < pos("mode"));
+
+        let mut candidates = vec![
+            super::TriggerCandidate {
+                label: "zeta".into(),
+                insert_text: "@zeta".into(),
+                description: String::new(),
+                source_tag: "[file]",
+            },
+            super::TriggerCandidate {
+                label: "Beta".into(),
+                insert_text: "@Beta".into(),
+                description: String::new(),
+                source_tag: "[file]",
+            },
+            super::TriggerCandidate {
+                label: "alpha".into(),
+                insert_text: "@alpha".into(),
+                description: String::new(),
+                source_tag: "[file]",
+            },
+            super::TriggerCandidate {
+                label: "beta".into(),
+                insert_text: "@beta".into(),
+                description: String::new(),
+                source_tag: "[file]",
+            },
+        ];
+        super::sort_by_prefix_then_label(&mut candidates, "");
+        let sorted: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(sorted, vec!["alpha", "Beta", "beta", "zeta"]);
     }
 
     struct TestWorkspace {
