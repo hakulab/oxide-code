@@ -35,7 +35,7 @@ use crate::session::{
     DEFAULT_SESSION_TITLE, ForkPoint, SessionError, SessionStore, generate_session_id,
 };
 use crate::skills::SkillRegistry;
-use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry, format_deferred_tools_section};
+use crate::tools::{ToolContext, ToolProgressSink, ToolRegistry};
 
 pub use self::resolver::{
     ConfigModelResolver, DefaultModelSummary, ModelResolution, ModelResolver, ResolvedModelTarget,
@@ -476,12 +476,12 @@ impl AgentSpawner {
             || (spec.lifecycle != SpawnLifecycle::Persistent
                 && effective_mode == SessionMode::Plan);
         let child_tools = self.build_child_registry(spec, child_read_only);
-        self.append_spawn_tool_context(
-            &mut config.system,
-            &spec.context,
-            &child_tools,
-            child_read_only,
-        );
+        if matches!(spec.context, SpawnContext::Fork(_))
+            && let Some(notice) =
+                format_fork_tool_restriction_notice(&self.tools, &child_tools, child_read_only)
+        {
+            append_system_context(&mut config.system, &notice);
+        }
         let mut tool_ctx = ToolContext::new(spec.cwd.clone()).with_agent_id(agent_id);
         let effective_trust = spec.trusted.or(self.trusted);
         if let Some(trusted) = effective_trust {
@@ -493,6 +493,9 @@ impl AgentSpawner {
 
         let mut agent = Agent::new(Arc::clone(&target.wire), child_tools, tool_ctx, config)
             .with_skills(Arc::clone(&self.skills));
+        if matches!(spec.context, SpawnContext::Fresh) {
+            agent = agent.with_deferred_tool_catalog();
+        }
         if let Some(handle) = &self.session_mode {
             agent = agent.with_session_mode_handle(Arc::clone(handle));
         }
@@ -803,30 +806,6 @@ impl AgentSpawner {
         }
 
         Arc::new(child)
-    }
-
-    fn append_spawn_tool_context(
-        &self,
-        system: &mut Option<String>,
-        context: &SpawnContext,
-        child_tools: &ToolRegistry,
-        child_read_only: bool,
-    ) {
-        match context {
-            SpawnContext::Fresh => {
-                let deferred_specs = child_tools.deferred_specs_for_mode(false);
-                if let Some(catalog) = format_deferred_tools_section(&deferred_specs) {
-                    append_system_context(system, &catalog);
-                }
-            }
-            SpawnContext::Fork(_) => {
-                if let Some(notice) =
-                    format_fork_tool_restriction_notice(&self.tools, child_tools, child_read_only)
-                {
-                    append_system_context(system, &notice);
-                }
-            }
-        }
     }
 
     fn attachment_resolver_for(

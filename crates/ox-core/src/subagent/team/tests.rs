@@ -22,7 +22,7 @@ use crate::test_support::{
     RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn,
     find_tool_result, mock_hook_command, text_turn_with_usage, tool_call_turn,
 };
-use crate::tools::ToolRegistry;
+use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
 
 #[tokio::test]
 async fn teammates_exchange_messages_and_wake_idle_peer() {
@@ -689,6 +689,10 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(StubTool::new("read_file").read_only()));
     tools.register(Arc::new(StubTool::new("write_file")));
+    tools.register(Arc::new(StubTool::new("edit").deferred()));
+    let lookup = Arc::new(StubTool::new("lookup").read_only().deferred());
+    lookup.set_available(false);
+    tools.register(lookup.clone());
     let mode_handle = Arc::new(std::sync::RwLock::new(SessionMode::Plan));
     let spawner = AgentSpawner::new(
         Arc::clone(&wire) as Arc<dyn Wire>,
@@ -712,6 +716,19 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
     assert_eq!(requests_in_plan.len(), 2);
     assert!(
         !requests_in_plan[0]
+            .system
+            .as_deref()
+            .unwrap()
+            .contains("## Deferred Tools")
+    );
+    assert!(
+        !requests_in_plan[0]
+            .tools
+            .iter()
+            .any(|tool| tool.name == LOAD_TOOL_SCHEMAS_NAME)
+    );
+    assert!(
+        !requests_in_plan[0]
             .tools
             .iter()
             .any(|spec| spec.name == "write_file"),
@@ -724,6 +741,7 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
         "write_file must be blocked in Plan mode"
     );
 
+    lookup.set_available(true);
     *mode_handle.write().expect("lock session mode") = SessionMode::Manual;
     team.mailbox()
         .send("lead", "worker", "plan approved, write now")
@@ -737,6 +755,15 @@ async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_e
 
     let requests_after = wire.recorded_requests();
     assert_eq!(requests_after.len(), 4);
+    let catalog = requests_after[2].system.as_deref().unwrap();
+    assert!(catalog.contains("- `edit`"));
+    assert!(catalog.contains("- `lookup`"));
+    assert!(
+        requests_after[2]
+            .tools
+            .iter()
+            .any(|tool| tool.name == LOAD_TOOL_SCHEMAS_NAME)
+    );
     assert!(
         requests_after[2]
             .tools

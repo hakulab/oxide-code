@@ -40,7 +40,10 @@ use crate::prompt::PromptTokenBreakdown;
 use crate::session::{SessionLease, SessionStore};
 use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
-use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
+use crate::tools::{
+    ToolContext, ToolRegistry, exit_plan_mode_spec, format_deferred_tools_section,
+    load_tool_schemas_spec,
+};
 
 pub use self::compaction::PreparedCompaction;
 pub use self::complete::{HostCompleteError, run_host_complete, run_host_complete_cancellable};
@@ -386,6 +389,7 @@ pub type SystemPromptRefresher =
 pub(super) struct AgentRuntime {
     pub(super) wire: Arc<dyn Wire>,
     pub(super) tools: Arc<ToolRegistry>,
+    include_deferred_catalog: bool,
     pub(super) tool_ctx: ToolContext,
     pub(super) hooks: HookRunner,
     pub(super) skills: Arc<SkillRegistry>,
@@ -434,6 +438,7 @@ impl Agent {
             runtime: AgentRuntime {
                 wire,
                 tools,
+                include_deferred_catalog: false,
                 tool_ctx,
                 hooks: HookRunner::default(),
                 skills: Arc::new(SkillRegistry::new()),
@@ -465,6 +470,12 @@ impl Agent {
     #[must_use]
     pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
         self.runtime.skills = skills;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_deferred_tool_catalog(mut self) -> Self {
+        self.runtime.include_deferred_catalog = true;
         self
     }
 
@@ -1001,8 +1012,8 @@ impl LoopState {
         };
 
         let mode = self.ctx.session_mode();
-        let specs = self.build_active_tool_specs(mode);
-        let req = build_turn_request(&self.config, mode, wire_messages, specs);
+        let (specs, catalog) = self.build_active_tool_specs(mode);
+        let req = build_turn_request(&self.config, mode, wire_messages, specs, catalog.as_deref());
 
         let turn = match run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
         {
@@ -1065,7 +1076,7 @@ impl LoopState {
             .await
     }
 
-    fn build_active_tool_specs(&self, mode: SessionMode) -> Vec<ToolSpec> {
+    fn build_active_tool_specs(&self, mode: SessionMode) -> (Vec<ToolSpec>, Option<String>) {
         let read_only = mode == SessionMode::Plan;
         let active_names: BTreeSet<&str> = self
             .active_deferred_tools
@@ -1084,13 +1095,23 @@ impl LoopState {
         {
             specs.push(tool.spec());
         }
-        if self.ctx.runtime.tools.has_deferred_for_mode(read_only) {
+        let tools = &self.ctx.runtime.tools;
+        let (has_deferred, catalog) = if self.ctx.runtime.include_deferred_catalog {
+            let deferred = tools.deferred_specs_for_mode(read_only);
+            (
+                !deferred.is_empty(),
+                format_deferred_tools_section(&deferred),
+            )
+        } else {
+            (tools.has_deferred_for_mode(read_only), None)
+        };
+        if has_deferred {
             specs.push(load_tool_schemas_spec());
         }
         if mode == SessionMode::Plan && self.ctx.is_root_agent() {
             specs.push(exit_plan_mode_spec());
         }
-        specs
+        (specs, catalog)
     }
 
     async fn emit_turn_end(
@@ -1212,8 +1233,12 @@ fn build_turn_request(
     session_mode: SessionMode,
     messages: Vec<Message>,
     tools: Vec<ToolSpec>,
+    catalog: Option<&str>,
 ) -> Request {
     let mut system = config.system.clone();
+    if let Some(catalog) = catalog {
+        append_system_context(&mut system, catalog);
+    }
     if session_mode == SessionMode::Plan {
         append_system_context(&mut system, PLAN_MODE_GUIDANCE);
     }

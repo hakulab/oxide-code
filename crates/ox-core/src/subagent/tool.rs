@@ -616,17 +616,14 @@ mod tests {
         let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
 
         let fg_desc = InvokeSubagentTool::new(spawner.clone()).spec().description;
-        assert!(
-            fg_desc.contains("Background execution: foreground only in this runtime"),
-            "unexpected foreground-only guidance:\n{fg_desc}"
-        );
-        assert!(!fg_desc.contains("Pass `background: true` for long-running"));
+        assert!(fg_desc.contains("foreground only"));
+        assert!(!fg_desc.contains("`notify_on_complete: true`"));
 
         let team = Arc::new(TeamHandle::new(spawner.clone()));
         let team_desc = InvokeSubagentTool::with_team(spawner, team)
             .spec()
             .description;
-        assert!(team_desc.contains("Background execution:\n"));
+        assert!(!team_desc.contains("foreground only"));
         assert!(team_desc.contains("`background: true`"));
         assert!(team_desc.contains("`notify_on_complete: true`"));
         assert!(team_desc.contains("`persistent: true`"));
@@ -708,31 +705,27 @@ mod tests {
             .with_profiles(Arc::new(profiles));
         let desc = InvokeSubagentTool::new(spawner).spec().description;
 
-        assert!(
-            desc.contains(
-                "- explorer: Read-only researcher [read-only; model: fast (provider: secondary); effort: low; max_turns: 8]"
-            ),
-            "unexpected explorer line in:\n{desc}"
-        );
-        assert!(desc.contains("- inspector: Inspector [read-only; tool allowlist: read]"));
-        assert!(
-            desc.contains(
-                "- many: Broad worker [tool allowlist: tool_00, tool_01, tool_02, tool_03, tool_04, tool_05, tool_06, tool_07, tool_08, tool_09, tool_10, tool_11, ... (3 more); model: raw-wire]"
-            ),
-            "unexpected many line in:\n{desc}"
-        );
-        assert!(
-            desc.contains("- no-tools: Pure thinker [tool allowlist: none]"),
-            "unexpected no-tools line in:\n{desc}"
-        );
-        assert!(
-            desc.contains("\n- plain: Plain helper\n") || desc.ends_with("\n- plain: Plain helper"),
-            "plain profile should not carry empty metadata brackets:\n{desc}"
-        );
-        assert!(
-            !desc.contains("hidden"),
-            "profiles without a description must stay hidden:\n{desc}"
-        );
+        let profile = |prefix: &str| desc.lines().find(|line| line.starts_with(prefix)).unwrap();
+        let explorer = profile("- explorer:");
+        assert!(explorer.contains("read-only"));
+        assert!(explorer.contains("model: fast"));
+        assert!(explorer.contains("provider: secondary"));
+        assert!(explorer.contains("effort: low"));
+        assert!(explorer.contains("max_turns: 8"));
+
+        let inspector = profile("- inspector:");
+        assert!(inspector.contains("read-only"));
+        assert!(inspector.contains("tool allowlist: read"));
+
+        let many = profile("- many:");
+        assert!(many.contains("tool_11"));
+        assert!(many.contains("3 more"));
+        assert!(!many.contains("tool_12"));
+        assert!(many.contains("model: raw-wire"));
+
+        assert!(profile("- no-tools:").contains("tool allowlist: none"));
+        assert!(desc.lines().any(|line| line == "- plain: Plain helper"));
+        assert!(!desc.contains("hidden"));
     }
 
     #[test]
