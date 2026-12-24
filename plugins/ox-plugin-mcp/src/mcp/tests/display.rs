@@ -1,7 +1,9 @@
 use indoc::indoc;
+use rmcp::model::CallToolResult;
 use serde_json::json;
 
 use super::super::*;
+use crate::protocol::{DisplayBlock, MAX_DISPLAY_LINES, ToolDisplay};
 
 #[test]
 fn convert_call_tool_result_flattens_content_blocks() {

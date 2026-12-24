@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 
 use indoc::indoc;
+use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use serde_json::json;
 use tempfile::NamedTempFile;
 use tokio_util::sync::CancellationToken;
