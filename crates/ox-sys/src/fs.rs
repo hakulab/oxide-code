@@ -353,8 +353,7 @@ pub fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
 
 /// Replaces a leading `home` directory prefix on `path` with `~`.
 ///
-/// Returns `path` unchanged when `home` is `None`, empty, `/`, or not a path-component prefix of
-/// `path`.
+/// Returns `path` unchanged if `home` is `None`, empty, `/`, or not a component prefix of `path`.
 pub fn collapse_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
     let Some(home_dir) = home.filter(|dir| !dir.as_os_str().is_empty() && *dir != Path::new("/"))
     else {
