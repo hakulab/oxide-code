@@ -11,6 +11,11 @@ use crate::style::config::TuiHintsConfig;
 
 pub const TUI_HINTS_FILENAME: &str = "tui-hints.json";
 
+pub const HINT_ID_COLLAPSED_TOOLS: &str = "builtin.collapsed_tools";
+pub const HINT_ID_TOOL_ERROR: &str = "builtin.tool_error";
+pub const HINT_ID_LONG_INPUT: &str = "builtin.long_input";
+pub const HINT_ID_SHELL_PREFIX: &str = "builtin.shell_prefix";
+
 #[must_use]
 pub fn default_hint_store_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join(TUI_HINTS_FILENAME))
@@ -97,6 +102,16 @@ pub enum HintTrigger {
     Plugin,
 }
 
+impl HintTrigger {
+    #[must_use]
+    pub const fn is_contextual(self) -> bool {
+        matches!(
+            self,
+            Self::OnToolError | Self::OnCollapsedTools | Self::OnLongInput | Self::Plugin
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HintSpec {
     pub id: String,
@@ -112,6 +127,8 @@ pub struct HintRecord {
     /// Unix epoch milliseconds.
     pub last_shown_ms: u64,
     pub dismissed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub demonstrated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -310,6 +327,37 @@ impl HintEngine {
         true
     }
 
+    pub fn mark_demonstrated(&mut self, hint_id: &str, store: Option<&mut HintStore>) -> bool {
+        let already_demonstrated = self
+            .records
+            .get(hint_id)
+            .is_some_and(|record| record.demonstrated);
+        let matches_active = self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.id == hint_id);
+        if already_demonstrated && !matches_active {
+            return false;
+        }
+
+        if matches_active {
+            self.active = None;
+        }
+
+        let record = self.records.entry(hint_id.to_owned()).or_default();
+        let changed = !record.demonstrated;
+        record.demonstrated = true;
+
+        if changed && let Some(store) = store {
+            let id = hint_id.to_owned();
+            store.update(|map| {
+                map.entry(id).or_default().demonstrated = true;
+            });
+        }
+
+        changed || matches_active
+    }
+
     fn min_interval_elapsed(&self, now_ms: u64) -> bool {
         let Some(last) = self.last_any_shown_ms else {
             return true;
@@ -339,7 +387,7 @@ impl HintEngine {
             .iter()
             .enumerate()
             .filter(|(_, spec)| self.is_eligible(spec, ctx))
-            .max_by_key(|(_, spec)| spec.priority)
+            .max_by_key(|(_, spec)| (spec.priority, spec.trigger.is_contextual()))
             .map(|(idx, spec)| (idx, spec.priority))
     }
 
@@ -347,10 +395,18 @@ impl HintEngine {
         if !matches_trigger(&spec.trigger, ctx) {
             return false;
         }
-        let Some(record) = self.records.get(&spec.id) else {
-            return self.config.max_shows_per_hint > 0;
+        let max_shows = if spec.trigger.is_contextual() {
+            self.config.max_shows_per_hint
+        } else {
+            self.config.max_shows_per_hint.min(1)
         };
-        if record.dismissed || record.shown_count >= self.config.max_shows_per_hint {
+        if max_shows == 0 {
+            return false;
+        }
+        let Some(record) = self.records.get(&spec.id) else {
+            return true;
+        };
+        if record.dismissed || record.demonstrated || record.shown_count >= max_shows {
             return false;
         }
         if record.last_shown_ms == 0 {
@@ -364,26 +420,26 @@ impl HintEngine {
 fn builtin_hints() -> Vec<HintSpec> {
     vec![
         HintSpec {
-            id: "builtin.collapsed_tools".to_owned(),
+            id: HINT_ID_COLLAPSED_TOOLS.to_owned(),
             text: "Press Ctrl+O to expand or collapse tool output".to_owned(),
             priority: 30,
             trigger: HintTrigger::OnCollapsedTools,
         },
         HintSpec {
-            id: "builtin.tool_error".to_owned(),
+            id: HINT_ID_TOOL_ERROR.to_owned(),
             text: "Use /rewind to roll back to an earlier turn".to_owned(),
             priority: 25,
             trigger: HintTrigger::OnToolError,
         },
         HintSpec {
-            id: "builtin.long_input".to_owned(),
+            id: HINT_ID_LONG_INPUT.to_owned(),
             text: "Long pastes fold into inline tokens automatically, or press Ctrl+G for $EDITOR"
                 .to_owned(),
             priority: 20,
             trigger: HintTrigger::OnLongInput,
         },
         HintSpec {
-            id: "builtin.shell_prefix".to_owned(),
+            id: HINT_ID_SHELL_PREFIX.to_owned(),
             text: "Prefix a prompt with ! to run a local shell command".to_owned(),
             priority: 5,
             trigger: HintTrigger::AfterTurnCount(1),

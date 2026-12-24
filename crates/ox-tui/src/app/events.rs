@@ -441,6 +441,12 @@ impl App {
         self.hint_engine
             .dismiss_active(self.session.hint_store.as_mut())
     }
+
+    pub fn mark_hint_feature_used(&mut self, hint_id: &str) {
+        _ = self
+            .hint_engine
+            .mark_demonstrated(hint_id, self.session.hint_store.as_mut());
+    }
 }
 
 pub(super) fn apply_stream_event_to_entries(

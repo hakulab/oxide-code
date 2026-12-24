@@ -20,6 +20,7 @@ use super::{
     QuitConfirmKey, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::clipboard::is_remote_session;
+use crate::hints::{HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT, HINT_ID_SHELL_PREFIX};
 use crate::input::command::{
     CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
@@ -480,6 +481,7 @@ impl App {
     pub(super) fn execute_transcript_viewport_command(&mut self, command: CommandId) -> bool {
         match command {
             CommandId::ToggleExpand => {
+                self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
                 if let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut() {
                     state.expand.toggle_all();
                 } else {
@@ -1031,7 +1033,14 @@ impl App {
                 self.open_palette();
                 None
             }
-            CommandId::OpenEditor => (!self.is_busy()).then_some(AppAction::OpenEditor),
+            CommandId::OpenEditor => {
+                if self.is_busy() {
+                    None
+                } else {
+                    self.mark_hint_feature_used(HINT_ID_LONG_INPUT);
+                    Some(AppAction::OpenEditor)
+                }
+            }
             CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
             CommandId::OpenRewind => {
                 self.open_rewind_picker(true);
@@ -1144,6 +1153,7 @@ impl App {
             return None;
         }
         self.activity.clear_typing();
+        self.mark_hint_feature_used(HINT_ID_SHELL_PREFIX);
         let text = self.composer.take_input();
         self.record_prompt_history(&text, text.starts_with(' '));
         let trimmed_expanded = text.trim_start();
