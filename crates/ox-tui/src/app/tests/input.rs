@@ -1282,44 +1282,6 @@ fn editor_action_retires_long_input_hint() {
 }
 
 #[test]
-fn partial_line_kill_hint_skips_single_line_empty_and_noop_kills() {
-    let mut single_u = test_app_no_hint_cooldown();
-    single_u.set_input("hello world".to_owned());
-    single_u.handle_key(ctrl('u'));
-    assert_eq!(single_u.input(), "");
-    assert!(single_u.active_hint().is_none());
-
-    let mut single_mid_u = test_app_no_hint_cooldown();
-    single_mid_u.set_input("hello world".to_owned());
-    for _ in 0..5 {
-        single_mid_u.handle_key(key(KeyCode::Left));
-    }
-    single_mid_u.handle_key(ctrl('u'));
-    assert_eq!(single_mid_u.input(), "world");
-    assert!(single_mid_u.active_hint().is_none());
-
-    let mut single_k = test_app_no_hint_cooldown();
-    single_k.set_input("hello world".to_owned());
-    single_k.handle_key(ctrl('a'));
-    single_k.handle_key(ctrl('k'));
-    assert_eq!(single_k.input(), "");
-    assert!(single_k.active_hint().is_none());
-
-    let mut empty_multiline = test_app_no_hint_cooldown();
-    empty_multiline.set_input("\n".to_owned());
-    empty_multiline.handle_key(key(KeyCode::Left));
-    empty_multiline.handle_key(ctrl('k'));
-    assert_eq!(empty_multiline.input(), "");
-    assert!(empty_multiline.active_hint().is_none());
-
-    let mut noop_multiline = test_app_no_hint_cooldown();
-    noop_multiline.set_input("line1\n".to_owned());
-    noop_multiline.handle_key(ctrl('u'));
-    assert_eq!(noop_multiline.input(), "line1\n");
-    assert!(noop_multiline.active_hint().is_none());
-}
-
-#[test]
 fn partial_line_kill_hint_fires_on_multiline_kill_with_active_keybinding() {
     let mut kill_start_app = test_app_no_hint_cooldown();
     kill_start_app.set_input("line1\nline2".to_owned());
@@ -1375,10 +1337,51 @@ fn partial_line_kill_hint_fires_on_multiline_kill_with_active_keybinding() {
     let unbound_keymap =
         crate::input::keymap::Keymap::from_config(&unbound_cfg).expect("unbound keymap");
     let mut unbound_app = test_app_no_hint_cooldown().with_keymap(unbound_keymap);
+    unbound_app
+        .hint_engine_mut()
+        .push_dynamic("plugin.unrelated", "Unrelated plugin hint", 10);
     unbound_app.set_input("line1\nline2".to_owned());
     unbound_app.handle_key(ctrl('u'));
     assert_eq!(unbound_app.input(), "line1\n");
     assert!(unbound_app.active_hint().is_none());
+}
+
+#[test]
+fn partial_line_kill_hint_skips_single_line_empty_and_noop_kills() {
+    let mut single_u = test_app_no_hint_cooldown();
+    single_u.set_input("hello world".to_owned());
+    single_u.handle_key(ctrl('u'));
+    assert_eq!(single_u.input(), "");
+    assert!(single_u.active_hint().is_none());
+
+    let mut single_mid_u = test_app_no_hint_cooldown();
+    single_mid_u.set_input("hello world".to_owned());
+    for _ in 0..5 {
+        single_mid_u.handle_key(key(KeyCode::Left));
+    }
+    single_mid_u.handle_key(ctrl('u'));
+    assert_eq!(single_mid_u.input(), "world");
+    assert!(single_mid_u.active_hint().is_none());
+
+    let mut single_k = test_app_no_hint_cooldown();
+    single_k.set_input("hello world".to_owned());
+    single_k.handle_key(ctrl('a'));
+    single_k.handle_key(ctrl('k'));
+    assert_eq!(single_k.input(), "");
+    assert!(single_k.active_hint().is_none());
+
+    let mut empty_multiline = test_app_no_hint_cooldown();
+    empty_multiline.set_input("\n".to_owned());
+    empty_multiline.handle_key(key(KeyCode::Left));
+    empty_multiline.handle_key(ctrl('k'));
+    assert_eq!(empty_multiline.input(), "");
+    assert!(empty_multiline.active_hint().is_none());
+
+    let mut noop_multiline = test_app_no_hint_cooldown();
+    noop_multiline.set_input("line1\n".to_owned());
+    noop_multiline.handle_key(ctrl('u'));
+    assert_eq!(noop_multiline.input(), "line1\n");
+    assert!(noop_multiline.active_hint().is_none());
 }
 
 #[test]
@@ -1395,10 +1398,31 @@ fn clear_input_action_retires_partial_line_kill_hint() {
     assert_eq!(app.input(), "");
     assert!(app.active_hint().is_none());
 
+    app.hint_engine_mut()
+        .push_dynamic("plugin.unrelated", "Unrelated plugin hint", 10);
     app.set_input("again1\nagain2".to_owned());
     app.handle_key(ctrl('u'));
     assert_eq!(app.input(), "again1\n");
     assert!(app.active_hint().is_none());
+
+    let mut side_chat_app = test_app_no_hint_cooldown();
+    side_chat_app.set_input("line1\nline2".to_owned());
+    side_chat_app.handle_key(ctrl('u'));
+    assert_eq!(
+        side_chat_app.active_hint().map(|h| h.id.as_str()),
+        Some(HINT_ID_CLEAR_INPUT)
+    );
+
+    side_chat_app.open_side_chat(None, "Clear test".into(), Vec::new(), 0);
+    type_text(&mut side_chat_app, "draft");
+    side_chat_app.handle_key(alt('u'));
+    assert!(side_chat_app.active_hint().is_none());
+
+    side_chat_app.close_side_chat();
+    side_chat_app.set_input("again1\nagain2".to_owned());
+    side_chat_app.handle_key(ctrl('u'));
+    assert_eq!(side_chat_app.input(), "again1\n");
+    assert!(side_chat_app.active_hint().is_none());
 }
 
 #[test]

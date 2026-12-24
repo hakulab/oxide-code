@@ -33,7 +33,6 @@ fn disabled_config_suppresses_all_hints() {
         has_tool_error: true,
         has_collapsed_tools: true,
         has_long_input: true,
-        has_partial_line_kill: true,
         now_ms: 100_000,
     };
     assert!(engine.evaluate(&ctx, None).is_none());
@@ -570,28 +569,82 @@ fn equal_priority_prefers_contextual_trigger_over_non_contextual() {
 }
 
 #[test]
-fn partial_line_kill_trigger_is_contextual_and_unregister_clears_active() {
-    assert!(HintTrigger::OnPartialLineKill.is_contextual());
+fn try_activate_contextual_respects_config_active_cooldown_and_retirement() {
+    let mut disabled_cfg = test_config();
+    disabled_cfg.enabled = false;
+    let mut disabled = HintEngine::with_empty_catalog(disabled_cfg);
+    assert!(
+        disabled
+            .try_activate_contextual(HINT_ID_CLEAR_INPUT, "Press Alt+U", 10_000, None)
+            .is_none()
+    );
 
-    let mut engine = HintEngine::new(test_config());
-    assert!(engine.evaluate(&ctx_at(10_000), None).is_none());
+    let mut engine = HintEngine::with_empty_catalog(test_config());
+    let first = engine
+        .try_activate_contextual(
+            HINT_ID_CLEAR_INPUT,
+            "Press Alt+U to clear the entire input",
+            10_000,
+            None,
+        )
+        .expect("contextual hint should activate");
+    assert_eq!(first.id, HINT_ID_CLEAR_INPUT);
+    assert_eq!(first.text, "Press Alt+U to clear the entire input");
 
-    let kill_ctx = HintContext {
-        has_partial_line_kill: true,
-        now_ms: 10_000,
-        ..HintContext::default()
-    };
-    assert!(engine.is_hint_eligible(HINT_ID_CLEAR_INPUT, &kill_ctx));
+    assert!(
+        engine
+            .try_activate_contextual("tip.other", "Other", 200_000, None)
+            .is_none()
+    );
+    assert_eq!(
+        engine.active().map(|h| h.id.as_str()),
+        Some(HINT_ID_CLEAR_INPUT)
+    );
 
-    let shown = engine
-        .evaluate(&kill_ctx, None)
-        .expect("partial line kill should activate clear-input hint");
-    assert_eq!(shown.id, HINT_ID_CLEAR_INPUT);
-    assert_eq!(shown.text, "Press Alt+U to clear the entire input");
+    let mut store = HintStore::in_memory();
+    let mut cooldown_engine = HintEngine::with_empty_catalog(test_config());
+    assert!(
+        cooldown_engine
+            .try_activate_contextual(HINT_ID_CLEAR_INPUT, "Press Alt+U", 10_000, Some(&mut store))
+            .is_some()
+    );
+    let mut reloaded = HintEngine::with_empty_catalog(test_config());
+    reloaded.load_from_store(&store);
+    assert!(
+        reloaded
+            .try_activate_contextual(HINT_ID_CLEAR_INPUT, "Press Alt+U", 40_000, Some(&mut store))
+            .is_none()
+    );
+    assert!(
+        reloaded
+            .try_activate_contextual(HINT_ID_CLEAR_INPUT, "Press Alt+U", 70_000, Some(&mut store))
+            .is_some()
+    );
+    assert!(reloaded.dismiss_active(Some(&mut store)));
+    assert!(
+        reloaded
+            .try_activate_contextual(
+                HINT_ID_CLEAR_INPUT,
+                "Press Alt+U",
+                200_000,
+                Some(&mut store)
+            )
+            .is_none()
+    );
 
-    engine.unregister(HINT_ID_CLEAR_INPUT);
-    assert!(engine.active().is_none());
-    assert!(!engine.is_hint_eligible(HINT_ID_CLEAR_INPUT, &kill_ctx));
+    let mut demonstrated_engine = HintEngine::with_empty_catalog(test_config());
+    assert!(
+        demonstrated_engine
+            .try_activate_contextual(HINT_ID_CLEAR_INPUT, "Press Alt+U", 10_000, None)
+            .is_some()
+    );
+    assert!(demonstrated_engine.mark_demonstrated(HINT_ID_CLEAR_INPUT, None));
+    assert!(demonstrated_engine.active().is_none());
+    assert!(
+        demonstrated_engine
+            .try_activate_contextual(HINT_ID_CLEAR_INPUT, "Press Alt+U", 200_000, None)
+            .is_none()
+    );
 }
 
 fn make_plugin_hint(id: &str, text: &str, priority: i32) -> PluginHint {

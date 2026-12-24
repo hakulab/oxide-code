@@ -12,7 +12,7 @@ use ox_protocol::display::{ToolDisplay, sanitize_single_line};
 
 use super::TrackedEntries;
 use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry};
-use crate::hints::{HINT_ID_CLEAR_INPUT, HintContext, clear_input_hint_spec};
+use crate::hints::{HINT_ID_CLEAR_INPUT, HintContext};
 use crate::input::keymap::CommandId;
 
 pub(super) enum StreamEntryUpdate {
@@ -430,7 +430,6 @@ impl App {
             has_tool_error,
             has_collapsed_tools,
             has_long_input,
-            has_partial_line_kill: false,
             now_ms: u64::try_from(self.wall_clock_now_ms()).unwrap_or(0),
         };
 
@@ -446,21 +445,15 @@ impl App {
             .into_iter()
             .next()
         else {
-            self.hint_engine.unregister(HINT_ID_CLEAR_INPUT);
             return;
         };
-        self.hint_engine
-            .register(clear_input_hint_spec(&seq.to_string()));
-        let ctx = HintContext {
-            has_partial_line_kill: true,
-            now_ms: u64::try_from(self.wall_clock_now_ms()).unwrap_or(0),
-            ..HintContext::default()
-        };
-        if self.hint_engine.is_hint_eligible(HINT_ID_CLEAR_INPUT, &ctx) {
-            _ = self
-                .hint_engine
-                .evaluate(&ctx, self.session.hint_store.as_mut());
-        }
+        let now_ms = u64::try_from(self.wall_clock_now_ms()).unwrap_or(0);
+        _ = self.hint_engine.try_activate_contextual(
+            HINT_ID_CLEAR_INPUT,
+            format!("Press {seq} to clear the entire input"),
+            now_ms,
+            self.session.hint_store.as_mut(),
+        );
     }
 
     pub fn dismiss_active_hint(&mut self) -> bool {
