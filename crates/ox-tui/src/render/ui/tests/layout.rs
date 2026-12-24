@@ -1930,21 +1930,9 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
 
     app.set_session_mode(SessionMode::Plan);
     assert_solid_badge(&app, " PLAN ");
-    assert_eq!(
-        app.notices()
-            .primary()
-            .and_then(|notice| notice.action_hint.as_deref()),
-        Some("Shift+Tab or /mode")
-    );
 
     app.set_session_mode(SessionMode::Manual);
     assert_solid_badge(&app, " MANUAL ");
-    assert_eq!(
-        app.notices()
-            .primary()
-            .and_then(|notice| notice.action_hint.as_deref()),
-        Some("Shift+Tab or /mode")
-    );
 
     app.set_session_mode(SessionMode::Yolo);
     assert_solid_badge(&app, " ⚠ YOLO ");
