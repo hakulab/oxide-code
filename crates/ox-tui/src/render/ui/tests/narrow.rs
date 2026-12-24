@@ -89,7 +89,6 @@ fn narrow_activity_indicator_drops_detach_hint_whole_without_truncating_shortcut
         "expected full detach hint at width 52, got: {fit_row:?}"
     );
 
-    // One column narrower must drop the entire detach hint instead of truncating the shortcut.
     let dropped = render_to_string(&app, 51, 12);
     let dropped_row = dropped
         .lines()

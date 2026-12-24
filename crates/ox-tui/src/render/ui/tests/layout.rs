@@ -599,7 +599,6 @@ fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_d
         "default detach hint missing:\n{default_screen}"
     );
 
-    // Pending detach confirmation hides the inline hint while the urgent notice is active.
     assert_eq!(app.handle_key_at(ctrl('b'), now), None);
     assert!(app.is_detach_confirm_pending());
     let armed_screen = render_to_string(&app, 80, 14);
@@ -612,11 +611,10 @@ fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_d
         "urgent detach notice missing:\n{armed_screen}"
     );
     assert!(
-        armed_screen.contains("Esc cancel"),
-        "Esc cancel action hint missing:\n{armed_screen}"
+        armed_screen.contains("Esc to cancel"),
+        "Esc to cancel action hint missing:\n{armed_screen}"
     );
 
-    // Cancelling the pending confirm restores the inline hint.
     assert_eq!(
         app.handle_key_at(key(KeyCode::Esc), now + Duration::from_millis(50)),
         None
@@ -628,7 +626,6 @@ fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_d
         "detach hint should return after Esc cancel:\n{restored_screen}"
     );
 
-    // Requesting detach immediately hides the hint even while DetachGuard is still alive.
     assert!(detach.request_detach());
     let detached_screen = render_to_string(&app, 80, 14);
     assert!(
@@ -637,7 +634,6 @@ fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_d
     );
     drop(guard);
 
-    // Dropping the guard also hides the hint.
     let guard2 = detach.arm_for_test(CancellationToken::new());
     assert!(render_to_string(&app, 80, 14).contains("Ctrl+B Ctrl+B background"));
     drop(guard2);
@@ -649,7 +645,6 @@ fn render_activity_indicator_detach_hint_respects_glyphs_and_keybindings() {
     let detach = DetachHandle::new();
     let _guard = detach.arm_for_test(CancellationToken::new());
 
-    // ASCII preset uses the ASCII status separator.
     let mut ascii_app = test_app().with_tui_config(preset_config("ascii"));
     ascii_app.set_active_detach(Some(detach.clone()));
     ascii_app.submit_user_message("run build".into(), Vec::new());
@@ -664,7 +659,6 @@ fn render_activity_indicator_detach_hint_respects_glyphs_and_keybindings() {
         "ASCII detach hint missing:\n{ascii_screen}"
     );
 
-    // Rebound keybinding renders the configured sequence.
     let rebound_toml = toml::toml! {
         "detach-task" = "ctrl+x ctrl+b"
     };
@@ -686,7 +680,6 @@ fn render_activity_indicator_detach_hint_respects_glyphs_and_keybindings() {
         "rebound detach hint missing:\n{rebound_screen}"
     );
 
-    // Unbound detach-task omits the detach hint cleanly.
     let unbound_toml = toml::toml! {
         "detach-task" = []
     };
@@ -1660,7 +1653,6 @@ fn notice_bar_stacks_when_detach_hint_widens_activity_indicator() {
             .queued(),
     );
 
-    // Wide enough for full activity indicator + detach hint + gap + notice bar.
     let wide = render_to_string(&app, 110, 12);
     let wide_activity_y = find_row(&wide, "Ctrl+B Ctrl+B background");
     let wide_notice_y = find_row(&wide, "proxy/db: failed");

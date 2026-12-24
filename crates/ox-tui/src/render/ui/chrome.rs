@@ -305,16 +305,18 @@ pub(super) fn build_activity_parts<'a>(
         }
     };
     let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-    let elapsed = app
-        .elapsed_turn_secs()
-        .map(|secs| format!(" ({})", format_elapsed_compact(Duration::from_secs(secs))));
+    let elapsed = app.elapsed_turn_secs().map(|secs| {
+        let formatted = format_elapsed_compact(Duration::from_secs(secs));
+        format!(" ({formatted})")
+    });
+    let sep = &config.glyphs.status_separator;
     let detach_hint = (app.can_detach_running_task() && !app.is_detach_confirm_pending())
         .then(|| {
             app.keymap()
                 .sequences_for(CommandId::DetachTask)
                 .into_iter()
                 .next()
-                .map(|seq| format!("{}{seq} background", config.glyphs.status_separator))
+                .map(|seq| format!("{sep}{seq} background"))
         })
         .flatten();
     Some(ActivityParts {

@@ -963,7 +963,11 @@ impl App {
                     .flatten();
                 let is_detach_confirm = next_detach_chord.is_some();
                 let timeout = if let Some(next_chord) = next_detach_chord {
-                    self.arm_pending_detach_notice(chord, next_chord, now);
+                    let mut esc_probe = candidate.clone();
+                    esc_probe.push(KeyChord::plain(KeyCode::Esc));
+                    let esc_cancels =
+                        matches!(self.keymap.resolve_sequence(&esc_probe), KeyMatch::None);
+                    self.arm_pending_detach_notice(chord, next_chord, esc_cancels, now);
                     DETACH_CONFIRM_WINDOW
                 } else {
                     Duration::from_millis(self.tui_config.input.chord_timeout_ms)

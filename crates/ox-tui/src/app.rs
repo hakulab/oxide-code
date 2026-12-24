@@ -1179,6 +1179,9 @@ impl App {
     pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {
         self.active_detach = detach;
         if self.active_detach.is_none() {
+            if let Some(pending) = &mut self.pending_chord {
+                pending.is_detach_confirm = false;
+            }
             let now = self.task_clock_now();
             _ = self.clear_pending_detach_notice_at(now);
         }
