@@ -17,9 +17,7 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use self::callback::wait_for_callback;
-#[cfg(test)]
-pub(crate) use self::discovery::validate_oauth_endpoint_url;
-use self::discovery::{discover_endpoints, register_client};
+use self::discovery::{discover_endpoints, register_client, validate_oauth_endpoint_url};
 pub(crate) use self::provider::OAuthTokenProvider;
 use self::token::exchange_authorization_code;
 use super::token_store::{
@@ -88,9 +86,9 @@ pub(crate) enum OAuthError {
 
 /// Validated PKCE challenge pair (`S256`).
 #[derive(Clone)]
-pub(crate) struct PkcePair {
-    pub(crate) verifier: String,
-    pub(crate) challenge: String,
+struct PkcePair {
+    verifier: String,
+    challenge: String,
 }
 
 /// Runs the interactive OAuth 2.1 + PKCE authorization code flow and persists the resulting token
@@ -132,7 +130,7 @@ where
         return Err(OAuthError::Cancelled);
     }
 
-    let _validated_server = discovery::validate_oauth_endpoint_url(server_url, "server")?;
+    let _validated_server = validate_oauth_endpoint_url(server_url, "server")?;
     let metadata = discover_endpoints(http_client, server_url, oauth_config, cancel).await?;
 
     if let Some(methods) = &metadata.code_challenge_methods_supported
@@ -223,7 +221,7 @@ where
 }
 
 /// Generates a 32-byte CSPRNG PKCE `S256` verifier and challenge pair.
-pub(crate) fn generate_pkce_pair() -> Result<PkcePair, OAuthError> {
+fn generate_pkce_pair() -> Result<PkcePair, OAuthError> {
     let verifier = generate_random_token()?;
     let digest = Sha256::digest(verifier.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(digest);
@@ -259,8 +257,7 @@ fn build_authorization_url(
     scopes: &[String],
     resource: &str,
 ) -> Result<reqwest::Url, OAuthError> {
-    let mut url =
-        discovery::validate_oauth_endpoint_url(authorization_endpoint, "authorization_endpoint")?;
+    let mut url = validate_oauth_endpoint_url(authorization_endpoint, "authorization_endpoint")?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("response_type", "code");

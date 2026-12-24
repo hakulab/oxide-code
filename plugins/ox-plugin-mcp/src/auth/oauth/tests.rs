@@ -12,10 +12,11 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::discovery::validate_oauth_endpoint_url;
 use super::provider::needs_refresh;
 use super::{
     OAuthError, OAuthTokenProvider, constant_time_eq, generate_pkce_pair,
-    run_interactive_auth_with_options, validate_oauth_endpoint_url,
+    run_interactive_auth_with_options,
 };
 use crate::auth::token_store::{StoredToken, TokenStore, token_store_key};
 use crate::config::OAuthConfig;

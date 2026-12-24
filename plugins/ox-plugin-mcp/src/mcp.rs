@@ -8,7 +8,7 @@ mod stdio;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ pub(in crate::mcp) use self::convert::build_mcp_display;
 pub(in crate::mcp) use self::convert::{convert_call_tool_result, convert_get_prompt_result};
 #[cfg(test)]
 pub(in crate::mcp) use self::http::resolve_http_headers;
-pub(crate) use self::http::{build_http_client, read_secret_file, run_auth_command};
+pub(crate) use self::http::{build_http_client, run_auth_command};
 pub(in crate::mcp) use self::reconnect::ReconnectPolicy;
 use self::reconnect::http_diagnostic_hint;
 pub(crate) use self::reconnect::is_transient_mcp_error;
@@ -460,6 +460,25 @@ impl McpClient {
             .peer_info()
             .is_some_and(|info| info.capabilities.prompts.is_some())
     }
+}
+
+pub(crate) async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
+    let raw = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|err| McpError::SecretFile {
+            key: key.to_owned(),
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(McpError::SecretFile {
+            key: key.to_owned(),
+            path: path.to_path_buf(),
+            reason: "secret file is empty".to_owned(),
+        });
+    }
+    Ok(trimmed.to_owned())
 }
 
 async fn with_timeout<T>(

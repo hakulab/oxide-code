@@ -1,4 +1,4 @@
-//! Slash command dispatch, `/mcp` management commands, argument parsing, and prompt rendering.
+//! Slash command dispatch, `/mcp` management commands, argument parsing, and status formatting.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -7,9 +7,7 @@ use std::str::Chars;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use indoc::indoc;
 use ox_jsonrpc::parse_params;
-use ox_protocol::display::sanitize_single_line;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -18,8 +16,8 @@ use super::{McpBridge, warn_host_log};
 use crate::mcp::{McpClient, format_stderr_suffix, is_transient_mcp_error};
 use crate::protocol::{
     CommandInvokeParams, HostLogParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
-    PluginCommandOutputMode, PluginServiceState, PluginServiceStatus, PromptSection, RpcError,
-    RpcResponse, ToolDefinition, split_command_name, split_tool_name,
+    PluginCommandOutputMode, PluginServiceState, PluginServiceStatus, RpcError, RpcResponse,
+    split_command_name,
 };
 
 const MCP_COMMAND_NAME: &str = "mcp";
@@ -534,40 +532,4 @@ fn format_single_reconnect_summary(status: &PluginServiceStatus) -> String {
             format!("Reconnected MCP server `{}`: degraded.", status.name)
         }
     }
-}
-
-pub(super) fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {
-    let mut by_server: BTreeMap<&str, Vec<&ToolDefinition>> = BTreeMap::new();
-    for tool in tools
-        .iter()
-        .filter(|tool| tool.deferred && !tool.subagent_only)
-    {
-        let server = split_tool_name(&tool.name).map_or("mcp", |(s, _)| s);
-        by_server.entry(server).or_default().push(tool);
-    }
-
-    if by_server.is_empty() {
-        return None;
-    }
-
-    let mut content = String::from(indoc! {"
-        ## MCP Tools (Deferred)
-
-        The following MCP tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
-    "});
-
-    for (server, server_tools) in by_server {
-        _ = writeln!(content, "\n### {server}");
-        for tool in server_tools {
-            match sanitize_single_line(&tool.description) {
-                Some(desc) => _ = writeln!(content, "- `{}`: {desc}", tool.name),
-                None => _ = writeln!(content, "- `{}`", tool.name),
-            }
-        }
-    }
-
-    Some(PromptSection {
-        name: "mcp_tools".to_owned(),
-        content,
-    })
 }

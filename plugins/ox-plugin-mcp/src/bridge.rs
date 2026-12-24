@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ox_jsonrpc::parse_params;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -23,7 +22,7 @@ use self::commands::mcp_management_command;
 use self::commands::parse_command_args;
 pub use self::server::serve;
 use crate::auth::token_store::TokenStore;
-use crate::config::{McpConfig, McpServerConfig};
+use crate::config::McpConfig;
 use crate::mcp::{McpClient, format_stderr_suffix, is_transient_mcp_error};
 use crate::protocol::{
     HostLogLevel, HostLogParams, METHOD_SERVICE_RESTART, PluginCommand, PluginServiceState,
@@ -33,10 +32,10 @@ use crate::protocol::{
 
 const LOG_TARGET: &str = "ox_plugin_mcp";
 
-pub(super) struct DispatchResult {
-    pub(super) response: Option<RpcResponse>,
-    pub(super) shutdown: bool,
-    pub(super) logs: Vec<HostLogParams>,
+struct DispatchResult {
+    response: Option<RpcResponse>,
+    shutdown: bool,
+    logs: Vec<HostLogParams>,
 }
 
 impl DispatchResult {
@@ -71,16 +70,6 @@ fn warn_host_log(message: String) -> HostLogParams {
         message,
         target: Some(LOG_TARGET.to_owned()),
     }
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct InlineMcpConfig {
-    defer_tools: Option<bool>,
-    timeout_ms: Option<u64>,
-    startup_timeout_ms: Option<u64>,
-    max_list_pages: Option<usize>,
-    #[serde(default, alias = "mcpServers")]
-    servers: BTreeMap<String, McpServerConfig>,
 }
 
 #[derive(Debug, Clone)]
@@ -139,7 +128,8 @@ impl McpBridge {
         self
     }
 
-    /// Handles a single incoming JSON-RPC request without holding the mutex across upstream MCP I/O.
+    /// Handles a single incoming JSON-RPC request without holding the mutex across upstream MCP
+    /// I/O.
     async fn dispatch_request(bridge: &Mutex<Self>, req: RpcRequest) -> DispatchResult {
         let Some(id) = req.id else {
             return DispatchResult::ignore();

@@ -1,23 +1,38 @@
 //! MCP server initialization, reconnection, manifest building, and shutdown lifecycle.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
+use indoc::indoc;
 use ox_jsonrpc::parse_optional_params;
+use ox_protocol::display::sanitize_single_line;
+use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::commands::{build_mcp_tools_prompt_section, mcp_management_command};
-use super::{InlineMcpConfig, McpBridge, ServerFailure, warn_host_log};
+use super::commands::mcp_management_command;
+use super::{McpBridge, ServerFailure, warn_host_log};
 use crate::auth::token_store::TokenStore;
 use crate::config::{McpConfig, McpServerConfig, redact_serde_string_literals};
 use crate::mcp::{McpClient, McpError, format_stderr_suffix};
 use crate::protocol::{
     HostLogParams, InitializeParams, PluginCapabilities, PluginCommand, PluginManifest,
-    PluginServiceState, PluginServiceStatus, RpcError, ToolDefinition,
+    PluginServiceState, PluginServiceStatus, PromptSection, RpcError, ToolDefinition,
+    split_tool_name,
 };
+
+#[derive(Debug, Default, Deserialize)]
+struct InlineMcpConfig {
+    defer_tools: Option<bool>,
+    timeout_ms: Option<u64>,
+    startup_timeout_ms: Option<u64>,
+    max_list_pages: Option<usize>,
+    #[serde(default, alias = "mcpServers")]
+    servers: BTreeMap<String, McpServerConfig>,
+}
 
 struct ServerInitOutput {
     client: McpClient,
@@ -498,4 +513,40 @@ fn format_tool_count(tool_count: usize) -> String {
     } else {
         format!("{tool_count} tools")
     }
+}
+
+fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {
+    let mut by_server: BTreeMap<&str, Vec<&ToolDefinition>> = BTreeMap::new();
+    for tool in tools
+        .iter()
+        .filter(|tool| tool.deferred && !tool.subagent_only)
+    {
+        let server = split_tool_name(&tool.name).map_or("mcp", |(s, _)| s);
+        by_server.entry(server).or_default().push(tool);
+    }
+
+    if by_server.is_empty() {
+        return None;
+    }
+
+    let mut content = String::from(indoc! {"
+        ## MCP Tools (Deferred)
+
+        The following MCP tools are available on demand. Call `load_tool_schemas` with the tool names you need before invoking them.
+    "});
+
+    for (server, server_tools) in by_server {
+        _ = writeln!(content, "\n### {server}");
+        for tool in server_tools {
+            match sanitize_single_line(&tool.description) {
+                Some(desc) => _ = writeln!(content, "- `{}`: {desc}", tool.name),
+                None => _ = writeln!(content, "- `{}`", tool.name),
+            }
+        }
+    }
+
+    Some(PromptSection {
+        name: "mcp_tools".to_owned(),
+        content,
+    })
 }

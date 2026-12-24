@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +21,9 @@ use tokio_util::sync::CancellationToken;
 use super::reconnect::{
     ReconnectPolicy, RetryFailure, classify_mcp_error, http_diagnostic_hint, retry_with_backoff,
 };
-use super::{McpClient, McpError, OxMcpClientHandler, auth_required_message, with_timeout};
+use super::{
+    McpClient, McpError, OxMcpClientHandler, auth_required_message, read_secret_file, with_timeout,
+};
 use crate::auth::oauth::OAuthTokenProvider;
 use crate::auth::token_store::TokenStore;
 use crate::auth::{AuthCommandCache, AuthenticatingHttpClient, BearerAuthProvider};
@@ -174,6 +175,22 @@ pub(super) async fn resolve_http_headers(
     Ok(custom_headers)
 }
 
+fn parse_header_name(name: &str) -> Result<HeaderName, McpError> {
+    HeaderName::from_bytes(name.as_bytes()).map_err(|err| McpError::InvalidHeader {
+        name: name.to_owned(),
+        reason: err.to_string(),
+    })
+}
+
+fn parse_sensitive_header_value(name: &str, value: &str) -> Result<HeaderValue, McpError> {
+    let mut header_value = HeaderValue::from_str(value).map_err(|err| McpError::InvalidHeader {
+        name: name.to_owned(),
+        reason: err.to_string(),
+    })?;
+    header_value.set_sensitive(true);
+    Ok(header_value)
+}
+
 async fn build_http_auth_provider(
     server_name: &str,
     config: &HttpServerConfig,
@@ -288,25 +305,6 @@ fn same_origin_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-pub(crate) async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
-    let raw = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|err| McpError::SecretFile {
-            key: key.to_owned(),
-            path: path.to_path_buf(),
-            reason: err.to_string(),
-        })?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(McpError::SecretFile {
-            key: key.to_owned(),
-            path: path.to_path_buf(),
-            reason: "secret file is empty".to_owned(),
-        });
-    }
-    Ok(trimmed.to_owned())
-}
-
 pub(crate) async fn run_auth_command(
     command: &[String],
     timeout: Duration,
@@ -368,20 +366,4 @@ pub(crate) async fn run_auth_command(
         });
     }
     Ok(trimmed.to_owned())
-}
-
-fn parse_header_name(name: &str) -> Result<HeaderName, McpError> {
-    HeaderName::from_bytes(name.as_bytes()).map_err(|err| McpError::InvalidHeader {
-        name: name.to_owned(),
-        reason: err.to_string(),
-    })
-}
-
-fn parse_sensitive_header_value(name: &str, value: &str) -> Result<HeaderValue, McpError> {
-    let mut header_value = HeaderValue::from_str(value).map_err(|err| McpError::InvalidHeader {
-        name: name.to_owned(),
-        reason: err.to_string(),
-    })?;
-    header_value.set_sensitive(true);
-    Ok(header_value)
 }

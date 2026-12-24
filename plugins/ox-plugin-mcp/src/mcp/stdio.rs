@@ -13,8 +13,7 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::http::read_secret_file;
-use super::{McpClient, McpError, OxMcpClientHandler, with_timeout};
+use super::{McpClient, McpError, OxMcpClientHandler, read_secret_file, with_timeout};
 use crate::config::StdioServerConfig;
 
 pub(super) const PROXY_ENV_VARS: [&str; 8] = [

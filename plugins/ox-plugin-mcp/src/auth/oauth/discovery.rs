@@ -17,14 +17,14 @@ struct ProtectedResourceMetadata {
 
 /// Discovered RFC 8414 / OIDC authorization server metadata.
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct AuthorizationServerMetadata {
+pub(super) struct AuthorizationServerMetadata {
     #[expect(dead_code, reason = "deserialized for RFC 8414 completeness")]
-    pub(crate) issuer: Option<String>,
-    pub(crate) authorization_endpoint: String,
-    pub(crate) token_endpoint: String,
-    pub(crate) registration_endpoint: Option<String>,
-    pub(crate) code_challenge_methods_supported: Option<Vec<String>>,
-    pub(crate) scopes_supported: Option<Vec<String>>,
+    pub(super) issuer: Option<String>,
+    pub(super) authorization_endpoint: String,
+    pub(super) token_endpoint: String,
+    pub(super) registration_endpoint: Option<String>,
+    pub(super) code_challenge_methods_supported: Option<Vec<String>>,
+    pub(super) scopes_supported: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,7 +44,7 @@ pub(super) struct DynamicClientRegistrationResponse {
 
 /// Validates that `raw` is a syntactically valid `https://` URL or a loopback `http://` URL
 /// (`localhost`, `127.0.0.1`, `[::1]`).
-pub(crate) fn validate_oauth_endpoint_url(
+pub(super) fn validate_oauth_endpoint_url(
     raw: &str,
     label: &'static str,
 ) -> Result<reqwest::Url, OAuthError> {
@@ -201,6 +201,11 @@ async fn fetch_json_optional<T: for<'de> Deserialize<'de>>(
     Ok(Some(parsed))
 }
 
+fn origin_string(raw: &str) -> Result<String, OAuthError> {
+    let parsed = validate_oauth_endpoint_url(raw, "server")?;
+    Ok(parsed.origin().ascii_serialization())
+}
+
 pub(super) async fn register_client(
     http_client: &reqwest::Client,
     registration_endpoint: &str,
@@ -243,9 +248,4 @@ pub(super) async fn register_client(
         ));
     }
     Ok(reg)
-}
-
-fn origin_string(raw: &str) -> Result<String, OAuthError> {
-    let parsed = validate_oauth_endpoint_url(raw, "server")?;
-    Ok(parsed.origin().ascii_serialization())
 }
