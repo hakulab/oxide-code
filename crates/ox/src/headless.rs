@@ -27,11 +27,12 @@ use crate::workspace::{
     discover_skills, shutdown_plugins, start_peer_session_handle,
 };
 
-pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
+pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result<()> {
     if args.daemon {
         crate::daemon::validate_daemon_client_overrides(
             &args.workspace,
             &args.session.storage,
+            config_from_cli,
             crate::daemon::DaemonOverrideMode::Run,
         )?;
     }
@@ -40,6 +41,14 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     )?;
     let use_daemon = args.daemon || (daemon_cfg.enabled && !args.no_daemon);
     if use_daemon {
+        if !args.daemon {
+            crate::daemon::validate_daemon_client_overrides(
+                &args.workspace,
+                &args.session.storage,
+                config_from_cli,
+                crate::daemon::DaemonOverrideMode::Run,
+            )?;
+        }
         let socket_path = ox_daemon::resolve_socket_path(
             args.socket.as_deref(),
             daemon_cfg.socket_path.as_deref(),

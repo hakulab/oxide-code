@@ -61,10 +61,11 @@ impl PendingAcpPermission {
 }
 
 /// [`PermissionHandler`] forwarding tool approval requests to the ACP stdio event loop.
+#[derive(Debug)]
 pub(crate) struct AcpPermissionHandler {
     tx: mpsc::UnboundedSender<PendingAcpPermission>,
     cache: Arc<SessionPermissionCache>,
-    capability_router: Option<Weak<CapabilityRouter>>,
+    capability_router: Weak<CapabilityRouter>,
     is_root: bool,
 }
 
@@ -82,8 +83,7 @@ impl AcpPermissionHandler {
         request.tool_name == "bash"
             && self
                 .capability_router
-                .as_ref()
-                .and_then(Weak::upgrade)
+                .upgrade()
                 .is_some_and(|router| router.has_terminal_client())
     }
 }
@@ -137,7 +137,7 @@ pub(crate) fn permission_channel() -> (
     Arc<AcpPermissionHandler>,
     mpsc::UnboundedReceiver<PendingAcpPermission>,
 ) {
-    permission_channel_with_router(None)
+    permission_channel_with_router(Weak::new())
 }
 
 /// Creates a paired [`AcpPermissionHandler`] and receiver wired to `capability_router` so
@@ -147,7 +147,7 @@ pub(crate) fn permission_channel() -> (
 /// never keep session [`OutboundWriter`](crate::writer::OutboundWriter) handles alive past
 /// session teardown.
 pub(crate) fn permission_channel_with_router(
-    capability_router: Option<Weak<CapabilityRouter>>,
+    capability_router: Weak<CapabilityRouter>,
 ) -> (
     Arc<AcpPermissionHandler>,
     mpsc::UnboundedReceiver<PendingAcpPermission>,
@@ -190,6 +190,8 @@ pub(crate) fn format_tool_title(name: &str, summary: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use ox_core::agent::{PermissionHandler as _, PermissionRequest};
     use ox_core::hooks::PermissionDecision;
     use serde_json::json;
@@ -291,9 +293,8 @@ mod tests {
 
     #[tokio::test]
     async fn bash_bypasses_cached_host_approval_when_client_terminal_is_active() {
-        let router = std::sync::Arc::new(CapabilityRouter::new("session-1".to_owned(), true));
-        let (handler, mut rx) =
-            permission_channel_with_router(Some(std::sync::Arc::downgrade(&router)));
+        let router = Arc::new(CapabilityRouter::new("session-1".to_owned(), true));
+        let (handler, mut rx) = permission_channel_with_router(Arc::downgrade(&router));
         let subagent_handler = handler.for_subagent();
 
         let args = json!({ "command": "cargo test" });
@@ -310,7 +311,7 @@ mod tests {
         let rpc = ClientRpcHandle::new(
             "session-1".to_owned(),
             writer,
-            std::sync::Arc::new(PendingClientRpcRegistry::new()),
+            Arc::new(PendingClientRpcRegistry::new()),
         );
         router.attach_client(
             1,
@@ -324,7 +325,7 @@ mod tests {
         assert_eq!(subagent_handler.lookup_cached(&req), None);
 
         let check_task = tokio::spawn({
-            let handler = std::sync::Arc::clone(&handler);
+            let handler = Arc::clone(&handler);
             async move {
                 let args = json!({ "command": "cargo test" });
                 handler.check(&PermissionRequest::new("bash", &args)).await

@@ -1838,4 +1838,94 @@ mod tests {
         );
         assert_eq!(park_router.waiting_state(), None);
     }
+
+    #[tokio::test]
+    async fn interactive_elicitation_capability_drop_cancels_elicitation_and_keeps_permission() {
+        let router = new_router(DetachedPermissionPolicy::Deny);
+        let (w1, mut rx1, _c1) = OutboundWriter::channel();
+        let form_caps = AcpClientCapabilities {
+            elicitation: ClientElicitationCapabilities {
+                form: true,
+                url: false,
+            },
+            ..AcpClientCapabilities::default()
+        };
+        router
+            .attach(1, AttachMode::Interactive, w1.clone(), form_caps)
+            .await;
+
+        let (handler, mut perm_rx) = permission_channel();
+        let perm_task = tokio::spawn(async move {
+            let args = json!({ "command": "echo keep" });
+            handler.check(&PermissionRequest::new("bash", &args)).await
+        });
+        let pending = perm_rx.recv().await.expect("pending perm");
+        let perm_id = router
+            .request_permission(pending, Path::new("/tmp"), false)
+            .await
+            .expect("ok")
+            .expect("perm_id");
+        _ = rx1.recv().await.expect("initial perm");
+
+        let elicit_router = Arc::clone(&router);
+        let elicit_task = tokio::spawn(async move {
+            elicit_router
+                .request_elicitation(
+                    ElicitationRequest {
+                        message: "Provide token?".to_owned(),
+                        mode: ElicitationMode::Form {
+                            requested_schema: json!({
+                                "type": "object",
+                                "properties": { "token": { "type": "string" } },
+                            }),
+                        },
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let elicit_frame: Value =
+            serde_json::from_str(&rx1.recv().await.expect("initial elicit")).expect("json");
+        let elicit_id = elicit_frame["id"].as_str().expect("elicit id").to_owned();
+
+        // Re-attach client 1 as Interactive without form elicitation capability: elicitation
+        // cancels and runs the detached Deny policy, while the pending permission remains active.
+        router
+            .attach(
+                1,
+                AttachMode::Interactive,
+                w1,
+                AcpClientCapabilities::default(),
+            )
+            .await;
+        let cancel: Value =
+            serde_json::from_str(&rx1.recv().await.expect("elicit cancel")).expect("json");
+        assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
+        assert_eq!(cancel["params"]["requestId"], elicit_id);
+        assert_eq!(
+            elicit_task.await.expect("join elicit"),
+            Err(ElicitationError::Cancelled)
+        );
+        assert!(!perm_task.is_finished(), "permission must remain pending");
+        assert_eq!(
+            router.waiting_state(),
+            Some(SessionActivityState::WaitingPermission)
+        );
+
+        assert!(
+            router
+                .resolve_permission_response(
+                    1,
+                    &RpcResponse::ok(
+                        json!(perm_id),
+                        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+                    ),
+                )
+                .await
+        );
+        assert_eq!(
+            perm_task.await.expect("join perm"),
+            PermissionDecision::Allow
+        );
+    }
 }

@@ -39,15 +39,6 @@ impl Drop for DaemonCleanupGuard {
     }
 }
 
-fn write_xdg_mock_config(root: &Path, wire: &str, base_url: &str, extra_toml: &str) -> PathBuf {
-    let ox_config_dir = root.join("xdg_config").join("ox");
-    std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
-    let tmp_cfg = write_mock_config(root, wire, base_url, extra_toml);
-    let target = ox_config_dir.join("config.toml");
-    std::fs::rename(&tmp_cfg, &target).expect("move mock config into xdg_config/ox/config.toml");
-    target
-}
-
 #[test]
 fn acp_bridge_and_run_reject_conflicting_daemon_client_overrides_before_connecting() {
     let dir = TempDir::new().expect("tempdir");
@@ -72,25 +63,34 @@ fn acp_bridge_and_run_reject_conflicting_daemon_client_overrides_before_connecti
         );
     }
 
-    // `--trust`, `--config`, `--session-db`, and `--no-session` are rejected in daemon client
-    // mode so per-invocation overrides cannot silently diverge from or widen the shared daemon.
-    for (label, extra) in [
-        ("trust", &["--trust"][..]),
-        ("no-session", &["--no-session"][..]),
-        ("session-db", &["--session-db", "/tmp/other.db"][..]),
-        ("config", &["--config", "/tmp/other.toml"][..]),
+    // `--trust`, `--config`, `--session-db`, and `--no-session` are rejected in both
+    // `ox run --daemon` and `ox acp --daemon` so per-invocation overrides cannot diverge from or
+    // widen the shared daemon.
+    for (subcommand, base_args) in [
+        ("run", &["run", "--daemon", "-p", "hi"][..]),
+        ("acp", &["acp", "--daemon"][..]),
     ] {
-        let out = isolated_ox_cmd(dir.path())
-            .args(["run", "--daemon", "-p", "hi"])
-            .args(extra)
-            .output()
-            .expect("run ox run --daemon");
-        assert!(!out.status.success(), "{label} must be rejected");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("--no-daemon"),
-            "case {label} stderr={stderr}"
-        );
+        for (flag, extra) in [
+            ("--trust", &["--trust"][..]),
+            ("--no-session", &["--no-session"][..]),
+            ("--session-db", &["--session-db", "/tmp/other.db"][..]),
+            ("--config", &["--config", "/tmp/other.toml"][..]),
+        ] {
+            let out = isolated_ox_cmd(dir.path())
+                .args(base_args)
+                .args(extra)
+                .output()
+                .expect("run daemon client command");
+            assert!(
+                !out.status.success(),
+                "{subcommand} {flag} must be rejected"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(flag) && stderr.contains("--no-daemon"),
+                "subcommand={subcommand} flag={flag} stderr={stderr}"
+            );
+        }
     }
 }
 
@@ -244,6 +244,80 @@ async fn ox_run_daemon_transparently_autostarts_daemon() {
         json!(canonical_workdir.display().to_string()),
         "relative `-C .` must resolve to the caller's absolute workdir: {status}"
     );
+}
+
+#[tokio::test]
+async fn ox_run_daemon_honors_ox_config_env_var_while_rejecting_cli_config_flag() {
+    let dir = TempDir::new().expect("tempdir");
+    let server = MockServer::start().await;
+    let socket_path = dir.path().join("env-config.sock");
+    let env_config = write_mock_config(
+        dir.path(),
+        "anthropic",
+        &server.uri(),
+        &format!(
+            "[daemon]\nenabled = true\nsocket_path = \"{}\"",
+            socket_path.display()
+        ),
+    );
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("from ox_config")))
+        .mount(&server)
+        .await;
+
+    // `OX_CONFIG` is allowed in daemon client mode, loads `[daemon]`, and is inherited by the
+    // auto-started daemon.
+    let mut env_run = isolated_ox_cmd(dir.path());
+    env_run
+        .env("OX_CONFIG", &env_config)
+        .args(["run", "--daemon", "-p", "via env config"]);
+    let out = run_blocking_output(env_run, "ox run --daemon with OX_CONFIG").await;
+    assert!(
+        out.status.success(),
+        "OX_CONFIG daemon run failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("from ox_config"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    // Passing `--config` explicitly on the CLI is still rejected even when `OX_CONFIG` is set.
+    let mut cli_run = isolated_ox_cmd(dir.path());
+    cli_run.env("OX_CONFIG", &env_config).args([
+        "run",
+        "--daemon",
+        "--config",
+        &env_config.display().to_string(),
+        "-p",
+        "via cli config",
+    ]);
+    let cli_out = run_blocking_output(cli_run, "ox run --daemon with CLI --config").await;
+    assert!(
+        !cli_out.status.success(),
+        "CLI --config must still be rejected"
+    );
+    let stderr = String::from_utf8_lossy(&cli_out.stderr);
+    assert!(
+        stderr.contains("--config") && stderr.contains("--no-daemon"),
+        "stderr={stderr}"
+    );
+}
+
+fn write_xdg_mock_config(root: &Path, wire: &str, base_url: &str, extra_toml: &str) -> PathBuf {
+    let ox_config_dir = root.join("xdg_config").join("ox");
+    std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
+    let tmp_cfg = write_mock_config(root, wire, base_url, extra_toml);
+    let target = ox_config_dir.join("config.toml");
+    std::fs::rename(&tmp_cfg, &target).expect("move mock config into xdg_config/ox/config.toml");
+    target
 }
 
 async fn fetch_daemon_status(workdir: &Path, socket_path: &Path) -> Value {

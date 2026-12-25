@@ -109,6 +109,8 @@ mod tests {
     use std::time::Duration;
 
     use indoc::indoc;
+    #[cfg(feature = "server")]
+    use ox_acp::DetachedPermissionPolicy;
 
     use super::{
         DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig,
@@ -159,7 +161,7 @@ mod tests {
         let default_cfg = DaemonConfig::default();
         assert_eq!(
             default_cfg.to_acp_detached_policy(),
-            ox_acp::DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_secs(
+            DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_secs(
                 DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS
             )))
         );
@@ -171,7 +173,7 @@ mod tests {
         };
         assert_eq!(
             indefinite_park.to_acp_detached_policy(),
-            ox_acp::DetachedPermissionPolicy::ParkWithTimeout(None)
+            DetachedPermissionPolicy::ParkWithTimeout(None)
         );
 
         let deny = DaemonConfig {
@@ -181,7 +183,7 @@ mod tests {
         };
         assert_eq!(
             deny.to_acp_detached_policy(),
-            ox_acp::DetachedPermissionPolicy::Deny
+            DetachedPermissionPolicy::Deny
         );
     }
 }

@@ -183,23 +183,17 @@ pub async fn parse_required_params<T: DeserializeOwned>(
 /// cancelling `output_closed` and dropping `rx` so callers stop promptly. Once `close_after_drain`
 /// is cancelled, flushes any frames already queued in `rx`, marks `output_closed`, and exits even
 /// if background workers still hold cloned [`OutboundWriter`] handles.
-pub async fn run_writer_loop_until<W: AsyncWrite + Unpin>(
+pub(crate) async fn run_writer_loop_until<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut rx: mpsc::Receiver<String>,
     output_closed: CancellationToken,
-    close_after_drain: Option<CancellationToken>,
+    close_after_drain: CancellationToken,
 ) -> Result<()> {
     loop {
         let next = tokio::select! {
             biased;
             line = rx.recv() => line,
-            () = async {
-                if let Some(token) = &close_after_drain {
-                    token.cancelled().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {
+            () = close_after_drain.cancelled() => {
                 while let Ok(line) = rx.try_recv() {
                     if let Err(err) = write_frame(&mut writer, line).await {
                         output_closed.cancel();
@@ -288,7 +282,7 @@ mod tests {
         assert_eq!(status, WriteStatus::Written);
         drop(outbound);
 
-        run_writer_loop_until(&mut buf, rx, closed, None)
+        run_writer_loop_until(&mut buf, rx, closed, CancellationToken::new())
             .await
             .expect("writer exits cleanly");
         let lines: Vec<Value> = String::from_utf8(buf)
@@ -308,7 +302,7 @@ mod tests {
             BrokenPipeWriter,
             rx,
             closed.clone(),
-            None,
+            CancellationToken::new(),
         ));
 
         _ = outbound.send_result(json!(1), json!({})).await;
@@ -337,7 +331,7 @@ mod tests {
             .expect("send result");
         close_after_drain.cancel();
 
-        run_writer_loop_until(&mut buf, rx, closed, Some(close_after_drain))
+        run_writer_loop_until(&mut buf, rx, closed, close_after_drain)
             .await
             .expect("writer exits cleanly");
         assert!(leaked_clone.is_closed());

@@ -6,14 +6,13 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result, bail};
 use ox_acp::{AcpConfig, AcpMcpServer, AcpServerConfig, AcpSession, AcpSessionRequest};
-use ox_core::agent::{Agent, AgentConfig, PermissionHandler, steering_channel};
+use ox_core::agent::{Agent, AgentConfig, CancellationToken, PermissionHandler, steering_channel};
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::ReasoningEffort;
 use ox_core::config::AgentProfile;
-use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::permissions::SessionMode;
-use ox_core::plugin::{PluginClient, PluginConfig, PluginLifecycleEvent};
+use ox_core::plugin::{PluginClient, PluginConfig};
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
@@ -22,7 +21,6 @@ use ox_core::subagent::{
 };
 use ox_core::tools::ToolRegistry;
 use ox_core::trust::TrustDecision;
-use ox_daemon::{WorkspaceLease, WorkspacePool, WorkspacePoolKey};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
@@ -36,19 +34,20 @@ use crate::runtime::{
 use crate::sessions::open_shared_session_store;
 use crate::workspace::{
     AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs,
-    PluginSpawnInputs, ResolveWorkspaceOptions, SessionCallbackSet, SessionContextUpdate,
-    SessionToolOverlay, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime,
+    PooledWorkspacePlugins, ResolveWorkspaceOptions, SessionCallbackSet, SessionContextUpdate,
+    SessionPluginLease, SessionToolOverlay, SubagentWiring, WorkspacePlugins, WorkspaceRuntime,
     build_attachment_resolver, build_tool_registry_with_overlay,
     collect_plugin_prompt_sections_by_plugin, discover_skills, flatten_plugin_prompt_sections,
-    is_daemon_global_plugin, resolve_initial_session_mode, resolve_official_plugin_binary,
-    resolve_workspace_trust, shutdown_plugins, spawn_plugins_and_hooks, spawn_single_plugin,
+    resolve_initial_session_mode, resolve_official_plugin_binary, resolve_workspace_trust,
+    spawn_single_plugin,
 };
 
-pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
+pub(crate) async fn run_acp(acp: AcpArgs, config_from_cli: bool) -> Result<()> {
     if acp.daemon {
         crate::daemon::validate_daemon_client_overrides(
             &acp.workspace,
             &acp.session,
+            config_from_cli,
             crate::daemon::DaemonOverrideMode::AcpBridge,
         )?;
     }
@@ -56,11 +55,14 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         crate::daemon::load_daemon_config(acp.workspace.provider.config.as_deref())?;
     let use_daemon = acp.daemon || (daemon_config.enabled && !acp.no_daemon);
     if use_daemon {
-        crate::daemon::validate_daemon_client_overrides(
-            &acp.workspace,
-            &acp.session,
-            crate::daemon::DaemonOverrideMode::AcpBridge,
-        )?;
+        if !acp.daemon {
+            crate::daemon::validate_daemon_client_overrides(
+                &acp.workspace,
+                &acp.session,
+                config_from_cli,
+                crate::daemon::DaemonOverrideMode::AcpBridge,
+            )?;
+        }
 
         let socket_path = ox_daemon::resolve_socket_path(
             acp.socket.as_deref(),
@@ -89,40 +91,18 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     let session_store = open_shared_session_store(!acp.session.no_session, session_db.clone())?;
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
 
-    // Start process-global plugins (compaction, stats, memory) once while pooling workspace-scoped
-    // plugins (including `ox-plugin-tools` with per-`cwd` sandbox policy) per `(cwd, trust)`.
-    let global_plugin_configs: Vec<_> = ws
-        .runtime
-        .extensions
-        .plugins
-        .iter()
-        .filter(|p| is_daemon_global_plugin(&p.name))
-        .cloned()
-        .collect();
-    let (global_cb, _global_hooks, global_plugins) = spawn_plugins_and_hooks(PluginSpawnInputs {
-        workdir: &ws.workdir,
-        plugins: &global_plugin_configs,
-        hooks: Vec::new(),
-        wire: &ws.wire,
-        wire_model: &ws.runtime.model.wire_model,
-        model_resolver: None,
-        hint_tx: None,
-        lifecycle_tx: Some(plugin_lifecycle_tx.clone()),
-        task_event_tx: None,
-    })
-    .await?;
+    // Start process-global plugins once while pooling workspace-scoped plugins per `(cwd, trust)`.
+    let pooled_plugins = Arc::new(PooledWorkspacePlugins::start(&ws, plugin_lifecycle_tx).await?);
+    let drain_shutdown = CancellationToken::new();
+    let drain_task = pooled_plugins.spawn_drain_task(drain_shutdown.clone());
 
-    let workspace_pool = Arc::new(WorkspacePool::<PooledAcpWorkspace>::new());
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let startup_workdir = ws.workdir.clone();
     let startup_trust = ws.trust;
     let startup_session_mode = ws.runtime.extensions.session_mode;
     let factory = Arc::new(StandaloneAcpSessionFactory {
         base_ws: ws,
-        global_cb,
-        global_plugins: global_plugins.clone(),
-        workspace_pool: Arc::clone(&workspace_pool),
-        plugin_lifecycle_tx,
+        pooled_plugins: Arc::clone(&pooled_plugins),
         session_store: session_store.clone(),
         session_db,
         explicit_config: acp.workspace.provider.config,
@@ -136,23 +116,27 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     // Pre-warm the startup workspace so same-cwd sessions avoid extra spawns and `--mode auto`
     // fails fast when no classifier plugin is available.
     let startup_lease = match factory
-        .acquire_workspace_lease(&startup_workdir, startup_trust)
+        .acquire_session_plugins(&startup_workdir, startup_trust)
         .await
     {
         Ok(lease) => lease,
         Err(err) => {
-            shutdown_plugins(&global_plugins).await;
+            shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
             return Err(err);
         }
     };
-    let startup_hook_runner = factory.combined_hook_runner(&startup_lease);
     if let Err(err) = resolve_initial_session_mode(
         acp.workspace.mode,
         startup_session_mode,
-        Some(startup_hook_runner.has_permission_classifier()),
+        Some(
+            startup_lease
+                .plugins
+                .hook_runner
+                .has_permission_classifier(),
+        ),
     ) {
         drop(startup_lease);
-        shutdown_standalone_acp(&workspace_pool, &global_plugins).await;
+        shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
         return Err(err);
     }
 
@@ -170,31 +154,23 @@ async fn run_standalone_acp(acp: AcpArgs) -> Result<()> {
     .await;
 
     drop(startup_lease);
-    shutdown_standalone_acp(&workspace_pool, &global_plugins).await;
+    shutdown_standalone_acp(&pooled_plugins, drain_shutdown, drain_task).await;
     result
 }
 
 async fn shutdown_standalone_acp(
-    workspace_pool: &WorkspacePool<PooledAcpWorkspace>,
-    global_plugins: &[Arc<PluginClient>],
+    pooled_plugins: &PooledWorkspacePlugins,
+    drain_shutdown: CancellationToken,
+    drain_task: tokio::task::JoinHandle<()>,
 ) {
-    for pooled in workspace_pool.drain_all() {
-        shutdown_plugins(&pooled.workspace_clients).await;
-    }
-    shutdown_plugins(global_plugins).await;
-}
-
-struct PooledAcpWorkspace {
-    workspace_clients: Vec<Arc<PluginClient>>,
-    host_callback: Arc<WorkspaceHostCallback>,
+    drain_shutdown.cancel();
+    _ = drain_task.await;
+    pooled_plugins.shutdown().await;
 }
 
 struct StandaloneAcpSessionFactory {
     base_ws: WorkspaceRuntime,
-    global_cb: Arc<WorkspaceHostCallback>,
-    global_plugins: Vec<Arc<PluginClient>>,
-    workspace_pool: Arc<WorkspacePool<PooledAcpWorkspace>>,
-    plugin_lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
+    pooled_plugins: Arc<PooledWorkspacePlugins>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_db: Option<PathBuf>,
     explicit_config: Option<PathBuf>,
@@ -212,19 +188,13 @@ impl StandaloneAcpSessionFactory {
             None => self.base_ws.workdir.clone(),
         };
         let trust = resolve_workspace_trust(&workdir, self.trust_flag, false);
-        let lease = self.acquire_workspace_lease(&workdir, trust).await?;
+        let leased = self.acquire_session_plugins(&workdir, trust).await?;
+        let SessionPluginLease {
+            plugins,
+            host_callbacks,
+            lease,
+        } = leased;
 
-        let combined_clients = self.combined_clients(&lease);
-        let combined_hook_runner = self.combined_hook_runner(&lease);
-        let host_callbacks = SessionCallbackSet::from_callbacks([
-            Arc::clone(&lease.get().host_callback),
-            Arc::clone(&self.global_cb),
-        ]);
-        let plugins = WorkspacePlugins {
-            host_callback: Arc::clone(&lease.get().host_callback),
-            hook_runner: combined_hook_runner,
-            clients: combined_clients,
-        };
         let options = AcpSessionOptions {
             session_store: self.session_store.as_ref(),
             session_db: self.session_db.as_deref(),
@@ -243,27 +213,11 @@ impl StandaloneAcpSessionFactory {
         }))
     }
 
-    fn combined_clients(
-        &self,
-        lease: &WorkspaceLease<PooledAcpWorkspace>,
-    ) -> Vec<Arc<PluginClient>> {
-        let mut combined =
-            Vec::with_capacity(self.global_plugins.len() + lease.get().workspace_clients.len());
-        combined.extend(self.global_plugins.iter().cloned());
-        combined.extend(lease.get().workspace_clients.iter().cloned());
-        combined
-    }
-
-    fn combined_hook_runner(&self, lease: &WorkspaceLease<PooledAcpWorkspace>) -> HookRunner {
-        HookRunner::new(self.base_ws.runtime.extensions.hooks.clone())
-            .with_plugins(self.combined_clients(lease))
-    }
-
-    async fn acquire_workspace_lease(
+    async fn acquire_session_plugins(
         &self,
         workdir: &Path,
         trust: TrustDecision,
-    ) -> Result<WorkspaceLease<PooledAcpWorkspace>> {
+    ) -> Result<SessionPluginLease> {
         let canonical_workdir =
             std::fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
         let effective_plugins = self
@@ -271,70 +225,25 @@ impl StandaloneAcpSessionFactory {
             .runtime
             .extensions
             .resolve_plugins_for_workdir(&canonical_workdir, trust)?;
-        let workspace_plugin_configs: Vec<_> = effective_plugins
-            .into_iter()
-            .filter(|p| !is_daemon_global_plugin(&p.name))
-            .collect();
-        let sandbox_spec = self
-            .base_ws
-            .runtime
-            .extensions
-            .sandbox
-            .resolve(&canonical_workdir);
-        let pool_key = WorkspacePoolKey::new(
-            canonical_workdir.clone(),
-            trust,
-            &sandbox_spec,
-            &workspace_plugin_configs,
-            &self.base_ws.runtime.extensions.hooks,
-        )?;
-
-        let model_resolver = self
-            .base_ws
-            .runtime
-            .build_model_resolver(Arc::clone(&self.base_ws.wire), None);
-        let hooks = self.base_ws.runtime.extensions.hooks.clone();
-        let wire_for_pool = Arc::clone(&self.base_ws.wire);
-        let wire_model_for_pool = self.base_ws.runtime.model.wire_model.clone();
-        let lifecycle_tx = self.plugin_lifecycle_tx.clone();
-
-        self.workspace_pool
-            .acquire(pool_key, move || async move {
-                let (host_callback, _hook_runner, workspace_clients) =
-                    spawn_plugins_and_hooks(PluginSpawnInputs {
-                        workdir: &canonical_workdir,
-                        plugins: &workspace_plugin_configs,
-                        hooks,
-                        wire: &wire_for_pool,
-                        wire_model: &wire_model_for_pool,
-                        model_resolver: Some(model_resolver),
-                        hint_tx: None,
-                        lifecycle_tx: Some(lifecycle_tx),
-                        task_event_tx: None,
-                    })
-                    .await?;
-                host_callback.set_trusted(Some(trust == TrustDecision::Allowed));
-                Ok(PooledAcpWorkspace {
-                    workspace_clients,
-                    host_callback,
-                })
-            })
+        self.pooled_plugins
+            .acquire_session_plugins(&self.base_ws, &canonical_workdir, trust, &effective_plugins)
             .await
     }
 }
 
 #[derive(Clone, Copy)]
-struct AcpSessionOptions<'a> {
-    session_store: Option<&'a Arc<Mutex<SessionStore>>>,
-    session_db: Option<&'a Path>,
-    explicit_config: Option<&'a Path>,
-    explicit_system: Option<&'a str>,
-    cli_reasoning_effort: Option<ReasoningEffort>,
-    cli_mode: Option<SessionMode>,
-    max_turns: Option<usize>,
-    trust_flag: bool,
+pub(crate) struct AcpSessionOptions<'a> {
+    pub(crate) session_store: Option<&'a Arc<Mutex<SessionStore>>>,
+    pub(crate) session_db: Option<&'a Path>,
+    pub(crate) explicit_config: Option<&'a Path>,
+    pub(crate) explicit_system: Option<&'a str>,
+    pub(crate) cli_reasoning_effort: Option<ReasoningEffort>,
+    pub(crate) cli_mode: Option<SessionMode>,
+    pub(crate) max_turns: Option<usize>,
+    pub(crate) trust_flag: bool,
 }
 
+#[cfg(test)]
 pub(crate) struct AcpSessionFactory {
     pub(crate) ws: WorkspaceRuntime,
     pub(crate) plugins: WorkspacePlugins,
@@ -381,8 +290,8 @@ struct WrapSessionInputs {
     host_callbacks: SessionCallbackSet,
 }
 
+#[cfg(test)]
 impl AcpSessionFactory {
-    #[cfg(test)]
     pub(crate) async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
         self.create_session_with_callbacks(
             req,
@@ -416,7 +325,7 @@ impl AcpSessionFactory {
     }
 }
 
-async fn create_session_for_workspace(
+pub(crate) async fn create_session_for_workspace(
     ws: &WorkspaceRuntime,
     plugins: &WorkspacePlugins,
     options: AcpSessionOptions<'_>,

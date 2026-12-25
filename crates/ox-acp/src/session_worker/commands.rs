@@ -753,6 +753,14 @@ impl SessionWorker {
         plugin_name: &str,
         refreshed_prompt_sections: Option<Vec<PromptSection>>,
     ) -> WriteStatus {
+        let has_plugin = self
+            .session
+            .agent()
+            .plugins()
+            .is_some_and(|plugins| plugins.get(plugin_name).is_some());
+        if !has_plugin {
+            return self.write_status();
+        }
         self.session
             .notify_plugin_manifest_refresh(plugin_name, refreshed_prompt_sections);
         if self.sync_classifier_and_broadcast_mode_updates().await == WriteStatus::Closed {
@@ -766,23 +774,32 @@ impl SessionWorker {
         plugin_name: &str,
         reason: &str,
     ) -> WriteStatus {
+        let is_attached_unavailable = self
+            .session
+            .agent()
+            .plugins()
+            .and_then(|plugins| plugins.get(plugin_name))
+            .is_some_and(|client| client.is_unavailable());
+        if !is_attached_unavailable {
+            return self.write_status();
+        }
+
         let was_auto = self.session.agent().session_mode() == SessionMode::Auto;
         if self.sync_classifier_and_broadcast_mode_updates().await == WriteStatus::Closed {
             return WriteStatus::Closed;
         }
         let downgraded = was_auto && self.session.agent().session_mode() == SessionMode::Manual;
         let reason = reason.lines().next().unwrap_or("").trim();
-        let detail = if reason.is_empty() {
-            String::new()
+        let mut parts = Vec::with_capacity(2);
+        if reason.is_empty() {
+            parts.push(format!("Plugin `{plugin_name}` is unavailable."));
         } else {
-            format!(" ({reason})")
-        };
-        let suffix = if downgraded {
-            "; session mode downgraded from auto to manual"
-        } else {
-            ""
-        };
-        let message = format!("Plugin `{plugin_name}` is unavailable{detail}{suffix}.");
+            parts.push(format!("Plugin `{plugin_name}` is unavailable ({reason})."));
+        }
+        if downgraded {
+            parts.push("Session mode downgraded from auto to manual.".to_owned());
+        }
+        let message = parts.join(" ");
         self.write_warning_notice(&message, &message).await
     }
 

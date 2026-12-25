@@ -738,13 +738,6 @@ mod tests {
         resolve_provider, resolve_reasoning_effort, resolve_workdir,
     };
 
-    fn isolated_lookup<'a>() -> ProviderLookup<'a> {
-        ProviderLookup {
-            bundled_package_dirs: Some(Vec::new()),
-            ..ProviderLookup::default()
-        }
-    }
-
     #[test]
     fn resolve_workdir_validates_directory_and_normalizes_relative_paths() {
         let dir = resolve_workdir(None).expect("default cwd should resolve");
@@ -1044,7 +1037,7 @@ mod tests {
 
         let runtime = resolve_provider(ProviderLookup {
             config_path: Some(root.join("config.toml")),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve runtime with discovered tui preset");
@@ -1193,7 +1186,7 @@ mod tests {
 
         let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(root.join("config.toml")),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("load directory-only default config root");
@@ -1995,6 +1988,13 @@ mod tests {
                 runtime.model.reasoning_effort, expected,
                 "{model_arg:?} / {effort_arg:?}"
             );
+        }
+    }
+
+    fn isolated_lookup<'a>() -> ProviderLookup<'a> {
+        ProviderLookup {
+            bundled_package_dirs: Some(Vec::new()),
+            ..ProviderLookup::default()
         }
     }
 

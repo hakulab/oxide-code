@@ -14,10 +14,10 @@ use ox_acp::{
     SessionHostConfig,
 };
 use ox_core::message::ToolSpec;
-use ox_core::plugin::PluginLifecycleEvent;
+use ox_core::plugin::{PluginLifecycleEvent, PluginManager, PluginManifest};
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
 };
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ox_daemon::{DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig};
@@ -522,10 +522,16 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
     let status = client.status().await.expect("status");
     assert!(status.auto_started);
     assert_eq!(status.active_standing_hooks, 1);
+    let disconnected = activity_notify.notified();
+    tokio::pin!(disconnected);
+    disconnected.as_mut().enable();
     client.close_connection().await.expect("close");
     drop(client);
+    tokio::time::timeout(Duration::from_secs(2), disconnected)
+        .await
+        .expect("server should observe client disconnect before pausing time");
 
-    // Switch to virtual time once the client connection closes so the idle timer check is
+    // Switch to virtual time once the server has observed disconnect so the idle timer check is
     // deterministic and free of wall-clock sleeps.
     tokio::time::pause();
     tokio::task::yield_now().await;
@@ -618,8 +624,15 @@ async fn cross_client_cancel_request_isolation_and_ahead_seq_snapshot_fallback()
     c2.send_notification("$/cancel_request", json!({ "requestId": p1_id }))
         .await
         .expect("send foreign cancel");
-    // Synchronous RPC fence ensures `$/cancel_request` was processed by c2's connection loop.
-    _ = c2.status().await.expect("fence after foreign cancel");
+    // Fence through `SessionWorker`'s FIFO `cmd_tx` so the queued `CancelRequest` is guaranteed
+    // to be processed before releasing the gated tool.
+    _ = c2
+        .call(
+            "session/set_mode",
+            json!({ "sessionId": session_id, "modeId": "manual" }),
+        )
+        .await
+        .expect("fence through worker cmd_tx after foreign cancel");
     release.notify_one();
 
     // Client 1's turn completes normally with `end_turn` (not `cancelled`).
@@ -651,16 +664,26 @@ async fn plugin_lifecycle_restart_refreshes_session_commands() {
     let socket_path = dir.path().join("lifecycle.sock");
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
 
+    let mock_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest::new("mock-plugin", "0.1.0"))
+            .connect()
+            .await
+            .expect("connect mock plugin"),
+    );
+    let plugin_for_factory = Arc::clone(&mock_plugin);
     let mut host_cfg = SessionHostConfig::daemon(1024 * 1024);
     host_cfg.plugin_lifecycle_rx = Some(lifecycle_rx);
     let factory = Arc::new(TestSessionFactory {
         workdir: dir.path().to_path_buf(),
-        builder: Arc::new(|req, cwd| {
+        builder: Arc::new(move |req, cwd| {
             let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
-            let agent = AgentTestBuilder::new(cwd)
+            let mut agent = AgentTestBuilder::new(cwd)
                 .wire(wire)
                 .build()
                 .with_permission_handler(req.permission_handler);
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                Arc::clone(&plugin_for_factory),
+            ]))));
             Ok(AcpSession::new(agent))
         }),
     });
@@ -705,6 +728,7 @@ async fn plugin_lifecycle_restart_refreshes_session_commands() {
 
     shutdown.cancel();
     join.await.expect("join server").expect("server ok");
+    _ = mock_plugin.shutdown().await;
 }
 
 #[tokio::test]

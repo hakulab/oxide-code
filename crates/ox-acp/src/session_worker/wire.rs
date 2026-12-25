@@ -103,11 +103,6 @@ impl SessionWorker {
         }
     }
 
-    pub(super) fn add_cost_micros(&mut self, delta: i64) {
-        let current = self.cumulative_cost_micros.unwrap_or(0);
-        self.cumulative_cost_micros = Some(current.saturating_add(delta));
-    }
-
     pub(super) async fn write_team_event(&mut self, event: &TeamEvent) -> WriteStatus {
         if let TeamEvent::TurnCost { cost_micros, .. } = event {
             self.add_cost_micros(*cost_micros);
@@ -142,6 +137,11 @@ impl SessionWorker {
             self.cumulative_cost_micros,
         );
         self.send_session_update(update).await
+    }
+
+    pub(super) fn add_cost_micros(&mut self, delta: i64) {
+        let current = self.cumulative_cost_micros.unwrap_or(0);
+        self.cumulative_cost_micros = Some(current.saturating_add(delta));
     }
 
     pub(super) async fn write_agent_update(

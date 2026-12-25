@@ -28,27 +28,23 @@ pub(crate) fn collect_skill_roots(
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
 ) -> Vec<PathBuf> {
+    collect_skill_roots_with_options(workdir, trust, user_skills_dir, package_skill_dirs, true)
+}
+
+pub(crate) fn collect_skill_roots_with_options(
+    workdir: &Path,
+    trust: TrustDecision,
+    user_skills_dir: Option<&Path>,
+    package_skill_dirs: &[PathBuf],
+    include_global_roots: bool,
+) -> Vec<PathBuf> {
     assemble_skill_roots(
         workdir,
         trust,
         SkillRegistry::default_roots(workdir),
         user_skills_dir,
         package_skill_dirs,
-    )
-}
-
-pub(crate) fn collect_skill_roots_without_global(
-    workdir: &Path,
-    trust: TrustDecision,
-    user_skills_dir: Option<&Path>,
-    package_skill_dirs: &[PathBuf],
-) -> Vec<PathBuf> {
-    assemble_skill_roots(
-        workdir,
-        trust,
-        vec![workdir.join(".ox").join("skills")],
-        user_skills_dir,
-        package_skill_dirs,
+        include_global_roots,
     )
 }
 
@@ -68,6 +64,7 @@ fn assemble_skill_roots(
     default_roots: Vec<PathBuf>,
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
+    include_global_roots: bool,
 ) -> Vec<PathBuf> {
     let (project_roots, global_roots): (Vec<PathBuf>, Vec<PathBuf>) = default_roots
         .into_iter()
@@ -80,7 +77,9 @@ fn assemble_skill_roots(
     if let Some(dir) = user_skills_dir {
         roots.push(dir.to_path_buf());
     }
-    roots.extend(global_roots);
+    if include_global_roots {
+        roots.extend(global_roots);
+    }
     roots.extend(package_skill_dirs.iter().rev().cloned());
     roots
 }
@@ -189,7 +188,7 @@ fn build_system_prompt_with_breakdown(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use indoc::{formatdoc, indoc};
@@ -200,24 +199,8 @@ mod tests {
 
     use super::{
         SystemPromptInputs, assemble_skill_roots, build_system_prompt_and_refresher,
-        build_system_prompt_with_breakdown,
+        build_system_prompt_with_breakdown, collect_skill_roots_with_options,
     };
-
-    fn discover_isolated_skills(
-        workdir: &Path,
-        trust: TrustDecision,
-        user_skills_dir: Option<&Path>,
-        package_skill_dirs: &[std::path::PathBuf],
-    ) -> Arc<SkillRegistry> {
-        let roots = assemble_skill_roots(
-            workdir,
-            trust,
-            vec![workdir.join(".ox").join("skills")],
-            user_skills_dir,
-            package_skill_dirs,
-        );
-        Arc::new(SkillRegistry::discover(&roots))
-    }
 
     #[test]
     fn discover_skills_respects_multi_root_precedence_and_trust_gating() {
@@ -312,6 +295,7 @@ mod tests {
             default_roots,
             Some(&custom_skills),
             &[pkg_skills],
+            true,
         );
         let registry = SkillRegistry::discover(&roots);
 
@@ -655,10 +639,26 @@ mod tests {
         .expect("write instructions.md");
     }
 
+    fn discover_isolated_skills(
+        workdir: &Path,
+        trust: TrustDecision,
+        user_skills_dir: Option<&Path>,
+        package_skill_dirs: &[PathBuf],
+    ) -> Arc<SkillRegistry> {
+        let roots = collect_skill_roots_with_options(
+            workdir,
+            trust,
+            user_skills_dir,
+            package_skill_dirs,
+            false,
+        );
+        Arc::new(SkillRegistry::discover(&roots))
+    }
+
     fn test_prompt_inputs(
-        workdir: &std::path::Path,
-        prompt_dirs: Vec<std::path::PathBuf>,
-        instruction_files: Vec<std::path::PathBuf>,
+        workdir: &Path,
+        prompt_dirs: Vec<PathBuf>,
+        instruction_files: Vec<PathBuf>,
         trust: TrustDecision,
     ) -> SystemPromptInputs {
         SystemPromptInputs {

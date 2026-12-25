@@ -1,0 +1,285 @@
+//! Shared process-global and per-workspace pooled plugin runtime for `ox daemon` and `ox acp`.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use ox_core::agent::CancellationToken;
+use ox_core::hooks::HookRunner;
+use ox_core::plugin::{PluginClient, PluginConfig, PluginLifecycleEvent};
+use ox_core::trust::TrustDecision;
+use ox_daemon::{WorkspaceLease, WorkspacePool, WorkspacePoolKey};
+use tokio::sync::mpsc;
+
+use super::{
+    PluginSpawnInputs, SessionCallbackSet, WorkspaceHostCallback, WorkspacePlugins,
+    WorkspaceRuntime, is_daemon_global_plugin, shutdown_plugins, spawn_plugins_and_hooks,
+};
+
+const WORKSPACE_POOL_DRAIN_INTERVAL: Duration = Duration::from_secs(60);
+const WORKSPACE_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
+
+pub(crate) struct PooledWorkspace {
+    workspace_clients: Vec<Arc<PluginClient>>,
+    host_callback: Arc<WorkspaceHostCallback>,
+}
+
+/// Active plugin handles and workspace lease acquired for a single ACP or daemon session.
+pub(crate) struct SessionPluginLease {
+    pub(crate) plugins: WorkspacePlugins,
+    pub(crate) host_callbacks: SessionCallbackSet,
+    pub(crate) lease: WorkspaceLease<PooledWorkspace>,
+}
+
+/// Manages process-global plugin singletons alongside a [`WorkspacePool`] of per-workspace plugin
+/// sets keyed by canonical working directory, trust state, sandbox policy, plugins, and hooks.
+pub(crate) struct PooledWorkspacePlugins {
+    global_cb: Arc<WorkspaceHostCallback>,
+    base_global_plugins: Vec<(PluginConfig, Arc<PluginClient>)>,
+    workspace_pool: Arc<WorkspacePool<PooledWorkspace>>,
+    lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
+}
+
+impl PooledWorkspacePlugins {
+    /// Spawns enabled process-global plugins once for the lifetime of the host process.
+    pub(crate) async fn start(
+        base_ws: &WorkspaceRuntime,
+        lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
+    ) -> Result<Self> {
+        let global_plugin_configs: Vec<_> = base_ws
+            .runtime
+            .extensions
+            .plugins
+            .iter()
+            .filter(|p| is_daemon_global_plugin(&p.name) && p.is_enabled())
+            .cloned()
+            .collect();
+        let (global_cb, _global_hooks, global_clients) =
+            spawn_plugins_and_hooks(PluginSpawnInputs {
+                workdir: &base_ws.workdir,
+                plugins: &global_plugin_configs,
+                hooks: Vec::new(),
+                wire: &base_ws.wire,
+                wire_model: &base_ws.runtime.model.wire_model,
+                model_resolver: None,
+                hint_tx: None,
+                lifecycle_tx: Some(lifecycle_tx.clone()),
+                task_event_tx: None,
+            })
+            .await?;
+        let base_global_plugins = global_plugin_configs
+            .into_iter()
+            .zip(global_clients)
+            .collect();
+
+        Ok(Self {
+            global_cb,
+            base_global_plugins,
+            workspace_pool: Arc::new(WorkspacePool::new()),
+            lifecycle_tx,
+        })
+    }
+
+    /// Spawns a background task that periodically evicts idle workspace plugin pools until
+    /// `shutdown` is cancelled.
+    pub(crate) fn spawn_drain_task(
+        &self,
+        shutdown: CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
+        let pool = Arc::clone(&self.workspace_pool);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(WORKSPACE_POOL_DRAIN_INTERVAL);
+            interval.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => break,
+                    _ = interval.tick() => {
+                        for pooled in pool.drain_idle(WORKSPACE_POOL_IDLE_TTL) {
+                            shutdown_plugins(&pooled.workspace_clients).await;
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    /// Acquires a pooled plugin lease and combined session handles for `canonical_workdir`.
+    pub(crate) async fn acquire_session_plugins(
+        &self,
+        ws: &WorkspaceRuntime,
+        canonical_workdir: &Path,
+        trust: TrustDecision,
+        effective_plugins: &[PluginConfig],
+    ) -> Result<SessionPluginLease> {
+        let (shared_globals, pooled_plugin_configs) =
+            partition_session_plugins(effective_plugins, &self.base_global_plugins);
+        let lease = self
+            .acquire_workspace_lease(ws, canonical_workdir, trust, pooled_plugin_configs)
+            .await?;
+
+        let mut combined_clients =
+            Vec::with_capacity(shared_globals.len() + lease.get().workspace_clients.len());
+        combined_clients.extend(shared_globals.iter().cloned());
+        combined_clients.extend(lease.get().workspace_clients.iter().cloned());
+        let hook_runner = HookRunner::new(ws.runtime.extensions.hooks.clone())
+            .with_plugins(combined_clients.clone());
+        let host_callbacks = if shared_globals.is_empty() {
+            SessionCallbackSet::single(Arc::clone(&lease.get().host_callback))
+        } else {
+            SessionCallbackSet::from_callbacks([
+                Arc::clone(&lease.get().host_callback),
+                Arc::clone(&self.global_cb),
+            ])
+        };
+
+        Ok(SessionPluginLease {
+            plugins: WorkspacePlugins {
+                host_callback: Arc::clone(&lease.get().host_callback),
+                hook_runner,
+                clients: combined_clients,
+            },
+            host_callbacks,
+            lease,
+        })
+    }
+
+    /// Drains all pooled workspace plugins and shuts down every pooled and global plugin client.
+    pub(crate) async fn shutdown(&self) {
+        for pooled in self.workspace_pool.drain_all() {
+            shutdown_plugins(&pooled.workspace_clients).await;
+        }
+        let globals: Vec<_> = self
+            .base_global_plugins
+            .iter()
+            .map(|(_, client)| Arc::clone(client))
+            .collect();
+        shutdown_plugins(&globals).await;
+    }
+
+    async fn acquire_workspace_lease(
+        &self,
+        ws: &WorkspaceRuntime,
+        canonical_workdir: &Path,
+        trust: TrustDecision,
+        pooled_plugin_configs: Vec<PluginConfig>,
+    ) -> Result<WorkspaceLease<PooledWorkspace>> {
+        let sandbox_spec = ws.runtime.extensions.sandbox.resolve(canonical_workdir);
+        let pool_key = WorkspacePoolKey::new(
+            canonical_workdir.to_path_buf(),
+            trust,
+            &sandbox_spec,
+            &pooled_plugin_configs,
+            &ws.runtime.extensions.hooks,
+        )?;
+
+        let model_resolver = ws.runtime.build_model_resolver(Arc::clone(&ws.wire), None);
+        let hooks = ws.runtime.extensions.hooks.clone();
+        let wire_for_pool = Arc::clone(&ws.wire);
+        let wire_model_for_pool = ws.runtime.model.wire_model.clone();
+        let workdir_for_pool = canonical_workdir.to_path_buf();
+        let lifecycle_tx = self.lifecycle_tx.clone();
+
+        self.workspace_pool
+            .acquire(pool_key, move || async move {
+                let (host_callback, _hook_runner, workspace_clients) =
+                    spawn_plugins_and_hooks(PluginSpawnInputs {
+                        workdir: &workdir_for_pool,
+                        plugins: &pooled_plugin_configs,
+                        hooks,
+                        wire: &wire_for_pool,
+                        wire_model: &wire_model_for_pool,
+                        model_resolver: Some(model_resolver),
+                        hint_tx: None,
+                        lifecycle_tx: Some(lifecycle_tx),
+                        task_event_tx: None,
+                    })
+                    .await?;
+                host_callback.set_trusted(Some(trust == TrustDecision::Allowed));
+                Ok(PooledWorkspace {
+                    workspace_clients,
+                    host_callback,
+                })
+            })
+            .await
+    }
+}
+
+/// Splits effective workspace plugins into unchanged process-global singletons and workspace-pooled
+/// plugin configs. Disabled plugins are omitted, and global plugins whose config differs from
+/// startup are pooled per workspace config hash.
+pub(crate) fn partition_session_plugins<C: Clone>(
+    effective_plugins: &[PluginConfig],
+    base_globals: &[(PluginConfig, C)],
+) -> (Vec<C>, Vec<PluginConfig>) {
+    let mut shared_globals = Vec::new();
+    let mut pooled_configs = Vec::new();
+
+    for cfg in effective_plugins {
+        if !cfg.is_enabled() {
+            continue;
+        }
+        if is_daemon_global_plugin(&cfg.name)
+            && let Some((_, client)) = base_globals.iter().find(|(base_cfg, _)| base_cfg == cfg)
+        {
+            shared_globals.push(client.clone());
+            continue;
+        }
+        pooled_configs.push(cfg.clone());
+    }
+
+    (shared_globals, pooled_configs)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use ox_core::plugin::PluginConfig;
+    use serde_json::{Value, json};
+
+    use super::partition_session_plugins;
+
+    #[test]
+    fn partition_session_plugins_respects_disabled_and_overridden_global_plugins() {
+        let make_plugin = |name: &str, enabled: Option<bool>, config: Value| PluginConfig {
+            name: name.to_owned(),
+            command: vec![format!("ox-plugin-{name}")],
+            enabled,
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config,
+        };
+
+        let base_compaction = make_plugin("compaction", Some(true), Value::Null);
+        let base_stats = make_plugin("stats", Some(true), Value::Null);
+        let base_memory = make_plugin("memory", Some(true), Value::Null);
+        let base_globals = vec![
+            (base_compaction.clone(), "global-compaction"),
+            (base_stats, "global-stats"),
+            (base_memory, "global-memory"),
+        ];
+
+        // Workspace keeps compaction unchanged, overrides stats config, explicitly disables memory,
+        // and includes workspace-scoped tools.
+        let overridden_stats = make_plugin(
+            "stats",
+            Some(true),
+            json!({ "db_path": "/custom/stats.db" }),
+        );
+        let disabled_memory = make_plugin("memory", Some(false), Value::Null);
+        let tools = make_plugin("tools", Some(true), Value::Null);
+        let effective = vec![
+            base_compaction,
+            overridden_stats.clone(),
+            disabled_memory,
+            tools.clone(),
+        ];
+
+        let (shared, pooled) = partition_session_plugins(&effective, &base_globals);
+        assert_eq!(shared, vec!["global-compaction"]);
+        assert_eq!(pooled, vec![overridden_stats, tools]);
+    }
+}

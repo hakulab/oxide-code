@@ -41,9 +41,39 @@ use crate::workspace::{
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 
+#[derive(Debug, Clone)]
+pub(super) struct ChatBuildOptions {
+    pub(super) interactive: bool,
+    pub(super) bundled_package_dirs: Option<Vec<PathBuf>>,
+    pub(super) register_peer_ipc: bool,
+}
+
+impl ChatBuildOptions {
+    pub(super) const fn interactive() -> Self {
+        Self {
+            interactive: true,
+            bundled_package_dirs: None,
+            register_peer_ipc: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn isolated_for_test() -> Self {
+        Self {
+            interactive: false,
+            bundled_package_dirs: Some(Vec::new()),
+            register_peer_ipc: false,
+        }
+    }
+}
+
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, app, active_plugins) =
-        Box::pin(build_chat_agent(chat, resolve_default_config_path(), true)).await?;
+    let (agent, app, active_plugins) = Box::pin(build_chat_agent(
+        chat,
+        resolve_default_config_path(),
+        ChatBuildOptions::interactive(),
+    ))
+    .await?;
     let team = app.team().cloned();
     let result = Box::pin(ox_tui::run_tui(agent, app)).await;
     let latest_plugins = std::mem::take(&mut *lock_unpoisoned(&active_plugins));
@@ -61,13 +91,13 @@ async fn shutdown_team_and_plugins(team: Option<&Arc<TeamHandle>>, plugins: &[Ar
 pub(super) async fn build_chat_agent(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
-    interactive: bool,
+    options: ChatBuildOptions,
 ) -> Result<(Agent, App, ActivePlugins)> {
     let config_path = chat.workspace.provider.config.clone();
     let cli_mode = chat.workspace.mode;
     let session_mode = chat.session.to_mode()?;
     let (mut ws, skills, doctor_args) =
-        resolve_chat_workspace(&chat, default_config_path.clone(), interactive).await?;
+        resolve_chat_workspace(&chat, default_config_path.clone(), &options).await?;
     let has_plugins = has_enabled_plugins(&ws);
     let startup_mode = resolve_chat_startup_session_mode(&ws, cli_mode, has_plugins)?;
     let hint_store = HintStore::open_default();
@@ -139,7 +169,7 @@ pub(super) async fn build_chat_agent(
             return Err(err);
         }
     };
-    let app = finalize_chat_app(app, &mailbox, &ws, session_title, interactive)
+    let app = finalize_chat_app(app, &mailbox, &ws, session_title, options.register_peer_ipc)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
             ws,
@@ -165,15 +195,15 @@ pub(super) async fn build_chat_agent(
 async fn resolve_chat_workspace(
     chat: &ChatArgs,
     default_config_path: Option<PathBuf>,
-    interactive: bool,
+    options: &ChatBuildOptions,
 ) -> Result<(WorkspaceRuntime, Arc<SkillRegistry>, DoctorArgs)> {
     let ws = WorkspaceRuntime::resolve(
         &chat.workspace,
         default_config_path,
         ResolveWorkspaceOptions {
-            interactive,
+            interactive: options.interactive,
             clear_reasoning_effort: false,
-            bundled_package_dirs: (!interactive).then(Vec::new),
+            bundled_package_dirs: options.bundled_package_dirs.clone(),
         },
     )
     .await?;

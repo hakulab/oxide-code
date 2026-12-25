@@ -2,6 +2,7 @@
 
 mod callback;
 mod plugins;
+mod pooled_plugins;
 mod prompt;
 
 use std::collections::BTreeMap;
@@ -44,10 +45,9 @@ use self::plugins::{
     attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
     find_plugin_config, inject_tools_sandbox_config, spawn_plugins_best_effort,
 };
+pub(crate) use self::pooled_plugins::{PooledWorkspacePlugins, SessionPluginLease};
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
-pub(crate) use self::prompt::{
-    collect_skill_roots, collect_skill_roots_without_global, discover_skills,
-};
+pub(crate) use self::prompt::{collect_skill_roots_with_options, discover_skills};
 use crate::WorkspaceArgs;
 use crate::runtime::{
     ResolvedRuntime, WorkspaceExtensions, load_workspace_config, resolve_provider, resolve_workdir,
@@ -157,13 +157,13 @@ pub(crate) struct AcpSessionPluginRefresherInputs {
     pub(crate) workdir: PathBuf,
     pub(crate) trust: TrustDecision,
     pub(crate) skills: Arc<SkillRegistry>,
-    pub(crate) profiles: Arc<std::collections::BTreeMap<String, ox_core::config::AgentProfile>>,
-    pub(crate) session_mode: Arc<std::sync::RwLock<ox_core::permissions::SessionMode>>,
+    pub(crate) profiles: Arc<BTreeMap<String, ox_core::config::AgentProfile>>,
+    pub(crate) session_mode: Arc<std::sync::RwLock<SessionMode>>,
     pub(crate) permission_handler: Arc<dyn PermissionHandler>,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) team: Option<Arc<TeamHandle>>,
-    pub(crate) session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
+    pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) host_callbacks: SessionCallbackSet,
     pub(crate) clients: Vec<Arc<PluginClient>>,
     pub(crate) cached_sections: BTreeMap<String, Vec<PromptSection>>,
@@ -698,16 +698,7 @@ impl WorkspaceRuntime {
             reloaded_hooks,
             ..
         } = prepared;
-        let prompt_sections = clients
-            .iter()
-            .flat_map(|client| {
-                plugin_prompt_sections
-                    .get(&client.manifest().name)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-            })
-            .collect();
+        let prompt_sections = flatten_plugin_prompt_sections(&clients, &plugin_prompt_sections);
         if let Some(hooks) = reloaded_hooks {
             agent.set_hooks(HookRunner::new(hooks));
         }

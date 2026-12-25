@@ -215,9 +215,9 @@ struct WriteArgs {
     content: String,
 }
 
-/// Proxied `write` tool forwarding file writes to the active ACP client via
-/// `fs/write_text_file`, falling back to the underlying workspace tool when no capable client is
-/// attached.
+/// Proxied `write` tool forwarding file checks and writes to the active ACP client via
+/// `fs/read_text_file` and `fs/write_text_file`, falling back to the underlying workspace tool
+/// when no capable client is attached.
 pub(crate) struct AcpWriteTool {
     router: Arc<CapabilityRouter>,
     tracker: Arc<ProxiedFileTracker>,
@@ -732,7 +732,7 @@ mod tests {
         AcpEditTool, AcpReadTool, AcpWriteTool, EditOp, ProxiedFileTracker, apply_atomic_edits,
         validate_edits,
     };
-    use crate::capability_router::CapabilityRouter;
+    use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
     use crate::server::protocol::{AcpClientCapabilities, ClientFsCapabilities};
     use crate::writer::OutboundWriter;
@@ -1047,14 +1047,14 @@ mod tests {
             "write-only client must not receive fs/write_text_file"
         );
         assert!(
-            !crate::capability_router::DynamicToolsMask::from_capabilities(AcpClientCapabilities {
+            !DynamicToolsMask::from_capabilities(AcpClientCapabilities {
                 fs: ClientFsCapabilities {
                     read_text_file: false,
                     write_text_file: true,
                 },
                 ..AcpClientCapabilities::default()
             })
-            .contains(crate::capability_router::DynamicToolsMask::WRITE),
+            .contains(DynamicToolsMask::WRITE),
             "DynamicToolsMask::WRITE must require both read_text_file and write_text_file"
         );
     }

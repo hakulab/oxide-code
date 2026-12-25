@@ -13,7 +13,7 @@ use acp::AcpSessionFactory;
 pub(crate) use acp::run_acp;
 pub(crate) use chat::run_chat;
 #[cfg(test)]
-use chat::{attach_chat_session, build_chat_agent};
+use chat::{ChatBuildOptions, attach_chat_session, build_chat_agent};
 #[cfg(test)]
 use tui_config::{resolve_theme, resolve_themes_dir, resolve_tui_preset};
 

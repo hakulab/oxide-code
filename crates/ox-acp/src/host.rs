@@ -728,12 +728,8 @@ impl SessionHost {
             close_after_drain.cancel();
             res
         };
-        let writer_fut = run_writer_loop_until(
-            writer,
-            out_rx,
-            output_closed,
-            Some(close_after_drain.clone()),
-        );
+        let writer_fut =
+            run_writer_loop_until(writer, out_rx, output_closed, close_after_drain.clone());
         let (conn_res, writer_res) = tokio::join!(conn_fut, writer_fut);
         conn_res?;
         writer_res
@@ -1634,36 +1630,35 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         // each other down.
         let activation_lock = self.host.session_activation_lock(&parsed.session_id);
         let activation_guard = activation_lock.lock().await;
+        let open = PersistedSessionOpen {
+            session_id: parsed.session_id,
+            cwd: parsed.cwd,
+            mcp_servers,
+            id,
+            replay_history,
+        };
         let result = self
-            .open_persisted_session_locked(
-                &store,
-                parsed.session_id,
-                parsed.cwd,
-                mcp_servers,
-                id,
-                replay_history,
-                activation_guard,
-            )
+            .open_persisted_session_locked(&store, open, activation_guard)
             .await;
         drop(activation_lock);
         self.host.prune_unused_activation_locks();
         result
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal single-flight helper passing validated persisted-session fields under lock"
-    )]
     async fn open_persisted_session_locked(
         &mut self,
         store: &Arc<Mutex<SessionStore>>,
-        session_id: String,
-        cwd_param: Option<PathBuf>,
-        mcp_servers: Vec<AcpMcpServer>,
-        id: Option<Value>,
-        replay_history: bool,
+        open: PersistedSessionOpen,
         activation_guard: tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<()> {
+        let PersistedSessionOpen {
+            session_id,
+            cwd: cwd_param,
+            mcp_servers,
+            id,
+            replay_history,
+        } = open;
+
         // In multi-client daemon mode, if the session is already live, attach to it instead of
         // tearing down the running worker.
         if !self.host.config.single_connection_mode
@@ -1999,7 +1994,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         capability_router.attach_client(self.client_id, self.client_caps, rpc);
 
         let (permission_handler, permission_rx) =
-            permission_channel_with_router(Some(Arc::downgrade(&capability_router)));
+            permission_channel_with_router(Arc::downgrade(&capability_router));
         let subagent_permission_handler = permission_handler.for_subagent();
 
         let effective = self
@@ -2306,11 +2301,21 @@ fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord
     }
 }
 
+struct PersistedSessionOpen {
+    session_id: String,
+    cwd: Option<PathBuf>,
+    mcp_servers: Vec<AcpMcpServer>,
+    id: Option<Value>,
+    replay_history: bool,
+}
+
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use anyhow::Result;
     use async_trait::async_trait;
@@ -2320,14 +2325,18 @@ mod tests {
     use ox_core::hooks::HookRunner;
     use ox_core::mailbox::AgentMailbox;
     use ox_core::permissions::SessionMode;
-    use ox_core::plugin::{PluginClient, PluginLifecycleEvent, PluginManifest};
+    use ox_core::plugin::{
+        NoopHostCallback, PluginClient, PluginConfig, PluginLifecycleEvent, PluginManager,
+        PluginManifest,
+    };
     use ox_core::session::SessionStore;
     use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
     use ox_core::test_support::{
-        AgentTestBuilder, ScriptedPlugin, ScriptedWire, TEST_MODEL, events_turn, text_turn,
+        AgentTestBuilder, ScriptedWire, TEST_MODEL, events_turn, text_turn,
     };
     use ox_core::tools::ToolRegistry;
     use ox_jsonrpc::INVALID_REQUEST;
+    use ox_sys::sync::lock_unpoisoned;
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -2689,7 +2698,21 @@ mod tests {
             (w2, r2, resp)
         });
 
-        tokio::task::yield_now().await;
+        // Wait until Client 2 is genuinely queued on the per-session activation lock
+        // (map entry + Client 1 + Client 2 => strong_count >= 3).
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let queued = lock_unpoisoned(&host.activation_locks)
+                    .get("offline-1")
+                    .is_some_and(|lock| Arc::strong_count(lock) >= 3);
+                if queued {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("client 2 should queue behind activation lock");
         release.notify_one();
 
         let (w1, _r1, resp1) = c1_req.await.expect("join c1");
@@ -2703,6 +2726,10 @@ mod tests {
         );
         assert_eq!(host.live_session_count(), 1);
         assert_eq!(host.list_live_sessions(None)[0].attached_clients, 2);
+        assert!(
+            lock_unpoisoned(&host.activation_locks).is_empty(),
+            "unused activation locks must be pruned after callers finish"
+        );
 
         drop(w1);
         drop(w2);
@@ -2850,44 +2877,40 @@ mod tests {
     }
 
     struct LifecycleFactory {
-        workdir: PathBuf,
-        refreshed: Arc<AtomicUsize>,
-        plugin_slot: Arc<Mutex<Option<Arc<PluginClient>>>>,
-        has_auto: Arc<AtomicBool>,
+        workdir_with_guard: PathBuf,
+        guard_plugin: Arc<PluginClient>,
+        refreshed_with_guard: Arc<AtomicUsize>,
+        refreshed_without_guard: Arc<AtomicUsize>,
     }
 
     #[async_trait]
     impl SessionFactory for LifecycleFactory {
         async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-            let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
-            let wire = Arc::new(ScriptedWire::from_turns([]));
+            let cwd = req.cwd.unwrap_or_else(|| self.workdir_with_guard.clone());
+            let attach_guard = cwd == self.workdir_with_guard;
             let mut cfg = AgentConfig::new(TEST_MODEL);
-            cfg.session_mode = SessionMode::Auto;
-            let mut manifest = PluginManifest::new("guard", "0.1.0");
-            manifest.capabilities.permission_classifier = true;
-            let client = Arc::new(
-                ScriptedPlugin::new(manifest)
-                    .connect()
-                    .await
-                    .expect("connect classifier plugin"),
-            );
-            *self.plugin_slot.lock().expect("lock plugin") = Some(Arc::clone(&client));
-            let hooks = HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&client)]);
-            let agent = AgentTestBuilder::new(cwd)
-                .wire(wire)
+            if attach_guard {
+                cfg.session_mode = SessionMode::Auto;
+            }
+            let mut agent = AgentTestBuilder::new(cwd)
+                .wire(Arc::new(ScriptedWire::from_turns([])))
                 .config(cfg)
                 .build()
-                .with_hooks(hooks)
                 .with_permission_handler(req.permission_handler);
-            let refreshed = Arc::clone(&self.refreshed);
-            let has_auto = Arc::clone(&self.has_auto);
+            let counter = if attach_guard {
+                let plugin = Arc::clone(&self.guard_plugin);
+                agent = agent.with_hooks(
+                    HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&plugin)]),
+                );
+                agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![plugin]))));
+                Arc::clone(&self.refreshed_with_guard)
+            } else {
+                Arc::clone(&self.refreshed_without_guard)
+            };
             Ok(AcpSession::new(agent).with_on_plugin_manifest_refresh(
-                move |agent, plugin_name, _| {
+                move |_agent, plugin_name, _| {
                     if plugin_name == "guard" {
-                        refreshed.fetch_add(1, Ordering::AcqRel);
-                        if !has_auto.load(Ordering::Acquire) {
-                            agent.set_hooks(HookRunner::default());
-                        }
+                        counter.fetch_add(1, Ordering::AcqRel);
                     }
                 },
             ))
@@ -2897,109 +2920,192 @@ mod tests {
     #[tokio::test]
     async fn plugin_lifecycle_unavailable_downgrades_auto_mode_and_restarted_refreshes_manifest() {
         let dir = TempDir::new().expect("tempdir");
-        let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
-        let refreshed = Arc::new(AtomicUsize::new(0));
-        let plugin_slot = Arc::new(Mutex::new(None));
-        let has_auto = Arc::new(AtomicBool::new(true));
+        let work_a = dir.path().join("with-guard");
+        let work_b = dir.path().join("without-guard");
+        std::fs::create_dir_all(&work_a).expect("create work_a");
+        std::fs::create_dir_all(&work_b).expect("create work_b");
 
+        let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
+        let fail_marker = dir.path().join("fail-guard");
+        let guard_plugin = spawn_mock_guard_plugin(dir.path(), &fail_marker, lifecycle_tx).await;
+
+        let refreshed_a = Arc::new(AtomicUsize::new(0));
+        let refreshed_b = Arc::new(AtomicUsize::new(0));
         let mut cfg = SessionHostConfig::daemon(1024 * 1024);
         cfg.plugin_lifecycle_rx = Some(lifecycle_rx);
         let host = SessionHost::new(
             cfg,
             Arc::new(LifecycleFactory {
-                workdir: dir.path().to_path_buf(),
-                refreshed: Arc::clone(&refreshed),
-                plugin_slot: Arc::clone(&plugin_slot),
-                has_auto: Arc::clone(&has_auto),
+                workdir_with_guard: work_a.clone(),
+                guard_plugin: Arc::clone(&guard_plugin),
+                refreshed_with_guard: Arc::clone(&refreshed_a),
+                refreshed_without_guard: Arc::clone(&refreshed_b),
             }),
         );
 
-        let (mut w, mut r, conn_task) = spawn_test_connection(&host, None);
-        _ = send_test_rpc(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": 1,
-                    "clientCapabilities": { "session": { "notices": true } }
-                }
-            }),
+        let (mut wa, mut ra, task_a) = spawn_test_connection(&host, None);
+        let (mut wb, mut rb, task_b) = spawn_test_connection(&host, None);
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": { "session": { "notices": true } }
+            }
+        });
+        _ = send_test_rpc(&mut wa, &mut ra, init_req.clone()).await;
+        _ = send_test_rpc(&mut wb, &mut rb, init_req).await;
+
+        let created_a = send_test_rpc(
+            &mut wa,
+            &mut ra,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": work_a.display().to_string() } }),
         )
         .await;
-        let created = send_test_rpc(
-            &mut w,
-            &mut r,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "session/new",
-                "params": { "cwd": dir.path().display().to_string() }
-            }),
+        assert_eq!(created_a["result"]["modes"]["currentModeId"], "auto");
+        let sid_b = send_test_rpc(
+            &mut wb,
+            &mut rb,
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": work_b.display().to_string() } }),
         )
-        .await;
-        assert_eq!(created["result"]["modes"]["currentModeId"], "auto");
+        .await["result"]["sessionId"]
+            .as_str()
+            .expect("sid_b")
+            .to_owned();
+        _ = read_test_frame(&mut ra).await;
+        _ = read_test_frame(&mut rb).await;
 
-        // Trigger Restarted -> invokes `on_plugin_manifest_refresh` and refreshes commands.
-        has_auto.store(false, Ordering::Release);
-        lifecycle_tx
-            .send(PluginLifecycleEvent::Restarted {
-                plugin: "guard".to_owned(),
-            })
-            .expect("send Restarted");
+        // 1. Force genuine `Unavailable` via `PluginClient::reload()` while session A is in `auto`.
+        std::fs::write(&fail_marker, "fail").expect("write fail marker");
+        assert!(guard_plugin.reload().await.is_err());
+        assert!(guard_plugin.is_unavailable());
 
-        let mut saw_downgraded_mode = false;
-        let mut saw_config_update = false;
-        let mut saw_commands_update = false;
-        while !(saw_downgraded_mode && saw_config_update && saw_commands_update) {
-            let v = read_test_frame(&mut r).await;
-            match v["params"]["update"]["sessionUpdate"].as_str() {
+        let (saw_mode, saw_cfg, notice_msg) = collect_unavailable_updates(&mut ra).await;
+        assert!(saw_mode && saw_cfg, "expected mode and config updates");
+        assert!(
+            notice_msg.contains("Plugin `guard` is unavailable")
+                && notice_msg.contains("Session mode downgraded from auto to manual."),
+            "unexpected notice: {notice_msg}"
+        );
+        assert_eq!(host.list_live_sessions(Some(&work_a))[0].mode, "manual");
+
+        // 2. Recover via `PluginClient::reload()` -> `Restarted` refreshes session A only.
+        std::fs::remove_file(&fail_marker).expect("remove fail marker");
+        guard_plugin.reload().await.expect("reload guard plugin");
+        while read_test_frame(&mut ra).await["params"]["update"]["sessionUpdate"]
+            != "available_commands_update"
+        {}
+        assert_eq!(refreshed_a.load(Ordering::Acquire), 1);
+
+        // Fence session B via a round-trip RPC to ensure no spurious notice or refresh arrived.
+        assert!(
+            !saw_spurious_lifecycle_updates(&mut wb, &mut rb, &sid_b).await,
+            "unrelated session B must not receive guard updates"
+        );
+        assert_eq!(refreshed_b.load(Ordering::Acquire), 0);
+
+        _ = guard_plugin.shutdown().await;
+        drop(wa);
+        drop(wb);
+        _ = task_a.await;
+        _ = task_b.await;
+        host.shutdown_all().await;
+    }
+
+    async fn spawn_mock_guard_plugin(
+        dir: &Path,
+        fail_marker: &Path,
+        lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
+    ) -> Arc<PluginClient> {
+        let manifest_path = dir.join("guard-manifest.json");
+        let mut manifest = PluginManifest::new("guard", "0.1.0");
+        manifest.capabilities.permission_classifier = true;
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_string(&manifest).expect("serialize manifest"),
+        )
+        .expect("write manifest");
+
+        Arc::new(
+            PluginClient::spawn(
+                &PluginConfig {
+                    name: "guard".to_owned(),
+                    command: vec![
+                        "sh".to_owned(),
+                        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_guard.sh")
+                            .to_owned(),
+                        fail_marker.display().to_string(),
+                        manifest_path.display().to_string(),
+                    ],
+                    enabled: Some(true),
+                    timeout_ms: Some(5_000),
+                    startup_timeout_ms: Some(5_000),
+                    env: BTreeMap::new(),
+                    config: Value::Null,
+                },
+                Arc::new(NoopHostCallback),
+            )
+            .await
+            .expect("spawn mock guard plugin")
+            .with_lifecycle_sender(lifecycle_tx),
+        )
+    }
+
+    async fn collect_unavailable_updates(
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+    ) -> (bool, bool, String) {
+        let mut saw_mode = false;
+        let mut saw_cfg = false;
+        let mut notice = None;
+        while !(saw_mode && saw_cfg && notice.is_some()) {
+            let frame = read_test_frame(reader).await;
+            match frame["params"]["update"]["sessionUpdate"].as_str() {
                 Some("current_mode_update")
-                    if v["params"]["update"]["currentModeId"] == "manual" =>
+                    if frame["params"]["update"]["currentModeId"] == "manual" =>
                 {
-                    saw_downgraded_mode = true;
+                    saw_mode = true;
                 }
-                Some("config_option_update") => saw_config_update = true,
-                Some("available_commands_update") if refreshed.load(Ordering::Acquire) >= 1 => {
-                    saw_commands_update = true;
+                Some("config_option_update") => saw_cfg = true,
+                Some("notice") => {
+                    notice = frame["params"]["update"]["message"]
+                        .as_str()
+                        .map(str::to_owned);
                 }
                 _ => {}
             }
         }
-        assert_eq!(refreshed.load(Ordering::Acquire), 1);
-        assert_eq!(host.list_live_sessions(None)[0].mode, "manual");
+        (saw_mode, saw_cfg, notice.expect("notice"))
+    }
 
-        // Trigger Unavailable -> notifies client with warning notice.
-        lifecycle_tx
-            .send(PluginLifecycleEvent::Unavailable {
-                plugin: "guard".to_owned(),
-                reason: "process crashed".to_owned(),
-            })
-            .expect("send Unavailable");
-
-        let notice_msg = loop {
-            let v = read_test_frame(&mut r).await;
-            if v["params"]["update"]["sessionUpdate"] == "notice" {
-                break v["params"]["update"]["message"]
-                    .as_str()
-                    .expect("message")
-                    .to_owned();
+    async fn saw_spurious_lifecycle_updates(
+        writer: &mut tokio::io::DuplexStream,
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+        session_id: &str,
+    ) -> bool {
+        let mut saw_update = false;
+        write_test_rpc(
+            writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/set_mode",
+                "params": { "sessionId": session_id, "modeId": "manual" }
+            }),
+        )
+        .await;
+        loop {
+            let frame = read_test_frame(reader).await;
+            if frame.get("id") == Some(&json!(3)) {
+                return saw_update;
             }
-        };
-        assert!(
-            notice_msg.contains("guard") && notice_msg.contains("unavailable"),
-            "unexpected notice: {notice_msg}"
-        );
-
-        let plugin = plugin_slot.lock().expect("lock").take();
-        if let Some(plugin) = plugin {
-            _ = plugin.shutdown().await;
+            if matches!(
+                frame["params"]["update"]["sessionUpdate"].as_str(),
+                Some("notice" | "available_commands_update")
+            ) {
+                saw_update = true;
+            }
         }
-        drop(w);
-        _ = conn_task.await;
-        host.shutdown_all().await;
     }
 
     fn spawn_test_connection(
@@ -3048,20 +3154,6 @@ mod tests {
         }
     }
 
-    async fn write_test_rpc(writer: &mut tokio::io::DuplexStream, req: &Value) {
-        let mut line = serde_json::to_string(req).expect("json");
-        line.push('\n');
-        writer.write_all(line.as_bytes()).await.expect("write");
-        writer.flush().await.expect("flush");
-    }
-
-    async fn read_test_frame(reader: &mut BufReader<tokio::io::DuplexStream>) -> Value {
-        let mut buf = String::new();
-        let n = reader.read_line(&mut buf).await.expect("read");
-        assert!(n > 0, "unexpected EOF");
-        serde_json::from_str(&buf).expect("parse")
-    }
-
     async fn send_test_rpc(
         writer: &mut tokio::io::DuplexStream,
         reader: &mut BufReader<tokio::io::DuplexStream>,
@@ -3074,5 +3166,19 @@ mod tests {
                 return v;
             }
         }
+    }
+
+    async fn write_test_rpc(writer: &mut tokio::io::DuplexStream, req: &Value) {
+        let mut line = serde_json::to_string(req).expect("json");
+        line.push('\n');
+        writer.write_all(line.as_bytes()).await.expect("write");
+        writer.flush().await.expect("flush");
+    }
+
+    async fn read_test_frame(reader: &mut BufReader<tokio::io::DuplexStream>) -> Value {
+        let mut buf = String::new();
+        let n = reader.read_line(&mut buf).await.expect("read");
+        assert!(n > 0, "unexpected EOF");
+        serde_json::from_str(&buf).expect("parse")
     }
 }

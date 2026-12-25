@@ -284,12 +284,17 @@ impl DaemonClient {
 /// Spawns `ox daemon start --foreground [--auto-started] --socket <socket_path>` in a detached
 /// process group with stdin and stdout redirected to `/dev/null` and stderr redirected to
 /// `$XDG_STATE_HOME/ox/daemon.log` (or `/dev/null` if unavailable).
+///
+/// Requires an active Tokio runtime so a background task can reap the child handle if it exits
+/// while the caller remains alive.
 pub fn spawn_detached_daemon(
     socket_path: &Path,
     ox_bin: Option<&Path>,
     auto_started: bool,
     extra_args: &[String],
 ) -> Result<()> {
+    let handle = tokio::runtime::Handle::try_current()
+        .context("spawn_detached_daemon requires an active Tokio runtime")?;
     let binary = match ox_bin {
         Some(path) => path.to_path_buf(),
         None => std::env::current_exe().context("failed to resolve current ox executable")?,
@@ -316,11 +321,9 @@ pub fn spawn_detached_daemon(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to spawn detached daemon `{}`", binary.display()))?;
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(async move {
-            _ = child.wait().await;
-        });
-    }
+    handle.spawn(async move {
+        _ = child.wait().await;
+    });
     Ok(())
 }
 

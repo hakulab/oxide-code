@@ -25,8 +25,8 @@ use ox_tui::{
 use tempfile::{NamedTempFile, TempDir};
 
 use super::{
-    AcpSessionFactory, WorkspaceDoctorRunner, attach_chat_session, build_chat_agent, resolve_theme,
-    resolve_themes_dir, resolve_tui_preset,
+    AcpSessionFactory, ChatBuildOptions, WorkspaceDoctorRunner, attach_chat_session,
+    build_chat_agent, resolve_theme, resolve_themes_dir, resolve_tui_preset,
 };
 use crate::doctor::DoctorArgs;
 use crate::runtime::{
@@ -785,7 +785,7 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
             session: ephemeral_session_args(),
         },
         None,
-        false,
+        ChatBuildOptions::isolated_for_test(),
     )
     .await
     .expect("build_chat_agent should succeed");
@@ -845,7 +845,7 @@ async fn build_chat_agent_resolves_builtin_and_configured_models() {
             session: ephemeral_session_args(),
         },
         None,
-        false,
+        ChatBuildOptions::isolated_for_test(),
     )
     .await
     .expect("build_chat_agent with config should succeed");
@@ -930,7 +930,7 @@ async fn build_chat_agent_rejects_invalid_tui_sections() {
                 session: ephemeral_session_args(),
             },
             None,
-            false,
+            ChatBuildOptions::isolated_for_test(),
         )
         .await
         .err()
@@ -954,7 +954,7 @@ async fn build_chat_agent_rejects_missing_model() {
             session: ephemeral_session_args(),
         },
         None,
-        false,
+        ChatBuildOptions::isolated_for_test(),
     )
     .await
     .err()
@@ -993,7 +993,13 @@ async fn build_chat_agent_resolves_cli_and_config_session_mode_precedence() {
         session: ephemeral_session_args(),
     };
     std::fs::write(&cfg_path, &base_toml).expect("write config");
-    let Err(err) = build_chat_agent(args(Some(PermMode::Auto)), None, false).await else {
+    let Err(err) = build_chat_agent(
+        args(Some(PermMode::Auto)),
+        None,
+        ChatBuildOptions::isolated_for_test(),
+    )
+    .await
+    else {
         panic!("--mode auto must fail without a classifier");
     };
     assert!(
@@ -1011,9 +1017,10 @@ async fn build_chat_agent_resolves_cli_and_config_session_mode_precedence() {
             {base_toml}
         "#};
         std::fs::write(&cfg_path, toml).expect("write config");
-        let (agent, app, _) = build_chat_agent(args(cli), None, false)
-            .await
-            .expect("build chat");
+        let (agent, app, _) =
+            build_chat_agent(args(cli), None, ChatBuildOptions::isolated_for_test())
+                .await
+                .expect("build chat");
         assert_eq!(agent.session_mode(), expected);
         assert_eq!(app.session_mode(), expected);
         assert_eq!(app.user_selected_session_mode(), config != "auto");
@@ -1048,7 +1055,7 @@ async fn build_chat_agent_defers_plugin_startup_until_reloader_prepare_and_apply
             session: ephemeral_session_args(),
         },
         None,
-        false,
+        ChatBuildOptions::isolated_for_test(),
     )
     .await
     .expect("build_chat_agent with plugins should succeed");
@@ -1115,7 +1122,7 @@ async fn build_chat_agent_skips_plugin_spawn_when_session_attach_fails() {
             },
         },
         None,
-        false,
+        ChatBuildOptions::isolated_for_test(),
     )
     .await
     .err()
@@ -1500,7 +1507,7 @@ async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
             session: ephemeral_session_args(),
         },
         None,
-        false,
+        ChatBuildOptions::isolated_for_test(),
     )
     .await
     .expect("build_chat_agent with plugins should succeed");
@@ -1632,9 +1639,10 @@ async fn workspace_plugin_reloader_prepare_one_and_apply_one_replaces_only_targe
     let cfg_file = NamedTempFile::new().expect("create temp config");
     let (shutdown_a, shutdown_b, chat) =
         write_two_plugin_chat_config(dir.path(), cfg_file.path()).await;
-    let (mut agent, mut app, active_plugins) = build_chat_agent(chat, None, false)
-        .await
-        .expect("build_chat_agent");
+    let (mut agent, mut app, active_plugins) =
+        build_chat_agent(chat, None, ChatBuildOptions::isolated_for_test())
+            .await
+            .expect("build_chat_agent");
     let reloader = app.take_plugin_reloader().expect("plugin reloader");
 
     let prepared_all = reloader.prepare(false).await.expect("prepare all");
@@ -2159,9 +2167,10 @@ async fn build_chat_agent_attaches_model_resolver_and_keeps_config_toml_read_onl
         session: ephemeral_session_args(),
     };
 
-    let (mut agent, mut app, _plugins) = build_chat_agent(chat, None, false)
-        .await
-        .expect("build_chat_agent should succeed");
+    let (mut agent, mut app, _plugins) =
+        build_chat_agent(chat, None, ChatBuildOptions::isolated_for_test())
+            .await
+            .expect("build_chat_agent should succeed");
 
     assert_eq!(app.active_model_key(), Some("fast"));
     let resolver = app

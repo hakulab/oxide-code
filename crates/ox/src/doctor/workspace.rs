@@ -11,7 +11,7 @@ use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 
 use super::{CheckStatus, DiagnosticCheck};
-use crate::workspace::{collect_skill_roots, collect_skill_roots_without_global};
+use crate::workspace::collect_skill_roots_with_options;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PluginProbeStatus {
@@ -84,11 +84,13 @@ pub(super) fn check_skills(
         .map(LoadedConfig::package_skill_dirs)
         .unwrap_or_default();
 
-    let roots = if include_global_roots {
-        collect_skill_roots(workdir, trust, user_skills_dir, &package_skill_dirs)
-    } else {
-        collect_skill_roots_without_global(workdir, trust, user_skills_dir, &package_skill_dirs)
-    };
+    let roots = collect_skill_roots_with_options(
+        workdir,
+        trust,
+        user_skills_dir,
+        &package_skill_dirs,
+        include_global_roots,
+    );
     let discovery = SkillRegistry::discover_with_diagnostics(&roots);
     let details: Vec<String> = discovery
         .diagnostics
