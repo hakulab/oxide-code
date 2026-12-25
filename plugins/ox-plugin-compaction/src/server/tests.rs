@@ -1,9 +1,9 @@
 use indoc::indoc;
-use ox_core::plugin::{
+use ox_jsonrpc::{Request, Response, RpcError, read_line, write_message};
+use ox_protocol::plugin::{
     CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
     HostCompleteResult, PROTOCOL_VERSION, PluginManifest, WireContentBlock, WireMessage, WireRole,
 };
-use ox_jsonrpc::{Request, Response, RpcError, read_line, write_message};
 use serde_json::json;
 use tokio::io::{BufReader, duplex};
 

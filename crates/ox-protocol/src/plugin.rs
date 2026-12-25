@@ -441,19 +441,12 @@ pub struct AttachmentConvertParams {
 }
 
 /// Result returned by a plugin in response to `attachment/convert`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(bound(deserialize = "B: Deserialize<'de>"))]
-pub struct AttachmentConvertResult<B = WireContentBlock> {
+pub struct AttachmentConvertResult {
     /// Wire-neutral content blocks replacing the unsupported attachment.
     #[serde(default)]
-    pub blocks: Vec<B>,
-}
-
-impl<B> Default for AttachmentConvertResult<B> {
-    fn default() -> Self {
-        Self { blocks: Vec::new() }
-    }
+    pub blocks: Vec<WireContentBlock>,
 }
 
 /// Contextual TUI hint advertised by a plugin in its [`PluginManifest`].

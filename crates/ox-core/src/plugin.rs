@@ -504,7 +504,7 @@ impl PluginClient {
         let result = self
             .request("attachment/convert", raw_params, CrashReplay::Allow)
             .await?;
-        let parsed: AttachmentConvertResult<WireContentBlock> = serde_json::from_value(result)?;
+        let parsed: AttachmentConvertResult = serde_json::from_value(result)?;
         parsed
             .blocks
             .into_iter()

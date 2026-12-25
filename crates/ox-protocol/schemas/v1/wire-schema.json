@@ -362,6 +362,7 @@
     "description": "Result returned by a plugin in response to `attachment/convert`.",
     "properties": {
       "blocks": {
+        "default": [],
         "description": "Wire-neutral content blocks replacing the unsupported attachment.",
         "items": {
           "$ref": "#/$defs/WireContentBlock"
