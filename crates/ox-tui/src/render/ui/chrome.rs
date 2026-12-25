@@ -229,7 +229,8 @@ pub(super) fn render_hints(
         }
         frame.render_widget(Paragraph::new(lines), area);
     } else {
-        let help_hint = format!("{}help", config.input.triggers.command);
+        let command_prefix = config.input.triggers.command;
+        let help_hint = format!("{command_prefix}help");
         let hint_items = [
             HintItem::new("Enter send", 0),
             HintItem::new("Shift+Enter newline", 3),

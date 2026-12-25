@@ -23,7 +23,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 ## Trusting and Revoking a Workspace
 
 - **Interactive prompt**: When `ox chat` opens an untrusted repository on an interactive terminal, it asks for approval (`[y/N]`) before loading project-local resources. It saves approved roots to `$XDG_STATE_HOME/ox/trusted.toml` and asks again on the next launch if you decline.
-- **Non-interactive fail-closed default**: Non-interactive commands (`ox run`, `ox acp`, `ox doctor`, `ox daemon start`, `ox daemon restart`) and non-TTY sessions never prompt and treat untrusted workspaces as untrusted unless `--trust` is passed for that run or the root is already listed in `trusted.toml`.
+- **Non-interactive fail-closed default**: Non-interactive commands (`ox run`, `ox acp`, `ox doctor`), `ox daemon start` / `ox daemon restart` sessions, and non-TTY sessions never prompt and treat untrusted workspaces as untrusted unless `--trust` is passed or the root is already listed in `trusted.toml`.
 - **Revoking trust**: Remove the repository's path from `trusted_roots` in `$XDG_STATE_HOME/ox/trusted.toml`.
 
 ## Storage Location
@@ -50,7 +50,7 @@ trusted_roots = [
 - **Canonicalization**: When checking, approving, or revoking a workspace, `ox` resolves symlinks and relative segments to canonical absolute paths. Revoking a directory that has already been deleted falls back to matching the provided path verbatim so stale entries can still be removed.
 - **Atomic writes**: Updates create missing parent directories, write the serialized TOML to a sibling temporary file, and atomically rename it into place.
 - **Extension gating**: Project-local loaders check trust status before reading workspace files and skip them whenever a workspace is untrusted.
-- **CLI override**: Passing `--trust` to `ox chat`, `ox acp`, `ox run`, `ox doctor`, `ox daemon start`, or `ox daemon restart` trusts the current workspace for that invocation without modifying `trusted.toml`. See [CLI].
+- **CLI override**: Passing `--trust` to `ox chat`, `ox acp`, `ox run`, or `ox doctor` trusts the current workspace for that invocation without modifying `trusted.toml`. Passing `--trust` to `ox daemon start` or `ox daemon restart` trusts all working directories for sessions created by that daemon without modifying `trusted.toml`. See [CLI].
 - **Tool execution permissions**: Workspace trust gates project-local configuration discovery, while the unified permission gate handles per-call tool authorization separately (see [Permissions]).
 
 [CLI]: cli.md

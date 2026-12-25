@@ -317,20 +317,21 @@ fn format_background_notifications(notifications: &[BackgroundNotification]) -> 
 }
 
 #[must_use]
+pub(crate) fn subagent_notification_body(subagent: &SubagentNotification) -> &str {
+    if subagent.detail.trim().is_empty() {
+        subagent.summary.as_str()
+    } else {
+        subagent.detail.as_str()
+    }
+}
+
+#[must_use]
 pub(crate) fn task_notification_label(task: &BackgroundTaskNotification) -> &str {
     if task.label.trim().is_empty() {
         task.task_id.as_str()
     } else {
         task.label.as_str()
     }
-}
-
-#[must_use]
-pub(crate) fn task_notification_output_path(task: &BackgroundTaskNotification) -> Option<&str> {
-    task.output_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
 }
 
 #[must_use]
@@ -347,12 +348,11 @@ pub(crate) fn task_notification_plain_body(task: &BackgroundTaskNotification) ->
 }
 
 #[must_use]
-pub(crate) fn subagent_notification_body(subagent: &SubagentNotification) -> &str {
-    if subagent.detail.trim().is_empty() {
-        subagent.summary.as_str()
-    } else {
-        subagent.detail.as_str()
-    }
+pub(crate) fn task_notification_output_path(task: &BackgroundTaskNotification) -> Option<&str> {
+    task.output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
 }
 
 fn escape_summary_text(text: &str) -> String {

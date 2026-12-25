@@ -298,6 +298,7 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
             format!("Started a new session. Use {prefix}resume to reopen the previous session."),
         );
     } else {
+        ctx.app.clear_permission_cache();
         ctx.state.turn_persistence.reset(0);
         ctx.app.clear_transcript();
         ctx.host.reset_session_state();

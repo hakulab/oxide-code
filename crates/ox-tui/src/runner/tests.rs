@@ -116,6 +116,7 @@ type BoxedPersistSide<'a> =
     Box<dyn FnMut(Option<&str>, &[Message], usize, bool) -> Result<(), String> + 'a>;
 type BoxedRewind<'a> = Box<dyn FnMut(usize) -> Result<(), String> + 'a>;
 type BoxedResetContextFill<'a> = Box<dyn FnMut() + 'a>;
+type BoxedResetSessionState<'a> = Box<dyn FnMut() + 'a>;
 type BoxedEnsureSession<'a> =
     Box<dyn FnMut(&str, &str, &str) -> Result<Option<String>, String> + 'a>;
 type BoxedDetachSession<'a> = Box<dyn FnMut() + 'a>;
@@ -155,7 +156,7 @@ struct TestHost<'a, B: Backend> {
     persist_side_messages: BoxedPersistSide<'a>,
     on_rewind: BoxedRewind<'a>,
     on_reset_context_fill: BoxedResetContextFill<'a>,
-    on_reset_session_state: BoxedResetContextFill<'a>,
+    on_reset_session_state: BoxedResetSessionState<'a>,
     on_sync_context_metadata: Box<dyn Fn(&mut App) + 'a>,
     ensure_session: BoxedEnsureSession<'a>,
     detach_session: BoxedDetachSession<'a>,

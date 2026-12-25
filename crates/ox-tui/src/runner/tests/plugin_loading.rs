@@ -631,10 +631,10 @@ async fn failed_single_plugin_in_place_reload_syncs_context_and_reconciles_auto_
     );
     let mut app = App::new(TEST_MODEL)
         .with_plugins(vec![Arc::clone(&guard)])
-        .with_session_mode(ox_core::permissions::SessionMode::Auto);
+        .with_session_mode(SessionMode::Auto);
     let sync_calls = Arc::new(AtomicUsize::new(0));
     let sync_calls_hook = Arc::clone(&sync_calls);
-    let mode_changes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mode_changes = Arc::new(Mutex::new(Vec::new()));
     let mode_changes_hook = Arc::clone(&mode_changes);
     let mut host = TestHost::<TestBackend> {
         on_sync_context_metadata: Box::new(move |_| {
@@ -661,12 +661,12 @@ async fn failed_single_plugin_in_place_reload_syncs_context_and_reconciles_auto_
     assert_eq!(sync_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         app.session_mode(),
-        ox_core::permissions::SessionMode::Manual,
+        SessionMode::Manual,
         "failing the sole permission classifier in place must fall back from Auto to Manual"
     );
     assert_eq!(
         *mode_changes.lock().expect("lock"),
-        vec![ox_core::permissions::SessionMode::Manual]
+        vec![SessionMode::Manual]
     );
 }
 

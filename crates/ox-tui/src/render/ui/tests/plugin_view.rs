@@ -249,6 +249,108 @@ fn render_fullscreen_notice_replaces_footer_hints_and_restores_on_clear() {
     );
 }
 
+#[tokio::test]
+async fn custom_command_prefix_propagates_to_hints_palette_model_notice_inspector_and_plugin_view()
+{
+    let mut cfg = TuiConfig::default();
+    cfg.input.triggers.command = ':';
+    cfg.layout
+        .slots
+        .push(crate::style::config::LayoutSlot::Hints);
+
+    let mut manifest = ox_core::plugin::PluginManifest::new("ox-stats", "0.1.0");
+    manifest.commands.push(ox_protocol::plugin::PluginCommand {
+        name: "stats".into(),
+        description: "Show usage stats".into(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    let plugin = std::sync::Arc::new(
+        ox_core::test_support::ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect stats plugin"),
+    );
+
+    let parent_wire: std::sync::Arc<dyn ox_core::client::Wire> =
+        std::sync::Arc::new(ox_core::test_support::ScriptedWire::from_turns([]));
+    let default_target = ox_core::subagent::ResolvedModelTarget {
+        wire: std::sync::Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: None,
+        pricing: None,
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ox_core::subagent::ModelResolution::Inherited,
+    };
+    let empty_resolver = std::sync::Arc::new(ox_core::subagent::ConfigModelResolver::new(
+        parent_wire,
+        None,
+        default_target,
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+        ox_core::catalog::ModelCatalog::default(),
+    ));
+    let mut app = App::new(TEST_MODEL)
+        .with_tui_config(cfg)
+        .with_plugins(vec![plugin])
+        .with_model_resolver(empty_resolver);
+
+    let main_screen = buffer_snapshot(&render_buffer(&app, 100, 12));
+    let hint_row = main_screen.lines().last().expect("hint bar row");
+    assert!(
+        hint_row.contains(":help") && !hint_row.contains("/help"),
+        "default hint bar must use configured command prefix:\n{main_screen}"
+    );
+
+    app.open_palette();
+    let palette_screen = buffer_snapshot(&render_buffer(&app, 100, 18));
+    assert!(
+        palette_screen.contains(":clear") && !palette_screen.contains("/clear"),
+        "command palette must use configured command prefix:\n{palette_screen}"
+    );
+    _ = app.handle_key(key(KeyCode::Esc));
+
+    app.set_input(":model".into());
+    _ = app.handle_key(key(KeyCode::Enter));
+    let model_notice = app
+        .notices()
+        .get(crate::app::MODEL_SWITCH_NOTICE_KEY)
+        .expect("empty model picker warning");
+    assert!(
+        model_notice.message.contains("use :model <name>"),
+        "empty model picker warning must use configured command prefix: {:?}",
+        model_notice.message
+    );
+
+    app.set_input(":plugin".into());
+    _ = app.handle_key(key(KeyCode::Enter));
+    _ = app.handle_key(key(KeyCode::Enter));
+    let inspector_screen = buffer_snapshot(&render_buffer(&app, 100, 18));
+    assert!(
+        inspector_screen.contains("Commands (1): :stats"),
+        "plugin inspector must use configured command prefix:\n{inspector_screen}"
+    );
+    _ = app.handle_key(key(KeyCode::Esc));
+
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_multi_tab_view(),
+        "30d".into(),
+        (120, 12),
+    );
+    let pv_screen = buffer_snapshot(&render_buffer(&app, 120, 12));
+    assert!(
+        pv_screen.contains(":stats"),
+        "plugin view footer must use configured command prefix:\n{pv_screen}"
+    );
+}
+
 fn config_for_preset(preset: &str) -> TuiConfig {
     let table = load_builtin_tui_preset(preset).expect("load builtin preset");
     resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve builtin preset")

@@ -218,6 +218,7 @@ impl App {
         now: Instant,
     ) {
         finalize_running_tool_calls_on_done(&mut self.transcript.entries, now);
+        self.cancel_pending_permissions();
         self.transcript.messages = messages;
         self.restore_pending_steering();
         self.activity.clear_busy();

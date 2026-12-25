@@ -58,11 +58,9 @@ fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
         let tail = &s[start..];
         let raw_end = scan_bare_url_end(tail, scheme_len);
         let raw = &tail[..raw_end];
-        let trimmed = raw.trim_end_matches(|ch: char| {
-            matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"')
-        });
+        let trimmed = raw.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'']);
         if trimmed.len() <= scheme_len {
-            offset = start + raw_end.max(scheme_len);
+            offset = start + raw_end;
             continue;
         }
         return Some(AutolinkMatch {
@@ -254,15 +252,20 @@ mod tests {
             ),
             (
                 "unbalanced closing delimiter without following space",
-                "(https://example.com/1865)next [https://example.com/2]next",
-                &["https://example.com/1865", "https://example.com/2"],
+                "(https://example.com/1865)next [https://example.com/2]next {https://example.com/3}next",
+                &[
+                    "https://example.com/1865",
+                    "https://example.com/2",
+                    "https://example.com/3",
+                ],
             ),
             (
-                "balanced Wikipedia-style parens and query brackets",
-                "See https://en.wikipedia.org/wiki/Rust_(programming_language) and https://example.com/a?x[0]=1.",
+                "balanced Wikipedia-style parens, query brackets, and path braces",
+                "See https://en.wikipedia.org/wiki/Rust_(programming_language), https://example.com/a?x[0]=1, and https://example.com/users/{id}.",
                 &[
                     "https://en.wikipedia.org/wiki/Rust_(programming_language)",
                     "https://example.com/a?x[0]=1",
+                    "https://example.com/users/{id}",
                 ],
             ),
             (

@@ -788,11 +788,15 @@ impl App {
         self
     }
 
-    #[must_use]
-    pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
+    pub(super) fn apply_tui_config(&mut self, tui_config: TuiConfig) {
         self.hint_engine.set_config(tui_config.hints);
         self.hint_engine.set_triggers(tui_config.input.triggers);
         *self.tui_config = tui_config;
+    }
+
+    #[must_use]
+    pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
+        self.apply_tui_config(tui_config);
         self.reload_prompt_history();
         self
     }

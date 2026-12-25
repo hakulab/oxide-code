@@ -998,8 +998,7 @@ impl App {
         };
         _ = self.tasks.select_record(index);
         self.unfocus_task_strip();
-        self.tasks.clear_preview_caches();
-        self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
+        self.clear_task_preview_caches();
         self.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState::new(
             id,
             self.transcript.expand.default_expanded() || !is_subagent,
@@ -1019,8 +1018,7 @@ impl App {
         if matches!(self.fullscreen, Some(FullscreenMode::TaskPreview(_))) {
             _ = self.take_fullscreen();
             self.last_click = None;
-            self.tasks.clear_preview_caches();
-            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
+            self.clear_task_preview_caches();
         }
     }
 
@@ -1071,16 +1069,11 @@ impl App {
     }
 
     pub(super) fn sync_task_preview_target(&mut self, replaced_task_id: Option<&TaskId>) {
-        let task_id = match self.fullscreen.as_ref() {
-            Some(FullscreenMode::TaskPreview(state)) => state.task_id.clone(),
-            Some(FullscreenMode::EntryViewer(ev)) => {
-                if let Some(FullscreenMode::TaskPreview(state)) = ev.return_to.as_deref() {
-                    state.task_id.clone()
-                } else {
-                    return;
-                }
-            }
-            _ => return,
+        let Some(task_id) = self
+            .task_preview_state_mut()
+            .map(|state| state.task_id.clone())
+        else {
+            return;
         };
         if let Some((idx, record)) = self
             .tasks
@@ -1107,21 +1100,9 @@ impl App {
             self.reset_task_preview_to_index(fallback_idx);
         } else if let Some(FullscreenMode::EntryViewer(ev)) = self.fullscreen.as_mut() {
             ev.return_to = None;
-            self.tasks.clear_preview_caches();
-            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
+            self.clear_task_preview_caches();
         } else {
             self.close_task_preview();
-        }
-    }
-
-    fn task_preview_state_mut(&mut self) -> Option<&mut TaskPreviewState> {
-        match self.fullscreen.as_mut() {
-            Some(FullscreenMode::TaskPreview(state)) => Some(state),
-            Some(FullscreenMode::EntryViewer(ev)) => match ev.return_to.as_deref_mut() {
-                Some(FullscreenMode::TaskPreview(state)) => Some(state),
-                _ => None,
-            },
-            _ => None,
         }
     }
 
@@ -1139,6 +1120,21 @@ impl App {
         if let Some(state) = self.task_preview_state_mut() {
             state.reset_for(&id, expanded);
         }
+        self.clear_task_preview_caches();
+    }
+
+    fn task_preview_state_mut(&mut self) -> Option<&mut TaskPreviewState> {
+        match self.fullscreen.as_mut() {
+            Some(FullscreenMode::TaskPreview(state)) => Some(state),
+            Some(FullscreenMode::EntryViewer(ev)) => match ev.return_to.as_deref_mut() {
+                Some(FullscreenMode::TaskPreview(state)) => Some(state),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn clear_task_preview_caches(&mut self) {
         self.tasks.clear_preview_caches();
         self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
     }
@@ -1716,6 +1712,69 @@ mod tests {
         assert!(
             state.expand.is_expanded(0),
             "expand state must reset to default on same-ID replacement"
+        );
+    }
+
+    #[test]
+    fn entry_viewer_switches_return_preview_when_finished_task_is_evicted() {
+        let mut app = crate::test_support::test_app();
+        let start_and_finish = |app: &mut App, id: &str| {
+            app.apply_plugin_task_event(PluginTaskEvent::Started {
+                plugin_name: "demo".into(),
+                params: TaskStartedParams {
+                    task_id: id.into(),
+                    kind: "shell".into(),
+                    label: id.into(),
+                    description: None,
+                    agent_id: None,
+                    output_path: None,
+                },
+            });
+            app.apply_plugin_task_event(PluginTaskEvent::Output {
+                plugin_name: "demo".into(),
+                params: ox_protocol::plugin::TaskOutputParams {
+                    task_id: id.into(),
+                    stream: ox_protocol::plugin::TaskOutputStream::Stdout,
+                    chunk: format!("output for {id}"),
+                },
+            });
+            app.apply_plugin_task_event(PluginTaskEvent::Finished {
+                plugin_name: "demo".into(),
+                params: ox_protocol::plugin::TaskFinishedParams {
+                    task_id: id.into(),
+                    state: ox_protocol::plugin::TaskFinalState::Completed,
+                    exit_code: Some(0),
+                    summary: None,
+                },
+            });
+        };
+
+        start_and_finish(&mut app, "t-0");
+        assert!(app.open_task_preview(0));
+        assert!(app.open_entry_viewer(crate::app::EntryViewerSource::TaskPreview, 0));
+
+        for idx in 1..=super::MAX_FINISHED_TASKS {
+            start_and_finish(&mut app, &format!("t-{idx}"));
+        }
+
+        app.close_entry_viewer();
+        let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
+            panic!("expected TaskPreview after closing EntryViewer");
+        };
+        assert_ne!(
+            state.task_id,
+            super::TaskId::Plugin {
+                plugin_name: "demo".into(),
+                task_id: "t-0".into(),
+            },
+            "evicted task must switch return_to preview to a remaining task"
+        );
+        assert!(
+            app.tasks
+                .records()
+                .iter()
+                .any(|record| record.id == state.task_id),
+            "switched return_to preview must point to an existing task record"
         );
     }
 

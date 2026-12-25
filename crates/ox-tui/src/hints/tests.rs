@@ -647,6 +647,48 @@ fn try_activate_contextual_respects_config_active_cooldown_and_retirement() {
     );
 }
 
+#[test]
+fn with_triggers_and_set_triggers_update_builtin_and_active_hints() {
+    let mut triggers = crate::style::config::TuiTriggerConfig {
+        command: ':',
+        shell: '$',
+        ..crate::style::config::TuiTriggerConfig::default()
+    };
+    let mut engine = HintEngine::with_triggers(test_config(), triggers);
+
+    let tool_err_ctx = HintContext {
+        has_tool_error: true,
+        now_ms: 10_000,
+        ..HintContext::default()
+    };
+    let active = engine
+        .evaluate(&tool_err_ctx, None)
+        .expect("tool error hint should activate");
+    assert_eq!(active.text, "Use :rewind to roll back to an earlier turn");
+
+    triggers.command = ';';
+    triggers.shell = '%';
+    engine.set_triggers(triggers);
+    assert_eq!(
+        engine.active().map(|hint| hint.text.as_str()),
+        Some("Use ;rewind to roll back to an earlier turn")
+    );
+
+    let mut shell_engine = HintEngine::with_triggers(test_config(), triggers);
+    let after_turn_ctx = HintContext {
+        turn_count: 1,
+        now_ms: 10_000,
+        ..HintContext::default()
+    };
+    let shell_hint = shell_engine
+        .evaluate(&after_turn_ctx, None)
+        .expect("shell prefix hint should activate");
+    assert_eq!(
+        shell_hint.text,
+        "Prefix a prompt with % to run a local shell command"
+    );
+}
+
 fn make_plugin_hint(id: &str, text: &str, priority: i32) -> PluginHint {
     PluginHint {
         id: id.to_owned(),

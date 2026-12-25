@@ -1208,8 +1208,21 @@ fn invoke_subagent_renders_markdown_fallback_and_unclamped_full_viewer() {
         .join("\n");
     assert!(viewer.contains("Last finding"), "{viewer}");
 
+    let plugin_display = ToolDisplay::default().with_block(DisplayBlock::Markdown {
+        title: Some("Report".into()),
+        content: match clamped_markdown_block(&long_body) {
+            DisplayBlock::Markdown { content, .. } => content,
+            other => panic!("expected Markdown block, got {other:?}"),
+        },
+        truncated: true,
+        omitted_lines: match clamped_markdown_block(&long_body) {
+            DisplayBlock::Markdown { omitted_lines, .. } => omitted_lines,
+            other => panic!("expected Markdown block, got {other:?}"),
+        },
+    });
     let plugin_call = ToolCallView {
         name: "plugin_report",
+        display: Some(&plugin_display),
         ..truncated_call
     };
     let mut plugin_out = Vec::new();
@@ -1220,8 +1233,8 @@ fn invoke_subagent_renders_markdown_fallback_and_unclamped_full_viewer() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        plugin_viewer.contains("Last finding"),
-        "non-subagent tool with matching clamped Markdown block must also un-clamp:\n{plugin_viewer}"
+        plugin_viewer.contains("Report") && plugin_viewer.contains("Last finding"),
+        "non-subagent tool with matching clamped Markdown block must preserve title and un-clamp:\n{plugin_viewer}"
     );
 
     let hooked = ToolCallStatus::Ok(format!("{long_body}\n\nHook context"));

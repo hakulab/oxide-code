@@ -1262,14 +1262,14 @@ pub(super) fn notification_batch_tone(
     }
 }
 
-pub(super) fn notification_is_failed(item: &BackgroundNotification) -> bool {
+fn notification_is_failed(item: &BackgroundNotification) -> bool {
     match item {
         BackgroundNotification::Subagent(n) => n.status == SubagentNotificationStatus::Failed,
         BackgroundNotification::Task(t) => t.status == TaskFinalState::Failed,
     }
 }
 
-pub(super) fn notification_is_cancelled(item: &BackgroundNotification) -> bool {
+fn notification_is_cancelled(item: &BackgroundNotification) -> bool {
     matches!(
         item,
         BackgroundNotification::Task(t) if t.status == TaskFinalState::Cancelled

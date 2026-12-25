@@ -1664,8 +1664,8 @@ fn apply_agent_event_tool_progress_updates_running_call_and_clears_on_result_or_
 }
 
 #[test]
-fn done_and_error_finalize_orphaned_running_tools_and_error_cancels_permissions() {
-    let start = std::time::Instant::now();
+fn done_and_error_finalize_orphaned_running_tools_and_cancel_permissions() {
+    let start = Instant::now();
     let mut app = test_app();
     app.set_task_clock_override(Some(start));
 
@@ -1675,6 +1675,11 @@ fn done_and_error_finalize_orphaned_running_tools_and_error_cancels_permissions(
         arguments: serde_json::json!({"path": "a.rs"}),
         summary: Some("a.rs".into()),
     });
+    let mut done_perm_rx = crate::test_support::enqueue_bash_permission(&mut app, "echo done");
+    assert!(
+        app.overlay().is_some(),
+        "permission overlay should be active"
+    );
     app.set_task_clock_override(Some(start + Duration::from_secs(4)));
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -1691,6 +1696,14 @@ fn done_and_error_finalize_orphaned_running_tools_and_error_cancels_permissions(
             ..
         } if id == "call_done" && !msg.is_empty() && *elapsed == Duration::from_secs(4)
     ));
+    assert!(
+        app.overlay().is_none(),
+        "Apply Done must cancel active permission overlay"
+    );
+    assert_eq!(
+        done_perm_rx.try_recv(),
+        Ok(ox_core::hooks::PermissionDecision::Deny)
+    );
 
     let err_start = start + Duration::from_secs(10);
     app.set_task_clock_override(Some(err_start));
@@ -1728,6 +1741,29 @@ fn done_and_error_finalize_orphaned_running_tools_and_error_cancels_permissions(
         perm_rx.try_recv(),
         Ok(ox_core::hooks::PermissionDecision::Deny)
     );
+
+    let blank_err_start = start + Duration::from_secs(20);
+    app.set_task_clock_override(Some(blank_err_start));
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "call_blank_err".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "echo blank"}),
+        summary: Some("echo blank".into()),
+    });
+    app.set_task_clock_override(Some(blank_err_start + Duration::from_secs(1)));
+    app.apply_agent_event(AgentEvent::Error("   \t\n ".into()));
+
+    assert!(matches!(
+        app.entries().iter().find(|entry| matches!(
+            entry,
+            TranscriptEntry::ToolCall { id, .. } if id == "call_blank_err"
+        )),
+        Some(TranscriptEntry::ToolCall {
+            status: ToolCallStatus::Error(msg),
+            duration: Some(elapsed),
+            ..
+        }) if msg == "Turn failed before tool completed" && *elapsed == Duration::from_secs(1)
+    ));
 }
 
 #[test]
