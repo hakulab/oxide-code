@@ -116,6 +116,7 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
             avg_duration_ms: None,
             avg_ttft_ms: None,
             cost_micros: None,
+            priced_turns: 0,
         },
         ModelUsageSummary {
             model: "large-model".to_owned(),
@@ -131,6 +132,7 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
             avg_duration_ms: Some(1_200.0),
             avg_ttft_ms: Some(250.0),
             cost_micros: Some(500_000),
+            priced_turns: 10,
         },
     ];
     report.tools = vec![
@@ -180,6 +182,34 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
         html.contains(r#"<td class="num">--</td>"#),
         "missing numeric cells must omit data-sort-value"
     );
+}
+
+#[test]
+fn render_html_report_formats_partial_cost_coverage_in_kpis_and_models_table() {
+    let mut partial_zero = sample_report();
+    partial_zero.usage.turns = 3;
+    partial_zero.usage.priced_turns = 1;
+    partial_zero.usage.cost_micros = Some(0);
+    partial_zero.usage.by_model[0].turns = 3;
+    partial_zero.usage.by_model[0].priced_turns = 1;
+    partial_zero.usage.by_model[0].cost_micros = Some(0);
+
+    let zero_html = render_html_report(StatsRange::Month, &partial_zero, 1_750_000_000_000);
+    assert!(zero_html.contains("Unpriced turns"));
+    assert!(zero_html.contains(r#"<td class="num">--</td>"#));
+    assert!(!zero_html.contains(r#"data-sort-value="0">$0.0000"#));
+
+    let mut partial_nonzero = sample_report();
+    partial_nonzero.usage.turns = 4;
+    partial_nonzero.usage.priced_turns = 2;
+    partial_nonzero.usage.cost_micros = Some(125_000);
+    partial_nonzero.usage.by_model[0].turns = 4;
+    partial_nonzero.usage.by_model[0].priced_turns = 2;
+    partial_nonzero.usage.by_model[0].cost_micros = Some(125_000);
+
+    let partial_html = render_html_report(StatsRange::Month, &partial_nonzero, 1_750_000_000_000);
+    assert!(partial_html.contains("2 / 4 turns priced"));
+    assert!(partial_html.contains(r#"data-sort-value="125000">~$0.1250</td>"#));
 }
 
 #[test]
@@ -331,6 +361,7 @@ fn sample_report() -> StatsReport {
             avg_ttft_ms: Some(320.0),
             output_tps: Some(45.2),
             cost_micros: Some(1_250_000),
+            priced_turns: 12,
             by_model: vec![ModelUsageSummary {
                 model: "test-model".to_owned(),
                 turns: 12,
@@ -345,6 +376,7 @@ fn sample_report() -> StatsReport {
                 avg_duration_ms: Some(1_850.0),
                 avg_ttft_ms: Some(320.0),
                 cost_micros: Some(1_250_000),
+                priced_turns: 12,
             }],
         },
         heatmap: vec![DailyActivity {

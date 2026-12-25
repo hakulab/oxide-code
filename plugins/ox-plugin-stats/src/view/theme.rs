@@ -210,7 +210,7 @@ pub(super) struct ViewGlyphs {
 pub(super) const UNICODE_GLYPHS: ViewGlyphs = ViewGlyphs {
     sep: " · ",
     heatmap_levels: ["·", "░", "▒", "▓", "█"],
-    bar_filled: "█",
+    bar_filled: "▆",
     bar_empty: "░",
     meter_segments: ["█", "▓", "▒", "░", "·"],
     meter_empty: "─",

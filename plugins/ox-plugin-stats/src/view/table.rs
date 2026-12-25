@@ -21,6 +21,7 @@ pub(super) type TableSwatch = Option<(&'static str, Style)>;
 pub(super) struct TableSpec {
     pub(super) title: Option<&'static str>,
     pub(super) show_header: bool,
+    pub(super) fill_width: bool,
     pub(super) columns: &'static [TableCol],
     pub(super) rows: Vec<Vec<String>>,
     pub(super) row_swatches: Vec<TableSwatch>,
@@ -273,6 +274,14 @@ fn compute_table_widths(visible: &[usize], spec: &TableSpec, max_width: u16) -> 
         };
         widths[idx] -= shrink;
         total -= shrink;
+    }
+
+    if spec.fill_width
+        && widths.len() >= 2
+        && total < budget
+        && let Some(last) = widths.last_mut()
+    {
+        *last += budget - total;
     }
 
     widths

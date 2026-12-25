@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::db::{StatsRange, UsageSummary};
-use crate::format::{format_cache_hit, format_cost_usd, format_opt};
+use crate::format::{format_cache_hit, format_cost_coverage};
 
 /// Renders a [`UsageSummary`] for `range` as a Markdown report.
 pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> String {
@@ -22,7 +22,7 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
         summary.cache_read_tokens,
         summary.cache_write_tokens,
     );
-    let total_cost = format_opt(summary.cost_micros, format_cost_usd);
+    let total_cost = format_cost_coverage(summary.cost_coverage());
     _ = writeln!(
         out,
         "| Model | Turns | Input | Output | Cache Read | Cache Write | Cache Hit | Est. Cost |"
@@ -45,7 +45,7 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
             row.cache_read_tokens,
             row.cache_write_tokens,
         );
-        let cost = format_opt(row.cost_micros, format_cost_usd);
+        let cost = format_cost_coverage(row.cost_coverage());
         _ = writeln!(
             out,
             "| `{model}` | {turns} | {input} | {output} | {cache_read} | {cache_write} | {cache_hit} | {cost} |"
@@ -79,6 +79,7 @@ mod tests {
             cache_read_tokens: 3_000,
             cache_write_tokens: 200,
             cost_micros: Some(12_500),
+            priced_turns: 2,
             by_model: vec![
                 ModelUsageSummary {
                     model: "test-model".to_owned(),
@@ -94,6 +95,7 @@ mod tests {
                     avg_duration_ms: None,
                     avg_ttft_ms: None,
                     cost_micros: Some(12_500),
+                    priced_turns: 2,
                 },
                 ModelUsageSummary {
                     model: "test-model-alt".to_owned(),
@@ -109,6 +111,7 @@ mod tests {
                     avg_duration_ms: None,
                     avg_ttft_ms: None,
                     cost_micros: None,
+                    priced_turns: 0,
                 },
             ],
             ..UsageSummary::default()
@@ -123,7 +126,7 @@ mod tests {
         | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
         | `test-model` | 2 | 1000 | 500 | 3000 | 200 | 71.4% | $0.0125 |
         | `test-model-alt` | 1 | 500 | 250 | 0 | 0 | 0.0% | -- |
-        | **Total** | **3** | **1500** | **750** | **3000** | **200** | **63.8%** | **$0.0125** |
+        | **Total** | **3** | **1500** | **750** | **3000** | **200** | **63.8%** | **~$0.0125** |
         "
         );
     }

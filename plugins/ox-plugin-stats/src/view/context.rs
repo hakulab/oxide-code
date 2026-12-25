@@ -216,6 +216,7 @@ fn build_context_table_spec(
     TableSpec {
         title: Some("Context Breakdown"),
         show_header: true,
+        fill_width: false,
         columns,
         rows,
         row_swatches,

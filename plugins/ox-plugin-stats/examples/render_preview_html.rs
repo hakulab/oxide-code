@@ -65,6 +65,7 @@ fn preview_report() -> StatsReport {
     let turns = by_model.iter().map(|m| m.turns).sum();
     let error_turns = by_model.iter().map(|m| m.error_turns).sum();
     let cost_micros = Some(by_model.iter().filter_map(|m| m.cost_micros).sum());
+    let priced_turns = by_model.iter().map(|m| m.priced_turns).sum();
 
     StatsReport {
         usage: UsageSummary {
@@ -76,6 +77,7 @@ fn preview_report() -> StatsReport {
             cache_read_tokens,
             cache_write_tokens,
             cost_micros,
+            priced_turns,
             avg_duration_ms: Some(1_750.0),
             avg_ttft_ms: Some(306.0),
             output_tps: Some(48.6),
@@ -108,6 +110,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             avg_duration_ms: Some(1_980.0),
             avg_ttft_ms: Some(340.0),
             cost_micros: Some(2_550_100),
+            priced_turns: 112,
         },
         ModelUsageSummary {
             model: "gpt-5.4".to_owned(),
@@ -123,6 +126,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             avg_duration_ms: Some(1_690.0),
             avg_ttft_ms: Some(294.0),
             cost_micros: Some(1_423_500),
+            priced_turns: 68,
         },
         ModelUsageSummary {
             model: "gemini-3.1-pro".to_owned(),
@@ -138,6 +142,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             avg_duration_ms: Some(1_590.0),
             avg_ttft_ms: Some(260.0),
             cost_micros: Some(690_800),
+            priced_turns: 42,
         },
         ModelUsageSummary {
             model: "local-llama-3.3".to_owned(),
@@ -153,6 +158,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             avg_duration_ms: None,
             avg_ttft_ms: None,
             cost_micros: None,
+            priced_turns: 0,
         },
     ]
 }
