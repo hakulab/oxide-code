@@ -53,7 +53,7 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 
 In `"focus"` mode, contiguous completed tool calls and thinking blocks collapse into clickable summary rows while running tools, failed tools, and prose remain visible. Toggle focus mode interactively with `Ctrl+Shift+O` or `Alt+O` (`toggle-focus`).
 
-When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane. Wide terminals center a bounded-width container optically while keeping rows left-aligned, and narrow or short terminals switch to a compact top-left view. You can click recent root sessions in the current directory to resume them. The welcome screen disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
+When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane. Wide terminals center a bounded-width container optically while keeping rows left-aligned, and narrow or short terminals switch to a compact top-left view. Clicking the model name, reasoning effort, sandbox badge, plugin count, skill count, unavailable plugin links, quick entry points (`/help`, `/resume`, `/model`, `Shift+Tab`, and `!cmd`), or recent root sessions dispatches the matching overlay, mode cycle, shell prefill, or session resume directly. The welcome screen disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
 
 ![Ephemeral startup welcome screen](../../assets/tui/welcome.webp)
 
@@ -174,7 +174,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `attachment_pdf`   | `string`             | Optional icon override for `application/pdf` inline attachment tokens                                                          |
 | `attachment_audio` | `string`             | Optional icon override for `audio/*` inline attachment tokens                                                                  |
 | `attachment_video` | `string`             | Optional icon override for `video/*` inline attachment tokens                                                                  |
-| `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
+| `search`           | `string`             | Search input icon shown in searchable overlays and pickers                                                                     |
 | `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
 | `tip`              | `string`             | Icon prefix rendered inside the active contextual tip badge                                                                    |
 
@@ -257,7 +257,7 @@ Interactive TUI sessions open immediately while configured plugins load in the b
 
 ## Inline Overlays
 
-Confirmations, pickers, the command palette, completion popups, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them.
+Confirmations, pickers, the command palette, the `/help` overlay, scrollable info overlays (`/context`, `/peers`, `/btw`, and Markdown plugin command output), completion popups, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them. List overlays (`/mode`, `/model`, `/theme`, `/palette`, `/help`, and pickers) share top titles, vertical padding when viewport height allows, and bottom-border keybinding hints with a right-aligned position counter.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

@@ -194,6 +194,21 @@ fn build_stats_view_emits_four_tabs_and_all_four_timeframe_filters() {
     assert!(context.contains("[Healthy]"));
     assert!(context.contains("Context Breakdown"));
     assert!(context.contains(&format!("{} Free space", UNICODE_GLYPHS.meter_empty)));
+
+    let labeled_snapshot = SessionContextSnapshot {
+        model_display_name: Some("Synthetic Display Model".to_owned()),
+        provider: Some("raw-wire-provider".to_owned()),
+        ..snapshot
+    };
+    let labeled_view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        Some(&labeled_snapshot),
+        &RenderContext::default(),
+    );
+    let labeled_context = tab_plain(&labeled_view, 3);
+    assert!(labeled_context.contains("Synthetic Display Model"));
+    assert!(!labeled_context.contains("raw-wire-provider"));
 }
 
 #[test]

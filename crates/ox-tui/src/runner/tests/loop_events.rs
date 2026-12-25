@@ -48,6 +48,7 @@ use crate::app::{
     App, AppStatus, FullscreenMode, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry,
 };
 use crate::input::keymap::{CommandId, KeyChord};
+use crate::input::overlay::Overlay;
 use crate::notices::{
     DEFAULT_TOAST_DURATION, Notice, NoticeAction, NoticeLifetime, NoticeSeverity,
 };
@@ -1828,8 +1829,8 @@ async fn run_loop_peers_command_lists_in_process_and_live_sessions() {
         test_app().with_mailbox(Arc::clone(&peers.mailbox_a), Arc::clone(&peers.notify_a));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let backend = QuitOnRenderBackend::new(100, 16, tx.clone(), |text| {
-        text.contains("session:session-b")
+    let backend = QuitOnRenderBackend::close_on_render(100, 16, tx.clone(), |text| {
+        text.contains("Peers") && text.contains("session:session-b")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
@@ -1838,6 +1839,7 @@ async fn run_loop_peers_command_lists_in_process_and_live_sessions() {
     }
     tx.send(Ok(Event::Key(key(KeyCode::Enter))))
         .expect("send enter");
+    drop(tx);
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
@@ -1856,14 +1858,20 @@ async fn run_loop_peers_command_lists_in_process_and_live_sessions() {
     .expect("run_loop should render /peers output and quit")
     .expect("run_loop should succeed");
 
-    let peer_markdown = app
-        .entries()
-        .iter()
-        .find_map(|entry| match entry {
-            TranscriptEntry::Markdown(text) => Some(text.as_str()),
-            _ => None,
-        })
-        .expect("/peers should emit markdown transcript entry");
+    let Some(Overlay::Info {
+        title,
+        body: peer_markdown,
+        streaming: false,
+        ..
+    }) = app.overlay()
+    else {
+        panic!(
+            "/peers should open a non-streaming info overlay, got {:?}",
+            app.overlay()
+        );
+    };
+    assert_eq!(title, "Peers");
+    assert_eq!(app.entries(), []);
     assert!(peer_markdown.contains("`helper`"));
     assert!(peer_markdown.contains("`session:session-b`"));
     assert!(peer_markdown.contains("repo `repo-b`"));

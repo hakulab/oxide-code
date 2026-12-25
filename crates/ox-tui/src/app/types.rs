@@ -86,7 +86,6 @@ pub enum TranscriptEntry {
         duration: Option<Duration>,
     },
     System(String),
-    Markdown(String),
     Shell {
         command: String,
         output: String,

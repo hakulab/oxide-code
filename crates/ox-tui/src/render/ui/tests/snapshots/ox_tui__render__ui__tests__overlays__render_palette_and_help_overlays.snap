@@ -1,0 +1,55 @@
+---
+source: crates/ox-tui/src/render/ui/tests/overlays.rs
+expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_filter\", empty_filter),])"
+---
+=== default ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+╭ Command Palette ───────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
+│ ⌕  Type to filter...                                                                   │
+│ ────────────────────────────────────────────────────────────────────────────────────── │
+│ ›  /archive       Archive the current session and start a new session                  │
+│    /btw           Ask an ephemeral read-only side question without changing history    │
+│    /clear         Clear the transcript and start a new session                         │
+│    /clear-screen  Redraw screen and hide earlier turns (keeps history)                 │
+│    /compact       Compact conversation history ([focus])                               │
+│    /context       Show current context window token breakdown                          │
+│                                                                                        │
+╰ ↑/↓ select · Enter run · Esc cancel ─────────────────────────────────────────── ↓ 1/74 ╯
+
+────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────
+
+=== empty_filter ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+
+
+
+
+
+╭ Command Palette ───────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
+│ ⌕  zzzz-no-match                                                                       │
+│ ────────────────────────────────────────────────────────────────────────────────────── │
+│ (no matching commands)                                                                 │
+│                                                                                        │
+╰ Enter run · Esc cancel ────────────────────────────────────────────────────────────────╯
+
+────────────────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────

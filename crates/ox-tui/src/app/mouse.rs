@@ -14,7 +14,7 @@ use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{
     EntryViewerFooterAction, HitTarget, PluginViewFooterAction, ResumeFooterAction,
-    RewindFooterAction, StatuslineSlashCommand, TaskPreviewFooterAction,
+    RewindFooterAction, TaskPreviewFooterAction, WelcomeAction,
 };
 use crate::render::selection::{SelectionRange, clamp_to_rect, extract_selected_text};
 
@@ -580,7 +580,7 @@ impl App {
                 let mut selection_moved = false;
                 if let Some(active) = self.overlay.as_mut() {
                     match active.overlay {
-                        Overlay::Select { .. } | Overlay::Palette { .. } => {
+                        Overlay::Select { .. } | Overlay::Palette { .. } | Overlay::Help { .. } => {
                             active.overlay.move_selection(if up { -1 } else { 1 });
                             selection_moved = true;
                         }
@@ -623,7 +623,11 @@ impl App {
                         Some(HitTarget::PermissionButton(choice)),
                     ) => overlay.permission_choice(choice),
                     (
-                        Some(overlay @ (Overlay::Select { .. } | Overlay::Palette { .. })),
+                        Some(
+                            overlay @ (Overlay::Select { .. }
+                            | Overlay::Palette { .. }
+                            | Overlay::Help { .. }),
+                        ),
                         Some(HitTarget::OverlayListRow(idx)),
                     ) => overlay.select_filtered_row(idx),
                     (Some(Overlay::Inspector(state)), Some(HitTarget::OverlayListRow(idx))) => {
@@ -770,7 +774,7 @@ impl App {
             };
         }
         if let Some(HitTarget::StatuslineCommand(cmd)) = hit {
-            return self.dispatch_statusline_command(cmd);
+            return self.dispatch_slash_input(cmd.command_name());
         }
         if matches!(hit, Some(HitTarget::TaskFinishedToggle)) {
             _ = self.toggle_finished_tasks_group();
@@ -784,16 +788,15 @@ impl App {
             Some(HitTarget::SessionModeBadge) => {
                 return Some(self.cycle_session_mode());
             }
-            Some(HitTarget::WelcomeSession(idx))
-                if self.transcript.entries.is_empty()
-                    && self.transcript.hidden_turns() == 0
-                    && self.tui_config.show_welcome =>
-            {
+            Some(HitTarget::WelcomeSession(idx)) if self.is_welcome_visible() => {
                 return self
                     .session
                     .recent_sessions
                     .get(idx)
                     .map(|session| AppAction::SwitchSession(session.id.clone()));
+            }
+            Some(HitTarget::WelcomeAction(action)) if self.is_welcome_visible() => {
+                return self.dispatch_welcome_action(action);
             }
             Some(HitTarget::CodeBlockCopy(idx)) => {
                 return self.copy_code_block_hit(idx);
@@ -853,10 +856,31 @@ impl App {
         }
     }
 
-    fn dispatch_statusline_command(&mut self, cmd: StatuslineSlashCommand) -> Option<AppAction> {
+    fn is_welcome_visible(&self) -> bool {
+        self.transcript.entries.is_empty()
+            && self.transcript.hidden_turns() == 0
+            && self.tui_config.show_welcome
+    }
+
+    fn dispatch_welcome_action(&mut self, action: WelcomeAction) -> Option<AppAction> {
+        if let Some(command) = action.slash_command() {
+            return self.dispatch_slash_input(command);
+        }
+        match action {
+            WelcomeAction::Mode => Some(self.cycle_session_mode()),
+            WelcomeAction::ShellHint => {
+                if self.input().is_empty() {
+                    self.set_input(self.tui_config.input.triggers.shell.to_string());
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn dispatch_slash_input(&mut self, command: &str) -> Option<AppAction> {
         let prefix = self.command_prefix();
-        let name = cmd.command_name();
-        let input = format!("{prefix}{name}");
+        let input = format!("{prefix}{command}");
         let effect = self.dispatch_command(&input, prefix)?;
         self.apply_command_effect(effect)
     }

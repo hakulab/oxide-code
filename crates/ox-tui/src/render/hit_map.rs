@@ -86,6 +86,34 @@ impl StatuslineSlashCommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WelcomeAction {
+    Model,
+    Effort,
+    Doctor,
+    Plugin,
+    Help,
+    HelpSkills,
+    Resume,
+    Mode,
+    ShellHint,
+}
+
+impl WelcomeAction {
+    pub(crate) const fn slash_command(self) -> Option<&'static str> {
+        match self {
+            Self::Model => Some("model"),
+            Self::Effort => Some("effort"),
+            Self::Doctor => Some("doctor"),
+            Self::Plugin => Some("plugin"),
+            Self::Help => Some("help"),
+            Self::HelpSkills => Some("help skill"),
+            Self::Resume => Some("resume"),
+            Self::Mode | Self::ShellHint => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitTarget {
     OverlaySurface,
     ConfirmButton(bool),
@@ -109,6 +137,7 @@ pub(crate) enum HitTarget {
     TranscriptPane,
     JumpToBottom,
     WelcomeSession(usize),
+    WelcomeAction(WelcomeAction),
     SideChatPane,
     SideChatJumpToBottom,
     DiffPane,

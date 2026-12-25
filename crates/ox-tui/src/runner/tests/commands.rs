@@ -53,6 +53,7 @@ use crate::app::{
     SESSION_ARCHIVE_NOTICE_KEY, TranscriptEntry,
 };
 use crate::clipboard::ClipboardContent;
+use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::test_support::{ctrl, key, test_app_with_sessions};
@@ -588,7 +589,8 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 view: None,
                 manifest: None,
             }),
-            Some(TranscriptEntry::Markdown("## Custom Stats".into())),
+            Some(("/ox-stats:stats", "## Custom Stats")),
+            None,
             None,
         ),
         (
@@ -600,6 +602,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
                 view: None,
                 manifest: None,
             }),
+            None,
             Some(TranscriptEntry::System("done".into())),
             None,
         ),
@@ -607,11 +610,12 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
             "plugin error",
             Err(PluginError::Closed),
             None,
+            None,
             Some("plugin `ox-stats` command `/stats` failed"),
         ),
     ];
 
-    for (name, result, exact_entry, err_substr) in cases {
+    for (name, result, expected_overlay, exact_entry, err_substr) in cases {
         let mut app = App::new("test-model");
         let mut active_turn = ActiveTurn::default();
         let mut handlers = TestHost::<TestBackend>::default();
@@ -632,6 +636,18 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
             &mut handlers,
         );
 
+        if let Some((expected_title, expected_body)) = expected_overlay {
+            assert!(
+                matches!(
+                    app.overlay(),
+                    Some(Overlay::Info { title, body, streaming: false, .. })
+                        if title == expected_title && body == expected_body
+                ),
+                "{name}: expected info overlay ({expected_title:?}, {expected_body:?}), got {:?}",
+                app.overlay()
+            );
+            assert!(app.entries().is_empty(), "{name}");
+        }
         if let Some(expected) = exact_entry {
             assert_eq!(app.entries().last(), Some(&expected), "{name}");
         }
@@ -887,10 +903,12 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
     );
 
     assert!(app.fullscreen().is_none());
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::Markdown("## Fallback Markdown".into()))
-    );
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Info { title, body, streaming: false, .. })
+            if title == "/ox-stats:stats" && body == "## Fallback Markdown"
+    ));
+    assert_eq!(app.entries(), []);
 }
 
 #[test]
@@ -944,12 +962,13 @@ fn apply_plugin_command_outcome_refreshes_host_when_output_carries_manifest() {
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].0, "ox-plugin-mcp");
     assert_eq!(recorded[0].1, Some(vec![refreshed_section]));
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::Markdown(
-            "Reconnected MCP server `remote`: ready (1 tool).".into()
-        ))
-    );
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Info { title, body, streaming: false, .. })
+            if title == "/ox-plugin-mcp:mcp"
+                && body == "Reconnected MCP server `remote`: ready (1 tool)."
+    ));
+    assert_eq!(app.entries(), []);
 }
 
 #[tokio::test]

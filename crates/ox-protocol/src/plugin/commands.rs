@@ -68,7 +68,8 @@ pub struct CommandInvokeParams {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCommandOutputMode {
-    /// Render the output as a Markdown message in the transcript.
+    /// Render the output as host-presented Markdown (a scrollable inline info overlay in the
+    /// interactive TUI without modifying the transcript, or Markdown output in headless hosts).
     #[default]
     Markdown,
     /// Render the output as a plain system notice in the transcript.
@@ -83,6 +84,9 @@ pub enum PluginCommandOutputMode {
 pub struct SessionContextSnapshot {
     /// Active wire model identifier.
     pub model: String,
+    /// Human-readable display name for the active model, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_display_name: Option<String>,
     /// Active provider name, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
@@ -236,6 +240,17 @@ pub struct ReconciledSessionContext {
 }
 
 impl SessionContextSnapshot {
+    /// Returns the human-readable model label, preferring a non-empty trimmed
+    /// [`Self::model_display_name`] and falling back to [`Self::model`].
+    #[must_use]
+    pub fn model_display_label(&self) -> &str {
+        self.model_display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.model)
+    }
+
     /// Reconciles local category token estimates against provider-reported context usage and
     /// window size.
     #[must_use]

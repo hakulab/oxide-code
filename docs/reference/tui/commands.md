@@ -23,13 +23,13 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/effort [level]`                        | Select or set the session [reasoning effort][Models] level (clamped to the active model's supported levels)                                                  |
 | `/export [path]`                         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                           |
 | `/fork [turn]`                           | [Fork][Sessions] the active session, optionally up to a zero-based user turn index                                                                           |
-| `/help`                                  | Show available slash commands and keybindings                                                                                                                |
+| `/help [query]`                          | Open the searchable inline help overlay covering slash commands, skills, and keybindings (optionally prefilled with `query`)                                 |
 | `/history [clear [--all]]`               | Open reverse history search (`Tab` toggles current project / all projects), or clear history for the current project or all projects                         |
 | `/mode [auto \| plan \| manual \| yolo]` | Switch [session mode][Permissions] directly or open the interactive mode selector with Auto-mode classifier status (use `/doctor` for hooks and guard rules) |
 | `/model [name]`                          | Switch the active model for the current session (or open the filterable model picker) without modifying `config.toml`                                        |
 | `/mouse [on \| off \| toggle]`           | Toggle or set terminal [mouse capture][mouse] for the current session without modifying `config.toml`, restoring native text selection when off              |
 | `/palette`                               | Open searchable command palette                                                                                                                              |
-| `/peers`                                 | List active in-process [peers][Subagents] and other running `ox` sessions                                                                                    |
+| `/peers`                                 | Open an inline info overlay listing active in-process [peers][Subagents] and other running `ox` sessions                                                     |
 | `/plugin [reload]`                       | Open the [plugin][Official Plugins] and child-service status overlay, or reread plugin settings and command hooks and restart plugins with `reload`          |
 | `/quit`                                  | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                                        |
 | `/recap`                                 | Generate a read-only session recap card without modifying history or invalidating the prompt cache (see [`[tui.recap]`][tui-recap])                          |
@@ -46,6 +46,7 @@ Active plugins expose their manifest `commands` entries as TUI slash commands ac
 - **Canonical form**: Each command registers as `/<plugin>:<name>`, collapsing whitespace in the plugin and command names to `-` and stripping any leading `/` from the command name. Entries whose normalized name already contains `:` register as declared.
 - **Completion and palette**: `/` completion and `/palette` match plugin commands against both the full `/<plugin>:<name>` and the `<name>` segment after `:` using prefix, substring, and fuzzy matching. Pressing `Enter` while the `/` completion popup is open executes the highlighted command, while `Tab` inserts it into the composer for adding arguments.
 - **Dispatch**: Exact matches against built-in commands, built-in aliases, registered skills, and canonical `/<plugin>:<name>` commands resolve first. Otherwise, a bare `/<name>` with no `:` dispatches directly when exactly one plugin command ends in `:<name>`, and reports the sorted matching `/<plugin>:<name>` names when multiple plugins match.
+- **Output presentation**: Plugin commands returning a [fullscreen view][Plugin UI] open in the plugin view shell, while Markdown outputs open in a scrollable inline info overlay titled `/<plugin>:<name>` without modifying the transcript.
 
 Usage statistics (`/ox-plugin-stats:stats`, or `/stats` when unambiguous) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
 
@@ -110,7 +111,7 @@ See [Overlays and Completion] for completion popup navigation keys.
 
 [^osc52]: OSC 52 clipboard writes work out of the box in Ghostty, Kitty, WezTerm, Alacritty, and VS Code local terminals, require enabling clipboard write in iTerm2 and `allow-passthrough on` in `tmux`, and are unsupported in Apple Terminal.app. Outside SSH sessions, `ox` also performs a best-effort local OS clipboard write (`pbcopy`, `wl-copy`, `xclip`, or on WSL `clip.exe` for pure ASCII and `powershell.exe` / `pwsh.exe` for UTF-8) so local terminals and multiplexers without OSC 52 passthrough still copy cleanly.
 
-[^export]: `/export [path]` writes user messages, assistant replies, collapsible `<details>` tool calls, and local shell commands as GitHub Flavored Markdown, skipping thinking blocks, system notices, and rendered help or stats panels. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
+[^export]: `/export [path]` writes user messages, assistant replies, collapsible `<details>` tool calls, and local shell commands as GitHub Flavored Markdown, skipping thinking blocks, system notices, and session recap cards. Relative paths resolve against the active working directory, and missing parent directories are created automatically.
 
 [cli-doctor]: ../core/cli.md#ox-doctor
 [Compaction]: ../core/compaction.md
@@ -122,6 +123,7 @@ See [Overlays and Completion] for completion popup navigation keys.
 [Overlays and Completion]: keybindings.md#overlays-and-completion
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [Permissions]: ../core/permissions.md#session-modes
+[Plugin UI]: ../plugins/ui.md#fullscreen-plugin-view-shell
 [Rewind Mode]: keybindings.md#rewind-mode
 [Sessions]: ../core/sessions.md
 [sessions-rewind]: ../core/sessions.md#rewind-semantics

@@ -711,10 +711,6 @@ fn render_transcript_entry(
             render_system_entry(lines, text, ctx);
             (false, None)
         }
-        TranscriptEntry::Markdown(text) => {
-            render_markdown_entry(lines, code_hits, text, entry_idx, cache, ctx);
-            (false, None)
-        }
         TranscriptEntry::Shell {
             command,
             output,
@@ -1053,32 +1049,6 @@ fn render_system_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcript
         style,
         ctx.inner_width,
     );
-}
-
-fn render_markdown_entry(
-    out: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
-    text: &str,
-    entry_idx: usize,
-    cache: &mut MarkdownCache,
-    ctx: TranscriptCtx<'_>,
-) {
-    let base_line = out.len();
-    let rendered = render_entry_markdown(text, Some(ctx.inner_width), entry_idx, cache, ctx);
-    out.extend(rendered.lines);
-    for anchor in rendered.copy_anchors {
-        code_hits.push(RawCodeBlockHit {
-            raw_line: base_line + anchor.line_idx,
-            col_offset: anchor.col_offset,
-            width: anchor.width,
-            id: CodeBlockId {
-                surface: ctx.surface,
-                entry_idx,
-                block_idx: anchor.block_idx,
-            },
-            code: anchor.code,
-        });
-    }
 }
 
 fn render_shell_entry(

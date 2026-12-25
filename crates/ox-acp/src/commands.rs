@@ -175,6 +175,21 @@ pub(crate) fn resolve_session_provider(session: &AcpSession) -> Option<String> {
         .map(|cfg| cfg.provider.clone())
 }
 
+/// Resolves the human-readable model display name for `session` from its model resolver or
+/// catalog, if known.
+#[must_use]
+pub(crate) fn resolve_session_model_display_name(session: &AcpSession) -> Option<String> {
+    let active_model = &session.agent().config().model;
+    match session.model_resolver() {
+        Some(resolver) => resolver
+            .catalog_model_for(session.active_model_key(), active_model)
+            .map(|model| model.display_name().to_owned()),
+        None => ox_core::catalog::ModelCatalog::builtin()
+            .get(active_model)
+            .map(|model| model.display_name().to_owned()),
+    }
+}
+
 /// Builds a headless [`PluginCommandContext`] for plugin slash-command execution over ACP.
 #[must_use]
 pub(crate) fn build_plugin_command_context(

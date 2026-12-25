@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 use super::turns::start_agent_turn;
 use crate::app::{App, BUSY_COMMAND_NOTICE_KEY, PluginLoadKind};
+use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::runner::{
@@ -183,7 +184,16 @@ pub(in crate::runner) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<
                 return true;
             }
             match output.mode {
-                PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
+                PluginCommandOutputMode::Markdown => app.open_overlay(Overlay::info(
+                    format!(
+                        "{}{}:{}",
+                        app.command_prefix(),
+                        outcome.plugin,
+                        outcome.command
+                    ),
+                    output.content,
+                    false,
+                )),
 
                 PluginCommandOutputMode::System => app.push_system_message(output.content),
 

@@ -379,10 +379,6 @@ impl App {
         self.transcript.push_system_message(msg);
     }
 
-    pub fn push_markdown_message(&mut self, msg: impl Into<String>) {
-        self.transcript.push_markdown_message(msg);
-    }
-
     pub fn record_shell_result(
         &mut self,
         command: String,

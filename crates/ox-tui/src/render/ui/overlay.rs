@@ -4,15 +4,18 @@ mod lists;
 mod prompts;
 mod scrollable;
 
+use std::ops::Range;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Padding};
 use unicode_width::UnicodeWidthStr as _;
 
 use self::lists::{
-    InputOverlayView, ListView, render_input_overlay, render_palette_overlay,
-    render_select_overlay, searchable_list_height,
+    InputOverlayView, ListView, help_detail_lines, render_help_overlay, render_input_overlay,
+    render_palette_overlay, render_select_overlay, searchable_list_height,
 };
 use self::prompts::{
     ConfirmView, PermissionView, confirm_button_rows, confirm_message_lines,
@@ -54,7 +57,12 @@ pub(super) fn overlay_height(
             details,
             filterable,
             ..
-        } => searchable_list_height(overlay.filtered_items().len(), details.len(), *filterable),
+        } => searchable_list_height(
+            overlay.filtered_items().len(),
+            details.len(),
+            *filterable,
+            max_height,
+        ),
 
         Overlay::Confirm {
             message,
@@ -109,8 +117,23 @@ pub(super) fn overlay_height(
 
         Overlay::Input { .. } => 3,
 
-        Overlay::Palette { .. } => {
-            searchable_list_height(overlay.filtered_palette_entries().len(), 0, true)
+        Overlay::Palette { .. } => searchable_list_height(
+            overlay.filtered_palette_entries().len(),
+            0,
+            true,
+            max_height,
+        ),
+
+        Overlay::Help { list, .. } => {
+            let entries = overlay.filtered_help_entries();
+            let content_width = usize::from(ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
+            let detail_count = entries
+                .get(list.selected.min(entries.len().saturating_sub(1)))
+                .copied()
+                .map_or(0, |entry| {
+                    help_detail_lines(entry, content_width, ctx, ascii).len()
+                });
+            searchable_list_height(entries.len(), detail_count, true, max_height)
         }
 
         Overlay::Info {
@@ -204,6 +227,20 @@ pub(super) fn render_overlay(
             render_palette_overlay(view, ctx, chrome, frame, area, hits);
         }
 
+        Overlay::Help { title, list, .. } => {
+            let entries = overlay.filtered_help_entries();
+            let view = ListView {
+                title,
+                query: &list.query,
+                cursor: list.cursor,
+                selected: list.selected,
+                items: &entries,
+                details: &[],
+                filterable: true,
+            };
+            render_help_overlay(view, ctx, chrome, frame, area, hits);
+        }
+
         Overlay::Info {
             title,
             body,
@@ -281,6 +318,83 @@ fn render_prompt_overlay(
 
         _ => {}
     }
+}
+
+fn list_position_indicator(
+    selected: usize,
+    range: Range<usize>,
+    total: usize,
+    ascii: bool,
+) -> Option<String> {
+    if total == 0 {
+        return None;
+    }
+    let pos = selected.min(total - 1) + 1;
+    let has_above = range.start > 0;
+    let has_below = range.end < total;
+    if !has_above && !has_below {
+        return Some(format!(" {pos}/{total} "));
+    }
+    let arrows = match (has_above, has_below) {
+        (true, true) => {
+            if ascii {
+                "^v"
+            } else {
+                "↑↓"
+            }
+        }
+        (true, false) => {
+            if ascii {
+                "^"
+            } else {
+                "↑"
+            }
+        }
+        (false, true) => {
+            if ascii {
+                "v"
+            } else {
+                "↓"
+            }
+        }
+        (false, false) => "",
+    };
+    Some(format!(" {arrows} {pos}/{total} "))
+}
+
+fn apply_overlay_footer<'a>(
+    mut block: Block<'a>,
+    hint_body: &str,
+    indicator: Option<&str>,
+    border_budget: usize,
+    style: Style,
+    ascii: bool,
+) -> Block<'a> {
+    let hint = (!hint_body.is_empty()).then(|| format!(" {hint_body} "));
+    if let Some(indicator) = indicator {
+        let hint_budget = border_budget.saturating_sub(indicator.width());
+        if let Some(hint) = hint.as_deref()
+            && hint_budget >= 4
+        {
+            block = block.title_bottom(Line::from(Span::styled(
+                truncate_to_width(hint, hint_budget, ascii),
+                style,
+            )));
+        }
+        if indicator.width() <= border_budget {
+            block = block.title_bottom(
+                Line::from(Span::styled(indicator.to_owned(), style)).right_aligned(),
+            );
+        }
+    } else if let Some(hint) = hint.as_deref()
+        && border_budget > 0
+    {
+        block = block.title_bottom(Line::from(Span::styled(
+            truncate_to_width(hint, border_budget, ascii),
+            style,
+        )));
+    }
+    block
 }
 
 fn scroll_position_indicator(

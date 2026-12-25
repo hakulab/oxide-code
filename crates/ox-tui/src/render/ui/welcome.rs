@@ -12,7 +12,7 @@ use super::primitives::format_relative_age;
 use super::transcript::EMPTY_TRANSCRIPT_PROMPT;
 use crate::app::App;
 use crate::input::keymap::CommandId;
-use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::hit_map::{HitMap, HitTarget, WelcomeAction};
 use crate::render::wrapping::{ellipsis_str, truncate_spans_to_width, truncate_to_width};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
@@ -59,23 +59,7 @@ pub(super) fn render_welcome(
 
     let is_wide = area.width >= WIDE_MIN_WIDTH && area.height >= WIDE_MIN_HEIGHT;
     if !is_wide {
-        let lines = vec![
-            fit_indented_line(
-                build_identity_spans(app, ctx, config),
-                COMPACT_LEFT_INSET,
-                max_width,
-                ascii,
-                muted,
-            ),
-            fit_indented_line(
-                build_workspace_spans(app, ctx, config),
-                COMPACT_LEFT_INSET,
-                max_width,
-                ascii,
-                muted,
-            ),
-        ];
-        frame.render_widget(Paragraph::new(lines), area);
+        render_compact_welcome(app, ctx, config, frame, area, hits);
         return;
     }
 
@@ -86,20 +70,22 @@ pub(super) fn render_welcome(
     let left_pad = area.width.saturating_sub(container_w) / 2;
     let container_width = usize::from(container_w);
 
-    let mut lines = vec![
-        Line::from(truncate_spans_to_width(
-            build_identity_spans(app, ctx, config),
-            container_width,
-            ascii,
-            muted,
-        )),
-        Line::from(truncate_spans_to_width(
-            build_workspace_spans(app, ctx, config),
-            container_width,
-            ascii,
-            muted,
-        )),
-    ];
+    let (identity_line, identity_hits) = fit_welcome_line(
+        build_identity_spans(app, ctx, config),
+        0,
+        container_width,
+        ascii,
+        muted,
+    );
+    let (workspace_line, workspace_hits) = fit_welcome_line(
+        build_workspace_spans(app, ctx, config),
+        0,
+        container_width,
+        ascii,
+        muted,
+    );
+    let mut lines = vec![identity_line, workspace_line];
+    let mut line_hits = vec![(0, identity_hits), (1, workspace_hits)];
 
     let recent = app.recent_sessions();
     let mut recent_hits = Vec::with_capacity(recent.len());
@@ -117,12 +103,16 @@ pub(super) fn render_welcome(
     }
 
     lines.push(Line::default());
-    lines.push(Line::from(truncate_spans_to_width(
+    let entry_row = lines.len();
+    let (entry_line, entry_hits) = fit_welcome_line(
         build_entry_points_spans(app, ctx, config),
+        0,
         container_width,
         ascii,
         muted,
-    )));
+    );
+    lines.push(entry_line);
+    line_hits.push((entry_row, entry_hits));
 
     let content_h = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     let top_pad = area.height.saturating_sub(content_h) / 3;
@@ -132,6 +122,9 @@ pub(super) fn render_welcome(
         container_w,
         area.height.saturating_sub(top_pad),
     );
+    for (row_offset, spans) in line_hits {
+        push_line_hits(hits, container_rect, row_offset, spans);
+    }
     for (row_offset, row_width, idx) in recent_hits {
         hits.push_row_span(
             container_rect,
@@ -145,57 +138,143 @@ pub(super) fn render_welcome(
     frame.render_widget(Paragraph::new(lines), container_rect);
 }
 
-fn fit_indented_line(
-    spans: Vec<Span<'static>>,
+fn render_compact_welcome(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let ascii = config.glyphs.is_ascii();
+    let max_width = usize::from(area.width);
+    let muted = ctx.theme.chrome.muted;
+    let (identity_line, identity_hits) = fit_welcome_line(
+        build_identity_spans(app, ctx, config),
+        COMPACT_LEFT_INSET,
+        max_width,
+        ascii,
+        muted,
+    );
+    let (workspace_line, workspace_hits) = fit_welcome_line(
+        build_workspace_spans(app, ctx, config),
+        COMPACT_LEFT_INSET,
+        max_width,
+        ascii,
+        muted,
+    );
+    push_line_hits(hits, area, 0, identity_hits);
+    push_line_hits(hits, area, 1, workspace_hits);
+    frame.render_widget(Paragraph::new(vec![identity_line, workspace_line]), area);
+}
+
+struct WelcomeSpan {
+    span: Span<'static>,
+    hit: Option<HitTarget>,
+}
+
+impl WelcomeSpan {
+    fn plain(span: Span<'static>) -> Self {
+        Self { span, hit: None }
+    }
+
+    fn interactive(span: Span<'static>, target: HitTarget) -> Self {
+        Self {
+            span,
+            hit: Some(target),
+        }
+    }
+}
+
+fn push_line_hits(
+    hits: &mut HitMap,
+    area: Rect,
+    row_offset: usize,
+    spans: Vec<(usize, usize, HitTarget)>,
+) {
+    for (col_offset, width, target) in spans {
+        hits.push_row_span(area, row_offset, col_offset, width, target);
+    }
+}
+
+fn fit_welcome_line(
+    spans: Vec<WelcomeSpan>,
     inset: usize,
     max_width: usize,
     ascii: bool,
     ellipsis_style: Style,
-) -> Line<'static> {
-    let mut out = Vec::with_capacity(spans.len() + 1);
-    if inset > 0 && max_width > inset {
-        out.push(Span::raw(" ".repeat(inset)));
-        out.extend(truncate_spans_to_width(
-            spans,
-            max_width - inset,
-            ascii,
-            ellipsis_style,
-        ));
+) -> (Line<'static>, Vec<(usize, usize, HitTarget)>) {
+    let (prefix_width, content_budget) = if inset > 0 && max_width > inset {
+        (inset, max_width - inset)
     } else {
-        out.extend(truncate_spans_to_width(
-            spans,
-            max_width,
-            ascii,
-            ellipsis_style,
-        ));
+        (0, max_width)
+    };
+    let mut raw_spans = Vec::with_capacity(spans.len());
+    let mut raw_targets = Vec::with_capacity(spans.len());
+    let mut total_width = 0usize;
+    for item in spans {
+        total_width += item.span.width();
+        raw_spans.push(item.span);
+        raw_targets.push(item.hit);
     }
-    Line::from(out)
+    let fitted = truncate_spans_to_width(raw_spans, content_budget, ascii, ellipsis_style);
+    let content_span_count = if total_width <= content_budget {
+        fitted.len()
+    } else {
+        fitted.len().saturating_sub(1)
+    };
+
+    let mut hit_spans = Vec::new();
+    let mut col = prefix_width;
+    for (span, target) in fitted[..content_span_count].iter().zip(raw_targets) {
+        let span_w = span.width();
+        if span_w > 0
+            && let Some(target) = target
+        {
+            hit_spans.push((col, span_w, target));
+        }
+        col += span_w;
+    }
+
+    let mut out = Vec::with_capacity(fitted.len() + usize::from(prefix_width > 0));
+    if prefix_width > 0 {
+        out.push(Span::raw(" ".repeat(prefix_width)));
+    }
+    out.extend(fitted);
+    (Line::from(out), hit_spans)
 }
 
-fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Vec<Span<'static>> {
+fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Vec<WelcomeSpan> {
     let theme = ctx.theme;
     let muted = theme.chrome.muted;
     let sep = config.glyphs.status_separator.as_str();
     let ascii = config.glyphs.is_ascii();
 
     let mut spans = vec![
-        Span::styled(
+        WelcomeSpan::plain(Span::styled(
             "oxide-code",
             theme.overlay.title.add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!(" v{}", app.app_version()), muted),
-        Span::styled(sep.to_owned(), muted),
+        )),
+        WelcomeSpan::plain(Span::styled(format!(" v{}", app.app_version()), muted)),
+        WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)),
     ];
 
     let model_style = theme.statusline.model.unwrap_or(theme.message.user_body);
     let model_name = crate::sanitize_single_line_text(app.model_display_name()).unwrap_or_default();
-    spans.push(Span::styled(model_name, model_style));
+    spans.push(WelcomeSpan::interactive(
+        Span::styled(model_name, model_style),
+        HitTarget::WelcomeAction(WelcomeAction::Model),
+    ));
 
     if let Some(effort) = app.reasoning_effort() {
-        spans.push(Span::styled(format!(" ({effort})"), muted));
+        spans.push(WelcomeSpan::plain(Span::styled(" ", muted)));
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(format!("({effort})"), muted),
+            HitTarget::WelcomeAction(WelcomeAction::Effort),
+        ));
     }
 
-    spans.push(Span::styled(sep.to_owned(), muted));
+    spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
 
     let (sandbox_text, sandbox_style) = if app.sandbox_enabled() {
         let style = theme
@@ -215,12 +294,15 @@ fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Ve
             muted,
         )
     };
-    spans.push(Span::styled(sandbox_text, sandbox_style));
+    spans.push(WelcomeSpan::interactive(
+        Span::styled(sandbox_text, sandbox_style),
+        HitTarget::WelcomeAction(WelcomeAction::Doctor),
+    ));
 
     spans
 }
 
-fn build_workspace_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Vec<Span<'static>> {
+fn build_workspace_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Vec<WelcomeSpan> {
     let theme = ctx.theme;
     let muted = theme.chrome.muted;
     let sep = config.glyphs.status_separator.as_str();
@@ -232,31 +314,50 @@ fn build_workspace_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> V
     if app.is_loading_plugins() {
         let spinner = config.glyphs.spinner_frame(app.spinner_tick());
         let ellipsis = ellipsis_str(ascii);
-        spans.push(Span::styled(
+        spans.push(WelcomeSpan::plain(Span::styled(
             format!("{spinner} Loading plugins{ellipsis}"),
             theme.tool.running,
-        ));
-        spans.push(Span::styled(
-            format!("{sep}{skill_count} {skill_word}"),
-            muted,
+        )));
+        spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(format!("{skill_count} {skill_word}"), muted),
+            HitTarget::WelcomeAction(WelcomeAction::HelpSkills),
         ));
     } else {
         let plugin_count = app.plugin_count();
         let plugin_word = crate::pluralize(plugin_count, "plugin", "plugins");
-        spans.push(Span::styled(
-            format!("{plugin_count} {plugin_word}{sep}{skill_count} {skill_word}"),
-            muted,
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(format!("{plugin_count} {plugin_word}"), muted),
+            HitTarget::WelcomeAction(WelcomeAction::Plugin),
+        ));
+        spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(format!("{skill_count} {skill_word}"), muted),
+            HitTarget::WelcomeAction(WelcomeAction::HelpSkills),
         ));
     }
 
     let unavailable = app.unavailable_plugin_count();
     if unavailable > 0 {
         let cmd = config.input.triggers.command;
-        spans.push(Span::styled(sep.to_owned(), muted));
-        spans.push(Span::styled(
-            format!("{unavailable} unavailable ({cmd}doctor{sep}{cmd}plugin)"),
+        spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
+        spans.push(WelcomeSpan::plain(Span::styled(
+            format!("{unavailable} unavailable ("),
             theme.tool.error,
+        )));
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(format!("{cmd}doctor"), theme.tool.error),
+            HitTarget::WelcomeAction(WelcomeAction::Doctor),
         ));
+        spans.push(WelcomeSpan::plain(Span::styled(
+            sep.to_owned(),
+            theme.tool.error,
+        )));
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(format!("{cmd}plugin"), theme.tool.error),
+            HitTarget::WelcomeAction(WelcomeAction::Plugin),
+        ));
+        spans.push(WelcomeSpan::plain(Span::styled(")", theme.tool.error)));
     }
 
     spans
@@ -298,26 +399,28 @@ fn build_recent_session_line(
     (line, row_width)
 }
 
-fn build_entry_points_spans(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-) -> Vec<Span<'static>> {
+fn build_entry_points_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Vec<WelcomeSpan> {
     let muted = ctx.theme.chrome.muted;
     let accent = ctx.theme.message.user_prefix;
     let sep = config.glyphs.status_separator.as_str();
     let cmd = config.input.triggers.command;
     let shell = config.input.triggers.shell;
 
+    let help_hit = HitTarget::WelcomeAction(WelcomeAction::Help);
+    let resume_hit = HitTarget::WelcomeAction(WelcomeAction::Resume);
+    let model_hit = HitTarget::WelcomeAction(WelcomeAction::Model);
+    let session_mode_hit = HitTarget::WelcomeAction(WelcomeAction::Mode);
+    let shell_hit = HitTarget::WelcomeAction(WelcomeAction::ShellHint);
+
     let mut spans = vec![
-        Span::styled(format!("{cmd}help"), accent),
-        Span::styled(" commands", muted),
-        Span::styled(sep.to_owned(), muted),
-        Span::styled(format!("{cmd}resume"), accent),
-        Span::styled(" sessions", muted),
-        Span::styled(sep.to_owned(), muted),
-        Span::styled(format!("{cmd}model"), accent),
-        Span::styled(" model", muted),
+        WelcomeSpan::interactive(Span::styled(format!("{cmd}help"), accent), help_hit),
+        WelcomeSpan::interactive(Span::styled(" commands", muted), help_hit),
+        WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)),
+        WelcomeSpan::interactive(Span::styled(format!("{cmd}resume"), accent), resume_hit),
+        WelcomeSpan::interactive(Span::styled(" sessions", muted), resume_hit),
+        WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)),
+        WelcomeSpan::interactive(Span::styled(format!("{cmd}model"), accent), model_hit),
+        WelcomeSpan::interactive(Span::styled(" model", muted), model_hit),
     ];
 
     if let Some(seq) = app
@@ -325,14 +428,26 @@ fn build_entry_points_spans(
         .sequences_for(CommandId::CycleSessionMode)
         .first()
     {
-        spans.push(Span::styled(sep.to_owned(), muted));
-        spans.push(Span::styled(seq.to_string(), accent));
-        spans.push(Span::styled(" mode", muted));
+        spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(seq.to_string(), accent),
+            session_mode_hit,
+        ));
+        spans.push(WelcomeSpan::interactive(
+            Span::styled(" mode", muted),
+            session_mode_hit,
+        ));
     }
 
-    spans.push(Span::styled(sep.to_owned(), muted));
-    spans.push(Span::styled(format!("{shell}cmd"), accent));
-    spans.push(Span::styled(" shell", muted));
+    spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
+    spans.push(WelcomeSpan::interactive(
+        Span::styled(format!("{shell}cmd"), accent),
+        shell_hit,
+    ));
+    spans.push(WelcomeSpan::interactive(
+        Span::styled(" shell", muted),
+        shell_hit,
+    ));
 
     spans
 }

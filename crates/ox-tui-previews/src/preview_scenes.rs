@@ -400,6 +400,7 @@ fn preview_stats_context_snapshot(app: &App) -> SessionContextSnapshot {
     let model = showcase_model(app.model());
     SessionContextSnapshot {
         model: model.id.clone(),
+        model_display_name: Some(model.display_name().to_owned()),
         provider: Some(model.wire.as_str().to_owned()),
         session_id: Some("session-preview".to_owned()),
         context_window: Some(1_000_000),

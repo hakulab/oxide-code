@@ -312,6 +312,10 @@
             "description": "Active wire model identifier.",
             "type": "string"
           },
+          "model_display_name": {
+            "description": "Human-readable display name for the active model, if known.",
+            "type": ["string", "null"]
+          },
           "provider": {
             "description": "Active provider name, if any.",
             "type": ["string", "null"]
@@ -2205,6 +2209,10 @@
             "description": "Active wire model identifier.",
             "type": "string"
           },
+          "model_display_name": {
+            "description": "Human-readable display name for the active model, if known.",
+            "type": ["string", "null"]
+          },
           "provider": {
             "description": "Active provider name, if any.",
             "type": ["string", "null"]
@@ -2515,7 +2523,7 @@
         "oneOf": [
           {
             "const": "markdown",
-            "description": "Render the output as a Markdown message in the transcript.",
+            "description": "Render the output as host-presented Markdown (a scrollable inline info overlay in the\ninteractive TUI without modifying the transcript, or Markdown output in headless hosts).",
             "type": "string"
           },
           {
@@ -2817,7 +2825,7 @@
     "oneOf": [
       {
         "const": "markdown",
-        "description": "Render the output as a Markdown message in the transcript.",
+        "description": "Render the output as host-presented Markdown (a scrollable inline info overlay in the\ninteractive TUI without modifying the transcript, or Markdown output in headless hosts).",
         "type": "string"
       },
       {
@@ -4834,6 +4842,10 @@
       "model": {
         "description": "Active wire model identifier.",
         "type": "string"
+      },
+      "model_display_name": {
+        "description": "Human-readable display name for the active model, if known.",
+        "type": ["string", "null"]
       },
       "provider": {
         "description": "Active provider name, if any.",

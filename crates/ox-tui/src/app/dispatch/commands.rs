@@ -41,8 +41,6 @@ impl App {
             model: self.model_display_name(),
             session_id: self.session.session_id.as_deref(),
             cwd: self.session.cwd.as_deref().map(Path::new),
-            keymap: &self.keymap,
-            registry: &self.commands,
             now_secs,
         }
     }
@@ -78,7 +76,7 @@ impl App {
             | CommandEffect::History(_)
             | CommandEffect::OpenRewind { .. }
             | CommandEffect::SystemMessage(_)
-            | CommandEffect::MarkdownMessage(_)
+            | CommandEffect::OpenHelp(_)
             | CommandEffect::OpenOverlay(_)
             | CommandEffect::OpenContext
             | CommandEffect::OpenModePicker
@@ -253,7 +251,7 @@ impl App {
             CommandEffect::History(cmd) => self.apply_history_command(cmd),
             CommandEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
             CommandEffect::SystemMessage(msg) => self.push_system_message(msg),
-            CommandEffect::MarkdownMessage(md) => self.push_markdown_message(md),
+            CommandEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
             CommandEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
             CommandEffect::OpenContext => self.open_context_overlay(),
             CommandEffect::OpenModePicker => self.open_mode_picker(),

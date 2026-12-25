@@ -80,7 +80,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 
 ## Overlays and Completion
 
-Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc` (or `q` in read-only and non-filterable overlays). The command palette, selection list, and text input overlays also support standard readline editing chords:
+Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc` (or `q` in read-only and non-filterable overlays). The command palette, help overlay, selection list, and text input overlays also support standard readline editing chords:
 
 - **Cursor movement**: `Ctrl+A`, `Ctrl+E`, `Ctrl+B`, `Ctrl+F`, `Alt+B`, `Alt+F`, `Ctrl+Left`, `Ctrl+Right`.
 - **Character and word deletion**: `Ctrl+H`, `Ctrl+D`, `Ctrl+W`, `Alt+Backspace`, `Ctrl+Backspace`, `Alt+D`, `Ctrl+Delete`.
@@ -107,6 +107,18 @@ Overflowing completion lists scroll with a top-border position indicator.
 | `Enter`          | Execute the selected command                     |
 | _(typing)_       | Filter entries by name, description, or shortcut |
 | `Esc`            | Dismiss the command palette                      |
+
+### Help Overlay (`/help`)
+
+Opened with `/help [query]`. Lists slash commands, skills (including non-user-invocable skills with activation metadata), and keybindings with a wrapped detail pane for the highlighted entry and bottom-border hints and position counter.
+
+| Key              | Description                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `Up`, `Ctrl+P`   | Move to the previous matching entry                                                                                            |
+| `Down`, `Ctrl+N` | Move to the next matching entry                                                                                                |
+| `Enter`          | Run immediate no-arg commands, or prefill the composer for commands with arguments, queued commands, and user-invocable skills |
+| _(typing)_       | Filter entries by name, alias, source or kind keyword (`skill`, `plugin`, `keybinding`), shortcut, usage, or description       |
+| `Esc`            | Dismiss the help overlay                                                                                                       |
 
 ### Selection List
 
@@ -293,29 +305,29 @@ Opened by clicking `[Show all N lines]` on a large expanded tool call, shell out
 
 When mouse capture is enabled (the default), scrolling, left-button drag-to-select copy, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
 
-| Surface                                        | Action                                                                   | Behavior                                                                                                |
-| ---------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| Any content pane, overlay, input, or popup     | Left-button drag and release                                             | Highlight selected cells within the originating pane, pause transcript auto-follow, and copy on release |
-| Any active drag selection                      | `Esc`, right-click, scroll, resize, or focus loss                        | Cancel the active selection without copying (`Esc` leaves open overlays and fullscreen modes open)      |
-| Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought | Toggle expand or collapse on the clicked entry                                                          |
-| Transcript                                     | Click a focus group summary row                                          | Expand or collapse that contiguous group of completed tool calls and thinking blocks                    |
-| Transcript                                     | Click a session recap card                                               | Toggle the recap body (`Ctrl+O` resets the card to expanded)                                            |
-| Transcript, Side Chat, `/rewind`, Task preview | Click `[Show all N lines]` action                                        | Open the fullscreen entry viewer for that entry                                                         |
-| Transcript, Side Chat, Task preview            | Click code block header `copy` button                                    | Copy the fenced code block's raw text to the clipboard                                                  |
-| Transcript, Side Chat                          | Click jump-to-bottom pill                                                | Scroll immediately to the bottom of the pane and clear unread indicators when scrolled up               |
-| Input border or header                         | Click session mode badge                                                 | Cycle the active [session mode][Permissions] (equivalent to `Shift+Tab`)                                |
-| Welcome screen                                 | Click recent session row                                                 | Switch to and resume the clicked session in the current directory                                       |
-| `/rewind`, `/resume`                           | Double-click turn, session, or epoch                                     | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)       |
-| `/resume`                                      | Click fold chevron                                                       | Expand or collapse a session's child branches and archived epochs                                       |
-| `/resume`                                      | Click scope or archive badge                                             | Toggle between the current working directory and all projects, or cycle `Active` / `Archived` / `All`   |
-| Side Chat pane                                 | Click pane or scroll wheel                                               | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently   |
-| Diff side pane                                 | Click file, scope badge, or wheel                                        | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff    |
-| Background task strip                          | Click task or summary row                                                | Open the fullscreen live preview for a task row, or toggle the finished-tasks summary row               |
-| Notice bar                                     | Click notice pill                                                        | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                 |
-| [Statusline]                                   | Click `dir`, `git`, `model`, `effort`, `context`, or `cost` segment      | Dispatch `/resume`, `/diff`, `/model`, `/effort`, `/context`, or `/stats`                               |
-| Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, expand or collapse all entries, or trigger footer actions                    |
-| Plugin view                                    | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions        |
-| Entry viewer                                   | Scroll wheel or click footer actions                                     | Scroll the entry body, copy full raw content (`c copy`), or close the viewer (`Esc/q close`)            |
+| Surface                                        | Action                                                                          | Behavior                                                                                                                                                            |
+| ---------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any content pane, overlay, input, or popup     | Left-button drag and release                                                    | Highlight selected cells within the originating pane, pause transcript auto-follow, and copy on release                                                             |
+| Any active drag selection                      | `Esc`, right-click, scroll, resize, or focus loss                               | Cancel the active selection without copying (`Esc` leaves open overlays and fullscreen modes open)                                                                  |
+| Transcript, Side Chat, `/rewind`, Task preview | Click tool call, shell output, compaction summary, or multi-line thought        | Toggle expand or collapse on the clicked entry                                                                                                                      |
+| Transcript                                     | Click a focus group summary row                                                 | Expand or collapse that contiguous group of completed tool calls and thinking blocks                                                                                |
+| Transcript                                     | Click a session recap card                                                      | Toggle the recap body (`Ctrl+O` resets the card to expanded)                                                                                                        |
+| Transcript, Side Chat, `/rewind`, Task preview | Click `[Show all N lines]` action                                               | Open the fullscreen entry viewer for that entry                                                                                                                     |
+| Transcript, Side Chat, Task preview            | Click code block header `copy` button                                           | Copy the fenced code block's raw text to the clipboard                                                                                                              |
+| Transcript, Side Chat                          | Click jump-to-bottom pill                                                       | Scroll immediately to the bottom of the pane and clear unread indicators when scrolled up                                                                           |
+| Input border or header                         | Click session mode badge                                                        | Cycle the active [session mode][Permissions] (equivalent to `Shift+Tab`)                                                                                            |
+| Welcome screen                                 | Click model, effort, sandbox, plugins, skills, entry points, or recent sessions | Open `/model`, `/effort`, `/doctor`, `/plugin`, `/help skill`, `/help`, `/resume`, cycle session mode, prefill `!` when empty, or resume the clicked recent session |
+| `/rewind`, `/resume`                           | Double-click turn, session, or epoch                                            | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)                                                                   |
+| `/resume`                                      | Click fold chevron                                                              | Expand or collapse a session's child branches and archived epochs                                                                                                   |
+| `/resume`                                      | Click scope or archive badge                                                    | Toggle between the current working directory and all projects, or cycle `Active` / `Archived` / `All`                                                               |
+| Side Chat pane                                 | Click pane or scroll wheel                                                      | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently                                                               |
+| Diff side pane                                 | Click file, scope badge, or wheel                                               | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff                                                                |
+| Background task strip                          | Click task or summary row                                                       | Open the fullscreen live preview for a task row, or toggle the finished-tasks summary row                                                                           |
+| Notice bar                                     | Click notice pill                                                               | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices                                                                             |
+| [Statusline]                                   | Click `dir`, `git`, `model`, `effort`, `context`, or `cost` segment             | Dispatch `/resume`, `/diff`, `/model`, `/effort`, `/context`, or `/stats`                                                                                           |
+| Task preview                                   | Scroll wheel or click controls                                                  | Scroll the preview output, expand or collapse all entries, or trigger footer actions                                                                                |
+| Plugin view                                    | Click tabs, filters, footer, or wheel                                           | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions                                                                    |
+| Entry viewer                                   | Scroll wheel or click footer actions                                            | Scroll the entry body, copy full raw content (`c copy`), or close the viewer (`Esc/q close`)                                                                        |
 
 For one-off native terminal text selection while capture is enabled, hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app). To toggle or set capture for the current session without modifying `config.toml`, run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Single-chord bindings work globally across overlays, completion popups, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
 

@@ -23,7 +23,8 @@ use super::{
 };
 use crate::commands::{
     build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
-    format_model_status, leading_prompt_text, replace_leading_text, resolve_session_provider,
+    format_model_status, leading_prompt_text, replace_leading_text,
+    resolve_session_model_display_name, resolve_session_provider,
 };
 use crate::config::{
     CONFIG_ID_MODEL, CONFIG_ID_THOUGHT_LEVEL, THOUGHT_LEVEL_DEFAULT, apply_config_option,
@@ -766,14 +767,16 @@ impl SessionWorker {
     }
 
     fn session_context_snapshot(&self) -> SessionContextSnapshot {
-        build_session_context_snapshot(
+        let mut snapshot = build_session_context_snapshot(
             self.session.agent(),
             &self.messages,
             self.cumulative_usage,
             self.latest_context_tokens,
             resolve_session_provider(&self.session),
             Some(self.session_id.clone()),
-        )
+        );
+        snapshot.model_display_name = resolve_session_model_display_name(&self.session);
+        snapshot
     }
 
     async fn finish_command_reply(

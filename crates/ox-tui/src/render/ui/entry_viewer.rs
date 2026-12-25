@@ -174,9 +174,7 @@ pub(crate) fn build_entry_viewer_lines(
             push_background_notification_viewer_lines(&mut out, notifications, theme, width, ascii);
         }
 
-        TranscriptEntry::Assistant(text)
-        | TranscriptEntry::Markdown(text)
-        | TranscriptEntry::Recap { content: text } => {
+        TranscriptEntry::Assistant(text) | TranscriptEntry::Recap { content: text } => {
             push_non_empty_markdown(&mut out, text.trim(), theme, width, ascii);
         }
 
@@ -442,7 +440,6 @@ fn format_entry_title(entry: &TranscriptEntry, config: &TuiConfig) -> String {
         TranscriptEntry::User(_) => "User message".to_owned(),
         TranscriptEntry::Assistant(_) => "Assistant message".to_owned(),
         TranscriptEntry::System(_) => "System message".to_owned(),
-        TranscriptEntry::Markdown(_) => "Markdown".to_owned(),
         TranscriptEntry::Recap { .. } => "Session recap".to_owned(),
     }
 }

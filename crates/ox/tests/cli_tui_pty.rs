@@ -57,9 +57,16 @@ fn chat_tui_real_pty_smoke() {
     pty.wait_for_frame_since(after_ready, WAIT_TIMEOUT);
 
     pty.send(b"/help\r");
-    pty.wait_for("Slash Commands", WAIT_TIMEOUT);
+    pty.wait_for("Type to filter...", WAIT_TIMEOUT);
+    let after_help_source = pty.wait_for("Source: built-in", WAIT_TIMEOUT);
+    let after_help = pty.wait_for_frame_since(after_help_source, WAIT_TIMEOUT);
 
-    pty.send(b"/context\r");
+    pty.send(b"\x1b");
+    let after_help_dismiss = pty.wait_for_frame_since(after_help, WAIT_TIMEOUT);
+
+    pty.send(b"/context");
+    pty.wait_for_since(after_help_dismiss, "/context", WAIT_TIMEOUT);
+    pty.send(b"\r");
     pty.wait_for("Context Breakdown", WAIT_TIMEOUT);
     pty.wait_for("Total used", WAIT_TIMEOUT);
     let after_free = pty.wait_for("Free space", WAIT_TIMEOUT);

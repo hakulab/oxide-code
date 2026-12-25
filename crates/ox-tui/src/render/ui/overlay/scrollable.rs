@@ -6,8 +6,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block_padded,
-    scroll_position_indicator,
+    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, apply_overlay_footer, format_overlay_title,
+    overlay_block_padded, scroll_position_indicator,
 };
 use crate::app::{App, TopScrollState};
 use crate::input::dismiss::DismissPolicy;
@@ -311,37 +311,23 @@ fn render_scrollable_overlay(
     let scrollable = total_lines > visible_lines;
 
     let hint_body = footer_hint(scrollable);
-    let hint = (!hint_body.is_empty()).then(|| format!(" {hint_body} "));
-    if scrollable && visible_lines > 0 {
-        let indicator = scroll_position_indicator(
+    let indicator = (scrollable && visible_lines > 0).then(|| {
+        scroll_position_indicator(
             clamped_scroll,
             max_scroll_u16,
             visible_lines,
             total_lines,
             ascii,
-        );
-        let hint_budget = border_budget.saturating_sub(indicator.width());
-        if let Some(hint) = hint.as_deref()
-            && hint_budget >= 4
-        {
-            block = block.title_bottom(Line::from(Span::styled(
-                truncate_to_width(hint, hint_budget, ascii),
-                ctx.theme.chrome.muted,
-            )));
-        }
-        if indicator.width() <= border_budget {
-            block = block.title_bottom(
-                Line::from(Span::styled(indicator, ctx.theme.chrome.muted)).right_aligned(),
-            );
-        }
-    } else if let Some(hint) = hint.as_deref()
-        && border_budget > 0
-    {
-        block = block.title_bottom(Line::from(Span::styled(
-            truncate_to_width(hint, border_budget, ascii),
-            ctx.theme.chrome.muted,
-        )));
-    }
+        )
+    });
+    block = apply_overlay_footer(
+        block,
+        &hint_body,
+        indicator.as_deref(),
+        border_budget,
+        ctx.theme.chrome.muted,
+        ascii,
+    );
 
     let widget = Paragraph::new(lines)
         .scroll((clamped_scroll, 0))

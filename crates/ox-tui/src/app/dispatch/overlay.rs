@@ -7,7 +7,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
 
 use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, OverlayKind};
-use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
+use crate::input::overlay::{HelpAction, Overlay, OverlayOutcome, PaletteTarget};
 use crate::notices::NoticeSeverity;
 
 impl App {
@@ -124,11 +124,33 @@ impl App {
     ) -> Option<AppAction> {
         self.last_click = None;
         let kind = self.overlay.take()?.kind;
-        let palette_target = match outcome {
-            OverlayOutcome::PaletteSelected(target) => Some(target.clone()),
-            _ => None,
+        let action = self.complete_overlay_kind(kind, outcome, now);
+        #[cfg(test)]
+        {
+            self.last_overlay_outcome = Some(outcome.clone());
+        }
+        let result = if action.is_some() {
+            action
+        } else if let OverlayOutcome::PaletteSelected(target) = outcome {
+            self.execute_palette_target(target.clone(), now)
+        } else if let OverlayOutcome::HelpSelected(help_action) = outcome {
+            self.execute_help_action(help_action.clone())
+        } else {
+            None
         };
-        let action = match (kind, outcome) {
+        if self.overlay.is_none() && self.active_permission.is_none() {
+            self.promote_next_permission_at(now);
+        }
+        result
+    }
+
+    fn complete_overlay_kind(
+        &mut self,
+        kind: OverlayKind,
+        outcome: &OverlayOutcome,
+        now: Instant,
+    ) -> Option<AppAction> {
+        match (kind, outcome) {
             (
                 OverlayKind::ReverseSearch { raw_entries, .. },
                 OverlayOutcome::Selected { index, .. },
@@ -206,22 +228,7 @@ impl App {
                 Some(AppAction::Quit)
             }
             _ => None,
-        };
-        #[cfg(test)]
-        {
-            self.last_overlay_outcome = Some(outcome.clone());
         }
-        let result = if action.is_some() {
-            action
-        } else if let Some(target) = palette_target {
-            self.execute_palette_target(target, now)
-        } else {
-            None
-        };
-        if self.overlay.is_none() && self.active_permission.is_none() {
-            self.promote_next_permission_at(now);
-        }
-        result
     }
 
     fn complete_permission_overlay(&mut self, outcome: &OverlayOutcome, now: Instant) {
@@ -237,14 +244,26 @@ impl App {
 
     fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {
         match target {
-            PaletteTarget::SlashCommand(name) => {
-                let ctx = self.command_context();
-                self.commands
-                    .dispatch_by_name(&name, "", &ctx)
-                    .and_then(|effect| self.apply_command_effect(effect))
-            }
+            PaletteTarget::SlashCommand(name) => self.dispatch_slash_command_by_name(&name),
 
             PaletteTarget::KeyAction(action) => self.execute_command_id(action, now),
         }
+    }
+
+    fn execute_help_action(&mut self, action: HelpAction) -> Option<AppAction> {
+        match action {
+            HelpAction::Prefill(text) => {
+                self.set_input(text);
+                None
+            }
+            HelpAction::RunCommand(name) => self.dispatch_slash_command_by_name(&name),
+        }
+    }
+
+    fn dispatch_slash_command_by_name(&mut self, name: &str) -> Option<AppAction> {
+        let ctx = self.command_context();
+        self.commands
+            .dispatch_by_name(name, "", &ctx)
+            .and_then(|effect| self.apply_command_effect(effect))
     }
 }
