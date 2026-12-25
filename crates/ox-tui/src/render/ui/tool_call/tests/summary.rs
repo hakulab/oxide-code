@@ -117,14 +117,14 @@ fn summarize_args_github_get_file_contents_prioritizes_identifiers_and_expands_o
     assert_eq!(
         wide_lines,
         vec![
-            "▸  ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_TEMPLATE fields=[2]",
+            "▸ ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_TEMPLATE fields=[2]",
         ]
     );
 
     let narrow_lines = render_lines_at(call, 80, false, false, Instant::now());
     assert_eq!(
         narrow_lines,
-        vec!["▸  ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_… +1"]
+        vec!["▸ ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_T… +1"]
     );
     let narrow_w = narrow_lines[0].width();
     assert!(
@@ -135,9 +135,9 @@ fn summarize_args_github_get_file_contents_prioritizes_identifiers_and_expands_o
     let expanded_lines = render_lines_at(call, 80, true, false, Instant::now());
     assert_eq!(
         expanded_lines[0],
-        "▾  ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_… +1"
+        "▾ ✓ GitHub__get_file_contents owner=acme repo=demo-repo path=.github/ISSUE_T… +1"
     );
-    assert_eq!(expanded_lines[1], "   │ args  json");
+    assert_eq!(expanded_lines[1], "  │ args  json");
     assert!(
         expanded_lines
             .iter()
@@ -669,22 +669,22 @@ fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_wid
     let wide_text_badge = render_lines_at(text_badge_call, 100, false, false, now);
     assert_eq!(
         wide_text_badge,
-        vec![r#"   ✓ search owner=acme query="hello world search" limit=10  3 matches  1.4s"#]
+        vec![r#"  ✓ search owner=acme query="hello world search" limit=10  3 matches  1.4s"#]
     );
 
     let narrow_text_badge = render_lines_at(text_badge_call, 60, false, false, now);
     assert_eq!(
         narrow_text_badge,
-        vec![r#"▸  ✓ search owner=acme query="hello wo…" +1  3 matches  1.4s"#]
+        vec![r#"▸ ✓ search owner=acme query="hello wor…" +1  3 matches  1.4s"#]
     );
     assert_eq!(narrow_text_badge[0].matches('"').count() % 2, 0);
 
     let expanded_text_badge = render_lines_at(text_badge_call, 60, true, false, now);
     assert_eq!(
         expanded_text_badge[0],
-        r#"▾  ✓ search owner=acme query="hello wo…" +1  3 matches  1.4s"#
+        r#"▾ ✓ search owner=acme query="hello wor…" +1  3 matches  1.4s"#
     );
-    assert_eq!(expanded_text_badge[1], "   │ args  json");
+    assert_eq!(expanded_text_badge[1], "  │ args  json");
     assert!(
         expanded_text_badge
             .iter()
@@ -714,22 +714,22 @@ fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_wid
     let wide_diff = render_lines_at(diff_call, 100, false, false, now);
     assert_eq!(
         wide_diff,
-        vec![r#"▸  ✓ patch path=src/lib.rs title="update parser logic" extra=true  +4 -2  2.5s"#]
+        vec![r#"▸ ✓ patch path=src/lib.rs title="update parser logic" extra=true  +4 -2  2.5s"#]
     );
 
     let narrow_diff = render_lines_at(diff_call, 60, false, false, now);
     assert_eq!(
         narrow_diff,
-        vec![r#"▸  ✓ patch path=src/lib.rs title="update p…" +1  +4 -2  2.5s"#]
+        vec![r#"▸ ✓ patch path=src/lib.rs title="update pa…" +1  +4 -2  2.5s"#]
     );
     assert_eq!(narrow_diff[0].matches('"').count() % 2, 0);
 
     let expanded_diff = render_lines_at(diff_call, 60, true, false, now);
     assert_eq!(
         expanded_diff[0],
-        r#"▾  ✓ patch path=src/lib.rs title="update p…" +1  +4 -2  2.5s"#
+        r#"▾ ✓ patch path=src/lib.rs title="update pa…" +1  +4 -2  2.5s"#
     );
-    assert_eq!(expanded_diff[1], "   │ args  json");
+    assert_eq!(expanded_diff[1], "  │ args  json");
     assert!(
         expanded_diff
             .iter()
@@ -739,7 +739,7 @@ fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_wid
     assert!(
         expanded_diff
             .iter()
-            .any(|line| line == "   │ src/lib.rs +4 -2"),
+            .any(|line| line == "  │ src/lib.rs +4 -2"),
         "expected diff block after args block: {expanded_diff:?}"
     );
 }
@@ -758,22 +758,22 @@ fn render_tool_call_summarizes_running_args_with_elapsed_duration_at_constrained
     let wide_running = render_lines_at(running_call, 100, false, false, running_now);
     assert_eq!(
         wide_running,
-        vec![r#"▸  ⠋ search owner=acme query="hello world search" limit=10  3.2s"#]
+        vec![r#"▸ ⠋ search owner=acme query="hello world search" limit=10  3.2s"#]
     );
 
     let narrow_running = render_lines_at(running_call, 49, false, false, running_now);
     assert_eq!(
         narrow_running,
-        vec![r#"▸  ⠋ search owner=acme query="hello wo…" +1  3.2s"#]
+        vec![r#"▸ ⠋ search owner=acme query="hello wor…" +1  3.2s"#]
     );
     assert_eq!(narrow_running[0].matches('"').count() % 2, 0);
 
     let expanded_running = render_lines_at(running_call, 49, true, false, running_now);
     assert_eq!(
         expanded_running[0],
-        r#"▾  ⠋ search owner=acme query="hello wo…" +1  3.2s"#
+        r#"▾ ⠋ search owner=acme query="hello wor…" +1  3.2s"#
     );
-    assert_eq!(expanded_running[1], "   │ args  json");
+    assert_eq!(expanded_running[1], "  │ args  json");
     assert!(
         expanded_running
             .iter()

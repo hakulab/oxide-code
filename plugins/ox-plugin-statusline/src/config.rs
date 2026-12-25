@@ -77,6 +77,20 @@ impl Default for GitConfig {
     }
 }
 
+/// Display options for the built-in `expanded` segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpandedConfig {
+    /// Show compact transcript view shortcut hints in `normal` view mode.
+    #[serde(default = "default_true")]
+    pub show_hint: bool,
+}
+
+impl Default for ExpandedConfig {
+    fn default() -> Self {
+        Self { show_hint: true }
+    }
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -429,6 +443,8 @@ pub struct StatusLineConfig {
     pub dir: DirConfig,
     /// Display options for the built-in `git` segment.
     pub git: GitConfig,
+    /// Display options for the built-in `expanded` segment.
+    pub expanded: ExpandedConfig,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -447,6 +463,8 @@ struct StatusLineConfigRepr {
     dir: DirConfig,
     #[serde(default)]
     git: GitConfig,
+    #[serde(default)]
+    expanded: ExpandedConfig,
 }
 
 impl From<StatusLineConfig> for StatusLineConfigRepr {
@@ -459,6 +477,7 @@ impl From<StatusLineConfig> for StatusLineConfigRepr {
             context_thresholds: cfg.context_thresholds,
             dir: cfg.dir,
             git: cfg.git,
+            expanded: cfg.expanded,
         }
     }
 }
@@ -490,6 +509,7 @@ impl TryFrom<StatusLineConfigRepr> for StatusLineConfig {
             context_thresholds: repr.context_thresholds,
             dir: repr.dir,
             git: repr.git,
+            expanded: repr.expanded,
         })
     }
 }
@@ -504,6 +524,7 @@ impl Default for StatusLineConfig {
             context_thresholds: ContextThresholds::default(),
             dir: DirConfig::default(),
             git: GitConfig::default(),
+            expanded: ExpandedConfig::default(),
         }
     }
 }

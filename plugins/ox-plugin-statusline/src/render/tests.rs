@@ -17,7 +17,8 @@ use crate::config::{
 use crate::git::GitInfo;
 use crate::protocol::{
     ContextInput, GlyphsInput, HitRegionAction, ModelInput, ResolvedTheme, SessionMode,
-    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode, resolve_theme,
+    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewHintsInput,
+    TranscriptViewMode, resolve_theme,
 };
 
 pub(super) fn sample_input() -> StatusLineInput {
@@ -40,6 +41,7 @@ pub(super) fn sample_input() -> StatusLineInput {
         width: 50,
         expanded: true,
         transcript_view: None,
+        view_hints: None,
         theme: ThemeInput::default(),
         glyphs: GlyphsInput::default(),
         config: Value::Null,
@@ -1397,6 +1399,121 @@ async fn statusline_engine_displays_main_repo_name_and_worktree_branch_in_linked
     let row0 = strip_ansi(&out.lines[0]);
     assert!(row0.contains("demo-repo"), "row0={row0:?}");
     assert!(row0.contains("wt:wt-alpha · feat/work"), "row0={row0:?}");
+}
+
+#[test]
+fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_when_narrow() {
+    let mut input = sample_input();
+    input.expanded = false;
+    input.transcript_view = Some(TranscriptViewMode::Normal);
+    input.view_hints = Some(TranscriptViewHintsInput {
+        expand: Some("Ctrl+O".to_owned()),
+        focus: Some("Alt+O".to_owned()),
+    });
+    input.width = 90;
+
+    for (style, ascii) in [
+        (StatusLineStyle::Pill, false),
+        (StatusLineStyle::Pill, true),
+        (StatusLineStyle::Plain, false),
+        (StatusLineStyle::Plain, true),
+        (StatusLineStyle::Powerline, false),
+        (StatusLineStyle::Powerline, true),
+    ] {
+        let mut case_input = input.clone();
+        case_input.glyphs.ascii = ascii;
+        let cfg = StatusLineConfig::default().with_style(style);
+        let out = render_statusline_output(&cfg, &case_input, &BTreeMap::new());
+        let plain = strip_ansi(&out.lines[0]);
+        let expected_hint = if ascii {
+            "Ctrl+O expand | Alt+O focus"
+        } else {
+            "Ctrl+O expand · Alt+O focus"
+        };
+        assert!(
+            plain.contains(expected_hint),
+            "style={style:?} ascii={ascii}: expected `{expected_hint}` in {plain:?}"
+        );
+        assert!(
+            !plain.contains(&format!("[{expected_hint}]")),
+            "style={style:?} ascii={ascii}: normal hint must not use ASCII brackets: {plain:?}"
+        );
+        assert!(
+            !plain.contains(&format!("< {expected_hint}")),
+            "style={style:?} ascii={ascii}: normal hint must not use powerline chevron: {plain:?}"
+        );
+        assert!(
+            out.regions.iter().all(|r| !matches!(
+                &r.action,
+                HitRegionAction::SlashCommand { command } if command.contains("expand")
+            )),
+            "expanded slot must not emit a hit region"
+        );
+    }
+
+    // Narrow width drops the priority-10 hint atomically before higher-priority segments.
+    let mut narrow = input.clone();
+    narrow.width = 40;
+    let narrow_out =
+        render_statusline_output(&StatusLineConfig::default(), &narrow, &BTreeMap::new());
+    let narrow_plain = strip_ansi(&narrow_out.lines[0]);
+    assert!(narrow_plain.contains("Test Model"));
+    assert!(narrow_plain.contains("21%"));
+    assert!(!narrow_plain.contains("Ctrl+O"));
+    assert!(!narrow_plain.contains("Alt+O"));
+
+    // show_hint = false suppresses Normal-view hints while keeping EXPANDED and FOCUS badges.
+    let mut no_hint_cfg = StatusLineConfig::default();
+    no_hint_cfg.expanded.show_hint = false;
+    let suppressed = render_statusline_line(&no_hint_cfg, &input, &BTreeMap::new());
+    assert!(!strip_ansi(&suppressed).contains("Ctrl+O"));
+
+    let mut focus_input = input.clone();
+    focus_input.transcript_view = Some(TranscriptViewMode::Focus);
+    let focus_line = render_statusline_line(&no_hint_cfg, &focus_input, &BTreeMap::new());
+    assert!(strip_ansi(&focus_line).contains("FOCUS"));
+
+    // ANSI and control sequences in view_hints are sanitized.
+    let mut dirty = input.clone();
+    dirty.view_hints = Some(TranscriptViewHintsInput {
+        expand: Some("\x1b[31mCtrl+O\x1b[0m".to_owned()),
+        focus: Some("Alt+O\x07".to_owned()),
+    });
+    let clean = strip_ansi(&render_statusline_line(
+        &StatusLineConfig::default(),
+        &dirty,
+        &BTreeMap::new(),
+    ));
+    assert!(clean.contains("Ctrl+O expand · Alt+O focus"));
+    assert!(!clean.contains('\x07'));
+
+    // Single-hint bound renders without a dangling separator, and whitespace-only hints omit.
+    let mut single_hint = input.clone();
+    single_hint.view_hints = Some(TranscriptViewHintsInput {
+        expand: Some("Ctrl+O".to_owned()),
+        focus: None,
+    });
+    let single_plain = strip_ansi(&render_statusline_line(
+        &StatusLineConfig::default(),
+        &single_hint,
+        &BTreeMap::new(),
+    ));
+    assert!(single_plain.contains("Ctrl+O expand"));
+    assert!(!single_plain.contains("·"));
+    assert!(!single_plain.contains("focus"));
+
+    let mut blank_hints = input;
+    blank_hints.view_hints = Some(TranscriptViewHintsInput {
+        expand: Some("   ".to_owned()),
+        focus: Some("\t\x1b[31m\x1b[0m".to_owned()),
+    });
+    let blank_plain = strip_ansi(&render_statusline_line(
+        &StatusLineConfig::default(),
+        &blank_hints,
+        &BTreeMap::new(),
+    ));
+    assert!(!blank_plain.contains("expand"));
+    assert!(!blank_plain.contains("focus"));
 }
 
 fn assert_context_region(

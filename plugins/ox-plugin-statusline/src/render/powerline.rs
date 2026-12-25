@@ -34,9 +34,10 @@ pub(super) fn render_powerline_bar(
         layout,
         |segment| {
             let (label, payload) = render_text_segment(segment, config, ctx, theme)?;
+            let overhead = if payload.is_plain { 1 } else { 3 };
             Some(CollectedSlot {
                 label,
-                overhead: 3,
+                overhead,
                 payload,
             })
         },
@@ -60,6 +61,26 @@ fn build_powerline_side(
 ) -> RenderedBar {
     let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
+        if slot.payload.is_plain {
+            let plain_style = theme.status_bar.patch(slot.payload.style);
+            let content_spans = render_label_spans(
+                &slot.label,
+                &slot.payload.ansi_spans,
+                plain_style,
+                slot.payload.override_style,
+            );
+            bar.push_region(slot.action.as_ref(), |bar| match side {
+                Side::Left => {
+                    bar.push_span(StyledSpan::styled(" ", theme.status_bar));
+                    bar.extend_spans(content_spans);
+                }
+                Side::Right => {
+                    bar.extend_spans(content_spans);
+                    bar.push_span(StyledSpan::styled(" ", theme.status_bar));
+                }
+            });
+            continue;
+        }
         let pill = slot_pill_style(slot, theme);
         let neighbor = match side {
             Side::Left => slots.get(idx + 1).map(|next| slot_pill_style(next, theme)),
@@ -102,6 +123,9 @@ fn build_powerline_side(
 
 fn slot_pill_style(slot: &SegmentSlot<RenderedSegment>, theme: &ResolvedTheme) -> Style {
     let mut pill = theme.status_bar;
+    if slot.payload.is_plain {
+        return pill;
+    }
     if let Some(bg) = slot
         .payload
         .override_style

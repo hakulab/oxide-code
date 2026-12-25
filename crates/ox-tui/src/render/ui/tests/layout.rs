@@ -32,7 +32,7 @@ use crate::notices::{Notice, NoticeAction, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
-    GlyphFrames, InputBorderStyle, LayoutSlot, TaskStripSegment, TuiConfig,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, TaskStripSegment, TuiConfig,
     load_builtin_tui_preset, resolve_tui_config,
 };
 use crate::style::theme::Theme;
@@ -2427,7 +2427,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized activity label expected in:\n{screen}"
     );
     assert!(
-        screen.contains("   ⣾ bash    tool") && !screen.contains("[31m"),
+        screen.contains("  ⣾ bash    tool") && !screen.contains("[31m"),
         "sanitized tool-call header expected without ANSI fragments in:\n{screen}"
     );
     assert!(
@@ -2984,4 +2984,175 @@ fn danger_notice_renders_bold_error_fg_without_reversed_or_special_key() {
     assert_eq!(cell.style().fg, app.theme().tool.error.fg);
     assert!(cell.modifier.contains(Modifier::BOLD));
     assert!(!cell.modifier.contains(Modifier::REVERSED));
+}
+
+#[test]
+fn shell_composer_mode_renders_badges_accents_placeholders_cursor_and_esc_clears_empty_prefix() {
+    let mut app = test_app();
+    let theme = app.theme().clone();
+
+    // Typing `!` enters context-injecting shell mode with SHELL badge and running accent.
+    app.handle_key(key(KeyCode::Char('!')));
+    let (buf, cursor) = render_frame(&app, 80, 12);
+    let screen = buffer_text(&buf);
+    assert!(screen.contains(" SHELL "), "screen:\n{screen}");
+    assert!(
+        screen.contains("Run shell command (output added to context)..."),
+        "screen:\n{screen}"
+    );
+    let (badge_x, badge_y) = find_text(&buf, " SHELL ");
+    assert_eq!(buf[(badge_x, badge_y)].style().fg, theme.tool.running.fg);
+    assert!(
+        buf[(badge_x, badge_y)]
+            .modifier
+            .contains(Modifier::REVERSED)
+    );
+    assert_eq!(cursor.x, 2, "cursor should sit right after `! `");
+
+    // Typing a second `!` switches to local shell mode with SHELL · LOCAL badge and title accent.
+    app.handle_key(key(KeyCode::Char('!')));
+    let (buf, cursor) = render_frame(&app, 80, 12);
+    let screen = buffer_text(&buf);
+    assert!(screen.contains(" SHELL · LOCAL "), "screen:\n{screen}");
+    assert!(
+        screen.contains("Run local shell command (not added to context)..."),
+        "screen:\n{screen}"
+    );
+    let (local_x, local_y) = find_text(&buf, " SHELL · LOCAL ");
+    assert_eq!(buf[(local_x, local_y)].style().fg, theme.overlay.title.fg);
+    assert_eq!(cursor.x, 3, "cursor should sit right after `!! `");
+
+    // Pressing Esc while idle with empty shell body clears the prefix back to prompt mode.
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.input(), "");
+
+    // Pressing Esc when a shell command body is present does NOT clear the draft.
+    app.set_input("!ls".to_owned());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.input(), "!ls");
+
+    // Navigation commands (Home, Ctrl+A, Left, WordLeft) clamp to body_offset so cursor
+    // never enters the hidden trigger prefix; Backspace at body_offset steps `!!` -> `!` -> "".
+    app.set_input("!!ls".to_owned());
+    app.handle_key(key(KeyCode::Home));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(ctrl('a'));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(key(KeyCode::Char('x')));
+    assert_eq!(app.input(), "!!xls");
+    app.handle_key(key(KeyCode::Home));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.input(), "!xls");
+    assert_eq!(app.cursor(), 1);
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.input(), "xls");
+    assert_eq!(app.cursor(), 0);
+
+    // Cursor placement inside a non-empty shell body with leading whitespace.
+    app.set_input("  !git".to_owned());
+    app.handle_key(key(KeyCode::Left));
+    let (buf, cursor) = render_frame(&app, 80, 12);
+    let screen = buffer_text(&buf);
+    assert!(screen.contains("! git"), "screen:\n{screen}");
+    assert_eq!(
+        cursor.x, 4,
+        "cursor before `t` in `  !git` should sit at col 4 (`! gi|t`)"
+    );
+
+    // Inline attachment tokens inside shell mode rebase spans by body_offset.
+    app.set_input("!".to_owned());
+    app.attach_bytes(&[1, 2, 3], "image/png", Some("shot.png".into()));
+    let (att_buf, _) = render_frame(&app, 80, 12);
+    let (tok_x, tok_y) = find_text(&att_buf, "Image #1: shot.png");
+    assert_eq!(
+        att_buf[(tok_x, tok_y)].style().fg,
+        theme.message.user_prefix.fg,
+        "inline attachment token in shell mode must keep attachment styling after offset rebase"
+    );
+
+    // Pressing Esc while busy with `!` does not swallow turn handling or clear the draft.
+    app.submit_user_message("busy".into(), Vec::new());
+    app.set_input("!".to_owned());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.input(), "!");
+
+    // ASCII preset uses ` SHELL | LOCAL ` separator.
+    let ascii_table = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg =
+        resolve_tui_config(None, Some(&ascii_table), &toml::Table::new()).expect("resolve ascii");
+    let mut ascii_app = test_app().with_tui_config(ascii_cfg);
+    ascii_app.set_input("!!".to_owned());
+    let ascii_screen = render_to_string(&ascii_app, 80, 12);
+    assert!(
+        ascii_screen.contains(" SHELL | LOCAL "),
+        "ascii screen:\n{ascii_screen}"
+    );
+}
+
+#[test]
+fn system_status_gap_breathes_in_normal_density_without_jumping_between_idle_and_busy() {
+    let overflow_body = (1..=12)
+        .map(|i| format!("transcript-line-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut app = test_app();
+    app.submit_user_message("hello".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(overflow_body.clone()));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+
+    let idle_buf = render_buffer(&app, 80, 14);
+    let (_, idle_last_y) = find_text(&idle_buf, "transcript-line-12");
+    let (_, idle_prompt_y) = find_text(&idle_buf, "❯ Ask anything");
+
+    // Transition to busy without adding new entries by emitting a tool spinner state.
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    let busy_buf = render_buffer(&app, 80, 14);
+    let (_, busy_activity_y) = find_text(&busy_buf, "Running read...");
+    let (_, busy_prompt_y) = find_text(&busy_buf, "❯ Working...");
+
+    assert_eq!(
+        idle_last_y,
+        busy_activity_y - 2,
+        "last transcript line should sit 1 breathing row above SystemStatusRow in Normal density"
+    );
+    assert_eq!(idle_prompt_y, busy_prompt_y);
+    assert!(
+        row_text(&busy_buf, busy_activity_y - 1).trim().is_empty(),
+        "1-row breathing gap should sit immediately above SystemStatusRow in Normal density"
+    );
+
+    // Compact density omits the breathing gap, placing the last transcript line directly above
+    // SystemStatusRow.
+    let mut compact_cfg = TuiConfig::default();
+    compact_cfg.chrome.density = Density::Compact;
+    let mut compact_app = test_app().with_tui_config(compact_cfg);
+    compact_app.submit_user_message("hello".into(), Vec::new());
+    compact_app.apply_agent_event(AgentEvent::TextDelta(overflow_body));
+    compact_app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    let compact_buf = render_buffer(&compact_app, 80, 14);
+    let (_, compact_last_y) = find_text(&compact_buf, "transcript-line-12");
+    assert_eq!(
+        compact_last_y,
+        busy_activity_y - 1,
+        "Compact density must omit the breathing gap and place the last transcript line directly above SystemStatusRow"
+    );
 }

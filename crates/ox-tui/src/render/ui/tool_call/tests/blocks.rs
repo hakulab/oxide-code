@@ -54,7 +54,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         out.len() > 1,
         "expanded metadata-only display should not be blank"
     );
-    assert_eq!(line_text(&out[1]), r#"   │ package = "ox""#);
+    assert_eq!(line_text(&out[1]), r#"  │ package = "ox""#);
 
     let empty_block_display = ToolDisplay::default().with_block(DisplayBlock::Text {
         title: None,
@@ -78,7 +78,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         },
         ctx,
     );
-    assert_eq!(line_text(&err_out[1]), "   │ permission denied");
+    assert_eq!(line_text(&err_out[1]), "  │ permission denied");
     assert_eq!(err_out[1].spans[1].style, theme.tool.error);
 
     let running_status = ToolCallStatus::Running(None);
@@ -149,7 +149,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         ctx,
     );
     assert_eq!(solo_out.len(), 2);
-    assert_eq!(line_text(&solo_out[1]), "   │ fallback line");
+    assert_eq!(line_text(&solo_out[1]), "  │ fallback line");
 
     let paired = ToolDisplay::default()
         .with_block(DisplayBlock::Markdown {
@@ -180,7 +180,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         ctx,
     );
     assert_eq!(paired_out.len(), 2);
-    assert_eq!(line_text(&paired_out[1]), "   │ real body");
+    assert_eq!(line_text(&paired_out[1]), "  │ real body");
 }
 
 #[test]
@@ -217,8 +217,8 @@ fn fallback_output_strips_trailing_newline_and_crlf() {
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
     assert_eq!(texts.len(), 3, "no spurious trailing gutter row: {texts:?}");
-    assert_eq!(texts[1], "   │ first line");
-    assert_eq!(texts[2], "   │ second line");
+    assert_eq!(texts[1], "  │ first line");
+    assert_eq!(texts[2], "  │ second line");
     assert!(texts.iter().all(|t| !t.contains('\r')));
 }
 
@@ -270,8 +270,8 @@ fn code_block_line_numbers_align_across_digit_width_transitions() {
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
     assert_eq!(texts.len(), 3, "standalone lang-only subheader is omitted");
-    assert_eq!(texts[1], "   │  9 │ let a = 1;");
-    assert_eq!(texts[2], "   │ 10 │ let b = 2;");
+    assert_eq!(texts[1], "  │  9 │ let a = 1;");
+    assert_eq!(texts[2], "  │ 10 │ let b = 2;");
 }
 
 #[test]
@@ -428,7 +428,7 @@ fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_cus
             let icon_col = display_col_of(&header, icon);
             assert_eq!(
                 icon_col,
-                glyphs.tool_expanded.width() + 2,
+                super::super::fold_marker_icon_col(&glyphs.tool_expanded),
                 "{case_name}/{status_name}: header={header:?}"
             );
 
@@ -572,7 +572,7 @@ fn diff_block_parses_hunks_highlights_per_hunk_and_separates_multiple_hunks() {
     );
 
     let texts: Vec<String> = out.iter().map(line_text).collect();
-    assert_eq!(texts[0], "▾  ✓ edit src/lib.rs  +2 -1  1.4s");
+    assert_eq!(texts[0], "▾ ✓ edit src/lib.rs  +2 -1  1.4s");
     assert!(
         out[0]
             .spans
@@ -591,14 +591,14 @@ fn diff_block_parses_hunks_highlights_per_hunk_and_separates_multiple_hunks() {
             .iter()
             .any(|s| s.content == "-1" && s.style.fg == theme.diff.removed.fg)
     );
-    assert_eq!(texts[1], "   │  9   fn first() {");
-    assert_eq!(texts[2], "   │ 10 -     let a = 1;");
-    assert_eq!(texts[3], "   │ 10 +     let a = 2;");
-    assert_eq!(texts[4], "   │ 11   }");
-    assert_eq!(texts[5], "   │  ⋮");
-    assert_eq!(texts[6], "   │ 40   fn second() {");
-    assert_eq!(texts[7], "   │ 41 +     let b = 3;");
-    assert_eq!(texts[8], "   │ 42   }");
+    assert_eq!(texts[1], "  │  9   fn first() {");
+    assert_eq!(texts[2], "  │ 10 -     let a = 1;");
+    assert_eq!(texts[3], "  │ 10 +     let a = 2;");
+    assert_eq!(texts[4], "  │ 11   }");
+    assert_eq!(texts[5], "  │  ⋮");
+    assert_eq!(texts[6], "  │ 40   fn second() {");
+    assert_eq!(texts[7], "  │ 41 +     let b = 3;");
+    assert_eq!(texts[8], "  │ 42   }");
 
     assert!(out[3].spans.iter().any(|s| {
         s.content == "2" && s.style.fg == theme.code.number.fg && s.style.bg == theme.diff.added.bg
@@ -674,13 +674,13 @@ fn diff_block_sanitizes_ansi_escapes_in_fallback_and_plain_hunks() {
     assert_eq!(
         &texts[1..],
         [
-            "   | -old text",
-            "   | +new red    value",
-            "   | ",
-            "   | 1   context text",
-            "   | 2 - old red    value",
-            "   | 2 + new text",
-            r"   |     \ No newline at end of file",
+            "  | -old text",
+            "  | +new red    value",
+            "  | ",
+            "  | 1   context text",
+            "  | 2 - old red    value",
+            "  | 2 + new text",
+            r"  |     \ No newline at end of file",
         ]
     );
 }
@@ -797,9 +797,9 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
         },
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
-    assert_eq!(texts[1], "   │ other.txt +1 -1");
-    assert_eq!(texts[2], "   │ -old");
-    assert_eq!(texts[3], "   │ +new");
+    assert_eq!(texts[1], "  │ other.txt +1 -1");
+    assert_eq!(texts[2], "  │ -old");
+    assert_eq!(texts[3], "  │ +new");
 
     let hunk_diff = ToolDisplay::default().with_block(DisplayBlock::Diff {
         path: Some("src/lib.rs".into()),
@@ -855,12 +855,12 @@ fn omitted_lines_truncation_notices_render_counts_and_ascii_fallback() {
     let status = ToolCallStatus::Ok(String::new());
 
     for (ascii, omitted, expected) in [
-        (false, Some(1), "   │ \u{2026} +1 more line"),
-        (false, Some(42), "   │ \u{2026} +42 more lines"),
-        (false, None, "   │ \u{2026} (truncated)"),
-        (true, Some(1), "   | ... +1 more line"),
-        (true, Some(7), "   | ... +7 more lines"),
-        (true, None, "   | ... (truncated)"),
+        (false, Some(1), "  │ \u{2026} +1 more line"),
+        (false, Some(42), "  │ \u{2026} +42 more lines"),
+        (false, None, "  │ \u{2026} (truncated)"),
+        (true, Some(1), "  | ... +1 more line"),
+        (true, Some(7), "  | ... +7 more lines"),
+        (true, None, "  | ... (truncated)"),
     ] {
         let display = ToolDisplay::default().with_block(DisplayBlock::Text {
             title: None,
@@ -931,7 +931,7 @@ fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
         ctx,
     );
     let json_texts: Vec<String> = json_out.iter().map(line_text).collect();
-    assert_eq!(json_texts[1], "   │ {");
+    assert_eq!(json_texts[1], "  │ {");
     assert!(json_texts.iter().any(|l| l.contains(r#""count": 3"#)));
     assert!(
         json_out
@@ -955,7 +955,7 @@ fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
         },
         ctx,
     );
-    assert_eq!(line_text(&ansi_out[1]), "   │ ok    val");
+    assert_eq!(line_text(&ansi_out[1]), "  │ ok    val");
 }
 
 #[test]
@@ -1124,12 +1124,12 @@ fn expanded_block_headers_sanitize_ansi_and_control_characters() {
     }
 
     for expected_header in [
-        "   │ text title",
-        "   │ code title  rs",
-        "   │ md title",
-        "   │ fields title",
-        "   │ field key: field value",
-        "   │ src/ lib.rs +1 -0",
+        "  │ text title",
+        "  │ code title  rs",
+        "  │ md title",
+        "  │ fields title",
+        "  │ field key: field value",
+        "  │ src/ lib.rs +1 -0",
     ] {
         assert!(
             lines.iter().any(|line| line == expected_header),
@@ -1311,7 +1311,7 @@ fn preview_badge_normalizes_status_separator_for_ascii_and_empty_expanded_omits_
         "expected ASCII separator in preview badge: {header:?}"
     );
     assert!(
-        header.starts_with("   "),
+        header.starts_with("  "),
         "expanded empty-body tool call must replace chevron with blank spacer: {header:?}"
     );
 }
@@ -1342,15 +1342,15 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
     let collapsed_res =
         render_tool_call_with_action(&mut collapsed, subagent_call, make_ctx(false), true);
     assert!(collapsed_res.toggleable);
-    assert!(line_text(&collapsed[0]).starts_with("▸  * invoke_subagent"));
+    assert!(line_text(&collapsed[0]).starts_with("▸ * invoke_subagent"));
 
     let mut expanded = Vec::new();
     let expanded_res =
         render_tool_call_with_action(&mut expanded, subagent_call, make_ctx(true), true);
     assert!(expanded_res.toggleable);
     let expanded_lines: Vec<String> = expanded.iter().map(line_text).collect();
-    assert!(expanded_lines[0].starts_with("▾  * invoke_subagent"));
-    assert_eq!(expanded_lines[1], "   │ args  json");
+    assert!(expanded_lines[0].starts_with("▾ * invoke_subagent"));
+    assert_eq!(expanded_lines[1], "  │ args  json");
     assert!(
         expanded_lines
             .iter()
@@ -1380,9 +1380,9 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
         render_tool_call_with_action(&mut bash_expanded, bash_call, make_ctx(true), true);
     assert!(bash_res.toggleable);
     let bash_lines: Vec<String> = bash_expanded.iter().map(line_text).collect();
-    assert!(bash_lines[0].starts_with("▾  * bash cargo test --workspace"));
-    assert_eq!(bash_lines[1], "   │ command");
-    assert_eq!(bash_lines[2], "   │ cargo test --workspace");
+    assert!(bash_lines[0].starts_with("▾ * bash cargo test --workspace"));
+    assert_eq!(bash_lines[1], "  │ command");
+    assert_eq!(bash_lines[2], "  │ cargo test --workspace");
 
     let mut bash_viewer = Vec::new();
     render_tool_call_full(&mut bash_viewer, bash_call, &theme, 80, false, 100);
@@ -1394,9 +1394,9 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
     let raw_res = render_tool_call_with_action(&mut raw_expanded, raw_call, make_ctx(true), true);
     assert!(raw_res.toggleable);
     let raw_lines: Vec<String> = raw_expanded.iter().map(line_text).collect();
-    assert!(raw_lines[0].starts_with("▾  * custom --raw-flag=1"));
-    assert_eq!(raw_lines[1], "   │ args");
-    assert_eq!(raw_lines[2], "   │ --raw-flag=1");
+    assert!(raw_lines[0].starts_with("▾ * custom --raw-flag=1"));
+    assert_eq!(raw_lines[1], "  │ args");
+    assert_eq!(raw_lines[2], "  │ --raw-flag=1");
 
     let mut raw_viewer = Vec::new();
     render_tool_call_full(&mut raw_viewer, raw_call, &theme, 80, false, 100);
@@ -1415,7 +1415,7 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
             assert_eq!(out.len(), 1);
             let header = line_text(&out[0]);
             assert!(
-                header.starts_with("   * noop"),
+                header.starts_with("  * noop"),
                 "empty running args {empty_args:?} (expanded={is_expanded}) must render blank marker: `{header}`"
             );
         }
@@ -1454,7 +1454,7 @@ fn whitespace_subagent_output_and_empty_hunk_diff_stay_consistent_across_states(
         assert_eq!(out.len(), 1);
         let header = line_text(&out[0]);
         assert!(
-            header.starts_with("   ✓ invoke_subagent"),
+            header.starts_with("  ✓ invoke_subagent"),
             "whitespace-only subagent output (expanded={is_expanded}) must render blank marker: `{header}`"
         );
     }
@@ -1480,14 +1480,14 @@ fn whitespace_subagent_output_and_empty_hunk_diff_stay_consistent_across_states(
     let collapsed_res =
         render_tool_call_with_action(&mut diff_collapsed, diff_call, make_ctx(false), true);
     assert!(collapsed_res.toggleable);
-    assert!(line_text(&diff_collapsed[0]).starts_with("▸  ✓ edit"));
+    assert!(line_text(&diff_collapsed[0]).starts_with("▸ ✓ edit"));
 
     let mut diff_expanded = Vec::new();
     let expanded_res =
         render_tool_call_with_action(&mut diff_expanded, diff_call, make_ctx(true), true);
     assert!(expanded_res.toggleable);
     let diff_lines: Vec<String> = diff_expanded.iter().map(line_text).collect();
-    assert!(diff_lines[0].starts_with("▾  ✓ edit"));
+    assert!(diff_lines[0].starts_with("▾ ✓ edit"));
     assert!(
         diff_lines.iter().any(|l| l.contains("@@ -1,0 +1,0 @@")),
         "empty-hunk diff must fall back to raw diff lines: {diff_lines:?}"

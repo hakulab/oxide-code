@@ -3,7 +3,6 @@ source: crates/ox-tui/src/render/ui/tests/overlays.rs
 expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_filter\", empty_filter),])"
 ---
 === default ===
-│ page-down            │ PageDown                       │ Scroll transcript down by page │
 │ open-palette         │ Ctrl+Shift+P, Cmd+Shift+P      │ Open command palette           │
 │ open-editor          │ Ctrl+G, Ctrl+X Ctrl+E          │ Edit prompt in $VISUAL / $EDI… │
 │ open-rewind          │ Esc Esc                        │ Rewind conversation to an ear… │
@@ -13,6 +12,7 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │ toggle-side-chat     │ Alt+S                          │ Toggle or switch focus to the… │
 │ toggle-diff-pane     │ Ctrl+X Ctrl+D                  │ Toggle the git diff side pane  │
 │ toggle-mouse-capture │ (unbound)                      │ Toggle terminal mouse capture… │
+│ select-model         │ Alt+M                          │ Switch active model            │
 ╭ Command Palette (Enter run · Esc cancel) ──────────────────────────────────────────────╮
 │ ⌕  Type to filter...                                                                   │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
@@ -29,7 +29,6 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 ──────────────────────────────────────────────────────────────────────────────────────────
 
 === empty_filter ===
-│ page-down            │ PageDown                       │ Scroll transcript down by page │
 │ open-palette         │ Ctrl+Shift+P, Cmd+Shift+P      │ Open command palette           │
 │ open-editor          │ Ctrl+G, Ctrl+X Ctrl+E          │ Edit prompt in $VISUAL / $EDI… │
 │ open-rewind          │ Esc Esc                        │ Rewind conversation to an ear… │
@@ -44,6 +43,7 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │ cycle-session-mode   │ Shift+Tab                      │ Cycle session mode (Auto -> P… │
 │ detach-task          │ Ctrl+B Ctrl+B                  │ Move running foreground task … │
 │ dismiss-overlay      │ Esc                            │ Dismiss overlay                │
+│ suspend              │ Ctrl+Z                         │ Suspend TUI to background      │
 ╭ Command Palette (Enter run · Esc cancel) ──────────────────────────────────────────────╮
 │ ⌕  zzzz-no-match                                                                       │
 │ ────────────────────────────────────────────────────────────────────────────────────── │

@@ -13,6 +13,7 @@ use crate::hints::{HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::input::plain_char;
+use crate::input::trigger::parse_shell_prefix;
 
 pub(in crate::app) enum ChordStep {
     Exact(CommandId),
@@ -529,6 +530,13 @@ impl App {
             return DismissOutcome::Consumed(Some(AppAction::InterruptTurn));
         }
         if self.cancel_pending_submit() || self.cancel_pending_compact() {
+            return DismissOutcome::Consumed(None);
+        }
+        if !self.is_busy()
+            && parse_shell_prefix(self.composer.input.as_str(), self.tui_config.input.triggers)
+                .is_some_and(|prefix| prefix.body.is_empty())
+        {
+            self.composer.clear_all();
             return DismissOutcome::Consumed(None);
         }
         _ = self.dismiss_active_hint();

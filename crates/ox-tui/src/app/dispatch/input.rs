@@ -8,6 +8,7 @@ use crate::input::history::format_history_preview;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::Overlay;
 use crate::input::text_input::TextInput;
+use crate::input::trigger::parse_shell_prefix;
 
 impl App {
     #[cfg(test)]
@@ -28,9 +29,15 @@ impl App {
                 self.composer.reset_history_browsing();
                 self.activity.record_typing(now);
             }
-            CommandId::MoveCursorLeft => self.composer.move_left(),
+            CommandId::MoveCursorLeft => {
+                self.composer.move_left();
+                self.clamp_cursor_to_shell_body();
+            }
             CommandId::MoveCursorRight => self.composer.move_right(),
-            CommandId::MoveWordLeft => self.composer.move_word_left(),
+            CommandId::MoveWordLeft => {
+                self.composer.move_word_left();
+                self.clamp_cursor_to_shell_body();
+            }
             CommandId::MoveWordRight => self.composer.move_word_right(),
             CommandId::KillWordLeft => {
                 self.composer.kill_word_left();
@@ -67,7 +74,9 @@ impl App {
                 if self.composer.is_empty() && self.recall_pending_steering() {
                     return;
                 }
-                if !self.composer.move_up() {
+                if self.composer.move_up() {
+                    self.clamp_cursor_to_shell_body();
+                } else {
                     self.composer.history_prev();
                 }
             }
@@ -81,8 +90,19 @@ impl App {
                 if apply_text_input_command(&mut self.composer.input, other) {
                     self.composer.reset_history_browsing();
                     self.activity.record_typing(now);
+                } else if matches!(other, CommandId::MoveCursorHome | CommandId::MoveLineStart) {
+                    self.clamp_cursor_to_shell_body();
                 }
             }
+        }
+    }
+
+    fn clamp_cursor_to_shell_body(&mut self) {
+        if let Some(prefix) =
+            parse_shell_prefix(self.composer.input.as_str(), self.tui_config.input.triggers)
+            && self.composer.input.cursor() < prefix.body_offset
+        {
+            self.composer.input.set_cursor(prefix.body_offset);
         }
     }
 

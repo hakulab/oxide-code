@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use ox_core::context::effective_context_tokens;
 pub use ox_protocol::tui::{
     ContextInput, HitRegionAction, MAX_HIT_REGIONS, ModelInput, StatusLineInput, StatusLineOutput,
-    SurfaceHitRegion, ThemeInput,
+    SurfaceHitRegion, ThemeInput, TranscriptViewHintsInput,
 };
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Frame;
@@ -20,6 +20,7 @@ use serde_json::Value;
 
 pub use self::config::StatusLineConfig;
 use crate::app::{App, AppStatus};
+use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget, StatuslineSlashCommand};
 use crate::render::plugin_render::{
     glyphs_input_from_config, parse_single_ansi_line, theme_style_from_style,
@@ -123,6 +124,12 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         0
     };
 
+    let hints = TranscriptViewHintsInput {
+        expand: app.keymap().compact_label(CommandId::ToggleExpand),
+        focus: app.keymap().compact_label(CommandId::ToggleFocus),
+    };
+    let view_hints = (!hints.is_empty()).then_some(hints);
+
     StatusLineInput {
         cwd,
         model: ModelInput {
@@ -142,6 +149,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         width,
         expanded: app.expanded(),
         transcript_view: Some(app.transcript_view()),
+        view_hints,
         theme: theme_input_from_theme(app.theme()),
         glyphs: glyphs_input_from_config(&app.tui_config().glyphs),
         config,

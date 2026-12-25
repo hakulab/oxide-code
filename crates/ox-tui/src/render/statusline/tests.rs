@@ -24,11 +24,12 @@ use serde_json::{Value, json};
 use super::{
     ContextInput, HitRegionAction, MAX_EXTERNAL_STATUSLINE_LINES, MAX_HIT_REGIONS, ModelInput,
     RenderedStatusline, StatusLineConfig, StatusLineInput, StatusLineOutput, StatuslineHitRegion,
-    SurfaceHitRegion, ThemeInput, parse_ansi_lines, parse_single_ansi_line,
-    parse_statusline_regions, render_statusline, render_statusline_with_hits,
-    run_statusline_command, statusline_height, theme_input_from_theme,
+    SurfaceHitRegion, ThemeInput, TranscriptViewHintsInput, parse_ansi_lines,
+    parse_single_ansi_line, parse_statusline_regions, render_statusline,
+    render_statusline_with_hits, run_statusline_command, statusline_height, theme_input_from_theme,
 };
 use crate::app::PluginLoadKind;
+use crate::input::keymap::{CommandId, KeySequence, Keymap};
 use crate::render::hit_map::{HitMap, HitTarget, StatuslineSlashCommand};
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
@@ -55,6 +56,7 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
         width: 80,
         expanded: false,
         transcript_view: None,
+        view_hints: None,
         theme: ThemeInput::default(),
         glyphs: GlyphsInput::default(),
         config: Value::Object(serde_json::Map::new()),
@@ -171,6 +173,7 @@ async fn run_statusline_command_passes_json_and_reads_stdout() {
         width: 100,
         expanded: true,
         transcript_view: None,
+        view_hints: None,
         theme: theme_input_from_theme(&Theme::default()),
         glyphs: GlyphsInput {
             ascii: false,
@@ -783,4 +786,43 @@ async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_comma
         ),
         "expected clicking $0.42 to dispatch /stats, got {action:?}"
     );
+}
+
+#[test]
+fn statusline_input_populates_compact_view_hints_from_keymap_and_honors_overrides() {
+    let default_app = test_app();
+    let default_input = default_app.statusline_input(100);
+    assert_eq!(
+        default_input.view_hints,
+        Some(TranscriptViewHintsInput {
+            expand: Some("Ctrl+O".to_owned()),
+            focus: Some("Alt+O".to_owned()),
+        })
+    );
+
+    let mut custom_keymap = Keymap::default();
+    custom_keymap.unbind_command(CommandId::ToggleExpand);
+    custom_keymap.bind(
+        "ctrl+x e".parse::<KeySequence>().expect("multi-chord"),
+        CommandId::ToggleExpand,
+    );
+    custom_keymap.bind(
+        "f6".parse::<KeySequence>().expect("single chord"),
+        CommandId::ToggleExpand,
+    );
+    custom_keymap.unbind_command(CommandId::ToggleFocus);
+    let custom_app = test_app().with_keymap(custom_keymap);
+    assert_eq!(
+        custom_app.statusline_input(100).view_hints,
+        Some(TranscriptViewHintsInput {
+            expand: Some("F6".to_owned()),
+            focus: None,
+        })
+    );
+
+    let mut unbound_keymap = Keymap::default();
+    unbound_keymap.unbind_command(CommandId::ToggleExpand);
+    unbound_keymap.unbind_command(CommandId::ToggleFocus);
+    let unbound_app = test_app().with_keymap(unbound_keymap);
+    assert_eq!(unbound_app.statusline_input(100).view_hints, None);
 }
