@@ -490,24 +490,24 @@ pub(in crate::runner) fn apply_single_plugin_task_outcome<B, H>(
                     apply_plugin_load_result(app, full, PluginLoadKind::Reload);
                 }
             }
-            host.sync_context_metadata(app);
-            reconcile_session_mode_after_plugin_load(app, host, PluginLoadKind::Reload);
         }
 
         SinglePluginPayload::Prepared(Err(err)) => {
             app.fail_single_plugin_prepare(&outcome.target, &format!("{err:#}"));
+            return;
         }
 
-        SinglePluginPayload::InPlace(Ok(client)) => {
-            app.apply_single_plugin_reload(&outcome.target, Some(client), None, true);
-            host.sync_context_metadata(app);
-            reconcile_session_mode_after_plugin_load(app, host, PluginLoadKind::Reload);
-        }
-
-        SinglePluginPayload::InPlace(Err(err)) => {
-            app.apply_single_plugin_reload(&outcome.target, None, Some(&err), true);
-        }
+        SinglePluginPayload::InPlace(result) => match result {
+            Ok(client) => {
+                app.apply_single_plugin_reload(&outcome.target, Some(client), None, true);
+            }
+            Err(err) => {
+                app.apply_single_plugin_reload(&outcome.target, None, Some(&err), true);
+            }
+        },
     }
+    host.sync_context_metadata(app);
+    reconcile_session_mode_after_plugin_load(app, host, PluginLoadKind::Reload);
 }
 
 pub(super) fn handle_restart_plugin_service<B, H>(

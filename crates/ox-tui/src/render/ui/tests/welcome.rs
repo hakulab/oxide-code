@@ -137,11 +137,29 @@ fn welcome_screen_click_recent_session_emits_switch_session_and_guards_stale_hit
         Some(AppAction::SwitchSession("s-2".to_owned()))
     );
 
-    // Submitting a turn dismisses the welcome screen; a stale hit before the next redraw must not
-    // emit `SwitchSession`.
+    // Submitting a turn dismisses the welcome screen, so a stale hit before the next redraw must
+    // not emit `SwitchSession`.
     app.submit_user_message("started".to_owned(), Vec::new());
     assert_eq!(app.handle_mouse(down), None);
     assert_eq!(app.handle_mouse(up), None);
+}
+
+#[test]
+fn welcome_screen_sanitizes_provider_and_model_display_name() {
+    let app = App::new(concat!("\x1b[31m", "model\nname\t1", "\x1b[0m"))
+        .with_provider(concat!("\x1b[32m", "provider\r\nname", "\x1b[0m"))
+        .with_cwd("/repo/ox");
+
+    let rendered = render_to_string(&app, 100, 18);
+
+    assert!(
+        rendered.contains("provider name/model name 1"),
+        "welcome identity must sanitize provider and model:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains('\x1b'),
+        "welcome identity must strip ANSI escapes:\n{rendered}"
+    );
 }
 
 #[test]

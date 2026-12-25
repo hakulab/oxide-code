@@ -18,7 +18,7 @@ When `ox` invokes `compaction/compact`, `ox-plugin-compaction` runs these steps:
 3. **Host completion**: Sends the resolved system prompt and formatted transcript back to the host via `host/complete`.
 4. **File tracking and summary sanitization**: Strips any model-echoed summary wrappers or XML metadata blocks from the reply, merges successful modified and read file paths with `previous_modified_files` and `previous_read_files` (omitting modified paths from `read_files` and skipping failed tool calls), and returns plain summary prose alongside structured `modified_files` and `read_files` arrays. The host renders the `<compaction-summary>` envelope one-way from the structured fields alongside active skills, subagent outputs, and the archived transcript pointer.
 
-See [`src/transcript.rs`](src/transcript.rs) for the character budget constant and tracked read / write tool names.
+See [`src/transcript.rs`][transcript-rs] for the character budget constant and tracked read / write tool names.
 
 ## Prompt Resolution
 
@@ -61,3 +61,4 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Methods]: ../../docs/reference/plugins/methods.md#compactioncompact
 [Template Placeholders]: ../../docs/reference/core/system-prompt.md#template-placeholders
+[transcript-rs]: src/transcript.rs

@@ -620,6 +620,57 @@ async fn failed_single_plugin_preparation_preserves_live_plugin_state() {
 }
 
 #[tokio::test]
+async fn failed_single_plugin_in_place_reload_syncs_context_and_reconciles_auto_mode() {
+    let mut manifest = PluginManifest::new("guard", "0.1.0");
+    manifest.capabilities.permission_classifier = true;
+    let guard = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect guard"),
+    );
+    let mut app = App::new(TEST_MODEL)
+        .with_plugins(vec![Arc::clone(&guard)])
+        .with_session_mode(SessionMode::Auto);
+    let sync_calls = Arc::new(AtomicUsize::new(0));
+    let sync_calls_hook = Arc::clone(&sync_calls);
+    let mode_changes = Arc::new(Mutex::new(Vec::new()));
+    let mode_changes_hook = Arc::clone(&mode_changes);
+    let mut host = TestHost::<TestBackend> {
+        on_sync_context_metadata: Box::new(move |_| {
+            sync_calls_hook.fetch_add(1, Ordering::SeqCst);
+        }),
+        on_set_session_mode: Box::new(move |mode| {
+            mode_changes_hook.lock().expect("lock").push(mode);
+        }),
+        ..TestHost::default()
+    };
+
+    app.begin_single_plugin_reload("guard".to_owned());
+    apply_single_plugin_task_outcome(
+        &mut app,
+        SinglePluginTaskOutcome {
+            target: "guard".to_owned(),
+            payload: SinglePluginPayload::InPlace(Err("restart crashed".to_owned())),
+        },
+        &mut host,
+    );
+
+    assert!(!app.is_reloading_plugin("guard"));
+    assert!(app.unavailable_plugins().contains("guard"));
+    assert_eq!(sync_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        app.session_mode(),
+        SessionMode::Manual,
+        "failing the sole permission classifier in place must fall back from Auto to Manual"
+    );
+    assert_eq!(
+        *mode_changes.lock().expect("lock"),
+        vec![SessionMode::Manual]
+    );
+}
+
+#[tokio::test]
 async fn single_reload_and_service_restart_guards_fallback_and_errors() {
     let alpha = mock_named_plugin("alpha").await;
     let beta = mock_named_plugin("beta").await;

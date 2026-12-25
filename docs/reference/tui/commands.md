@@ -30,7 +30,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/mouse [on \| off \| toggle]`           | Toggle or set terminal [mouse capture][mouse] for the current session without modifying `config.toml`, restoring native text selection when off              |
 | `/palette`                               | Open searchable command palette                                                                                                                              |
 | `/peers`                                 | List active in-process [peers][Subagents] and other running `ox` sessions                                                                                    |
-| `/plugin [reload]`                       | Open the [plugin][Official Plugins] and child-service status overlay. Use `reload` to reread plugin settings and command hooks, then restart plugins.        |
+| `/plugin [reload]`                       | Open the [plugin][Official Plugins] and child-service status overlay, or reread plugin settings and command hooks and restart plugins with `reload`          |
 | `/quit`                                  | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                                        |
 | `/recap`                                 | Generate a read-only session recap card without modifying history or invalidating the prompt cache (see [`[tui.recap]`][tui-recap])                          |
 | `/resume [id]`                           | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id`            |

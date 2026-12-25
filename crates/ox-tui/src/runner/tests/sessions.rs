@@ -1834,6 +1834,49 @@ async fn session_notices_use_configured_command_prefix() {
 }
 
 #[tokio::test]
+async fn ephemeral_clear_resets_session_state_and_syncs_context_metadata() {
+    let mut app = test_app().with_messages(vec![Message::user("ephemeral turn")]);
+    assert!(app.session_store().is_none());
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+
+    let reset_calls = Arc::new(AtomicUsize::new(0));
+    let reset_calls_hook = Arc::clone(&reset_calls);
+    let sync_calls = Arc::new(AtomicUsize::new(0));
+    let sync_calls_hook = Arc::clone(&sync_calls);
+    let detach_calls = Arc::new(AtomicUsize::new(0));
+    let detach_calls_hook = Arc::clone(&detach_calls);
+    let host = TestHost::<TestBackend> {
+        on_reset_session_state: Box::new(move || {
+            reset_calls_hook.fetch_add(1, Ordering::SeqCst);
+        }),
+        on_sync_context_metadata: Box::new(move |_| {
+            sync_calls_hook.fetch_add(1, Ordering::SeqCst);
+        }),
+        detach_session: Box::new(move || {
+            detach_calls_hook.fetch_add(1, Ordering::SeqCst);
+        }),
+        ..TestHost::default()
+    };
+
+    app.set_input("/clear".into());
+    let mut events = stream::iter([Ok(Event::Key(key(KeyCode::Enter)))]);
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut events,
+        &mut stream::pending(),
+        host,
+    )
+    .await
+    .expect("run_loop should clear ephemeral session");
+
+    assert_eq!(app.messages(), []);
+    assert_eq!(reset_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(sync_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(detach_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn agent_host_deferred_session_lifecycle_and_fork_behaviors() {
     let dir = tempfile::tempdir().expect("create tempdir");
 

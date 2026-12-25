@@ -12,8 +12,7 @@ Migrate a user's DeepSeek Harness (`DSH`) configuration, provider relays, skills
 
 ## Shared Workflow and References
 
-- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
-
+- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md].
 - Read the DSH migration guide before scanning or translating: `docs/guides/migrating/from-dsh.md`.
 
 ## Source Paths to Scan
@@ -60,4 +59,5 @@ Include unmapped DSH features with their tracking issues on `hakulab/oxide-code`
 
 - Desktop GUI frontend (`#1174`)
 - In-process Cordis plugins and compatibility bridges (`#1461`)
-- OS-level sandboxing (`#133`)
+
+[migration.md]: ../../references/migration.md

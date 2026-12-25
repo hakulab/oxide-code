@@ -13,8 +13,7 @@ Migrate a user's Codex CLI setup (`${CODEX_HOME:-~/.codex}/` and project-local `
 
 ## Shared Workflow and References
 
-- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
-
+- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md].
 - Read the Codex migration guide before scanning or translating: `docs/guides/migrating/from-codex.md`.
 
 ## Source Paths to Scan
@@ -64,6 +63,6 @@ Check both user-global and project-local paths (in the user's target workspace, 
 
 Include unmapped Codex features with their tracking issues on `hakulab/oxide-code` in the migration plan, and note that the user can re-run `/migrate-from-codex` after future `ox` releases:
 
-- OS-level Seatbelt / Landlock sandboxing (`#133`)
-- Pre-edit file snapshots (`#292`)
 - Config migrator and compatibility plugins (`#1461`)
+
+[migration.md]: ../../references/migration.md

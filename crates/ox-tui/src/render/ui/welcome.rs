@@ -170,10 +170,10 @@ fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Ve
     ];
 
     let model_style = theme.statusline.model.unwrap_or(theme.message.user_body);
-    let model_name = app.model_display_name();
-    let model_text = match app.provider().filter(|p| !p.is_empty()) {
+    let model_name = crate::sanitize_single_line_text(app.model_display_name()).unwrap_or_default();
+    let model_text = match app.provider().and_then(crate::sanitize_single_line_text) {
         Some(provider) => format!("{provider}/{model_name}"),
-        None => model_name.to_owned(),
+        None => model_name,
     };
     spans.push(Span::styled(model_text, model_style));
 

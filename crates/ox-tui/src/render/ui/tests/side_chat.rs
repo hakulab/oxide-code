@@ -342,6 +342,13 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
 
     config.chrome.activity_indicator = true;
     app = app.with_tui_config(config);
+    app.apply_side_chat_event(AgentEvent::ToolResult {
+        call_id: "call_1".into(),
+        name: "read".into(),
+        content: "fn main() {}".into(),
+        is_error: false,
+        display: None,
+    });
     app.apply_side_chat_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
@@ -357,6 +364,66 @@ fn side_chat_shows_elapsed_activity_or_header_spinner_until_done() {
     let next = render_to_string(&app, 150, 24);
     assert!(next.contains("Thinking... (0s)"));
     assert!(!next.contains("Running read..."));
+}
+
+#[test]
+fn side_chat_done_and_error_finalize_orphaned_running_tool_calls() {
+    let start = Instant::now();
+    let mut app = test_app().with_messages(vec![Message::user("main")]);
+    app.set_task_clock_override(Some(start));
+    app.open_side_chat(None, "Orphan check".into(), app.messages().to_vec(), 1);
+
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "call_done".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({"path": "a.rs"}),
+        summary: Some("a.rs".into()),
+    });
+    app.set_task_clock_override(Some(start + Duration::from_secs(3)));
+    app.apply_side_chat_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("main"), Message::assistant("done")],
+    });
+
+    let done_entries = &app.side_chat().expect("side chat").entries;
+    assert!(
+        done_entries.iter().any(|entry| matches!(
+            entry,
+            crate::app::TranscriptEntry::ToolCall {
+                id,
+                status: crate::app::ToolCallStatus::Error(msg),
+                duration: Some(elapsed),
+                ..
+            } if id == "call_done" && !msg.is_empty() && *elapsed == Duration::from_secs(3)
+        )),
+        "Done must finalize orphaned running tool call with frozen duration: {done_entries:?}"
+    );
+
+    let err_start = start + Duration::from_secs(10);
+    app.set_task_clock_override(Some(err_start));
+    app.apply_side_chat_event(AgentEvent::ToolCallStart {
+        id: "call_err".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({"command": "sleep 5"}),
+        summary: Some("sleep 5".into()),
+    });
+    app.set_task_clock_override(Some(err_start + Duration::from_secs(2)));
+    app.apply_side_chat_event(AgentEvent::Error("stream disconnected".into()));
+
+    let err_entries = &app.side_chat().expect("side chat").entries;
+    assert!(
+        err_entries.iter().any(|entry| matches!(
+            entry,
+            crate::app::TranscriptEntry::ToolCall {
+                id,
+                status: crate::app::ToolCallStatus::Error(msg),
+                duration: Some(elapsed),
+                ..
+            } if id == "call_err" && msg == "stream disconnected" && *elapsed == Duration::from_secs(2)
+        )),
+        "Error must finalize orphaned running tool call with frozen duration: {err_entries:?}"
+    );
 }
 
 #[test]

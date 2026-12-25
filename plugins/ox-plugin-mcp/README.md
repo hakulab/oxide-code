@@ -19,7 +19,7 @@ By default (`defer_tools = true`), `ox-plugin-mcp` omits full MCP tool schemas f
 
 Set `defer_tools = false` at the top level of the config file to load all MCP tool schemas eagerly, or set `defer_tools` on an individual server entry to override the top-level default for that server. Eager tools are omitted from the compact index, and the index itself is omitted when no deferred tools remain.
 
-After the model loads a tool's schema, `ox` includes it in subsequent turns. On auto-compaction, recently used schemas stay loaded within a character budget, and evicted tools return to the compact index so they can be reloaded later.
+After the model loads a tool's schema, `ox` includes it in subsequent turns. During compaction, recently used schemas stay loaded within a character budget, and evicted tools return to the compact index so they can be reloaded later.
 
 ## Configuration
 

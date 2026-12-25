@@ -7,7 +7,7 @@ use ox_core::plugin::PluginHint;
 use ox_sys::{fs as ox_fs, xdg};
 use serde::{Deserialize, Serialize};
 
-use crate::style::config::TuiHintsConfig;
+use crate::style::config::{TuiHintsConfig, TuiTriggerConfig};
 
 pub const TUI_HINTS_FILENAME: &str = "tui-hints.json";
 
@@ -127,6 +127,7 @@ pub struct HintRecord {
     pub shown_count: u32,
     /// Unix epoch milliseconds.
     pub last_shown_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub demonstrated: bool,
@@ -168,8 +169,14 @@ impl HintEngine {
     /// Populated with the built-in hint catalog.
     #[must_use]
     pub fn new(config: TuiHintsConfig) -> Self {
+        Self::with_triggers(config, TuiTriggerConfig::default())
+    }
+
+    /// Populated with the built-in hint catalog using configured trigger prefixes.
+    #[must_use]
+    pub fn with_triggers(config: TuiHintsConfig, triggers: TuiTriggerConfig) -> Self {
         let mut engine = Self::with_empty_catalog(config);
-        for spec in builtin_hints() {
+        for spec in builtin_hints(triggers) {
             engine.register(spec);
         }
         engine
@@ -197,6 +204,20 @@ impl HintEngine {
         self.config = config;
         if !self.config.enabled {
             self.active = None;
+        }
+    }
+
+    /// Updates built-in hint wording to match the configured trigger prefixes.
+    pub fn set_triggers(&mut self, triggers: TuiTriggerConfig) {
+        for updated in builtin_hints(triggers) {
+            if let Some(existing) = self.catalog.iter_mut().find(|spec| spec.id == updated.id) {
+                existing.text.clone_from(&updated.text);
+            }
+            if let Some(active) = self.active.as_mut()
+                && active.id == updated.id
+            {
+                active.text = updated.text;
+            }
         }
     }
 
@@ -447,7 +468,9 @@ impl HintEngine {
     }
 }
 
-fn builtin_hints() -> Vec<HintSpec> {
+fn builtin_hints(triggers: TuiTriggerConfig) -> Vec<HintSpec> {
+    let command_prefix = triggers.command;
+    let shell_prefix = triggers.shell;
     vec![
         HintSpec {
             id: HINT_ID_COLLAPSED_TOOLS.to_owned(),
@@ -457,7 +480,7 @@ fn builtin_hints() -> Vec<HintSpec> {
         },
         HintSpec {
             id: HINT_ID_TOOL_ERROR.to_owned(),
-            text: "Use /rewind to roll back to an earlier turn".to_owned(),
+            text: format!("Use {command_prefix}rewind to roll back to an earlier turn"),
             priority: 25,
             trigger: HintTrigger::OnToolError,
         },
@@ -470,7 +493,7 @@ fn builtin_hints() -> Vec<HintSpec> {
         },
         HintSpec {
             id: HINT_ID_SHELL_PREFIX.to_owned(),
-            text: "Prefix a prompt with ! to run a local shell command".to_owned(),
+            text: format!("Prefix a prompt with {shell_prefix} to run a local shell command"),
             priority: 5,
             trigger: HintTrigger::AfterTurnCount(1),
         },

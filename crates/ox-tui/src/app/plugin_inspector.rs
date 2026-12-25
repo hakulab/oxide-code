@@ -132,13 +132,13 @@ impl App {
             (
                 InspectorStatus::Warn,
                 summarize_plugin_manifest(manifest),
-                build_plugin_capability_details(manifest),
+                build_plugin_capability_details(manifest, self.command_prefix()),
             )
         } else {
             (
                 InspectorStatus::Ok,
                 summarize_plugin_manifest(manifest),
-                build_plugin_capability_details(manifest),
+                build_plugin_capability_details(manifest, self.command_prefix()),
             )
         };
 
@@ -312,7 +312,7 @@ fn summarize_plugin_manifest(manifest: &PluginManifest) -> String {
     }
 }
 
-fn build_plugin_capability_details(manifest: &PluginManifest) -> Vec<String> {
+fn build_plugin_capability_details(manifest: &PluginManifest, command_prefix: char) -> Vec<String> {
     let mut lines = Vec::new();
     if !manifest.tools.is_empty() {
         let names: Vec<&str> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
@@ -322,7 +322,7 @@ fn build_plugin_capability_details(manifest: &PluginManifest) -> Vec<String> {
         let names: Vec<String> = manifest
             .commands
             .iter()
-            .map(|c| format!("/{}", c.name))
+            .map(|c| format!("{command_prefix}{}", c.name))
             .collect();
         lines.push(format!("Commands ({}): {}", names.len(), names.join(", ")));
     }

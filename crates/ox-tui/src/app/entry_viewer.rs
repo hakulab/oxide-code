@@ -142,35 +142,16 @@ fn notification_copy_text(notifications: &[BackgroundNotification]) -> Option<St
         .iter()
         .filter_map(|item| {
             let (header, body) = match item {
-                BackgroundNotification::Subagent(n) => {
-                    let body = if n.detail.trim().is_empty() {
-                        n.summary.trim()
-                    } else {
-                        n.detail.trim()
-                    };
-                    (n.agent_name.as_str(), body.to_owned())
-                }
-                BackgroundNotification::Task(t) => {
-                    let mut lines = Vec::new();
-                    let text = t.detail.trim();
-                    if !text.is_empty() {
-                        lines.push(text.to_owned());
-                    }
-                    if let Some(path) = t
-                        .output_path
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|p| !p.is_empty())
-                    {
-                        lines.push(format!("Output log: {path}"));
-                    }
-                    let name = if t.label.trim().is_empty() {
-                        t.task_id.as_str()
-                    } else {
-                        t.label.as_str()
-                    };
-                    (name, lines.join("\n"))
-                }
+                BackgroundNotification::Subagent(n) => (
+                    n.agent_name.as_str(),
+                    crate::transcript::subagent_notification_body(n)
+                        .trim()
+                        .to_owned(),
+                ),
+                BackgroundNotification::Task(t) => (
+                    crate::transcript::task_notification_label(t),
+                    crate::transcript::task_notification_plain_body(t).unwrap_or_default(),
+                ),
             };
             if body.is_empty() {
                 None

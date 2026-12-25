@@ -245,7 +245,7 @@ For subprocess-backed plugins, `ox` monitors transport health and automatically 
 - If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail, directing users to run `/plugin reload`.
 - Custom stream-backed clients and plugins explicitly closed via `shutdown` never auto-restart.
 - In interactive TUI sessions, restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/3)...`), and exhaustion appends a transcript notice and a persistent unavailable pill.
-- Run `/plugin` to open the live plugin and child-service status overlay, or `/plugin reload` to restart and reload all configured plugins in the background, rewiring declared capabilities and clearing unavailable indicators on recovery.
+- Run `/plugin` to open the live plugin and child-service status overlay, or `/plugin reload` to reread plugin settings and command hooks from disk before restarting and reloading all configured plugins in the background (without changing session sandbox or attachment policy), rewiring declared capabilities and clearing unavailable indicators on recovery.
 
 ## Capability Requests
 
