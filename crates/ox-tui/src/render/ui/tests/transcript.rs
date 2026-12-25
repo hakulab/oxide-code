@@ -2088,6 +2088,42 @@ fn focus_view_formats_thinking_only_ascii_and_nonzero_duration() {
 }
 
 #[test]
+fn focus_view_sanitizes_tool_names_before_categorizing_and_formatting() {
+    let cfg = TuiConfig {
+        transcript_view: TranscriptViewMode::Focus,
+        ..TuiConfig::default()
+    };
+    let mut app = test_app().with_tui_config(cfg);
+
+    app.submit_user_message("run tools".into(), Vec::new());
+    push_focus_tool_result(
+        &mut app,
+        "t1",
+        concat!("\x1b[31m", "bash", "\x1b[0m"),
+        "ok",
+        false,
+    );
+    push_focus_tool_result(&mut app, "t2", "bash", "ok", false);
+    push_focus_tool_result(
+        &mut app,
+        "t3",
+        "\x1b]52;c;ZGF0YQ==\x07mcp__docs__search",
+        "ok",
+        false,
+    );
+
+    let rendered = render_to_string(&app, 100, 16);
+    assert!(
+        rendered.contains("▸ ✓ 3 tool calls (bash ×2, MCP)"),
+        "expected sanitized and coalesced Focus summary:\n{rendered}"
+    );
+    assert!(
+        !rendered.chars().any(|ch| ch.is_control() && ch != '\n'),
+        "Focus summary must not contain escape or control characters:\n{rendered:?}"
+    );
+}
+
+#[test]
 fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_view_modes() {
     let mut app = test_app();
     app.apply_agent_event(AgentEvent::ToolCallStart {

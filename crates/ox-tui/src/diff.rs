@@ -298,16 +298,15 @@ async fn run_git_stdout(cwd: &Path, args: &[&str]) -> Result<String, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let trimmed = stderr.trim();
-        if trimmed
-            .to_ascii_lowercase()
-            .contains("not a git repository")
-        {
+        let clean = crate::sanitize_body_line(trimmed);
+        if clean.to_ascii_lowercase().contains("not a git repository") {
             return Err("Not a git repository".to_owned());
         }
-        return Err(if trimmed.is_empty() {
+        return Err(if clean.is_empty() {
             format!("git exited with status {}", output.status)
         } else {
-            trimmed.lines().next().unwrap_or(trimmed).to_owned()
+            let first_line = trimmed.lines().next().unwrap_or(trimmed);
+            crate::sanitize_body_line(first_line).into_owned()
         });
     }
 

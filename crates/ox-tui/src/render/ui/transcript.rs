@@ -440,7 +440,7 @@ fn build_focus_summary_lines(
 
     let mut tool_count = 0usize;
     let mut thinking_count = 0usize;
-    let mut categories: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut categories: BTreeMap<Cow<'_, str>, usize> = BTreeMap::new();
     let mut total_duration = Duration::ZERO;
 
     for entry in run {
@@ -448,10 +448,11 @@ fn build_focus_summary_lines(
             TranscriptEntry::Thinking(_) => thinking_count += 1,
             TranscriptEntry::ToolCall { name, duration, .. } => {
                 tool_count += 1;
-                let category = if name.starts_with("mcp__") {
-                    "MCP"
+                let clean_name = crate::sanitize_body_line(name);
+                let category = if clean_name.starts_with("mcp__") {
+                    Cow::Borrowed("MCP")
                 } else {
-                    name.as_str()
+                    clean_name
                 };
                 *categories.entry(category).or_insert(0) += 1;
                 if let Some(dur) = duration {
@@ -464,16 +465,20 @@ fn build_focus_summary_lines(
 
     let muted = ctx.render.theme.chrome.muted;
     let line = if tool_count > 0 {
-        let mut ranked: Vec<(&str, usize)> = categories.into_iter().collect();
-        ranked.sort_by_key(|&(name, count)| (Reverse(count), name));
+        let mut ranked: Vec<(Cow<'_, str>, usize)> = categories.into_iter().collect();
+        ranked.sort_by(|(name_a, count_a), (name_b, count_b)| {
+            Reverse(*count_a)
+                .cmp(&Reverse(*count_b))
+                .then_with(|| name_a.cmp(name_b))
+        });
         let mut breakdown_parts: Vec<String> = ranked
             .iter()
             .take(MAX_BREAKDOWN_CATEGORIES)
-            .map(|&(name, count)| {
-                if count > 1 {
+            .map(|(name, count)| {
+                if *count > 1 {
                     format!("{name} {times}{count}")
                 } else {
-                    name.to_owned()
+                    name.as_ref().to_owned()
                 }
             })
             .collect();

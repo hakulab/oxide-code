@@ -208,152 +208,22 @@ fn assemble_rendered(cache: &MarkdownCache) -> RenderedMarkdown {
     }
 }
 
-/// Byte length of the longest closed-block prefix, stopping before blocks that a following line
-/// could still extend (fenced code blocks, `CommonMark` type 1-5 HTML blocks, multi-line Setext
-/// headings, GFM tables, loose lists, and indented code blocks).
-pub(super) fn complete_blocks_len(text: &str) -> usize {
-    let mut fence: Option<(u8, usize)> = None;
-    let mut html_block: Option<HtmlBlockKind> = None;
-    let mut in_list = false;
-    let mut in_indented_code = false;
-    let mut pending_blank_close: Option<usize> = None;
-    let mut last_closed = 0;
-    let mut offset = 0;
-    let mut prev_ended_newline = false;
-
-    for segment in text.split_inclusive('\n') {
-        offset += segment.len();
-        let has_newline = segment.ends_with('\n');
-        let without_lf = segment.strip_suffix('\n').unwrap_or(segment);
-        let line = without_lf.strip_suffix('\r').unwrap_or(without_lf);
-        let trimmed = line.trim_start();
-
-        if let Some((fence_char, fence_len)) = fence {
-            if is_fence_close(line, fence_char, fence_len) {
-                fence = None;
-            }
-            prev_ended_newline = has_newline;
-            continue;
-        }
-
-        if let Some(kind) = html_block {
-            if kind.is_closed_by(line) {
-                html_block = None;
-            }
-            prev_ended_newline = has_newline;
-            continue;
-        }
-
-        if trimmed.is_empty() {
-            if prev_ended_newline && has_newline {
-                if in_list || in_indented_code {
-                    pending_blank_close = Some(offset);
-                } else {
-                    last_closed = offset;
-                }
-            }
-            prev_ended_newline = has_newline;
-            continue;
-        }
-
-        if let Some(close_at) = pending_blank_close {
-            if has_newline {
-                let continues_list = in_list && (starts_indented(line) || is_list_item_start(line));
-                let continues_indented = in_indented_code && is_indented_code_line(line);
-                if !continues_list && !continues_indented {
-                    last_closed = close_at;
-                    in_list = false;
-                    in_indented_code = false;
-                }
-                pending_blank_close = None;
-            }
-        } else if in_indented_code && !is_indented_code_line(line) {
-            in_indented_code = false;
-        }
-
-        if let Some(opening) = detect_fence_open(line) {
-            fence = Some(opening);
-            prev_ended_newline = has_newline;
-            continue;
-        }
-
-        if let Some(kind) = detect_html_block_open(line) {
-            if !kind.is_closed_by(line) {
-                html_block = Some(kind);
-            }
-            prev_ended_newline = has_newline;
-            continue;
-        }
-
-        if !in_list && !in_indented_code {
-            if is_list_item_start(line) {
-                in_list = true;
-            } else if is_indented_code_line(line) {
-                in_indented_code = true;
-            }
-        }
-
-        prev_ended_newline = has_newline;
-    }
-
-    last_closed
+#[derive(Clone, Copy)]
+enum ContainerMarker {
+    Blockquote,
+    ListIndent(usize),
 }
 
-fn is_fence_close(line: &str, fence_char: u8, fence_len: usize) -> bool {
-    let Some(rest) = strip_up_to_3_spaces(line) else {
-        return false;
-    };
-    let run = rest.bytes().take_while(|&b| b == fence_char).count();
-    run >= fence_len && rest[run..].trim().is_empty()
+struct OpenFence {
+    ch: u8,
+    len: usize,
+    containers: Vec<ContainerMarker>,
 }
 
-fn starts_indented(line: &str) -> bool {
-    line.starts_with([' ', '\t'])
-}
-
-fn is_list_item_start(line: &str) -> bool {
-    let Some(rest) = strip_up_to_3_spaces(line) else {
-        return false;
-    };
-    let bytes = rest.as_bytes();
-    let Some(&first) = bytes.first() else {
-        return false;
-    };
-    if matches!(first, b'-' | b'*' | b'+') {
-        return matches!(bytes.get(1), None | Some(b' ' | b'\t'));
-    }
-    let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
-    (1..=9).contains(&digits)
-        && matches!(bytes.get(digits), Some(b'.' | b')'))
-        && matches!(bytes.get(digits + 1), None | Some(b' ' | b'\t'))
-}
-
-fn is_indented_code_line(line: &str) -> bool {
-    strip_up_to_3_spaces(line).is_none()
-}
-
-fn detect_fence_open(line: &str) -> Option<(u8, usize)> {
-    let rest = strip_up_to_3_spaces(line)?;
-    let first = *rest.as_bytes().first()?;
-    if !matches!(first, b'`' | b'~') {
-        return None;
-    }
-    let count = rest.bytes().take_while(|&b| b == first).count();
-    if count < 3 {
-        return None;
-    }
-    if first == b'`' && rest[count..].contains('`') {
-        return None;
-    }
-    Some((first, count))
-}
-
-fn strip_up_to_3_spaces(line: &str) -> Option<&str> {
-    let spaces = line.bytes().take_while(|&b| b == b' ').count();
-    if spaces > 3 || line.as_bytes().get(spaces) == Some(&b'\t') {
-        return None;
-    }
-    Some(&line[spaces..])
+enum FenceLine<'a> {
+    ClosedByContainer,
+    BlankInsideList,
+    Content { extra_spaces: usize, rest: &'a str },
 }
 
 #[derive(Clone, Copy)]
@@ -380,6 +250,351 @@ impl HtmlBlockKind {
             Self::Cdata => line.contains("]]>"),
         }
     }
+}
+
+/// Byte length of the longest closed-block prefix, stopping before any block a following line
+/// could still extend.
+pub(super) fn complete_blocks_len(text: &str) -> usize {
+    let mut fence: Option<OpenFence> = None;
+    let mut html_block: Option<HtmlBlockKind> = None;
+    let mut list_indent: Option<usize> = None;
+    let mut in_indented_code = false;
+    let mut pending_blank_close: Option<usize> = None;
+    let mut last_closed = 0;
+    let mut offset = 0;
+    let mut prev_ended_newline = false;
+
+    for segment in text.split_inclusive('\n') {
+        offset += segment.len();
+        let has_newline = segment.ends_with('\n');
+        let without_lf = segment.strip_suffix('\n').unwrap_or(segment);
+        let line = without_lf.strip_suffix('\r').unwrap_or(without_lf);
+        let trimmed = line.trim_start();
+
+        if let Some(open) = fence.as_ref() {
+            match match_open_fence_containers(line, &open.containers) {
+                FenceLine::Content { extra_spaces, rest } => {
+                    if is_fence_close(extra_spaces, rest, open.ch, open.len) {
+                        fence = None;
+                    }
+                    prev_ended_newline = has_newline;
+                    continue;
+                }
+                FenceLine::BlankInsideList => {
+                    prev_ended_newline = has_newline;
+                    continue;
+                }
+                FenceLine::ClosedByContainer => {
+                    fence = None;
+                }
+            }
+        }
+
+        if let Some(kind) = html_block {
+            if kind.is_closed_by(line) {
+                html_block = None;
+            }
+            prev_ended_newline = has_newline;
+            continue;
+        }
+
+        if trimmed.is_empty() {
+            if prev_ended_newline && has_newline {
+                if list_indent.is_some() || in_indented_code {
+                    pending_blank_close = Some(offset);
+                } else {
+                    last_closed = offset;
+                }
+            }
+            prev_ended_newline = has_newline;
+            continue;
+        }
+
+        if let Some(close_at) = pending_blank_close {
+            if has_newline {
+                let continues_list = list_indent.is_some()
+                    && (starts_indented(line) || strip_list_marker(0, line).is_some());
+                let continues_indented = in_indented_code && is_indented_code_line(line);
+                if !continues_list && !continues_indented {
+                    last_closed = close_at;
+                    list_indent = None;
+                    in_indented_code = false;
+                }
+                pending_blank_close = None;
+            }
+        } else if in_indented_code && !is_indented_code_line(line) {
+            in_indented_code = false;
+        }
+
+        if let Some((opening, opened_list_indent)) = detect_container_fence_open(line, list_indent)
+        {
+            if let Some(indent) = opened_list_indent {
+                list_indent = Some(indent);
+            } else if opening.containers.is_empty() {
+                list_indent = None;
+            }
+            fence = Some(opening);
+            prev_ended_newline = has_newline;
+            continue;
+        }
+
+        if let Some(kind) = detect_html_block_open(line) {
+            if !kind.is_closed_by(line) {
+                html_block = Some(kind);
+            }
+            prev_ended_newline = has_newline;
+            continue;
+        }
+
+        if let Some((indent, _, _)) = strip_list_marker(0, line) {
+            if !in_indented_code {
+                list_indent = Some(indent);
+            }
+        } else if list_indent.is_none() && !in_indented_code && is_indented_code_line(line) {
+            in_indented_code = true;
+        }
+
+        prev_ended_newline = has_newline;
+    }
+
+    last_closed
+}
+
+fn match_open_fence_containers<'a>(line: &'a str, containers: &[ContainerMarker]) -> FenceLine<'a> {
+    let mut rest = line;
+    let mut extra_spaces = 0usize;
+    for (idx, &marker) in containers.iter().enumerate() {
+        match marker {
+            ContainerMarker::Blockquote => {
+                let Some((next_extra, after)) = strip_blockquote_marker(extra_spaces, rest) else {
+                    return FenceLine::ClosedByContainer;
+                };
+                extra_spaces = next_extra;
+                rest = after;
+            }
+            ContainerMarker::ListIndent(indent) => {
+                if rest.trim().is_empty() {
+                    let has_inner_blockquote = containers[idx + 1..]
+                        .iter()
+                        .any(|m| matches!(m, ContainerMarker::Blockquote));
+                    return if has_inner_blockquote {
+                        FenceLine::ClosedByContainer
+                    } else {
+                        FenceLine::BlankInsideList
+                    };
+                }
+                let needed = indent.saturating_sub(extra_spaces);
+                let carried = extra_spaces.saturating_sub(indent);
+                let Some((next_extra, after)) = strip_indent(rest, needed) else {
+                    return FenceLine::ClosedByContainer;
+                };
+                extra_spaces = carried + next_extra;
+                rest = after;
+            }
+        }
+    }
+    FenceLine::Content { extra_spaces, rest }
+}
+
+fn detect_container_fence_open(
+    line: &str,
+    active_list_indent: Option<usize>,
+) -> Option<(OpenFence, Option<usize>)> {
+    let mut containers = Vec::new();
+    let mut rest = line;
+    let mut extra_spaces = 0usize;
+    let mut top_list_indent = None;
+
+    consume_container_markers(
+        &mut containers,
+        &mut extra_spaces,
+        &mut rest,
+        &mut top_list_indent,
+    );
+
+    if containers.is_empty()
+        && let Some(list_indent) = active_list_indent
+        && let Some((next_extra, after)) = strip_indent(rest, list_indent)
+    {
+        let mut nested_containers = vec![ContainerMarker::ListIndent(list_indent)];
+        let mut nested_extra = next_extra;
+        let mut nested_rest = after;
+        let mut unused_top = None;
+        consume_container_markers(
+            &mut nested_containers,
+            &mut nested_extra,
+            &mut nested_rest,
+            &mut unused_top,
+        );
+        if let Some((ch, len)) = detect_fence_open(nested_extra, nested_rest) {
+            return Some((
+                OpenFence {
+                    ch,
+                    len,
+                    containers: nested_containers,
+                },
+                None,
+            ));
+        }
+    }
+
+    let (ch, len) = detect_fence_open(extra_spaces, rest)?;
+    Some((
+        OpenFence {
+            ch,
+            len,
+            containers,
+        },
+        top_list_indent,
+    ))
+}
+
+fn consume_container_markers(
+    containers: &mut Vec<ContainerMarker>,
+    extra_spaces: &mut usize,
+    rest: &mut &str,
+    top_list_indent: &mut Option<usize>,
+) {
+    loop {
+        if let Some((next_extra, after)) = strip_blockquote_marker(*extra_spaces, rest) {
+            containers.push(ContainerMarker::Blockquote);
+            *extra_spaces = next_extra;
+            *rest = after;
+            continue;
+        }
+        if let Some((indent, next_extra, after)) = strip_list_marker(*extra_spaces, rest) {
+            if containers.is_empty() {
+                *top_list_indent = Some(indent);
+            }
+            containers.push(ContainerMarker::ListIndent(indent));
+            *extra_spaces = next_extra;
+            *rest = after;
+            continue;
+        }
+        break;
+    }
+}
+
+fn strip_blockquote_marker(extra_spaces: usize, line: &str) -> Option<(usize, &str)> {
+    let spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if extra_spaces + spaces > 3 || line.as_bytes().get(spaces) != Some(&b'>') {
+        return None;
+    }
+    let after = &line[spaces + 1..];
+    if let Some(rest) = after.strip_prefix(' ') {
+        Some((0, rest))
+    } else if let Some(rest) = after.strip_prefix('\t') {
+        Some((2, rest))
+    } else {
+        Some((0, after))
+    }
+}
+
+fn strip_list_marker(extra_spaces: usize, line: &str) -> Option<(usize, usize, &str)> {
+    let spaces = line.bytes().take_while(|&b| b == b' ').count();
+    let lead = extra_spaces + spaces;
+    if lead > 3 || line.as_bytes().get(spaces) == Some(&b'\t') {
+        return None;
+    }
+    let after_lead = &line[spaces..];
+    let bytes = after_lead.as_bytes();
+    let &first = bytes.first()?;
+
+    let marker_len = if matches!(first, b'-' | b'*' | b'+') {
+        1
+    } else {
+        let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
+        if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) {
+            digits + 1
+        } else {
+            return None;
+        }
+    };
+
+    match bytes.get(marker_len) {
+        None => Some((lead + marker_len + 1, 0, "")),
+        Some(b' ') => {
+            let after_spaces = bytes[marker_len..]
+                .iter()
+                .take_while(|&&b| b == b' ')
+                .count();
+            let rest_after = &after_lead[marker_len + after_spaces..];
+            if rest_after.is_empty() || after_spaces > 4 {
+                Some((lead + marker_len + 1, 0, &after_lead[marker_len + 1..]))
+            } else {
+                Some((lead + marker_len + after_spaces, 0, rest_after))
+            }
+        }
+        Some(b'\t') => Some((lead + marker_len + 1, 0, &after_lead[marker_len + 1..])),
+        Some(_) => None,
+    }
+}
+
+fn strip_indent(line: &str, min_indent: usize) -> Option<(usize, &str)> {
+    let mut col = 0usize;
+    let bytes = line.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() && col < min_indent {
+        match bytes[idx] {
+            b' ' => {
+                col += 1;
+                idx += 1;
+            }
+            b'\t' => {
+                col += 4 - (col % 4);
+                idx += 1;
+            }
+            _ => return None,
+        }
+    }
+    if col < min_indent {
+        return None;
+    }
+    Some((col - min_indent, &line[idx..]))
+}
+
+fn is_fence_close(extra_spaces: usize, line: &str, fence_char: u8, fence_len: usize) -> bool {
+    let Some(rest) = strip_up_to_3_spaces_with_extra(extra_spaces, line) else {
+        return false;
+    };
+    let run = rest.bytes().take_while(|&b| b == fence_char).count();
+    run >= fence_len && rest[run..].trim().is_empty()
+}
+
+fn starts_indented(line: &str) -> bool {
+    line.starts_with([' ', '\t'])
+}
+
+fn is_indented_code_line(line: &str) -> bool {
+    strip_up_to_3_spaces(line).is_none()
+}
+
+fn detect_fence_open(extra_spaces: usize, line: &str) -> Option<(u8, usize)> {
+    let rest = strip_up_to_3_spaces_with_extra(extra_spaces, line)?;
+    let first = *rest.as_bytes().first()?;
+    if !matches!(first, b'`' | b'~') {
+        return None;
+    }
+    let count = rest.bytes().take_while(|&b| b == first).count();
+    if count < 3 {
+        return None;
+    }
+    if first == b'`' && rest[count..].contains('`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+fn strip_up_to_3_spaces(line: &str) -> Option<&str> {
+    strip_up_to_3_spaces_with_extra(0, line)
+}
+
+fn strip_up_to_3_spaces_with_extra(extra_spaces: usize, line: &str) -> Option<&str> {
+    let spaces = line.bytes().take_while(|&b| b == b' ').count();
+    if extra_spaces + spaces > 3 || line.as_bytes().get(spaces) == Some(&b'\t') {
+        return None;
+    }
+    Some(&line[spaces..])
 }
 
 fn detect_html_block_open(line: &str) -> Option<HtmlBlockKind> {

@@ -1181,6 +1181,119 @@ fn render_markdown_incremental_matches_full_rendering_for_reference_links_and_ht
     assert_incremental_matches_full(&cases);
 }
 
+#[test]
+fn render_markdown_incremental_matches_full_rendering_for_container_fenced_code_blocks() {
+    let cases = [
+        (
+            "unordered list inline fence followed by plain fence with blank line",
+            indoc! {"
+                - ```rust
+                  fn first() {}
+                  ```
+
+                ```
+                let a = 1;
+
+                let b = 2;
+                ```
+
+                After.
+            "},
+        ),
+        (
+            "ordered list inline fence with 4-space closing fence and internal blank line",
+            indoc! {"
+                10. ```rust
+                    let x = 1;
+
+                    let y = 2;
+                    ```
+
+                ```
+                let c = 3;
+
+                let d = 4;
+                ```
+
+                Done.
+            "},
+        ),
+        (
+            "star plus and paren list markers with inline fences",
+            indoc! {"
+                * ```sh
+                  echo one
+                  ```
+
+                + ```sh
+                  echo two
+                  ```
+
+                1) ```sh
+                   echo three
+                   ```
+
+                Trailing paragraph.
+            "},
+        ),
+        (
+            "blockquote fence closed implicitly by blank line before plain fence",
+            indoc! {"
+                > ```rust
+                > let a = 1;
+
+                ```
+                let b = 2;
+
+                let c = 3;
+                ```
+
+                After blockquote.
+            "},
+        ),
+        (
+            "nested blockquote and list inline fence",
+            indoc! {"
+                > - ```rust
+                >   let nested = 1;
+                >
+                >   let nested_two = 2;
+                >   ```
+
+                Outside.
+            "},
+        ),
+    ];
+
+    let theme = Theme::default();
+    let opts = MarkdownOptions::new(&theme)
+        .width(Some(60))
+        .copy_label(Some("⧉ copy"));
+    for &(name, doc) in &cases {
+        for step in [1usize, 3, 7] {
+            let mut cache = MarkdownCache::new();
+            let mut cursor = 0;
+            while cursor < doc.len() {
+                let mut next = (cursor + step).min(doc.len());
+                while next < doc.len() && !doc.is_char_boundary(next) {
+                    next += 1;
+                }
+                let slice = &doc[..next];
+                let incremental =
+                    render_markdown_incremental_with_anchors(&mut cache, slice, &opts);
+                let expected = render_markdown_with_anchors(slice, &opts);
+                assert_eq!(
+                    incremental,
+                    expected,
+                    "{name}: mismatch at step={step}, len={next}/{}\nslice={slice:?}",
+                    doc.len()
+                );
+                cursor = next;
+            }
+        }
+    }
+}
+
 fn assert_incremental_matches_full(cases: &[(&str, &str)]) {
     let theme = Theme::default();
     let opts = MarkdownOptions::new(&theme).width(Some(60));

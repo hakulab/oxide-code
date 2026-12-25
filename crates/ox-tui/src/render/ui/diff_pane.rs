@@ -364,8 +364,9 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
 
     let width = usize::from(area.width);
     let wrapped: Vec<Line<'static>> = if let Some(err) = diff.error.as_deref() {
+        let clean = crate::sanitize_body_line(err).into_owned();
         wrap_lines(
-            &[Line::from(Span::styled(err.to_owned(), theme.chrome.muted))],
+            &[Line::from(Span::styled(clean, theme.chrome.muted))],
             width,
         )
     } else if let Some(snapshot) = diff.snapshot.as_ref() {

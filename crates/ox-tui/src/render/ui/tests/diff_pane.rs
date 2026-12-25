@@ -550,6 +550,34 @@ fn wide_side_pane_split_leaves_one_column_gap_for_diff_and_chat() {
     }
 }
 
+#[test]
+fn diff_pane_sanitizes_ansi_and_control_sequences_in_error_messages() {
+    let mut app = test_app().with_messages(vec![Message::user("hello")]);
+    let AppAction::RefreshDiff { generation, .. } = app.open_diff_pane(true) else {
+        panic!("expected RefreshDiff action");
+    };
+    app.apply_diff_refresh_result(
+        generation,
+        false,
+        Err(concat!(
+            "\x1b[31m",
+            "fatal:\x1b[0m \x1b]52;c;ZGF0YQ==\x07bad\tref\x07"
+        )
+        .into()),
+    );
+
+    let buf = render_buffer(&app, 120, 16);
+    let rendered = crate::test_support::buffer_text(&buf);
+    assert!(
+        rendered.contains("fatal: bad    ref"),
+        "expected sanitized git error text:\n{rendered}"
+    );
+    assert!(
+        !rendered.chars().any(|ch| ch.is_control() && ch != '\n'),
+        "diff pane error must not contain raw escape or control characters:\n{rendered:?}"
+    );
+}
+
 fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {
     let hits = app.hit_map().borrow();
     for y in 0..height {
