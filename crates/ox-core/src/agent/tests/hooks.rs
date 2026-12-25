@@ -971,6 +971,8 @@ async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_fail
     assert_eq!(turn_ok.is_error, Some(false));
     assert!(turn_ok.duration_ms.is_some());
     assert!(turn_ok.ttft_ms.is_some());
+    assert_eq!(turn_ok.is_subagent, Some(false));
+    assert_eq!(turn_ok.agent_profile, None);
     let usage = turn_ok.usage.as_ref().expect("usage on completed turn");
     assert_eq!(
         (
@@ -1004,8 +1006,6 @@ async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_fail
     assert_eq!(turn_err.is_error, Some(true));
     assert!(turn_err.duration_ms.is_some());
     assert_eq!(turn_err.ttft_ms, None);
-    assert_eq!(turn_ok.is_subagent, Some(false));
-    assert_eq!(turn_ok.agent_profile, None);
     assert_eq!(turn_err.is_subagent, Some(false));
     assert_eq!(turn_err.agent_profile, None);
 }
@@ -1026,9 +1026,9 @@ async fn turn_end_hook_reports_agent_profile_and_subagent_attribution() {
         cfg,
     )
     .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&client)]));
-    let _events: Vec<AgentEvent> = root
+    _ = root
         .run(vec![Message::user("check")], RunOptions::default())
-        .collect()
+        .collect::<Vec<_>>()
         .await;
 
     let teammate_wire = Arc::new(ScriptedWire::from_turns([text_turn("teammate reply")]));
@@ -1041,9 +1041,9 @@ async fn turn_end_hook_reports_agent_profile_and_subagent_attribution() {
         teammate_cfg,
     )
     .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![client]));
-    let _events: Vec<AgentEvent> = teammate
+    _ = teammate
         .run(vec![Message::user("work")], RunOptions::default())
-        .collect()
+        .collect::<Vec<_>>()
         .await;
 
     let hooks = recorded.lock().unwrap();

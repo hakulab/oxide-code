@@ -258,9 +258,10 @@ impl StatsStore {
                     ON tool_events (tool_name, ts_ms);
                 PRAGMA user_version = 1;
             "})?;
+        } else {
+            ensure_usage_event_columns(&tx)?;
         }
 
-        ensure_usage_event_columns(&tx)?;
         tx.commit()?;
         Ok(Self { conn })
     }

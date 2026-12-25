@@ -540,7 +540,7 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
         runtime
             .active_profile
             .as_ref()
-            .and_then(|profile| profile.system_prompt.clone())
+            .and_then(|active| active.profile.system_prompt.clone())
     });
     let req = Request {
         model: runtime.model.wire_model,

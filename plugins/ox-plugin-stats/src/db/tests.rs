@@ -8,6 +8,7 @@ use super::{
     CostCoverage, HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange, StatsReport, StatsStore,
     ToolEvent, UsageEvent, parse_ymd, query_stats_report, resolve_db_path,
 };
+use crate::test_support::{AttributionRow, read_attribution_rows};
 
 #[test]
 fn parse_range_accepts_supported_tokens_and_rejects_unknown() {
@@ -68,77 +69,12 @@ fn stats_store_rejects_future_schema_version() {
     assert_eq!(empty, StatsReport::default());
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct AttributionRow {
-    session_id: Option<String>,
-    project_root: Option<String>,
-    is_subagent: i64,
-    agent_profile: Option<String>,
-}
-
-fn read_attribution_rows(db_path: &Path) -> Vec<AttributionRow> {
-    let conn = rusqlite::Connection::open(db_path).expect("inspect sqlite");
-    conn.prepare(
-        "SELECT session_id, project_root, is_subagent, agent_profile FROM usage_events ORDER BY id ASC",
-    )
-    .expect("prepare select")
-    .query_map([], |row| {
-        Ok(AttributionRow {
-            session_id: row.get(0)?,
-            project_root: row.get(1)?,
-            is_subagent: row.get(2)?,
-            agent_profile: row.get(3)?,
-        })
-    })
-    .expect("query rows")
-    .collect::<Result<_, _>>()
-    .expect("collect rows")
-}
-
 #[test]
 fn stats_store_upgrades_legacy_v1_schema_in_place_without_losing_rows() {
     let dir = TempDir::new().expect("tempdir should be created");
     let db_path = dir.path().join("legacy-v1.db");
     let now_ms = 1_750_000_000_000_i64;
-
-    {
-        let conn = rusqlite::Connection::open(&db_path).expect("open legacy sqlite");
-        conn.execute_batch(indoc! {"
-            CREATE TABLE usage_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_ms INTEGER NOT NULL,
-                session_id TEXT,
-                provider TEXT NOT NULL,
-                model TEXT NOT NULL,
-                input_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                reasoning_tokens INTEGER NOT NULL DEFAULT 0,
-                cost_micros INTEGER,
-                duration_ms INTEGER,
-                ttft_ms INTEGER,
-                is_error INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE tool_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_ms INTEGER NOT NULL,
-                session_id TEXT,
-                tool_name TEXT NOT NULL,
-                is_error INTEGER NOT NULL DEFAULT 0,
-                duration_ms INTEGER,
-                output_bytes INTEGER
-            );
-            PRAGMA user_version = 1;
-        "})
-            .expect("seed legacy schema");
-        conn.execute(
-            "INSERT INTO usage_events (ts_ms, session_id, provider, model, input_tokens, output_tokens, is_error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
-            rusqlite::params![now_ms - 2_000, "legacy-session", "test-provider", "test-model", 300, 150],
-        )
-        .expect("insert legacy row");
-    }
+    seed_legacy_v1_db(&db_path, now_ms);
 
     let store = StatsStore::open(&db_path).expect("upgrade legacy v1 store");
     store
@@ -601,4 +537,54 @@ fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
     }
 
     (dir, db_path)
+}
+
+fn seed_legacy_v1_db(db_path: &Path, now_ms: i64) {
+    let conn = rusqlite::Connection::open(db_path).expect("open legacy sqlite");
+    conn.execute_batch(indoc! {"
+        CREATE TABLE usage_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts_ms INTEGER NOT NULL,
+            session_id TEXT,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+            reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_micros INTEGER,
+            duration_ms INTEGER,
+            ttft_ms INTEGER,
+            is_error INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE tool_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts_ms INTEGER NOT NULL,
+            session_id TEXT,
+            tool_name TEXT NOT NULL,
+            is_error INTEGER NOT NULL DEFAULT 0,
+            duration_ms INTEGER,
+            output_bytes INTEGER
+        );
+        PRAGMA user_version = 1;
+    "})
+        .expect("seed legacy schema");
+    conn.execute(
+        indoc! {"
+            INSERT INTO usage_events (
+                ts_ms, session_id, provider, model, input_tokens, output_tokens, is_error
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
+        "},
+        rusqlite::params![
+            now_ms - 2_000,
+            "legacy-session",
+            "test-provider",
+            "test-model",
+            300,
+            150
+        ],
+    )
+    .expect("insert legacy row");
 }

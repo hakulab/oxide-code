@@ -1850,9 +1850,12 @@ fn rebuild_agent_plugins_preserves_active_profile_system_prompt() {
     let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
 
     let mut runtime = test_resolved_runtime();
-    runtime.active_profile = Some(ox_core::config::AgentProfile {
-        system_prompt: Some("You are a strict auditor.".to_owned()),
-        ..ox_core::config::AgentProfile::default()
+    runtime.active_profile = Some(crate::runtime::ActiveProfile {
+        name: "auditor".to_owned(),
+        profile: ox_core::config::AgentProfile {
+            system_prompt: Some("You are a strict auditor.".to_owned()),
+            ..ox_core::config::AgentProfile::default()
+        },
     });
     let ws = WorkspaceRuntime {
         workdir: dir.path().to_path_buf(),
@@ -2084,7 +2087,6 @@ fn test_resolved_runtime() -> ResolvedRuntime {
             reasoning_effort: None,
             catalog_model: None,
         },
-        active_profile_name: None,
         active_profile: None,
         extensions: WorkspaceExtensions::default(),
         tui: RawTuiConfig::default(),

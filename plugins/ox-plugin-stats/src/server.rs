@@ -394,18 +394,6 @@ fn handle_hook_invoke(
     Ok(json!({}))
 }
 
-fn derive_project_root(cwd: &Path) -> Option<String> {
-    if cwd.as_os_str().is_empty() {
-        return None;
-    }
-    let normalized = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let root = normalized
-        .ancestors()
-        .find(|dir| dir.join(".git").exists())
-        .unwrap_or(&normalized);
-    Some(root.to_string_lossy().into_owned())
-}
-
 fn get_or_open_store<'a>(
     config_db_path: Option<&Path>,
     store: &'a mut Option<StatsStore>,
@@ -439,6 +427,18 @@ fn usd_to_micros(usd: f64) -> Option<i64> {
     } else {
         Some(rounded as i64)
     }
+}
+
+fn derive_project_root(cwd: &Path) -> Option<String> {
+    if cwd.as_os_str().is_empty() {
+        return None;
+    }
+    let normalized = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let root = normalized
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(&normalized);
+    Some(root.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

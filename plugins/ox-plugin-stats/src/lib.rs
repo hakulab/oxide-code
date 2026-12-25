@@ -12,6 +12,8 @@ mod metrics;
 mod open;
 mod report;
 mod server;
+#[cfg(test)]
+pub(crate) mod test_support;
 mod view;
 
 pub use db::{
