@@ -15,9 +15,9 @@ mod server;
 mod view;
 
 pub use db::{
-    DailyActivity, DailyTrendPoint, ModelUsageSummary, StatsDbError, StatsRange, StatsReport,
-    StatsStore, ToolEvent, ToolUsageSummary, UsageEvent, UsageSummary, default_stats_db_path,
-    query_stats_report,
+    CostCoverage, DailyActivity, DailyTrendPoint, ModelUsageSummary, StatsDbError, StatsRange,
+    StatsReport, StatsStore, ToolEvent, ToolUsageSummary, UsageEvent, UsageSummary,
+    default_stats_db_path, query_stats_report,
 };
 pub use html::{default_report_dir, render_html_report};
 pub use report::format_usage_markdown;

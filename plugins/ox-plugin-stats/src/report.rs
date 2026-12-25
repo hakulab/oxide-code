@@ -79,6 +79,7 @@ mod tests {
             cache_read_tokens: 3_000,
             cache_write_tokens: 200,
             cost_micros: Some(12_500),
+            priced_turns: 2,
             by_model: vec![
                 ModelUsageSummary {
                     model: "test-model".to_owned(),
@@ -94,6 +95,7 @@ mod tests {
                     avg_duration_ms: None,
                     avg_ttft_ms: None,
                     cost_micros: Some(12_500),
+                    priced_turns: 2,
                 },
                 ModelUsageSummary {
                     model: "test-model-alt".to_owned(),
@@ -109,6 +111,7 @@ mod tests {
                     avg_duration_ms: None,
                     avg_ttft_ms: None,
                     cost_micros: None,
+                    priced_turns: 0,
                 },
             ],
             ..UsageSummary::default()

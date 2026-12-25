@@ -116,6 +116,7 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
             avg_duration_ms: None,
             avg_ttft_ms: None,
             cost_micros: None,
+            priced_turns: 0,
         },
         ModelUsageSummary {
             model: "large-model".to_owned(),
@@ -131,6 +132,7 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
             avg_duration_ms: Some(1_200.0),
             avg_ttft_ms: Some(250.0),
             cost_micros: Some(500_000),
+            priced_turns: 10,
         },
     ];
     report.tools = vec![
@@ -331,6 +333,7 @@ fn sample_report() -> StatsReport {
             avg_ttft_ms: Some(320.0),
             output_tps: Some(45.2),
             cost_micros: Some(1_250_000),
+            priced_turns: 12,
             by_model: vec![ModelUsageSummary {
                 model: "test-model".to_owned(),
                 turns: 12,
@@ -345,6 +348,7 @@ fn sample_report() -> StatsReport {
                 avg_duration_ms: Some(1_850.0),
                 avg_ttft_ms: Some(320.0),
                 cost_micros: Some(1_250_000),
+                priced_turns: 12,
             }],
         },
         heatmap: vec![DailyActivity {

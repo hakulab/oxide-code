@@ -116,6 +116,14 @@ pub(crate) fn format_calls(calls: u64) -> String {
     }
 }
 
+pub(crate) fn format_turns(turns: u64) -> String {
+    if turns == 1 {
+        "1 turn".to_owned()
+    } else {
+        format!("{turns} turns")
+    }
+}
+
 pub(crate) fn format_display_timestamp(now_ms: i64) -> String {
     let dt = timestamp_to_datetime(now_ms);
     format!(
@@ -152,7 +160,7 @@ mod tests {
     use super::{
         format_bytes, format_calls, format_cost_usd, format_days, format_display_timestamp,
         format_duration_ms, format_filename_timestamp, format_int, format_opt, format_pct,
-        format_tokens, format_tps, format_tps_value,
+        format_tokens, format_tps, format_tps_value, format_turns,
     };
 
     #[test]
@@ -233,6 +241,9 @@ mod tests {
         assert_eq!(format_days(3), "3 days");
         assert_eq!(format_calls(1), "1 call");
         assert_eq!(format_calls(7), "7 calls");
+        assert_eq!(format_turns(0), "0 turns");
+        assert_eq!(format_turns(1), "1 turn");
+        assert_eq!(format_turns(2), "2 turns");
 
         assert_eq!(format_display_timestamp(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_filename_timestamp(0), "19700101-000000");

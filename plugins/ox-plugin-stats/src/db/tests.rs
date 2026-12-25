@@ -4,8 +4,8 @@ use tempfile::TempDir;
 
 use super::queries::{compute_streaks, format_days_to_ymd, quantize_intensity};
 use super::{
-    HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange, StatsReport, StatsStore, ToolEvent,
-    UsageEvent, parse_ymd, query_stats_report, resolve_db_path,
+    CostCoverage, HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange, StatsReport, StatsStore,
+    ToolEvent, UsageEvent, parse_ymd, query_stats_report, resolve_db_path,
 };
 
 #[test]
@@ -82,6 +82,15 @@ fn query_stats_report_aggregates_usage_and_tool_events() {
     assert_eq!(report.usage.output_tokens, 1_000);
     assert_eq!(report.usage.cache_read_tokens, 3_000);
     assert_eq!(report.usage.cost_micros, Some(15_000));
+    assert_eq!(report.usage.priced_turns, 1);
+    assert_eq!(
+        report.usage.cost_coverage(),
+        CostCoverage::Partial {
+            cost_micros: 15_000,
+            priced_turns: 1,
+            total_turns: 2,
+        }
+    );
     assert_eq!(report.usage.avg_duration_ms, Some(2_500.0));
     assert_eq!(report.usage.avg_ttft_ms, Some(300.0));
     assert!((report.usage.output_tps.expect("tps should be present") - 200.0).abs() < 1e-6);
@@ -97,10 +106,17 @@ fn query_stats_report_aggregates_usage_and_tool_events() {
 
     assert_eq!(report.usage.by_model.len(), 2);
     assert_eq!(report.usage.by_model[0].model, "test-model");
+    assert_eq!(report.usage.by_model[0].priced_turns, 1);
+    assert_eq!(
+        report.usage.by_model[0].cost_coverage(),
+        CostCoverage::Complete(15_000)
+    );
     assert_eq!(report.usage.by_model[0].error_turns, 0);
     assert_eq!(report.usage.by_model[0].avg_duration_ms, Some(2_000.0));
     assert_eq!(report.usage.by_model[0].avg_ttft_ms, Some(200.0));
     assert_eq!(report.usage.by_model[1].model, "test-model-alt");
+    assert_eq!(report.usage.by_model[1].priced_turns, 0);
+    assert_eq!(report.usage.by_model[1].cost_coverage(), CostCoverage::None);
     assert_eq!(report.usage.by_model[1].error_turns, 1);
     assert_eq!(report.usage.by_model[1].avg_duration_ms, Some(3_000.0));
     assert_eq!(report.usage.by_model[1].avg_ttft_ms, Some(400.0));
@@ -186,6 +202,84 @@ fn query_stats_report_excludes_rows_without_duration_from_output_tps() {
     assert_eq!(report.usage.output_tokens, 10_200);
     assert!((report.usage.output_tps.expect("overall tps") - 100.0).abs() < 1e-6);
     assert!((report.usage.by_model[0].output_tps.expect("model tps") - 100.0).abs() < 1e-6);
+}
+
+#[test]
+fn query_stats_report_distinguishes_mixed_zero_and_all_priced_zero_turns() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let now_ms = 1_750_000_000_000;
+
+    let mixed_path = dir.path().join("mixed-zero.db");
+    let mixed_store = StatsStore::open(&mixed_path).expect("mixed store should open");
+    for (offset, model, cost_micros) in [
+        (2_000, "local-model", Some(0)),
+        (1_000, "gateway-model", None),
+    ] {
+        mixed_store
+            .record_usage(&UsageEvent {
+                ts_ms: now_ms - offset,
+                session_id: Some("s1".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: model.to_owned(),
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros,
+                duration_ms: Some(1_000),
+                ttft_ms: None,
+                is_error: false,
+            })
+            .expect("mixed usage event should record");
+    }
+
+    let mixed = query_stats_report(&mixed_path, StatsRange::All, now_ms)
+        .expect("mixed-zero report should succeed");
+
+    assert_eq!(mixed.usage.turns, 2);
+    assert_eq!(mixed.usage.priced_turns, 1);
+    assert_eq!(
+        mixed.usage.cost_coverage(),
+        CostCoverage::Partial {
+            cost_micros: 0,
+            priced_turns: 1,
+            total_turns: 2,
+        }
+    );
+
+    let all_zero_path = dir.path().join("all-zero.db");
+    let all_zero_store = StatsStore::open(&all_zero_path).expect("all-zero store should open");
+    for offset in [2_000, 1_000] {
+        all_zero_store
+            .record_usage(&UsageEvent {
+                ts_ms: now_ms - offset,
+                session_id: Some("s1".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "local-model".to_owned(),
+                input_tokens: 100,
+                output_tokens: 50,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros: Some(0),
+                duration_ms: Some(1_000),
+                ttft_ms: None,
+                is_error: false,
+            })
+            .expect("zero-cost usage event should record");
+    }
+
+    let all_zero = query_stats_report(&all_zero_path, StatsRange::All, now_ms)
+        .expect("all-zero report should succeed");
+
+    assert_eq!(all_zero.usage.turns, 2);
+    assert_eq!(all_zero.usage.priced_turns, 2);
+    assert_eq!(all_zero.usage.cost_coverage(), CostCoverage::Complete(0));
+    assert_eq!(
+        all_zero.usage.by_model[0].cost_coverage(),
+        CostCoverage::Complete(0)
+    );
 }
 
 #[test]

@@ -333,6 +333,7 @@ fn preview_stats_report() -> StatsReport {
             avg_ttft_ms: Some(420.0),
             output_tps: Some(104.2),
             cost_micros: Some(241_500_000),
+            priced_turns: 1_840,
             by_model: vec![
                 ModelUsageSummary {
                     model: google.clone(),
@@ -348,6 +349,7 @@ fn preview_stats_report() -> StatsReport {
                     avg_duration_ms: None,
                     avg_ttft_ms: None,
                     cost_micros: Some(148_250_000),
+                    priced_turns: 980,
                 },
                 ModelUsageSummary {
                     model: anthropic,
@@ -363,6 +365,7 @@ fn preview_stats_report() -> StatsReport {
                     avg_duration_ms: None,
                     avg_ttft_ms: None,
                     cost_micros: Some(64_800_000),
+                    priced_turns: 520,
                 },
                 ModelUsageSummary {
                     model: openai,
@@ -378,6 +381,7 @@ fn preview_stats_report() -> StatsReport {
                     avg_duration_ms: None,
                     avg_ttft_ms: None,
                     cost_micros: Some(28_450_000),
+                    priced_turns: 340,
                 },
             ],
         },

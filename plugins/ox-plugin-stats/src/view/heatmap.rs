@@ -31,11 +31,10 @@ pub(super) fn render_heatmap_and_table(
     days: &[DailyActivity],
     table: &TableSpec,
     width: u16,
+    split_x: u16,
     ctx: DrawCtx,
 ) -> Vec<String> {
-    let left_w = u16::try_from(u32::from(width.saturating_sub(PAIR_GAP_WIDTH)) * 52 / 100)
-        .unwrap_or(width)
-        .max(28);
+    let left_w = split_x;
     let left_lines = heatmap_lines(days, left_w, ctx);
     let left_h = u16::try_from(left_lines.len()).unwrap_or(0);
     let height = left_h.max(table_height(table));

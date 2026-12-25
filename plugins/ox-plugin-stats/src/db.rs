@@ -307,6 +307,45 @@ impl StatsRange {
     }
 }
 
+/// Pricing coverage across recorded turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostCoverage {
+    /// No turns had a recorded cost.
+    None,
+    /// Only a subset of turns had a recorded cost.
+    Partial {
+        /// Sum of recorded costs in microdollars.
+        cost_micros: i64,
+        /// Number of turns with a recorded cost.
+        priced_turns: u64,
+        /// Total number of recorded turns.
+        total_turns: u64,
+    },
+    /// Every recorded turn had a recorded cost.
+    Complete(i64),
+}
+
+fn resolve_cost_coverage(
+    cost_micros: Option<i64>,
+    priced_turns: u64,
+    total_turns: u64,
+) -> CostCoverage {
+    let Some(cost_micros) = cost_micros else {
+        return CostCoverage::None;
+    };
+    if priced_turns == 0 {
+        CostCoverage::None
+    } else if priced_turns < total_turns {
+        CostCoverage::Partial {
+            cost_micros,
+            priced_turns,
+            total_turns,
+        }
+    } else {
+        CostCoverage::Complete(cost_micros)
+    }
+}
+
 /// Aggregated usage statistics for a single model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelUsageSummary {
@@ -336,6 +375,8 @@ pub struct ModelUsageSummary {
     pub avg_ttft_ms: Option<f64>,
     /// Total estimated cost in microdollars, when at least one turn was priced.
     pub cost_micros: Option<i64>,
+    /// Number of recorded turns with a recorded cost.
+    pub priced_turns: u64,
 }
 
 impl ModelUsageSummary {
@@ -345,6 +386,11 @@ impl ModelUsageSummary {
             .saturating_add(self.output_tokens)
             .saturating_add(self.cache_read_tokens)
             .saturating_add(self.cache_write_tokens)
+    }
+
+    /// Returns whether recorded costs cover none, part, or all of this model's turns.
+    pub fn cost_coverage(&self) -> CostCoverage {
+        resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
     }
 }
 
@@ -367,6 +413,8 @@ pub struct UsageSummary {
     pub cache_write_tokens: u64,
     /// Total estimated cost in microdollars, when at least one turn was priced.
     pub cost_micros: Option<i64>,
+    /// Number of recorded turns with a recorded cost.
+    pub priced_turns: u64,
     /// Mean turn duration in milliseconds, when turn duration is recorded.
     pub avg_duration_ms: Option<f64>,
     /// Mean time to first token in milliseconds, when TTFT metrics are recorded.
@@ -386,6 +434,11 @@ impl UsageSummary {
             .saturating_add(self.output_tokens)
             .saturating_add(self.cache_read_tokens)
             .saturating_add(self.cache_write_tokens)
+    }
+
+    /// Returns whether recorded costs cover none, part, or all of the window's turns.
+    pub fn cost_coverage(&self) -> CostCoverage {
+        resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
     }
 }
 

@@ -20,10 +20,10 @@ use self::heatmap::{render_heatmap, render_heatmap_and_table};
 use self::table::{TableSpec, render_table_lines};
 use self::theme::{Breakpoint, DrawCtx, ViewGlyphs, fg_only};
 pub use self::theme::{RenderContext, StatsTheme};
-use crate::db::{StatsRange, StatsReport, ToolUsageSummary, UsageSummary};
+use crate::db::{CostCoverage, StatsRange, StatsReport, ToolUsageSummary, UsageSummary};
 use crate::format::{
-    format_bytes, format_calls, format_cost_usd, format_days, format_duration_ms, format_opt,
-    format_pct, format_tokens, format_tps, format_tps_value,
+    EMPTY_METRIC, format_bytes, format_calls, format_cost_usd, format_days, format_duration_ms,
+    format_opt, format_pct, format_tokens, format_tps, format_tps_value, format_turns,
 };
 use crate::metrics::summarize_tools;
 
@@ -116,6 +116,7 @@ fn build_overview_tab(
                 &report.heatmap,
                 &highlights,
                 width,
+                wide_kpi_center_split_x(width, 3),
                 ctx,
             ));
         } else {
@@ -135,7 +136,11 @@ fn build_overview_tab(
                         m.model.clone(),
                         format_tokens(m.total_tokens()),
                         (m.share_pct / 100.0).clamp(0.0, 1.0),
-                        Some(format!("{}{sep}{} turns", format_pct(m.share_pct), m.turns)),
+                        Some(format!(
+                            "{}{sep}{}",
+                            format_pct(m.share_pct),
+                            format_turns(m.turns)
+                        )),
                     )
                 })
                 .collect();
@@ -227,6 +232,7 @@ fn build_tools_tab(
         let table = TableSpec {
             title: Some("Tool Breakdown"),
             show_header: true,
+            fill_width: false,
             columns: &[
                 ("Tool", Alignment::Left, 0),
                 ("Calls", Alignment::Right, 0),
@@ -301,9 +307,13 @@ type BarItem = (String, String, f64, Option<String>);
 
 fn build_kpi_items(usage: &UsageSummary, sep: &str) -> Vec<KpiItem> {
     let turns = if usage.error_turns > 0 {
-        format!("{} turns{sep}{} err", usage.turns, usage.error_turns)
+        format!(
+            "{}{sep}{} err",
+            format_turns(usage.turns),
+            usage.error_turns
+        )
     } else {
-        format!("{} turns", usage.turns)
+        format_turns(usage.turns)
     };
     let tokens = format!(
         "{} in{sep}{} out",
@@ -320,19 +330,38 @@ fn build_kpi_items(usage: &UsageSummary, sep: &str) -> Vec<KpiItem> {
         (None, Some(t)) => Some(format!("TTFT {}", format_duration_ms(t))),
         (None, None) => None,
     };
-    let fourth = if let Some(cost_micros) = usage.cost_micros {
-        let detail = match (usage.output_tps, latency) {
-            (Some(tps), Some(lat)) => Some(format!("{}{sep}{lat}", format_tps(tps))),
-            (Some(tps), None) => Some(format_tps(tps)),
-            (None, lat) => lat,
-        };
-        ("Est. Cost", format_cost_usd(cost_micros), detail)
-    } else {
-        (
+    let fourth = match usage.cost_coverage() {
+        CostCoverage::None | CostCoverage::Partial { cost_micros: 0, .. } => (
             "Output TPS",
             format_opt(usage.output_tps, format_tps),
             latency,
-        )
+        ),
+        CostCoverage::Partial {
+            cost_micros,
+            priced_turns,
+            total_turns,
+        } => {
+            let mut parts = vec![format!("{priced_turns}/{total_turns} priced")];
+            if let Some(tps) = usage.output_tps {
+                parts.push(format_tps(tps));
+            }
+            if let Some(lat) = latency {
+                parts.push(lat);
+            }
+            (
+                "Est. Cost",
+                format!("~{}", format_cost_usd(cost_micros)),
+                Some(parts.join(sep)),
+            )
+        }
+        CostCoverage::Complete(cost_micros) => {
+            let detail = match (usage.output_tps, latency) {
+                (Some(tps), Some(lat)) => Some(format!("{}{sep}{lat}", format_tps(tps))),
+                (Some(tps), None) => Some(format_tps(tps)),
+                (None, lat) => lat,
+            };
+            ("Est. Cost", format_cost_usd(cost_micros), detail)
+        }
     };
 
     vec![
@@ -349,6 +378,19 @@ fn build_kpi_items(usage: &UsageSummary, sep: &str) -> Vec<KpiItem> {
         ),
         fourth,
     ]
+}
+
+pub(super) fn wide_kpi_center_split_x(width: u16, sep_w: u16) -> u16 {
+    let constraints = [
+        Constraint::Fill(1),
+        Constraint::Length(sep_w),
+        Constraint::Fill(1),
+        Constraint::Length(sep_w),
+        Constraint::Fill(1),
+        Constraint::Length(sep_w),
+        Constraint::Fill(1),
+    ];
+    Layout::horizontal(constraints).split(Rect::new(0, 0, width, 1))[3].x
 }
 
 fn render_kpi_strip(items: &[KpiItem], width: u16, ctx: DrawCtx) -> Vec<String> {
@@ -577,6 +619,7 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
     TableSpec {
         title: Some("Highlights"),
         show_header: false,
+        fill_width: true,
         columns: &[
             ("Metric", Alignment::Left, 0),
             ("Value", Alignment::Right, 0),
@@ -588,10 +631,21 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
     }
 }
 
+fn format_cost_coverage(cov: CostCoverage) -> String {
+    match cov {
+        CostCoverage::Complete(cost_micros) => format_cost_usd(cost_micros),
+        CostCoverage::Partial { cost_micros: 0, .. } | CostCoverage::None => {
+            EMPTY_METRIC.to_owned()
+        }
+        CostCoverage::Partial { cost_micros, .. } => format!("~{}", format_cost_usd(cost_micros)),
+    }
+}
+
 fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
     TableSpec {
         title: Some("Model Breakdown"),
         show_header: true,
+        fill_width: false,
         columns: &[
             ("Model", Alignment::Left, 0),
             ("Turns", Alignment::Right, 1),
@@ -612,7 +666,7 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
                     format_tokens(m.output_tokens),
                     format_opt(m.cache_hit_pct, format_pct),
                     format_opt(m.output_tps, format_tps_value),
-                    format_opt(m.cost_micros, format_cost_usd),
+                    format_cost_coverage(m.cost_coverage()),
                 ]
             })
             .collect(),
@@ -624,7 +678,7 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
             format_tokens(usage.output_tokens),
             format_opt(usage.cache_hit_pct, format_pct),
             format_opt(usage.output_tps, format_tps_value),
-            format_opt(usage.cost_micros, format_cost_usd),
+            format_cost_coverage(usage.cost_coverage()),
         ]),
         post_footer_rows: Vec::new(),
     }

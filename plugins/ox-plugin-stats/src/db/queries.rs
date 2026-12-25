@@ -115,6 +115,7 @@ fn query_usage_summary(
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
                 COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
                 SUM(cost_micros) AS cost_micros,
+                COUNT(cost_micros) AS priced_turns,
                 COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
                 COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
                 AVG(duration_ms) AS avg_duration_ms,
@@ -132,10 +133,11 @@ fn query_usage_summary(
             let cache_read_tokens = non_neg_u64(row.get(5)?);
             let cache_write_tokens = non_neg_u64(row.get(6)?);
             let cost_micros: Option<i64> = row.get(7)?;
-            let timed_output_tokens = non_neg_u64(row.get(8)?);
-            let total_duration_ms = non_neg_u64(row.get(9)?);
-            let avg_duration_ms: Option<f64> = row.get(10)?;
-            let avg_ttft_ms: Option<f64> = row.get(11)?;
+            let priced_turns = non_neg_u64(row.get(8)?);
+            let timed_output_tokens = non_neg_u64(row.get(9)?);
+            let total_duration_ms = non_neg_u64(row.get(10)?);
+            let avg_duration_ms: Option<f64> = row.get(11)?;
+            let avg_ttft_ms: Option<f64> = row.get(12)?;
 
             Ok(UsageSummary {
                 sessions,
@@ -146,6 +148,7 @@ fn query_usage_summary(
                 cache_read_tokens,
                 cache_write_tokens,
                 cost_micros,
+                priced_turns,
                 avg_duration_ms,
                 avg_ttft_ms,
                 output_tps: compute_output_tps(timed_output_tokens, total_duration_ms),
@@ -183,6 +186,7 @@ fn query_model_summaries(
             COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             SUM(cost_micros) AS cost_micros,
+            COUNT(cost_micros) AS priced_turns,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
             AVG(duration_ms) AS avg_duration_ms,
@@ -207,10 +211,11 @@ fn query_model_summaries(
         let cache_read_tokens = non_neg_u64(row.get(5)?);
         let cache_write_tokens = non_neg_u64(row.get(6)?);
         let cost_micros: Option<i64> = row.get(7)?;
-        let timed_output_tokens = non_neg_u64(row.get(8)?);
-        let model_duration_ms = non_neg_u64(row.get(9)?);
-        let avg_duration_ms: Option<f64> = row.get(10)?;
-        let avg_ttft_ms: Option<f64> = row.get(11)?;
+        let priced_turns = non_neg_u64(row.get(8)?);
+        let timed_output_tokens = non_neg_u64(row.get(9)?);
+        let model_duration_ms = non_neg_u64(row.get(10)?);
+        let avg_duration_ms: Option<f64> = row.get(11)?;
+        let avg_ttft_ms: Option<f64> = row.get(12)?;
 
         let model_tokens = input_tokens
             .saturating_add(output_tokens)
@@ -242,6 +247,7 @@ fn query_model_summaries(
             avg_duration_ms,
             avg_ttft_ms,
             cost_micros,
+            priced_turns,
         })
     })?;
 
