@@ -625,8 +625,7 @@ impl Tool for AcpBashStopTool {
         }
     }
 
-    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let raw_args = args;
+    async fn execute(&self, ctx: &ToolContext, raw_args: Value) -> Result<ToolOutput, ToolError> {
         let args: BashStopArgs = serde_json::from_value(raw_args.clone())
             .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let task_id = args.task_id.trim();
