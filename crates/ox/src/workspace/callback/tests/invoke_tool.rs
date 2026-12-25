@@ -1135,8 +1135,9 @@ async fn host_invoke_tool_read_only_subagent_succeeds_across_modes_without_promp
         }),
     )
     .await;
-    assert!(!explicit_false.is_error, "{}", explicit_false.content);
-    assert_eq!(explicit_false.content, "explicit false flags ok");
+    let explicit_content = &explicit_false.content;
+    assert!(!explicit_false.is_error, "{explicit_content}");
+    assert_eq!(explicit_content, "explicit false flags ok");
     assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
     assert_eq!(*child_modes.lock().expect("lock child modes"), vec!["plan"]);
 
@@ -1153,8 +1154,9 @@ async fn host_invoke_tool_read_only_subagent_succeeds_across_modes_without_promp
     let headless = subagent_callback_fixture(dir.path(), &wire, BTreeMap::new());
     *headless.session_mode_handle().write().unwrap() = SessionMode::Manual;
     let headless_res = invoke_subagent_result(&headless, invoke_params).await;
-    assert!(!headless_res.is_error, "{}", headless_res.content);
-    assert_eq!(headless_res.content, "headless ok");
+    let headless_content = &headless_res.content;
+    assert!(!headless_res.is_error, "{headless_content}");
+    assert_eq!(headless_content, "headless ok");
 }
 
 #[tokio::test]
@@ -1235,10 +1237,10 @@ async fn host_invoke_tool_read_only_profiles_and_pre_tool_use_widening() {
     });
     let plan_blocked = invoke_subagent_result(&callback, read_only_call.clone()).await;
     assert!(plan_blocked.is_error);
+    let plan_content = &plan_blocked.content;
     assert!(
-        plan_blocked.content.contains("disabled in Plan mode"),
-        "unexpected widened Plan message: {}",
-        plan_blocked.content
+        plan_content.contains("disabled in Plan mode"),
+        "unexpected widened Plan message: {plan_content}"
     );
 
     *callback.session_mode_handle().write().unwrap() = SessionMode::Manual;
@@ -1736,17 +1738,6 @@ async fn invoke_with_mid_hook_tool_swap(
         .expect("invoke_tool should return response")
 }
 
-async fn invoke_subagent_result(
-    callback: &WorkspaceHostCallback,
-    params: Value,
-) -> HostInvokeToolResult {
-    let val = callback
-        .handle_request(HOST_METHOD_INVOKE_TOOL, params)
-        .await
-        .expect("invoke_tool returns structured result");
-    serde_json::from_value(val).expect("deserialize invoke_tool result")
-}
-
 fn subagent_callback_fixture(
     workdir: &std::path::Path,
     wire: &Arc<ScriptedWire>,
@@ -1782,6 +1773,17 @@ fn subagent_callback_fixture(
     callback.set_tools(Arc::new(root_tools));
     callback.set_base_spawner(spawner);
     callback
+}
+
+async fn invoke_subagent_result(
+    callback: &WorkspaceHostCallback,
+    params: Value,
+) -> HostInvokeToolResult {
+    let val = callback
+        .handle_request(HOST_METHOD_INVOKE_TOOL, params)
+        .await
+        .expect("invoke_tool returns structured result");
+    serde_json::from_value(val).expect("deserialize invoke_tool result")
 }
 
 struct CancellableWaitTool {

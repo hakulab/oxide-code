@@ -206,13 +206,8 @@ impl CompiledFileEdits {
         }
 
         for pattern in &self.overlay_allow_paths {
-            if overlay_pattern_matches(
-                pattern,
-                &target,
-                &canonical_cwd,
-                canonical_home.as_deref(),
-                protected_case_insensitive,
-            ) {
+            if overlay_pattern_matches(pattern, &target, &canonical_cwd, canonical_home.as_deref())
+            {
                 return Some(FileEditsDecision::Allow {
                     reason: format!("path matches [file_edits] allow_paths pattern `{pattern}`"),
                 });
@@ -240,56 +235,12 @@ fn pattern_matches(
     }
 
     if is_glob_pattern(pattern) {
-        let Some(glob_str) = build_canonical_glob(pattern, canonical_cwd, canonical_home) else {
-            return false;
-        };
-        let Ok(glob) = GlobBuilder::new(&glob_str)
-            .literal_separator(true)
-            .backslash_escape(true)
-            .case_insensitive(case_insensitive)
-            .build()
-        else {
-            return false;
-        };
-        return glob.compile_matcher().is_match(canonical_target);
-    }
-
-    let Some(canonical_root) = resolve_pattern_root(pattern, canonical_cwd, canonical_home) else {
-        return false;
-    };
-    path_starts_with(canonical_target, &canonical_root, case_insensitive)
-}
-
-fn overlay_pattern_matches(
-    pattern: &str,
-    canonical_target: &Path,
-    canonical_cwd: &Path,
-    canonical_home: Option<&Path>,
-    case_insensitive: bool,
-) -> bool {
-    if pattern == "*" || !path_starts_with(canonical_target, canonical_cwd, case_insensitive) {
-        return false;
-    }
-
-    if is_glob_pattern(pattern) {
-        let (static_prefix, glob_suffix) = split_glob_prefix(pattern);
-        if let Some(prefix) = static_prefix {
-            let Some(canonical_prefix) =
-                resolve_pattern_root(prefix, canonical_cwd, canonical_home)
-            else {
-                return false;
-            };
-            if !path_starts_with(&canonical_prefix, canonical_cwd, case_insensitive) {
-                return false;
-            }
-        } else if glob_suffix.starts_with("**/") {
-            return false;
-        }
-        return pattern_matches(
+        return glob_matches(
             pattern,
             canonical_target,
             canonical_cwd,
             canonical_home,
+            case_insensitive,
             false,
         );
     }
@@ -297,16 +248,62 @@ fn overlay_pattern_matches(
     let Some(canonical_root) = resolve_pattern_root(pattern, canonical_cwd, canonical_home) else {
         return false;
     };
-    path_starts_with(&canonical_root, canonical_cwd, case_insensitive)
-        && canonical_target.starts_with(&canonical_root)
+    if case_insensitive {
+        path_starts_with_case_insensitive(canonical_target, &canonical_root)
+    } else {
+        canonical_target.starts_with(&canonical_root)
+    }
 }
 
-fn path_starts_with(path: &Path, root: &Path, case_insensitive: bool) -> bool {
-    if case_insensitive {
-        path_starts_with_case_insensitive(path, root)
-    } else {
-        path.starts_with(root)
+fn overlay_pattern_matches(
+    pattern: &str,
+    canonical_target: &Path,
+    canonical_cwd: &Path,
+    canonical_home: Option<&Path>,
+) -> bool {
+    if pattern == "*" || !canonical_target.starts_with(canonical_cwd) {
+        return false;
     }
+
+    if is_glob_pattern(pattern) {
+        return glob_matches(
+            pattern,
+            canonical_target,
+            canonical_cwd,
+            canonical_home,
+            false,
+            true,
+        );
+    }
+
+    let Some(canonical_root) = resolve_pattern_root(pattern, canonical_cwd, canonical_home) else {
+        return false;
+    };
+    canonical_root.starts_with(canonical_cwd) && canonical_target.starts_with(&canonical_root)
+}
+
+fn glob_matches(
+    pattern: &str,
+    canonical_target: &Path,
+    canonical_cwd: &Path,
+    canonical_home: Option<&Path>,
+    case_insensitive: bool,
+    confine_to_cwd: bool,
+) -> bool {
+    let Some(glob_str) =
+        build_canonical_glob(pattern, canonical_cwd, canonical_home, confine_to_cwd)
+    else {
+        return false;
+    };
+    let Ok(glob) = GlobBuilder::new(&glob_str)
+        .literal_separator(true)
+        .backslash_escape(true)
+        .case_insensitive(case_insensitive)
+        .build()
+    else {
+        return false;
+    };
+    glob.compile_matcher().is_match(canonical_target)
 }
 
 /// Returns `true` when `pattern` contains glob metacharacters (`*`, `?`, `[`, or `{`).
@@ -318,12 +315,16 @@ fn build_canonical_glob(
     pattern: &str,
     canonical_cwd: &Path,
     canonical_home: Option<&Path>,
+    confine_to_cwd: bool,
 ) -> Option<String> {
     let (static_prefix, glob_suffix) = split_glob_prefix(pattern);
 
     match static_prefix {
         Some(prefix) => {
             let canonical_prefix = resolve_pattern_root(prefix, canonical_cwd, canonical_home)?;
+            if confine_to_cwd && !canonical_prefix.starts_with(canonical_cwd) {
+                return None;
+            }
             let escaped_prefix = escape_glob_literal(&canonical_prefix.to_string_lossy());
             if escaped_prefix.ends_with('/') {
                 Some(format!("{escaped_prefix}{glob_suffix}"))
@@ -331,7 +332,7 @@ fn build_canonical_glob(
                 Some(format!("{escaped_prefix}/{glob_suffix}"))
             }
         }
-        None if glob_suffix.starts_with("**/") => Some(glob_suffix.to_owned()),
+        None if glob_suffix.starts_with("**/") => (!confine_to_cwd).then(|| glob_suffix.to_owned()),
         None => {
             let escaped_cwd = escape_glob_literal(&canonical_cwd.to_string_lossy());
             if escaped_cwd.ends_with('/') {

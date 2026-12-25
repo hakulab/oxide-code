@@ -1618,14 +1618,12 @@ fn doctor_guard_policy_schema_stays_in_sync_with_ox_plugin_guard() {
         .iter()
         .find(|e| e.kind == GuardRuleKind::FileEdits)
         .expect("overlay file-edits entry");
+    let allow_len = expected_fe.effective_allow_paths().len();
+    let ask_len = expected_fe.effective_ask_paths().len();
+    let deny_len = expected_fe.effective_deny_paths().len();
     assert_eq!(
         overlay_fe_entry.effective_decision,
-        format!(
-            "allow {}, ask {}, deny {}",
-            expected_fe.effective_allow_paths().len(),
-            expected_fe.effective_ask_paths().len(),
-            expected_fe.effective_deny_paths().len(),
-        )
+        format!("allow {allow_len}, ask {ask_len}, deny {deny_len}")
     );
 }
 

@@ -29,13 +29,33 @@ struct LiveToolTargets {
     team: Option<Arc<TeamHandle>>,
 }
 
+impl LiveToolTargets {
+    fn resolve(
+        is_subagent: bool,
+        tools: Option<Arc<ToolRegistry>>,
+        base_spawner: Option<AgentSpawner>,
+        team: Option<Arc<TeamHandle>>,
+    ) -> Self {
+        let subagent_allowed = is_subagent
+            && tools
+                .as_ref()
+                .is_some_and(|registry| registry.get(INVOKE_SUBAGENT_TOOL_NAME).is_some());
+        let base_spawner = subagent_allowed.then_some(base_spawner).flatten();
+        let team = base_spawner.is_some().then_some(team).flatten();
+        Self {
+            tools,
+            base_spawner,
+            team,
+        }
+    }
+}
+
 struct ResolvedInvokeToolContext {
     workdir: PathBuf,
     trusted: Option<bool>,
     hooks: HookRunner,
     handler: Option<Arc<dyn PermissionHandler>>,
     subagent_handler: Option<Arc<dyn PermissionHandler>>,
-    targets: LiveToolTargets,
     session_mode: Arc<RwLock<SessionMode>>,
 }
 
@@ -112,7 +132,7 @@ impl WorkspaceHostCallback {
 
         let is_subagent = invoke.name == INVOKE_SUBAGENT_TOOL_NAME;
         let requested_session_id = invoke.session_id;
-        let resolved = self.resolve_invoke_tool_context(
+        let (resolved, initial_targets) = self.resolve_invoke_tool_context(
             plugin_name,
             requested_session_id.as_deref(),
             is_subagent,
@@ -125,8 +145,8 @@ impl WorkspaceHostCallback {
         let read_only = resolve_invoke_tool_read_only(
             &invoke.name,
             &arguments,
-            resolved.targets.tools.as_deref(),
-            resolved.targets.base_spawner.as_ref(),
+            initial_targets.tools.as_deref(),
+            initial_targets.base_spawner.as_ref(),
         );
 
         if session_mode == SessionMode::Plan && read_only != Some(true) {
@@ -307,27 +327,26 @@ impl WorkspaceHostCallback {
         plugin_name: &str,
         session_id: Option<&str>,
         is_subagent: bool,
-    ) -> ResolvedInvokeToolContext {
-        let session_ctx = self.session_context(session_id);
-        if let Some(ctx) = session_ctx {
+    ) -> (ResolvedInvokeToolContext, LiveToolTargets) {
+        if let Some(ctx) = self.session_context(session_id) {
             let hooks = ctx.context.hooks.without_plugin(plugin_name);
-            let subagent_allowed =
-                is_subagent && ctx.context.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
-            let base_spawner = subagent_allowed.then_some(ctx.context.base_spawner);
-            let team = base_spawner.is_some().then_some(ctx.context.team).flatten();
-            ResolvedInvokeToolContext {
-                workdir: ctx.context.workdir,
-                trusted: ctx.context.trusted,
-                hooks,
-                handler: Some(ctx.permission_handler),
-                subagent_handler: ctx.context.subagent_permission_handler,
-                targets: LiveToolTargets {
-                    tools: Some(ctx.context.tools),
-                    base_spawner,
-                    team,
+            let targets = LiveToolTargets::resolve(
+                is_subagent,
+                Some(ctx.context.tools),
+                Some(ctx.context.base_spawner),
+                ctx.context.team,
+            );
+            (
+                ResolvedInvokeToolContext {
+                    workdir: ctx.context.workdir,
+                    trusted: ctx.context.trusted,
+                    hooks,
+                    handler: Some(ctx.permission_handler),
+                    subagent_handler: ctx.context.subagent_permission_handler,
+                    session_mode: ctx.context.session_mode,
                 },
-                session_mode: ctx.context.session_mode,
-            }
+                targets,
+            )
         } else {
             let state = self.read_state();
             let hooks = state
@@ -335,58 +354,42 @@ impl WorkspaceHostCallback {
                 .as_ref()
                 .map(|runner| runner.without_plugin(plugin_name))
                 .unwrap_or_default();
-            let subagent_allowed = is_subagent
-                && state
-                    .tools
-                    .as_ref()
-                    .is_some_and(|tools| tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some());
-            let base_spawner = subagent_allowed
-                .then(|| state.base_spawner.clone())
-                .flatten();
-            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
-            ResolvedInvokeToolContext {
-                workdir: state.workdir.clone(),
-                trusted: state.trusted,
-                hooks,
-                handler: state.permission_handler.clone(),
-                subagent_handler: None,
-                targets: LiveToolTargets {
-                    tools: state.tools.clone(),
-                    base_spawner,
-                    team,
+            let targets = LiveToolTargets::resolve(
+                is_subagent,
+                state.tools.clone(),
+                state.base_spawner.clone(),
+                state.team.clone(),
+            );
+            (
+                ResolvedInvokeToolContext {
+                    workdir: state.workdir.clone(),
+                    trusted: state.trusted,
+                    hooks,
+                    handler: state.permission_handler.clone(),
+                    subagent_handler: None,
+                    session_mode: Arc::clone(&state.session_mode),
                 },
-                session_mode: Arc::clone(&state.session_mode),
-            }
+                targets,
+            )
         }
     }
 
     fn resolve_live_targets(&self, session_id: Option<&str>, is_subagent: bool) -> LiveToolTargets {
         if let Some(ctx) = self.session_context(session_id) {
-            let subagent_allowed =
-                is_subagent && ctx.context.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
-            let base_spawner = subagent_allowed.then_some(ctx.context.base_spawner);
-            let team = base_spawner.is_some().then_some(ctx.context.team).flatten();
-            LiveToolTargets {
-                tools: Some(ctx.context.tools),
-                base_spawner,
-                team,
-            }
+            LiveToolTargets::resolve(
+                is_subagent,
+                Some(ctx.context.tools),
+                Some(ctx.context.base_spawner),
+                ctx.context.team,
+            )
         } else {
             let state = self.read_state();
-            let subagent_allowed = is_subagent
-                && state
-                    .tools
-                    .as_ref()
-                    .is_some_and(|tools| tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some());
-            let base_spawner = subagent_allowed
-                .then(|| state.base_spawner.clone())
-                .flatten();
-            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
-            LiveToolTargets {
-                tools: state.tools.clone(),
-                base_spawner,
-                team,
-            }
+            LiveToolTargets::resolve(
+                is_subagent,
+                state.tools.clone(),
+                state.base_spawner.clone(),
+                state.team.clone(),
+            )
         }
     }
 }
