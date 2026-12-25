@@ -700,8 +700,8 @@ fn render_transcript_entry(
                 started_at: *started_at,
                 duration: *duration,
             };
-            let show_all = render_tool_call_entry(lines, view, ctx);
-            (true, show_all)
+            let rendered = render_tool_call_entry(lines, view, ctx);
+            (rendered.toggleable, rendered.action)
         }
         TranscriptEntry::System(text) => {
             render_system_entry(lines, text, ctx);
@@ -1023,7 +1023,7 @@ fn render_tool_call_entry(
     out: &mut Vec<Line<'static>>,
     view: super::tool_call::ToolCallView<'_>,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> super::tool_call::RenderedToolCall {
     super::tool_call::render_tool_call_with_action(
         out,
         view,

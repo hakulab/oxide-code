@@ -146,21 +146,17 @@ impl App {
     }
 
     pub(super) fn request_quit(&mut self) -> Option<AppAction> {
-        let active_tasks = self.active_task_count();
-        if active_tasks == 0 {
+        let Some(summary) = self.unfinished_work_summary() else {
             self.should_quit = true;
             return Some(AppAction::Quit);
-        }
-        let (noun, pronoun) = if active_tasks == 1 {
-            ("task", "it")
-        } else {
-            ("tasks", "them")
         };
-        let title =
-            format!("{active_tasks} background {noun} still running. Cancel {pronoun} and exit?");
+        if !self.has_active_permission_overlay() {
+            self.close_fullscreen();
+        }
+        let title = format!("Unfinished work ({summary}). Cancel and exit?");
         self.open_overlay_with_kind(
             Overlay::select(title, vec!["Cancel & exit".to_owned(), "Stay".to_owned()]),
-            OverlayKind::QuitRunningTasksConfirm,
+            OverlayKind::QuitConfirm,
         );
         None
     }

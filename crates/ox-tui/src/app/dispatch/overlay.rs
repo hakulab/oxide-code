@@ -201,7 +201,7 @@ impl App {
                 self.complete_permission_overlay(outcome, now);
                 None
             }
-            (OverlayKind::QuitRunningTasksConfirm, OverlayOutcome::Selected { index: 0, .. }) => {
+            (OverlayKind::QuitConfirm, OverlayOutcome::Selected { index: 0, .. }) => {
                 self.should_quit = true;
                 Some(AppAction::Quit)
             }

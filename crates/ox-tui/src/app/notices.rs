@@ -52,24 +52,53 @@ impl App {
         had_quit || removed_notice
     }
 
+    #[must_use]
+    pub fn unfinished_work_summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.is_manual_compacting() {
+            parts.push("compaction in progress".to_owned());
+        } else {
+            if self.is_busy() {
+                parts.push("an active turn".to_owned());
+            }
+            if self.pending_compact.is_some() {
+                parts.push("a queued compaction".to_owned());
+            }
+        }
+        let queued = self.pending_steering().len() + usize::from(self.pending_submit.is_some());
+        if queued > 0 {
+            let noun = crate::pluralize(queued, "message", "messages");
+            parts.push(format!("{queued} queued {noun}"));
+        }
+        let tasks = self.active_task_count();
+        if tasks > 0 {
+            let noun = crate::pluralize(tasks, "task", "tasks");
+            parts.push(format!("{tasks} background {noun}"));
+        }
+        let perms = usize::from(
+            self.active_permission
+                .as_ref()
+                .is_some_and(|(_, req)| !req.is_cancelled()),
+        ) + self
+            .queued_permissions
+            .iter()
+            .filter(|req| !req.is_cancelled())
+            .count();
+        if perms > 0 {
+            let noun = crate::pluralize(perms, "prompt", "prompts");
+            parts.push(format!("{perms} pending permission {noun}"));
+        }
+        join_human_list(&parts)
+    }
+
     pub(super) fn arm_pending_quit(&mut self, key: QuitConfirmKey, now: Instant) {
         self.pending_quit = Some(PendingQuit { key, armed_at: now });
-        let active_tasks = self.active_task_count();
-        let message = if active_tasks > 0 {
-            let (noun, pronoun) = if active_tasks == 1 {
-                ("task", "it")
-            } else {
-                ("tasks", "them")
-            };
-            let key_label = match key {
-                QuitConfirmKey::CtrlC => "Ctrl+C",
-                QuitConfirmKey::CtrlD => "Ctrl+D",
-            };
-            format!(
-                "{active_tasks} background {noun} still running. Press {key_label} again to cancel {pronoun} and exit"
-            )
-        } else {
-            key.hint_text().to_owned()
+        let message = match self.unfinished_work_summary() {
+            Some(summary) => {
+                let key_label = key.label();
+                format!("Unfinished work ({summary}). Press {key_label} again to cancel and exit")
+            }
+            None => key.hint_text().to_owned(),
         };
         self.notices.upsert_at(
             Notice::new(QUIT_PENDING_NOTICE_KEY, NoticeSeverity::Warn, message)
@@ -320,6 +349,18 @@ impl App {
             NoticeAction::Dismiss => {
                 _ = self.notices.dismiss_primary_at(now);
             }
+        }
+    }
+}
+
+fn join_human_list(parts: &[String]) -> Option<String> {
+    match parts {
+        [] => None,
+        [only] => Some(only.clone()),
+        [first, second] => Some(format!("{first} and {second}")),
+        [head @ .., last] => {
+            let prefix = head.join(", ");
+            Some(format!("{prefix}, and {last}"))
         }
     }
 }

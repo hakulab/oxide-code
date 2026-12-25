@@ -2427,7 +2427,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized activity label expected in:\n{screen}"
     );
     assert!(
-        screen.contains("▸  ⣾ bash    tool") && !screen.contains("[31m"),
+        screen.contains("   ⣾ bash    tool") && !screen.contains("[31m"),
         "sanitized tool-call header expected without ANSI fragments in:\n{screen}"
     );
     assert!(

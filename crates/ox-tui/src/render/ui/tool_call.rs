@@ -123,11 +123,22 @@ pub(super) struct HeaderParts<'a> {
     pub(super) duration: Option<&'a str>,
 }
 
-struct ToolCallHeader<'a> {
+pub(super) struct RenderedToolCall {
+    pub(super) toggleable: bool,
+    pub(super) action: Option<RenderedActionHit>,
+}
+
+#[derive(Clone, Copy)]
+enum ArgsBlockMode {
+    None,
+    Clamped,
+    Full,
+}
+
+struct ResolvedArgs {
     target: Option<String>,
-    badge: Option<HeaderBadge<'a>>,
-    duration: Option<String>,
-    collapsed_error: Option<String>,
+    has_args_block: bool,
+    args_block: Option<DisplayBlock>,
 }
 
 pub(super) struct GutterCtx<'a> {
@@ -189,7 +200,7 @@ pub(super) fn render_tool_call(
     call: ToolCallView<'_>,
     ctx: ToolCallCtx<'_>,
 ) -> Option<RenderedActionHit> {
-    render_tool_call_with_action(out, call, ctx, true)
+    render_tool_call_with_action(out, call, ctx, true).action
 }
 
 pub(super) fn render_tool_call_with_action(
@@ -197,7 +208,7 @@ pub(super) fn render_tool_call_with_action(
     call: ToolCallView<'_>,
     ctx: ToolCallCtx<'_>,
     show_action: bool,
-) -> Option<RenderedActionHit> {
+) -> RenderedToolCall {
     let theme = ctx.render.theme;
     let marker = if ctx.render.expanded {
         ctx.glyphs.tool_expanded.as_str()
@@ -211,51 +222,48 @@ pub(super) fn render_tool_call_with_action(
     };
 
     let width = usize::from(ctx.inner_width);
-
-    if !ctx.render.expanded {
-        let header = normalize_tool_call_header(call, marker, icon, ctx);
-        out.push(build_header_line(
-            HeaderParts {
-                marker,
-                marker_style: theme.chrome.muted,
-                icon,
-                name: call.name,
-                header_style,
-                target: header.target.as_deref(),
-                target_style: theme.tool.body,
-                badge: header.badge,
-                duration: header.duration.as_deref(),
-            },
-            theme,
-            width,
-            ctx.ascii,
-        ));
-        if let Some(excerpt) = header.collapsed_error.as_deref() {
-            render_collapsed_error_line(out, excerpt, marker, width, theme, ctx.ascii);
-        }
-        return None;
-    }
-
     let badge = resolve_badge(call, theme, ctx.glyphs);
     let duration = effective_duration(call, ctx.now);
-    let (target, args_overflow) = resolve_target_and_args(
+    let block_mode = if ctx.render.expanded {
+        ArgsBlockMode::Clamped
+    } else {
+        ArgsBlockMode::None
+    };
+    let resolved = resolve_target_and_args(
         call,
         marker,
         icon,
         badge.as_ref(),
         duration.as_deref(),
         ctx,
-        true,
+        block_mode,
     );
+    let expandable =
+        tool_call_is_expandable(call, resolved.target.as_deref(), resolved.has_args_block);
 
-    let is_error = matches!(call.status, ToolCallStatus::Error(_));
-    let gutter_ctx = GutterCtx::new(theme, marker, is_error, ctx.inner_width, ctx.ascii, None);
-    let (body_lines, pre_omitted) =
-        render_expanded_tool_body(call, target.as_deref(), args_overflow, &gutter_ctx);
-
-    let has_body = !body_lines.is_empty() || pre_omitted > 0;
-    let empty_marker = (!has_body).then(|| " ".repeat(ctx.glyphs.tool_expanded.width()));
+    let expanded_body = if ctx.render.expanded && expandable {
+        let is_error = matches!(call.status, ToolCallStatus::Error(_));
+        let gutter_ctx = GutterCtx::new(theme, marker, is_error, ctx.inner_width, ctx.ascii, None);
+        let (body_lines, pre_omitted) = render_expanded_tool_body(
+            call,
+            resolved.target.as_deref(),
+            resolved.args_block,
+            &gutter_ctx,
+        );
+        (!body_lines.is_empty() || pre_omitted > 0).then_some((gutter_ctx, body_lines, pre_omitted))
+    } else {
+        None
+    };
+    let toggleable = if ctx.render.expanded {
+        expanded_body.is_some()
+    } else {
+        expandable
+    };
+    let empty_marker = (!toggleable).then(|| " ".repeat(marker.width()));
     let header_marker = empty_marker.as_deref().unwrap_or(marker);
+    let collapsed_error = (!ctx.render.expanded)
+        .then(|| extract_collapsed_error_fast(call, badge.as_ref(), width))
+        .flatten();
 
     out.push(build_header_line(
         HeaderParts {
@@ -264,7 +272,7 @@ pub(super) fn render_tool_call_with_action(
             icon,
             name: call.name,
             header_style,
-            target: target.as_deref(),
+            target: resolved.target.as_deref(),
             target_style: theme.tool.body,
             badge,
             duration: duration.as_deref(),
@@ -274,25 +282,35 @@ pub(super) fn render_tool_call_with_action(
         ctx.ascii,
     ));
 
-    if !has_body {
-        return None;
+    if let Some((gutter_ctx, body_lines, pre_omitted)) = expanded_body {
+        let prefix_width = gutter_ctx.gutter.content.width();
+        let action = bound_inline_body_lines(
+            out,
+            body_lines,
+            None,
+            &BoundedBodySpec {
+                prefix: gutter_ctx.gutter,
+                prefix_width,
+                inner_width: ctx.inner_width,
+                pre_omitted,
+                theme,
+                ascii: ctx.ascii,
+                show_action,
+            },
+        );
+        return RenderedToolCall {
+            toggleable: true,
+            action,
+        };
     }
 
-    let prefix_width = gutter_ctx.gutter.content.width();
-    bound_inline_body_lines(
-        out,
-        body_lines,
-        None,
-        &BoundedBodySpec {
-            prefix: gutter_ctx.gutter,
-            prefix_width,
-            inner_width: ctx.inner_width,
-            pre_omitted,
-            theme,
-            ascii: ctx.ascii,
-            show_action,
-        },
-    )
+    if let Some(excerpt) = collapsed_error.as_deref() {
+        render_collapsed_error_line(out, excerpt, marker, width, theme, ctx.ascii);
+    }
+    RenderedToolCall {
+        toggleable,
+        action: None,
+    }
 }
 
 fn render_expanded_tool_body(
@@ -402,7 +420,9 @@ pub(super) fn render_tool_call_full(
     max_lines: usize,
 ) {
     let gutter_ctx = GutterCtx::plain(theme, width, ascii);
-    let (target, args_overflow) = resolve_target_and_args_full(call, usize::from(width), ascii);
+    let resolved = resolve_target_and_args_full(call, usize::from(width), ascii);
+    let target = resolved.target;
+    let args_overflow = resolved.args_block;
     let explicit_blocks = viewer_blocks(call, target.as_deref());
 
     if !explicit_blocks.is_empty() {
@@ -577,35 +597,69 @@ pub(super) fn tool_call_title_target(call: ToolCallView<'_>) -> Option<String> {
     if let Some(explicit) = explicit_summary(call) {
         return Some(explicit);
     }
-    summarize_args_with_options(call.arguments, 80, false, false, true).0
+    summarize_args_with_options(call.arguments, 80, false, ArgsBlockMode::None, false).target
 }
 
-fn normalize_tool_call_header<'a>(
-    call: ToolCallView<'a>,
-    marker: &str,
-    icon: &str,
-    ctx: ToolCallCtx<'_>,
-) -> ToolCallHeader<'a> {
-    let badge = resolve_badge(call, ctx.render.theme, ctx.glyphs);
-    let duration = effective_duration(call, ctx.now);
-    let (target, _) = resolve_target_and_args(
-        call,
-        marker,
-        icon,
-        badge.as_ref(),
-        duration.as_deref(),
-        ctx,
-        false,
-    );
-    let collapsed_error =
-        extract_collapsed_error_fast(call, badge.as_ref(), usize::from(ctx.inner_width));
-
-    ToolCallHeader {
-        target,
-        badge,
-        duration,
-        collapsed_error,
+fn tool_call_is_expandable(
+    call: ToolCallView<'_>,
+    target: Option<&str>,
+    has_args_block: bool,
+) -> bool {
+    if has_args_block || has_explicit_blocks(call.display, target) {
+        return true;
     }
+    match call.status {
+        ToolCallStatus::Running(_) => false,
+        ToolCallStatus::Ok(output) => {
+            if call.name == ox_core::subagent::INVOKE_SUBAGENT_TOOL_NAME
+                && parse_inline_json_output(output, false).is_none()
+            {
+                !output.trim().is_empty()
+            } else {
+                !output.is_empty()
+            }
+        }
+        ToolCallStatus::Error(err) => !err.is_empty(),
+    }
+}
+
+fn has_explicit_blocks(display: Option<&ToolDisplay>, target: Option<&str>) -> bool {
+    display.is_some_and(|display| {
+        display
+            .blocks
+            .iter()
+            .any(|block| !is_block_empty(block, target))
+    })
+}
+
+fn build_args_block(trimmed: &str, parsed: Option<&Value>, clamp: bool) -> DisplayBlock {
+    let Some(value) = parsed else {
+        return build_text_block(Some("args".to_owned()), trimmed, false, clamp);
+    };
+    if let Value::Object(map) = value
+        && map.len() == 1
+    {
+        let (k, v) = map.iter().next().expect("single-key map has one entry");
+        if let Value::String(s) = v {
+            let title = sanitize_single_line_text(k).unwrap_or_else(|| "args".to_owned());
+            return build_text_block(Some(title), s, false, clamp);
+        }
+    }
+    build_json_code_block(Some("args".to_owned()), value, clamp)
+}
+
+fn parse_expandable_arguments(arguments: &str) -> Option<(&str, Option<Value>)> {
+    let trimmed = arguments.trim();
+    if trimmed.is_empty() || trimmed == "{}" {
+        return None;
+    }
+    let parsed = (trimmed.len() <= MAX_DISPLAY_BYTES)
+        .then(|| serde_json::from_str::<Value>(trimmed).ok())
+        .flatten();
+    if matches!(&parsed, Some(Value::Object(map)) if map.is_empty()) {
+        return None;
+    }
+    Some((trimmed, parsed))
 }
 
 fn collect_explicit_blocks<'a>(
@@ -635,11 +689,32 @@ fn resolve_target_and_args_full(
     call: ToolCallView<'_>,
     max_width: usize,
     ascii: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
+) -> ResolvedArgs {
+    let always_include_args = matches!(call.status, ToolCallStatus::Running(_));
     if let Some(explicit) = explicit_summary(call) {
-        return (Some(explicit), None);
+        let (has_args_block, args_block) = if always_include_args
+            && let Some((trimmed, parsed)) = parse_expandable_arguments(call.arguments)
+        {
+            (
+                true,
+                Some(build_args_block(trimmed, parsed.as_ref(), false)),
+            )
+        } else {
+            (false, None)
+        };
+        return ResolvedArgs {
+            target: Some(explicit),
+            has_args_block,
+            args_block,
+        };
     }
-    summarize_args_with_options(call.arguments, max_width, ascii, true, false)
+    summarize_args_with_options(
+        call.arguments,
+        max_width,
+        ascii,
+        ArgsBlockMode::Full,
+        always_include_args,
+    )
 }
 
 fn parse_inline_json_output(text: &str, is_error: bool) -> Option<Value> {
@@ -763,10 +838,27 @@ fn resolve_target_and_args(
     badge: Option<&HeaderBadge<'_>>,
     duration: Option<&str>,
     ctx: ToolCallCtx<'_>,
-    build_overflow: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
+    block_mode: ArgsBlockMode,
+) -> ResolvedArgs {
+    let always_include_args = matches!(call.status, ToolCallStatus::Running(_));
     if let Some(explicit) = explicit_summary(call) {
-        return (Some(explicit), None);
+        let (has_args_block, args_block) = if always_include_args
+            && let Some((trimmed, parsed)) = parse_expandable_arguments(call.arguments)
+        {
+            let block = match block_mode {
+                ArgsBlockMode::None => None,
+                ArgsBlockMode::Clamped => Some(build_args_block(trimmed, parsed.as_ref(), true)),
+                ArgsBlockMode::Full => Some(build_args_block(trimmed, parsed.as_ref(), false)),
+            };
+            (true, block)
+        } else {
+            (false, None)
+        };
+        return ResolvedArgs {
+            target: Some(explicit),
+            has_args_block,
+            args_block,
+        };
     }
 
     let target_budget = compute_target_budget(
@@ -781,8 +873,8 @@ fn resolve_target_and_args(
         call.arguments,
         target_budget,
         ctx.ascii,
-        build_overflow,
-        true,
+        block_mode,
+        always_include_args,
     )
 }
 
@@ -811,90 +903,82 @@ fn summarize_args(
     max_width: usize,
     ascii: bool,
 ) -> (Option<String>, Option<DisplayBlock>) {
-    summarize_args_with_options(arguments, max_width, ascii, true, true)
+    let resolved =
+        summarize_args_with_options(arguments, max_width, ascii, ArgsBlockMode::Clamped, false);
+    (resolved.target, resolved.args_block)
 }
 
 fn summarize_args_with_options(
     arguments: &str,
     max_width: usize,
     ascii: bool,
-    build_overflow: bool,
-    clamp_overflow: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
-    let trimmed = arguments.trim();
-    if trimmed.is_empty() || trimmed == "{}" {
-        return (None, None);
-    }
-
-    let parsed = (trimmed.len() <= MAX_DISPLAY_BYTES)
-        .then(|| serde_json::from_str::<Value>(trimmed).ok())
-        .flatten();
-    let Some(value) = parsed else {
-        let (target, truncated) = fit_single_line(
-            sanitize_single_line_bounded(trimmed, max_width),
-            max_width,
-            ascii,
-        );
-        let overflow = (build_overflow
-            && (truncated || trimmed.contains('\n') || trimmed.contains('\r')))
-        .then(|| build_text_block(Some("args".to_owned()), trimmed, false, clamp_overflow));
-        return (target, overflow);
+    block_mode: ArgsBlockMode,
+    always_include_args: bool,
+) -> ResolvedArgs {
+    let Some((trimmed, parsed)) = parse_expandable_arguments(arguments) else {
+        return ResolvedArgs {
+            target: None,
+            has_args_block: false,
+            args_block: None,
+        };
     };
 
-    match &value {
-        Value::Object(map) if map.is_empty() => (None, None),
-        Value::Object(map) if map.len() == 1 => {
-            let (k, v) = map.iter().next().expect("single-key map has one entry");
-            if let Value::String(s) = v {
-                let (target, force_overflow) =
-                    if let Some(bounded) = sanitize_single_line_bounded(s, max_width) {
-                        let (target, truncated) = fit_single_line(Some(bounded), max_width, ascii);
-                        (target, truncated || s.contains('\n') || s.contains('\r'))
-                    } else {
-                        let (key_str, key_lossy) = sanitize_arg_key(k, max_width);
-                        let full = format_pair(&key_str, "", true);
-                        let (target, truncated) = if full.width() <= max_width {
-                            (Some(full), false)
-                        } else {
-                            let fallback = (max_width > 0 && !key_str.is_empty())
-                                .then(|| truncate_to_width(&key_str, max_width, ascii));
-                            (fallback, true)
-                        };
-                        (target, truncated || key_lossy || !s.is_empty())
-                    };
-                let overflow = (build_overflow && force_overflow).then(|| {
-                    let title = sanitize_single_line_text(k).unwrap_or_else(|| "args".to_owned());
-                    build_text_block(Some(title), s, false, clamp_overflow)
-                });
-                return (target, overflow);
-            }
-            summarize_object_pairs(
-                map,
-                &value,
-                max_width,
-                ascii,
-                build_overflow,
-                clamp_overflow,
-            )
-        }
-        Value::Object(map) => summarize_object_pairs(
-            map,
-            &value,
-            max_width,
-            ascii,
-            build_overflow,
-            clamp_overflow,
-        ),
-        _ => {
+    let (target, has_overflow) = match &parsed {
+        None => {
             let (target, truncated) = fit_single_line(
                 sanitize_single_line_bounded(trimmed, max_width),
                 max_width,
                 ascii,
             );
-            let overflow = (build_overflow && truncated)
-                .then(|| build_json_code_block(Some("args".to_owned()), &value, clamp_overflow));
-            (target, overflow)
+            (
+                target,
+                truncated || trimmed.contains('\n') || trimmed.contains('\r'),
+            )
         }
+        Some(Value::Object(map)) if map.len() == 1 => {
+            let (k, v) = map.iter().next().expect("single-key map has one entry");
+            if let Value::String(s) = v {
+                if let Some(bounded) = sanitize_single_line_bounded(s, max_width) {
+                    let (target, truncated) = fit_single_line(Some(bounded), max_width, ascii);
+                    (target, truncated || s.contains('\n') || s.contains('\r'))
+                } else {
+                    let (key_str, key_lossy) = sanitize_arg_key(k, max_width);
+                    let full = format_pair(&key_str, "", true);
+                    let (target, truncated) = if full.width() <= max_width {
+                        (Some(full), false)
+                    } else {
+                        let fallback = (max_width > 0 && !key_str.is_empty())
+                            .then(|| truncate_to_width(&key_str, max_width, ascii));
+                        (fallback, true)
+                    };
+                    (target, truncated || key_lossy || !s.is_empty())
+                }
+            } else {
+                summarize_object_pairs(map, max_width, ascii)
+            }
+        }
+        Some(Value::Object(map)) => summarize_object_pairs(map, max_width, ascii),
+        Some(_) => fit_single_line(
+            sanitize_single_line_bounded(trimmed, max_width),
+            max_width,
+            ascii,
+        ),
+    };
+
+    let has_args_block = always_include_args || has_overflow;
+    let args_block = if has_args_block {
+        match block_mode {
+            ArgsBlockMode::None => None,
+            ArgsBlockMode::Clamped => Some(build_args_block(trimmed, parsed.as_ref(), true)),
+            ArgsBlockMode::Full => Some(build_args_block(trimmed, parsed.as_ref(), false)),
+        }
+    } else {
+        None
+    };
+    ResolvedArgs {
+        target,
+        has_args_block,
+        args_block,
     }
 }
 
@@ -927,18 +1011,11 @@ fn sanitize_arg_key(key: &str, max_width: usize) -> (String, bool) {
 
 fn summarize_object_pairs(
     map: &serde_json::Map<String, Value>,
-    raw_value: &Value,
     max_width: usize,
     ascii: bool,
-    build_overflow: bool,
-    clamp_overflow: bool,
-) -> (Option<String>, Option<DisplayBlock>) {
+) -> (Option<String>, bool) {
     if max_width == 0 {
-        return (
-            None,
-            build_overflow
-                .then(|| build_json_code_block(Some("args".to_owned()), raw_value, clamp_overflow)),
-        );
+        return (None, true);
     }
 
     let mut entries: Vec<(&str, &Value, (EntryTier, &str))> = map
@@ -996,9 +1073,7 @@ fn summarize_object_pairs(
     }
 
     let target = (!parts.is_empty()).then(|| parts.join(" "));
-    let overflow = (build_overflow && lossy)
-        .then(|| build_json_code_block(Some("args".to_owned()), raw_value, clamp_overflow));
-    (target, overflow)
+    (target, lossy)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
