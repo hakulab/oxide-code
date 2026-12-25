@@ -190,6 +190,10 @@ impl App {
                     InspectorStatus::Error,
                     format_service_detail(service, "failed"),
                 ),
+                PluginServiceState::Unknown => (
+                    InspectorStatus::Warn,
+                    format_service_detail(service, "unknown"),
+                ),
             }
         };
 
@@ -365,7 +369,12 @@ fn build_plugin_capability_details(manifest: &PluginManifest, command_prefix: ch
         .iter()
         .filter(|s| s.state == PluginServiceState::Degraded)
         .count();
-    if failed > 0 || auth_required > 0 || degraded > 0 {
+    let unknown = manifest
+        .services
+        .iter()
+        .filter(|s| s.state == PluginServiceState::Unknown)
+        .count();
+    if failed > 0 || auth_required > 0 || degraded > 0 || unknown > 0 {
         let mut issue_parts = Vec::new();
         if failed > 0 {
             issue_parts.push(format!("{failed} failed"));
@@ -375,6 +384,9 @@ fn build_plugin_capability_details(manifest: &PluginManifest, command_prefix: ch
         }
         if degraded > 0 {
             issue_parts.push(format!("{degraded} degraded"));
+        }
+        if unknown > 0 {
+            issue_parts.push(format!("{unknown} unknown"));
         }
         lines.push(format!("Service issues: {}", issue_parts.join(", ")));
     }
@@ -464,6 +476,12 @@ mod tests {
                     summary: None,
                     error: Some("Authentication required. Run /mcp auth oauth_srv.".into()),
                 },
+                PluginServiceStatus {
+                    name: "future_srv".into(),
+                    state: PluginServiceState::Unknown,
+                    summary: None,
+                    error: None,
+                },
             ],
             ..PluginManifest::new("suite", "v2.0.0")
         }
@@ -511,11 +529,17 @@ mod tests {
         );
         assert!(suite.details.iter().any(|l| l == "Compaction: enabled"));
         assert!(
-            suite
-                .details
-                .iter()
-                .any(|l| l == "Service issues: 1 failed, 1 auth required, 1 degraded")
+            suite.details.iter().any(|l| {
+                l == "Service issues: 1 failed, 1 auth required, 1 degraded, 1 unknown"
+            })
         );
+
+        let future_srv = items
+            .iter()
+            .find(|i| i.id == "service:suite:future_srv")
+            .expect("future_srv");
+        assert_eq!(future_srv.status, InspectorStatus::Warn);
+        assert_eq!(future_srv.summary, "unknown");
 
         let oauth_srv = items
             .iter()

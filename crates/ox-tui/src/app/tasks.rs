@@ -1685,6 +1685,7 @@ mod tests {
                 task_id: "t-reuse".into(),
                 stream: ox_protocol::plugin::TaskOutputStream::Stdout,
                 chunk: "first run output".into(),
+                session_id: None,
             },
         });
         assert!(app.open_task_preview(0));
@@ -1746,6 +1747,7 @@ mod tests {
                     task_id: id.into(),
                     stream: ox_protocol::plugin::TaskOutputStream::Stdout,
                     chunk: format!("output for {id}"),
+                    session_id: None,
                 },
             });
             app.apply_plugin_task_event(PluginTaskEvent::Finished {
@@ -1755,6 +1757,7 @@ mod tests {
                     state: ox_protocol::plugin::TaskFinalState::Completed,
                     exit_code: Some(0),
                     summary: None,
+                    session_id: None,
                 },
             });
         };

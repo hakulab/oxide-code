@@ -2289,6 +2289,7 @@ async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
                     task_id: "bg-42".into(),
                     stream: TaskOutputStream::Stdout,
                     chunk: "running 10 tests\n".into(),
+                    session_id: None,
                 },
             })
             .expect("send task output");
@@ -2312,6 +2313,7 @@ async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
                     state: TaskFinalState::Cancelled,
                     exit_code: None,
                     summary: None,
+                    session_id: None,
                 },
             })
             .expect("send task finished");

@@ -4,6 +4,7 @@ mod commands;
 mod hooks;
 mod host;
 mod manifest;
+mod messages;
 mod tasks;
 
 use std::collections::BTreeMap;
@@ -30,9 +31,9 @@ pub use self::host::{
     HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
     HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
     HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostCompleteResult,
-    HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams, HostListPeersResult,
-    HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
-    PeerSessionInfo,
+    HostEmitHintResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
+    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
+    HostSendMessageResult, PeerSessionInfo,
 };
 pub use self::manifest::{
     DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_SERVICE_RESTART,
@@ -40,6 +41,7 @@ pub use self::manifest::{
     PluginServiceStatus, ProtocolVersionMismatch, SUPPORTED_PROTOCOL_VERSIONS,
     ServiceRestartParams, ServiceRestartResult, negotiate_protocol,
 };
+pub use self::messages::{WireAttachmentSource, WireContentBlock, WireMessage, WireRole};
 pub use self::tasks::{
     METHOD_TASK_CANCEL, METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
     METHOD_TASK_STARTED, TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult,
@@ -439,19 +441,12 @@ pub struct AttachmentConvertParams {
 }
 
 /// Result returned by a plugin in response to `attachment/convert`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(bound(deserialize = "B: Deserialize<'de>"))]
-pub struct AttachmentConvertResult<B = Value> {
+pub struct AttachmentConvertResult {
     /// Wire-neutral content blocks replacing the unsupported attachment.
     #[serde(default)]
-    pub blocks: Vec<B>,
-}
-
-impl<B> Default for AttachmentConvertResult<B> {
-    fn default() -> Self {
-        Self { blocks: Vec::new() }
-    }
+    pub blocks: Vec<WireContentBlock>,
 }
 
 /// Contextual TUI hint advertised by a plugin in its [`PluginManifest`].
@@ -470,9 +465,9 @@ pub struct PluginHint {
 /// Parameters sent to a compaction plugin via `compaction/compact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct CompactionRpcParams<M = Value> {
+pub struct CompactionRpcParams {
     /// Older conversation messages selected for summarization.
-    pub messages: Vec<M>,
+    pub messages: Vec<WireMessage>,
     /// Unwrapped prior compaction summary prose when performing an incremental compaction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_summary: Option<String>,

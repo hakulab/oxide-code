@@ -110,6 +110,7 @@ impl RpcError {
 
 /// Parameters for a `$/cancelRequest` notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct CancelRequestParams {
     /// Identifier of the in-flight request to cancel.
     pub id: Value,

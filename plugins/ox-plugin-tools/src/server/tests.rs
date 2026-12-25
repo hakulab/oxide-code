@@ -561,6 +561,7 @@ struct CollectedTaskRun {
     started: TaskStartedParams,
     stdout: String,
     stderr: String,
+    output_session_ids: Vec<Option<String>>,
     finished: TaskFinishedParams,
 }
 
@@ -571,6 +572,7 @@ async fn collect_background_run<R: AsyncBufRead + Unpin>(
     let mut started = None;
     let mut stdout = String::new();
     let mut stderr = String::new();
+    let mut output_session_ids = Vec::new();
     let mut finished = None;
     let mut call_result = None;
 
@@ -592,6 +594,7 @@ async fn collect_background_run<R: AsyncBufRead + Unpin>(
                     let out: TaskOutputParams =
                         serde_json::from_value(note.params.expect("output params"))
                             .expect("parse TaskOutputParams");
+                    output_session_ids.push(out.session_id);
                     match out.stream {
                         TaskOutputStream::Stdout => stdout.push_str(&out.chunk),
                         TaskOutputStream::Stderr => stderr.push_str(&out.chunk),
@@ -613,6 +616,7 @@ async fn collect_background_run<R: AsyncBufRead + Unpin>(
         started: started.expect("task/started emitted"),
         stdout,
         stderr,
+        output_session_ids,
         finished: finished.expect("task/finished emitted"),
     }
 }
@@ -741,7 +745,14 @@ async fn background_bash_emits_task_notifications_writes_output_path_and_reads_v
     );
     assert_eq!(run.stdout, "line1\nline2\n");
     assert_eq!(run.stderr, "err1\n");
+    assert_ne!(run.output_session_ids.len(), 0);
+    assert!(
+        run.output_session_ids
+            .iter()
+            .all(|session_id| session_id.as_deref() == Some("session-bg-1"))
+    );
     assert_eq!(run.finished.task_id, run.started.task_id);
+    assert_eq!(run.finished.session_id.as_deref(), Some("session-bg-1"));
     assert_eq!(run.finished.state, TaskFinalState::Completed);
     assert_eq!(run.finished.exit_code, Some(0));
 

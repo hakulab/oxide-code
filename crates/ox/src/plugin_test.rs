@@ -11,12 +11,12 @@ use async_trait::async_trait;
 use clap::Args;
 use ox_core::catalog::InputModality;
 use ox_core::hooks::{HookEvent, HookInput, PermissionDecision, PromptWaitKind};
-use ox_core::message::Message;
 use ox_core::plugin::{
     AttachmentConvertParams, CANCEL_REQUEST_METHOD, CompactionRpcParams, HostAskPermissionResult,
     HostCallback, HostCompleteResult, HostInvokeToolResult, HostListPeersResult, HostRequest,
     HostSendMessageResult, PluginClient, PluginConfig, PluginError, PromptSectionsParams,
-    RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND, RpcError, ToolCallOptions, resolve_plugin_binary,
+    RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND, RpcError, ToolCallOptions, WireContentBlock,
+    WireMessage, WireRole, resolve_plugin_binary,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -640,7 +640,12 @@ async fn check_compaction(client: &PluginClient) -> CheckResult {
     }
 
     let params = CompactionRpcParams {
-        messages: vec![Message::user("conformance compaction probe")],
+        messages: vec![WireMessage {
+            role: WireRole::User,
+            content: vec![WireContentBlock::Text {
+                text: "conformance compaction probe".into(),
+            }],
+        }],
         previous_summary: None,
         previous_modified_files: Vec::new(),
         previous_read_files: Vec::new(),

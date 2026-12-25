@@ -88,12 +88,14 @@ pub(crate) fn format_transcript(
                 WireContentBlock::Attachment {
                     media_type,
                     filename,
+                    ..
                 } => {
                     let label = filename.as_deref().unwrap_or("unnamed");
                     _ = writeln!(out, "[Attachment: {label} ({media_type})]");
                 }
 
-                WireContentBlock::Other => {}
+                WireContentBlock::Reasoning { .. } | WireContentBlock::RedactedReasoning { .. } => {
+                }
             }
         }
         out.push('\n');
@@ -213,6 +215,7 @@ pub(crate) fn extract_files(
                 id,
                 name,
                 arguments,
+                ..
             } = block
             else {
                 continue;
@@ -280,13 +283,21 @@ mod tests {
                         id: "c1".to_owned(),
                         name: "read".to_owned(),
                         arguments: json!({ "path": "src/lib.rs" }),
+                        thought_signature: None,
                     },
                     WireContentBlock::ToolCall {
                         id: "c3".to_owned(),
                         name: "write".to_owned(),
                         arguments: json!({ "path": "src/big.rs", "content": oversized_write }),
+                        thought_signature: None,
                     },
-                    WireContentBlock::Other,
+                    WireContentBlock::Reasoning {
+                        text: "internal reasoning".to_owned(),
+                        signature: None,
+                    },
+                    WireContentBlock::RedactedReasoning {
+                        data: "opaque".to_owned(),
+                    },
                 ],
             },
             WireMessage {
@@ -305,10 +316,12 @@ mod tests {
                     WireContentBlock::Attachment {
                         media_type: "image/png".to_owned(),
                         filename: Some("shot.png".to_owned()),
+                        source: None,
                     },
                     WireContentBlock::Attachment {
                         media_type: "application/pdf".to_owned(),
                         filename: None,
+                        source: None,
                     },
                 ],
             },
@@ -324,6 +337,8 @@ mod tests {
         assert_eq!(rendered.matches("\n[truncated]\n").count(), 2);
         assert!(rendered.contains("[Attachment: shot.png (image/png)]"));
         assert!(rendered.contains("[Attachment: unnamed (application/pdf)]"));
+        assert!(!rendered.contains("internal reasoning"));
+        assert!(!rendered.contains("opaque"));
         assert!(rendered.chars().count() < MAX_COMPACTION_TOOL_PAYLOAD_CHARS + 512);
     }
 
@@ -444,26 +459,31 @@ mod tests {
                         id: "ok_read".to_owned(),
                         name: "read".to_owned(),
                         arguments: json!({ "path": "  src/fresh_read.rs  " }),
+                        thought_signature: None,
                     },
                     WireContentBlock::ToolCall {
                         id: "fallback_edit".to_owned(),
                         name: "edit".to_owned(),
                         arguments: json!({ "path": "   ", "file_path": " src/promoted.rs " }),
+                        thought_signature: None,
                     },
                     WireContentBlock::ToolCall {
                         id: "failed_write".to_owned(),
                         name: "write".to_owned(),
                         arguments: json!({ "path": "src/failed_write.rs" }),
+                        thought_signature: None,
                     },
                     WireContentBlock::ToolCall {
                         id: "failed_read".to_owned(),
                         name: "read".to_owned(),
                         arguments: json!({ "path": "src/missing.rs" }),
+                        thought_signature: None,
                     },
                     WireContentBlock::ToolCall {
                         id: "ignored_tool".to_owned(),
                         name: "bash".to_owned(),
                         arguments: json!({ "path": "ignored.rs" }),
+                        thought_signature: None,
                     },
                 ],
             },

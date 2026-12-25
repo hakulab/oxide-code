@@ -14,8 +14,8 @@ use crate::style::theme::Theme;
 
 pub(crate) fn theme_style_from_style(style: Style) -> ThemeStyle {
     ThemeStyle {
-        fg: style.fg.and_then(format_color),
-        bg: style.bg.and_then(format_color),
+        fg: style.fg.map(format_color),
+        bg: style.bg.map(format_color),
         bold: modifier_flag(style, Modifier::BOLD),
         dim: modifier_flag(style, Modifier::DIM),
         italic: modifier_flag(style, Modifier::ITALIC),
@@ -109,9 +109,9 @@ fn sanitize_ansi_line(mut line: Line<'static>) -> Line<'static> {
     line
 }
 
-fn format_color(color: Color) -> Option<String> {
+fn format_color(color: Color) -> String {
     let name = match color {
-        Color::Rgb(r, g, b) => return Some(format!("#{r:02x}{g:02x}{b:02x}")),
+        Color::Rgb(r, g, b) => return format!("#{r:02x}{g:02x}{b:02x}"),
         Color::Black => "black",
         Color::Red => "red",
         Color::Green => "green",
@@ -129,9 +129,9 @@ fn format_color(color: Color) -> Option<String> {
         Color::LightCyan => "light_cyan",
         Color::White => "white",
         Color::Reset => "reset",
-        Color::Indexed(_) => return None,
+        Color::Indexed(idx) => return idx.to_string(),
     };
-    Some(name.to_owned())
+    name.to_owned()
 }
 
 const fn modifier_flag(style: Style, modifier: Modifier) -> Option<bool> {
@@ -172,6 +172,15 @@ mod tests {
                 .add_modifier(Modifier::DIM | Modifier::UNDERLINED),
         );
         assert_eq!(named.to_ansi_sgr(), "\x1b[2;4;96;49m");
+
+        let indexed = theme_style_from_style(
+            Style::default()
+                .fg(Color::Indexed(208))
+                .bg(Color::Indexed(235)),
+        );
+        assert_eq!(indexed.fg.as_deref(), Some("208"));
+        assert_eq!(indexed.bg.as_deref(), Some("235"));
+        assert_eq!(indexed.to_ansi_sgr(), "\x1b[38;5;208;48;5;235m");
     }
 
     #[test]

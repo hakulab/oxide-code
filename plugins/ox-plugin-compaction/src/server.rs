@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::prompt::resolve_compaction_prompt;
 use crate::protocol::{
-    CompactionParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
+    CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
     HostCompleteResult, InitializeParams, PluginManifest,
 };
 use crate::transcript::{extract_files, format_transcript, sanitize_model_summary};
@@ -86,7 +86,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let compact: CompactionParams = parse_params("compaction/compact", params)?;
+    let compact: CompactionRpcParams = parse_params("compaction/compact", params)?;
 
     let previous_summary = compact
         .previous_summary

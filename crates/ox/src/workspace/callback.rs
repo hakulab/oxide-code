@@ -15,7 +15,8 @@ use ox_core::hooks::HookRunner;
 use ox_core::mailbox::AgentMailbox;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
-    HostCallback, HostLogLevel, HostLogParams, HostRequest, PluginHint, PluginTaskEvent, RpcError,
+    HostCallback, HostEmitHintResult, HostLogLevel, HostLogParams, HostRequest, PluginHint,
+    PluginTaskEvent, RpcError,
 };
 use ox_core::subagent::{AgentSpawner, ModelResolver, TeamHandle};
 use ox_core::tools::ToolRegistry;
@@ -355,7 +356,7 @@ impl WorkspaceHostCallback {
                     .await
             }
             Some(HostRequest::Complete(complete)) => self.handle_complete(complete, cancel).await,
-            Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
+            Some(HostRequest::EmitHint(hint)) => self.handle_emit_hint(plugin_name, hint),
             Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg).await,
             Some(HostRequest::ListPeers(params)) => self.handle_list_peers(params).await,
             None => Err(RpcError::method_not_found(method)),
@@ -367,20 +368,31 @@ impl WorkspaceHostCallback {
         json!({})
     }
 
-    fn handle_emit_hint(&self, plugin_name: &str, hint: PluginHint) -> Value {
-        if hint.id.trim().is_empty()
+    fn handle_emit_hint(&self, plugin_name: &str, hint: PluginHint) -> Result<Value, RpcError> {
+        let result = if hint.id.trim().is_empty()
             || hint.id.chars().any(char::is_control)
             || ox_tui::sanitize_plugin_hint_text(&hint.text).is_none()
         {
-            return json!({ "accepted": false, "reason": "invalid hint" });
-        }
-        if let Some(tx) = &self.hint_tx
+            HostEmitHintResult {
+                accepted: false,
+                reason: Some("invalid hint".to_owned()),
+            }
+        } else if let Some(tx) = &self.hint_tx
             && tx.send((plugin_name.to_owned(), hint)).is_ok()
         {
-            json!({ "accepted": true })
+            HostEmitHintResult {
+                accepted: true,
+                reason: None,
+            }
         } else {
-            json!({ "accepted": false, "reason": "tui hint channel unavailable" })
-        }
+            HostEmitHintResult {
+                accepted: false,
+                reason: Some("tui hint channel unavailable".to_owned()),
+            }
+        };
+        serde_json::to_value(result).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize emit_hint result: {err}"))
+        })
     }
 
     fn read_state(&self) -> RwLockReadGuard<'_, WorkspaceState> {

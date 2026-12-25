@@ -1,10 +1,9 @@
 use indoc::indoc;
-use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::plugin::{
-    CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
-    HostCompleteResult, PROTOCOL_VERSION, PluginManifest,
-};
 use ox_jsonrpc::{Request, Response, RpcError, read_line, write_message};
+use ox_protocol::plugin::{
+    CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
+    HostCompleteResult, PROTOCOL_VERSION, PluginManifest, WireContentBlock, WireMessage, WireRole,
+};
 use serde_json::json;
 use tokio::io::{BufReader, duplex};
 
@@ -27,7 +26,7 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
                     .to_owned(),
                 ),
                 hook_guidance: Some("Preserve test names".to_owned()),
-                ..sample_compaction_params(vec![Message::user("Add tests")], "auto")
+                ..sample_compaction_params(vec![user_text("Add tests")], "auto")
             },
             sys_needle: "updating an existing compaction summary",
             prompt_needles: &[
@@ -53,7 +52,7 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             req_id: 5,
             params: CompactionRpcParams {
                 previous_summary: Some("   \n\t ".to_owned()),
-                ..sample_compaction_params(vec![Message::user("Compact this")], "manual")
+                ..sample_compaction_params(vec![user_text("Compact this")], "manual")
             },
             sys_needle: "compacting an ongoing coding agent conversation",
             prompt_needles: &["Compact this"],
@@ -73,7 +72,7 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
 async fn serve_propagates_host_complete_error() {
     let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
 
-    let params = sample_compaction_params(vec![Message::user("Compact this")], "manual");
+    let params = sample_compaction_params(vec![user_text("Compact this")], "manual");
     write_message(
         &mut client_tx,
         &Request::new(
@@ -193,14 +192,14 @@ fn initial_compaction_case() -> CompactionServeCase {
             session_id: Some("session-42".to_owned()),
             ..sample_compaction_params(
                 vec![
-                    Message::user("Implement stats plugin"),
-                    Message::new(
-                        Role::Assistant,
-                        vec![
-                            ContentBlock::Text {
+                    user_text("Implement stats plugin"),
+                    WireMessage {
+                        role: WireRole::Assistant,
+                        content: vec![
+                            WireContentBlock::Text {
                                 text: "Created ox-plugin-stats.".to_owned(),
                             },
-                            ContentBlock::ToolCall {
+                            WireContentBlock::ToolCall {
                                 id: "c1".to_owned(),
                                 name: "write".to_owned(),
                                 arguments: json!({
@@ -209,7 +208,7 @@ fn initial_compaction_case() -> CompactionServeCase {
                                 thought_signature: None,
                             },
                         ],
-                    ),
+                    },
                 ],
                 "manual",
             )
@@ -246,16 +245,16 @@ fn incremental_echoed_wrapper_case() -> CompactionServeCase {
             previous_read_files: vec!["Cargo.toml".to_owned()],
             ..sample_compaction_params(
                 vec![
-                    Message::user("Refine docs"),
-                    Message::new(
-                        Role::Assistant,
-                        vec![ContentBlock::ToolCall {
+                    user_text("Refine docs"),
+                    WireMessage {
+                        role: WireRole::Assistant,
+                        content: vec![WireContentBlock::ToolCall {
                             id: "r1".to_owned(),
                             name: "read".to_owned(),
                             arguments: json!({ "path": "README.md" }),
                             thought_signature: None,
                         }],
-                    ),
+                    },
                 ],
                 "auto",
             )
@@ -281,7 +280,16 @@ fn incremental_echoed_wrapper_case() -> CompactionServeCase {
     }
 }
 
-fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> CompactionRpcParams {
+fn user_text(text: &str) -> WireMessage {
+    WireMessage {
+        role: WireRole::User,
+        content: vec![WireContentBlock::Text {
+            text: text.to_owned(),
+        }],
+    }
+}
+
+fn sample_compaction_params(messages: Vec<WireMessage>, trigger: &str) -> CompactionRpcParams {
     CompactionRpcParams {
         messages,
         previous_summary: None,

@@ -501,6 +501,7 @@ fn task_preview_sanitizes_untrusted_metadata_fields() {
             state: ox_core::plugin::TaskFinalState::Failed,
             exit_code: Some(1),
             summary: Some("step\x1bP+q\x1b\\-1".into()),
+            session_id: None,
         },
     });
 

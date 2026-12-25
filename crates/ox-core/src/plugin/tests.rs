@@ -665,7 +665,12 @@ async fn compaction_rpc_and_find_compactor() {
 
     let result = found
         .compact(&CompactionRpcParams {
-            messages: vec![Message::user("hello")],
+            messages: vec![WireMessage {
+                role: WireRole::User,
+                content: vec![WireContentBlock::Text {
+                    text: "hello".into(),
+                }],
+            }],
             previous_summary: None,
             previous_modified_files: Vec::new(),
             previous_read_files: Vec::new(),
@@ -683,6 +688,110 @@ async fn compaction_rpc_and_find_compactor() {
         .await
         .unwrap();
     assert_eq!(result.summary, "## Goal\nPlugin summary");
+}
+
+#[tokio::test]
+async fn convert_attachment_maps_wire_blocks_and_rejects_omitted_or_missing_source() {
+    let mut converter_manifest = test_manifest("converter");
+    converter_manifest.attachment_converters = vec!["application/pdf".into()];
+
+    let valid = ScriptedPlugin::new(converter_manifest.clone())
+        .on_request("attachment/convert", |_| {
+            ScriptedReply::Result(json!({
+                "blocks": [
+                    { "type": "text", "text": "page 1" },
+                    {
+                        "type": "attachment",
+                        "media_type": "image/png",
+                        "filename": "page-1.png",
+                        "source": { "kind": "base64", "data": "aGVsbG8=" }
+                    },
+                    {
+                        "type": "attachment",
+                        "media_type": "application/pdf",
+                        "source": {
+                            "kind": "blob_ref",
+                            "sha256": "deadbeef",
+                            "size_bytes": 42
+                        }
+                    }
+                ]
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect valid converter");
+
+    let params = AttachmentConvertParams {
+        media_type: "application/pdf".into(),
+        filename: Some("doc.pdf".into()),
+        path: None,
+        data_base64: Some("aGVsbG8=".into()),
+        target_modalities: Vec::new(),
+    };
+    let blocks = valid
+        .convert_attachment(&params)
+        .await
+        .expect("convert valid blocks");
+    assert_eq!(
+        blocks,
+        vec![
+            ContentBlock::Text {
+                text: "page 1".into(),
+            },
+            ContentBlock::Attachment {
+                media_type: "image/png".into(),
+                filename: Some("page-1.png".into()),
+                source: AttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                },
+            },
+            ContentBlock::Attachment {
+                media_type: "application/pdf".into(),
+                filename: None,
+                source: AttachmentSource::BlobRef {
+                    sha256: "deadbeef".into(),
+                    size_bytes: 42,
+                },
+            },
+        ]
+    );
+
+    for (label, bad_block, expected_needle) in [
+        (
+            "omitted_source",
+            json!({
+                "type": "attachment",
+                "media_type": "image/png",
+                "source": { "kind": "omitted", "size_bytes": 5 }
+            }),
+            "omitted source",
+        ),
+        (
+            "missing_source",
+            json!({
+                "type": "attachment",
+                "media_type": "image/png"
+            }),
+            "missing source",
+        ),
+    ] {
+        let client = ScriptedPlugin::new(converter_manifest.clone())
+            .on_request("attachment/convert", move |_| {
+                ScriptedReply::Result(json!({ "blocks": [bad_block.clone()] }))
+            })
+            .connect()
+            .await
+            .expect("connect invalid converter");
+        let err = client
+            .convert_attachment(&params)
+            .await
+            .expect_err("invalid attachment source must fail");
+        assert!(
+            matches!(&err, PluginError::Protocol(msg) if msg.contains(expected_needle)),
+            "case `{label}`: unexpected error {err:?}"
+        );
+    }
 }
 
 #[tokio::test]

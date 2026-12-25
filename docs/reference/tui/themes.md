@@ -81,27 +81,30 @@ border = "rounded"
 
 Each slot table accepts any subset of these optional fields (omitted fields inherit from the parent theme):
 
-| Field        | Type      | Description                                         |
-| ------------ | --------- | --------------------------------------------------- |
-| `fg`         | `string`  | Foreground color (`#RRGGBB` hex or ANSI color name) |
-| `bg`         | `string`  | Background color (`#RRGGBB` hex or ANSI color name) |
-| `bold`       | `boolean` | Add (`true`) or remove (`false`) bold modifier      |
-| `italic`     | `boolean` | Add (`true`) or remove (`false`) italic modifier    |
-| `dim`        | `boolean` | Add (`true`) or remove (`false`) dim modifier       |
-| `underlined` | `boolean` | Add (`true`) or remove (`false`) underline modifier |
+| Field        | Type      | Description                                                                           |
+| ------------ | --------- | ------------------------------------------------------------------------------------- |
+| `fg`         | `string`  | Foreground color (`#RRGGBB` hex, ANSI color name, `reset`, or 256-color `"0".."255"`) |
+| `bg`         | `string`  | Background color (`#RRGGBB` hex, ANSI color name, `reset`, or 256-color `"0".."255"`) |
+| `bold`       | `boolean` | Add (`true`) or remove (`false`) bold modifier                                        |
+| `italic`     | `boolean` | Add (`true`) or remove (`false`) italic modifier                                      |
+| `dim`        | `boolean` | Add (`true`) or remove (`false`) dim modifier                                         |
+| `underlined` | `boolean` | Add (`true`) or remove (`false`) underline modifier                                   |
 
 ### Color Values
 
 - **True-color hex**: 6-digit `#RRGGBB`.
 
-- **Named ANSI**: Standard 16-color names and `reset` (hyphenated and underscored bright variants are accepted):
+- **256-color palette index**: Decimal string `"0"` through `"255"`.
+
+- **Named ANSI**: Standard 16-color names and `reset` (hyphenated, underscored, `light_*`, and `bright_*` variants are accepted):
 
   ```text
   black, red, green, yellow, blue, magenta, cyan, white, reset
-  gray (grey), dark-gray (dark_gray, darkgray)
-  light-red (light_red), light-green (light_green),
-  light-yellow (light_yellow), light-blue (light_blue),
-  light-magenta (light_magenta), light-cyan (light_cyan)
+  gray (grey), dark-gray (dark_gray, darkgray, bright_black)
+  light-red (light_red, bright_red), light-green (light_green, bright_green),
+  light-yellow (light_yellow, bright_yellow), light-blue (light_blue, bright_blue),
+  light-magenta (light_magenta, bright_magenta), light-cyan (light_cyan, bright_cyan),
+  bright_white
   ```
 
 ## Semantic Slots

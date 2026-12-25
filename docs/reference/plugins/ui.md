@@ -46,7 +46,7 @@ Interactive hosts pass a `render` object inside `params.context` on [`command/in
 | `theme`  | `object`  | Map of semantic style slots for plugin views                                                                             |
 | `ansi`   | `object`  | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text |
 
-Each [plugin view style slot] accepts optional `fg` and `bg` colors (`#RRGGBB` hex or ANSI color name) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
+Each [plugin view style slot] accepts optional `fg` and `bg` colors (`#RRGGBB` hex, named ANSI colors including `light_*` and `bright_*` aliases, `"reset"`, or 256-color palette indices `"0"`..`"255"`) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
 
 ## Statusline ANSI Lines
 
@@ -207,6 +207,7 @@ The `display` object accepts optional `summary` (single-line header target), opt
 
 Before rendering, the host clamps `display` payloads to these limits:
 
+- **Block and field counts**: Capped at `64` blocks per `ToolDisplay` and `64` entries per `fields` block.
 - **Single-line fields** (`summary`, `preview`, titles, langs, paths, and `fields` entries): Sanitized and capped at `120` characters.
 - **Block `content`**: Capped at `200` lines and `16 KiB` (`16384` UTF-8 bytes). When shortened, `truncated` is set to `true` and dropped lines accumulate in `omitted_lines`.
 - **Structured `diff` snapshots** (`old_text` and `new_text`): Preserved intact without truncation up to `1 MiB` combined UTF-8 bytes. When the combined size exceeds that cap, both `old_text` and `new_text` are omitted while the clamped unified diff `content` is kept.

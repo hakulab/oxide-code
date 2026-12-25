@@ -20,7 +20,7 @@ use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::skills::SkillRegistry;
-use crate::test_support::{ScriptedPlugin, ScriptedReply, StubTool, test_manifest};
+use crate::test_support::{ScriptedPlugin, ScriptedReply, StubTool, TEST_MODEL, test_manifest};
 use crate::tools::ToolRegistry;
 
 #[test]
@@ -1055,6 +1055,92 @@ fn compaction_summary_detection_requires_host_tracked_metadata() {
         ..CompactionMetadata::default()
     });
     assert!(has_leading_compaction_summary(&[tracked]));
+}
+
+#[tokio::test]
+async fn compact_messages_strips_base64_attachment_bytes_before_sending_rpc() {
+    let dir = tempdir().expect("create tempdir");
+    let (plugins, captured) = capturing_compactor_plugin("## Summary\nCompacted.").await;
+    let skills = SkillRegistry::default();
+    let config = CompactionConfig {
+        keep_recent_tokens: 1,
+        ..CompactionConfig::default()
+    };
+    let req = CompactRequest {
+        config: &config,
+        plugins: Some(&plugins),
+        skills: &skills,
+        pinned_skills: &[],
+        trigger: CompactionTrigger::Manual,
+        focus: None,
+        hook_guidance: None,
+        model: TEST_MODEL,
+        cwd: dir.path(),
+        trusted: true,
+        session_id: Some("session-1"),
+    };
+
+    let inline_bytes = "aGVsbG8=".to_owned();
+    let blob_sha = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".to_owned();
+    let messages = vec![
+        Message::new(
+            Role::User,
+            vec![
+                ContentBlock::Text {
+                    text: "Inspect these attachments".into(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: Some("diagram.png".into()),
+                    source: AttachmentSource::Base64 {
+                        data: inline_bytes.clone(),
+                    },
+                },
+                ContentBlock::Attachment {
+                    media_type: "application/pdf".into(),
+                    filename: None,
+                    source: AttachmentSource::BlobRef {
+                        sha256: blob_sha.clone(),
+                        size_bytes: 1234,
+                    },
+                },
+            ],
+        ),
+        Message::assistant("Reviewed both files."),
+        Message::user("Latest turn kept outside compaction prefix."),
+    ];
+
+    _ = compact_messages(&req, &messages, None)
+        .await
+        .expect("compaction should succeed");
+
+    let rpc_params = captured
+        .lock()
+        .expect("lock captured params")
+        .clone()
+        .expect("compaction/compact RPC should have been invoked");
+    let serialized = serde_json::to_string(&rpc_params).expect("serialize captured params");
+    assert!(
+        !serialized.contains(&inline_bytes),
+        "base64 attachment bytes must not be serialized onto compaction/compact RPC: {serialized}"
+    );
+    assert_eq!(
+        rpc_params["messages"][0]["content"][1],
+        json!({
+            "type": "attachment",
+            "media_type": "image/png",
+            "filename": "diagram.png",
+            "source": { "kind": "omitted", "size_bytes": 5 }
+        })
+    );
+    assert_eq!(
+        rpc_params["messages"][0]["content"][2],
+        json!({
+            "type": "attachment",
+            "media_type": "application/pdf",
+            "source": { "kind": "blob_ref", "sha256": blob_sha, "size_bytes": 1234 }
+        })
+    );
 }
 
 fn write_skill(

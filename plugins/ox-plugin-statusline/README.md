@@ -92,7 +92,7 @@ The `git` segment skips non-repositories without spawning a subprocess, resolves
 
 Segment styles resolve from highest to lowest priority:
 
-1. **Per-segment overrides**: Inline style fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes].
+1. **Per-segment overrides**: Inline style fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex, named ANSI colors, 256-color palette indices (`"0"`..`"255"`), and explicit `"reset"` overrides as [Themes].
 2. **Theme `[statusline]` defaults**: Optional `[statusline.model]`, `[statusline.expanded]`, and `[statusline.command]` slots in a custom theme file.
 3. **Layout defaults**: Derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, `diff.added` (falling back to `code.string`), and `tool.*` slots.
 

@@ -6,13 +6,12 @@ mod table;
 mod theme;
 
 pub use ox_protocol::plugin::SessionContextSnapshot;
-pub use ox_protocol::tui::{ViewFilter, ViewTab};
+pub use ox_protocol::tui::{PluginViewPayload, ViewFilter, ViewTab};
 use ox_tui_ansi::render_widget_to_ansi;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
-use serde::Serialize;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::context::build_context_lines;
@@ -29,21 +28,8 @@ use crate::metrics::summarize_tools;
 
 const TOP_MODELS_LIMIT: usize = 5;
 
-/// Minimal shell view payload serialized into `command/invoke` responses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct StatsView {
-    /// Human-readable view title.
-    pub title: String,
-    /// Interactive timeframe filter presets.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub filters: Vec<ViewFilter>,
-    /// Identifier of the currently active filter, if any.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active_filter: Option<String>,
-    /// Ordered ANSI-rendered tabs.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub tabs: Vec<ViewTab>,
-}
+/// Fullscreen shell view payload serialized into `command/invoke` responses for `/stats`.
+pub type StatsView = PluginViewPayload;
 
 /// Builds a [`StatsView`] using the viewport width, glyphs, and theme from `render_ctx`.
 pub fn build_stats_view(
@@ -67,16 +53,17 @@ pub fn build_stats_view(
         })
         .collect();
 
-    StatsView {
+    PluginViewPayload {
         title: "Stats".to_owned(),
         filters,
         active_filter: Some(range.filter_id().to_owned()),
-        tabs: vec![
+        tabs: Some(vec![
             build_overview_tab(range, report, width, ctx),
             build_models_tab(range, &report.usage, width, ctx),
             build_tools_tab(range, &report.tools, width, ctx),
             build_context_tab(session_context, width, ctx),
-        ],
+        ]),
+        ..PluginViewPayload::default()
     }
 }
 

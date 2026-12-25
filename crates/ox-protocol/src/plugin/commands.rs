@@ -325,7 +325,7 @@ pub struct PluginCommandContext {
     /// Optional snapshot of the active session's context window breakdown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_context: Option<SessionContextSnapshot>,
-    /// Optional frontend render context (viewport dimensions, glyphs, theme, ANSI palette).
+    /// Optional frontend render context matching [`crate::tui::RenderContextInput`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<Value>,
 }

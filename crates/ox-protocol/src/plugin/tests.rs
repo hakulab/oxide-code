@@ -10,10 +10,13 @@ use super::{
     ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION,
     HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
     HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HookInput, HostAskPermissionParams,
-    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostListPeersParams,
-    HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, InitializeParams,
-    PROTOCOL_VERSION, PluginCapabilities, PluginConfig, PluginHint, ReasoningEffort,
-    ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams, ToolCallResult,
+    HostCompleteParams, HostCompleteResult, HostEmitHintResult, HostInvokeToolParams,
+    HostListPeersParams, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
+    InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginConfig, PluginHint,
+    PluginServiceState, ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot,
+    SessionMode, TaskCancelParams, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream, ToolCallParams, ToolCallResult, WireAttachmentSource, WireContentBlock,
+    WireMessage, WireRole,
 };
 
 #[test]
@@ -157,6 +160,36 @@ fn host_complete_result_round_trips_optional_stop_reason_and_legacy_json() {
 }
 
 #[test]
+fn host_emit_hint_result_round_trips_and_omits_unset_reason() {
+    let accepted = HostEmitHintResult {
+        accepted: true,
+        reason: None,
+    };
+    let encoded_accepted = serde_json::to_value(&accepted).expect("serialize accepted hint result");
+    assert_eq!(encoded_accepted, json!({ "accepted": true }));
+    assert_eq!(
+        serde_json::from_value::<HostEmitHintResult>(encoded_accepted)
+            .expect("deserialize accepted hint result"),
+        accepted
+    );
+
+    let rejected = HostEmitHintResult {
+        accepted: false,
+        reason: Some("invalid hint".into()),
+    };
+    let encoded_rejected = serde_json::to_value(&rejected).expect("serialize rejected hint result");
+    assert_eq!(
+        encoded_rejected,
+        json!({ "accepted": false, "reason": "invalid hint" })
+    );
+    assert_eq!(
+        serde_json::from_value::<HostEmitHintResult>(encoded_rejected)
+            .expect("deserialize rejected hint result"),
+        rejected
+    );
+}
+
+#[test]
 fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
     #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
     struct CustomConfig {
@@ -213,6 +246,13 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
     ] {
         assert!(!caps.is_empty(), "{caps:?} should not be empty");
     }
+}
+
+#[test]
+fn plugin_service_state_deserializes_unrecognized_variants_as_unknown() {
+    let parsed: PluginServiceState =
+        serde_json::from_value(json!("warming_up")).expect("deserialize unknown state");
+    assert_eq!(parsed, PluginServiceState::Unknown);
 }
 
 #[test]
@@ -733,4 +773,199 @@ fn hook_input_omits_unset_attribution_fields_and_round_trips_legacy_turn_end() {
     let decoded: HookInput =
         serde_json::from_value(encoded).expect("deserialize attributed HookInput");
     assert_eq!(decoded, attributed);
+}
+
+#[test]
+fn task_rpc_params_round_trip_optional_session_id() {
+    let output_legacy: TaskOutputParams = serde_json::from_value(json!({
+        "task_id": "t1",
+        "stream": "stdout",
+        "chunk": "ok\n",
+    }))
+    .expect("deserialize legacy TaskOutputParams");
+    assert_eq!(output_legacy.session_id, None);
+    assert_eq!(output_legacy.stream, TaskOutputStream::Stdout);
+    assert!(
+        serde_json::to_value(&output_legacy)
+            .expect("serialize TaskOutputParams")
+            .get("session_id")
+            .is_none()
+    );
+
+    let output_scoped = TaskOutputParams {
+        session_id: Some("session-1".into()),
+        ..output_legacy
+    };
+    let encoded_output =
+        serde_json::to_value(&output_scoped).expect("serialize scoped TaskOutputParams");
+    assert_eq!(encoded_output["session_id"], json!("session-1"));
+    assert_eq!(
+        serde_json::from_value::<TaskOutputParams>(encoded_output)
+            .expect("roundtrip scoped TaskOutputParams"),
+        output_scoped
+    );
+
+    let finished_legacy: TaskFinishedParams = serde_json::from_value(json!({
+        "task_id": "t1",
+        "state": "completed",
+    }))
+    .expect("deserialize legacy TaskFinishedParams");
+    assert_eq!(finished_legacy.session_id, None);
+    assert!(
+        serde_json::to_value(&finished_legacy)
+            .expect("serialize TaskFinishedParams")
+            .get("session_id")
+            .is_none()
+    );
+    let finished_scoped = TaskFinishedParams {
+        state: TaskFinalState::Completed,
+        session_id: Some("session-2".into()),
+        ..finished_legacy
+    };
+    assert_eq!(
+        serde_json::from_value::<TaskFinishedParams>(
+            serde_json::to_value(&finished_scoped).expect("serialize scoped TaskFinishedParams"),
+        )
+        .expect("roundtrip scoped TaskFinishedParams"),
+        finished_scoped
+    );
+
+    let cancel_legacy: TaskCancelParams = serde_json::from_value(json!({ "task_id": "t1" }))
+        .expect("deserialize legacy TaskCancelParams");
+    assert_eq!(cancel_legacy.session_id, None);
+    assert!(
+        serde_json::to_value(&cancel_legacy)
+            .expect("serialize TaskCancelParams")
+            .get("session_id")
+            .is_none()
+    );
+    let cancel_scoped = TaskCancelParams {
+        task_id: "t1".into(),
+        session_id: Some("session-3".into()),
+    };
+    assert_eq!(
+        serde_json::from_value::<TaskCancelParams>(
+            serde_json::to_value(&cancel_scoped).expect("serialize scoped TaskCancelParams"),
+        )
+        .expect("roundtrip scoped TaskCancelParams"),
+        cancel_scoped
+    );
+}
+
+#[test]
+fn wire_message_round_trips_all_blocks_and_defaults() {
+    let message = WireMessage {
+        role: WireRole::Assistant,
+        content: vec![
+            WireContentBlock::Text {
+                text: "inspecting".into(),
+            },
+            WireContentBlock::Reasoning {
+                text: "checking inputs".into(),
+                signature: Some("sig-1".into()),
+            },
+            WireContentBlock::RedactedReasoning {
+                data: "opaque".into(),
+            },
+            WireContentBlock::ToolCall {
+                id: "call_1".into(),
+                name: "read".into(),
+                arguments: json!({ "path": "Cargo.toml" }),
+                thought_signature: Some("sig-2".into()),
+            },
+            WireContentBlock::ToolResult {
+                call_id: "call_1".into(),
+                content: "ok".into(),
+                is_error: false,
+            },
+            WireContentBlock::Attachment {
+                media_type: "image/png".into(),
+                filename: Some("inline.png".into()),
+                source: Some(WireAttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                }),
+            },
+            WireContentBlock::Attachment {
+                media_type: "application/pdf".into(),
+                filename: Some("report.pdf".into()),
+                source: Some(WireAttachmentSource::BlobRef {
+                    sha256: "deadbeef".into(),
+                    size_bytes: 512,
+                }),
+            },
+            WireContentBlock::Attachment {
+                media_type: "image/png".into(),
+                filename: Some("shot.png".into()),
+                source: Some(WireAttachmentSource::Omitted {
+                    size_bytes: Some(4096),
+                }),
+            },
+            WireContentBlock::Attachment {
+                media_type: "application/octet-stream".into(),
+                filename: None,
+                source: Some(WireAttachmentSource::Omitted { size_bytes: None }),
+            },
+        ],
+    };
+
+    let encoded = serde_json::to_value(&message).expect("serialize WireMessage");
+    assert_eq!(encoded["role"], json!("assistant"));
+    assert!(encoded["content"][4].get("is_error").is_none());
+    assert_eq!(encoded["content"][5]["source"]["kind"], json!("base64"));
+    assert_eq!(encoded["content"][6]["source"]["kind"], json!("blob_ref"));
+    assert_eq!(encoded["content"][7]["source"]["kind"], json!("omitted"));
+    assert_eq!(encoded["content"][7]["source"]["size_bytes"], json!(4096));
+    assert_eq!(
+        encoded["content"][8]["source"],
+        json!({ "kind": "omitted" })
+    );
+    let decoded: WireMessage = serde_json::from_value(encoded).expect("deserialize WireMessage");
+    assert_eq!(decoded, message);
+
+    let omitted_content: WireMessage =
+        serde_json::from_value(json!({ "role": "user" })).expect("deserialize omitted content");
+    assert_eq!(
+        omitted_content,
+        WireMessage {
+            role: WireRole::User,
+            content: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn wire_message_skips_unknown_block_variants_and_rejects_non_array_content() {
+    let tolerant: WireMessage = serde_json::from_value(json!({
+        "role": "user",
+        "content": [
+            { "type": "text", "text": "hello" },
+            { "type": "future_citation", "url": "https://example.com" },
+            { "type": "attachment", "media_type": "application/pdf" }
+        ]
+    }))
+    .expect("unknown WireContentBlock variants should be skipped");
+    assert_eq!(
+        tolerant,
+        WireMessage {
+            role: WireRole::User,
+            content: vec![
+                WireContentBlock::Text {
+                    text: "hello".into(),
+                },
+                WireContentBlock::Attachment {
+                    media_type: "application/pdf".into(),
+                    filename: None,
+                    source: None,
+                },
+            ],
+        }
+    );
+
+    assert!(
+        serde_json::from_value::<WireMessage>(json!({
+            "role": "user",
+            "content": "not-an-array"
+        }))
+        .is_err()
+    );
 }

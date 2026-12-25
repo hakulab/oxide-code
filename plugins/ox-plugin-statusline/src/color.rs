@@ -2,7 +2,8 @@
 
 mod ansi;
 
-pub use anstyle::{AnsiColor, Color, Effects, RgbColor};
+pub use anstyle::{Ansi256Color, AnsiColor, Color, Effects, RgbColor};
+use ox_protocol::tui::{WireColor, parse_wire_color};
 use unicode_width::UnicodeWidthStr as _;
 
 pub use self::ansi::{parse_ansi_spans, render_ansi_line, sanitize_plain_text};
@@ -27,6 +28,8 @@ pub struct Style {
     pub add_effects: Effects,
     /// Effects explicitly disabled when patching over another style.
     pub sub_effects: Effects,
+    reset_fg: bool,
+    reset_bg: bool,
 }
 
 impl Style {
@@ -37,6 +40,8 @@ impl Style {
             bg: None,
             add_effects: Effects::new(),
             sub_effects: Effects::new(),
+            reset_fg: false,
+            reset_bg: false,
         }
     }
 
@@ -44,6 +49,7 @@ impl Style {
     #[must_use]
     pub const fn fg(mut self, color: Color) -> Self {
         self.fg = Some(color);
+        self.reset_fg = false;
         self
     }
 
@@ -51,6 +57,23 @@ impl Style {
     #[must_use]
     pub const fn bg(mut self, color: Color) -> Self {
         self.bg = Some(color);
+        self.reset_bg = false;
+        self
+    }
+
+    /// Returns a copy that explicitly resets foreground to the terminal default when patched.
+    #[must_use]
+    pub const fn reset_fg(mut self) -> Self {
+        self.fg = None;
+        self.reset_fg = true;
+        self
+    }
+
+    /// Returns a copy that explicitly resets background to the terminal default when patched.
+    #[must_use]
+    pub const fn reset_bg(mut self) -> Self {
+        self.bg = None;
+        self.reset_bg = true;
         self
     }
 
@@ -75,9 +98,17 @@ impl Style {
     pub const fn patch(mut self, other: Self) -> Self {
         if other.fg.is_some() {
             self.fg = other.fg;
+            self.reset_fg = false;
+        } else if other.reset_fg {
+            self.fg = None;
+            self.reset_fg = true;
         }
         if other.bg.is_some() {
             self.bg = other.bg;
+            self.reset_bg = false;
+        } else if other.reset_bg {
+            self.bg = None;
+            self.reset_bg = true;
         }
         self.add_effects = self
             .add_effects
@@ -132,49 +163,55 @@ impl StyledSpan {
     }
 }
 
-/// Parses a `#RRGGBB` hex string or named ANSI color.
-pub fn parse_color(raw: &str) -> Option<Color> {
-    let trimmed = raw.trim();
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.len() != 6 || !hex.is_ascii() {
-            return None;
-        }
-        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-        return Some(rgb(r, g, b));
-    }
+/// Result of parsing a wire color string into an [`anstyle::Color`] or explicit default reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParsedColor {
+    /// Concrete ANSI, 256-color indexed, or 24-bit RGB color.
+    Color(Color),
+    /// Explicit terminal default reset (`"reset"`).
+    Reset,
+}
 
-    let ansi = match trimmed.to_ascii_lowercase().as_str() {
-        "black" => AnsiColor::Black,
-        "red" => AnsiColor::Red,
-        "green" => AnsiColor::Green,
-        "yellow" => AnsiColor::Yellow,
-        "blue" => AnsiColor::Blue,
-        "magenta" => AnsiColor::Magenta,
-        "cyan" => AnsiColor::Cyan,
-        "gray" | "grey" => AnsiColor::White,
-        "dark_gray" | "dark-gray" | "darkgray" => AnsiColor::BrightBlack,
-        "light_red" | "light-red" => AnsiColor::BrightRed,
-        "light_green" | "light-green" => AnsiColor::BrightGreen,
-        "light_yellow" | "light-yellow" => AnsiColor::BrightYellow,
-        "light_blue" | "light-blue" => AnsiColor::BrightBlue,
-        "light_magenta" | "light-magenta" => AnsiColor::BrightMagenta,
-        "light_cyan" | "light-cyan" => AnsiColor::BrightCyan,
-        "white" => AnsiColor::BrightWhite,
-        _ => return None,
+/// Parses a `#RRGGBB` hex string, named ANSI color, `"reset"`, or 256-color index (`"0"`..`"255"`).
+pub fn parse_color(raw: &str) -> Option<ParsedColor> {
+    let parsed = match parse_wire_color(raw)? {
+        WireColor::Reset => ParsedColor::Reset,
+        WireColor::Black => ParsedColor::Color(Color::Ansi(AnsiColor::Black)),
+        WireColor::Red => ParsedColor::Color(Color::Ansi(AnsiColor::Red)),
+        WireColor::Green => ParsedColor::Color(Color::Ansi(AnsiColor::Green)),
+        WireColor::Yellow => ParsedColor::Color(Color::Ansi(AnsiColor::Yellow)),
+        WireColor::Blue => ParsedColor::Color(Color::Ansi(AnsiColor::Blue)),
+        WireColor::Magenta => ParsedColor::Color(Color::Ansi(AnsiColor::Magenta)),
+        WireColor::Cyan => ParsedColor::Color(Color::Ansi(AnsiColor::Cyan)),
+        WireColor::Gray => ParsedColor::Color(Color::Ansi(AnsiColor::White)),
+        WireColor::DarkGray => ParsedColor::Color(Color::Ansi(AnsiColor::BrightBlack)),
+        WireColor::LightRed => ParsedColor::Color(Color::Ansi(AnsiColor::BrightRed)),
+        WireColor::LightGreen => ParsedColor::Color(Color::Ansi(AnsiColor::BrightGreen)),
+        WireColor::LightYellow => ParsedColor::Color(Color::Ansi(AnsiColor::BrightYellow)),
+        WireColor::LightBlue => ParsedColor::Color(Color::Ansi(AnsiColor::BrightBlue)),
+        WireColor::LightMagenta => ParsedColor::Color(Color::Ansi(AnsiColor::BrightMagenta)),
+        WireColor::LightCyan => ParsedColor::Color(Color::Ansi(AnsiColor::BrightCyan)),
+        WireColor::White => ParsedColor::Color(Color::Ansi(AnsiColor::BrightWhite)),
+        WireColor::Indexed(idx) => ParsedColor::Color(Color::Ansi256(Ansi256Color(idx))),
+        WireColor::Rgb(r, g, b) => ParsedColor::Color(rgb(r, g, b)),
     };
-    Some(Color::Ansi(ansi))
+    Some(parsed)
 }
 
 /// Resolves a [`ThemeStyle`] into a [`Style`], ignoring unrecognized color strings.
 pub fn resolve_theme_style(spec: &ThemeStyle) -> Style {
     let mut style = Style::default();
-    if let Some(color) = spec.fg.as_deref().and_then(parse_color) {
-        style = style.fg(color);
+    if let Some(parsed) = spec.fg.as_deref().and_then(parse_color) {
+        style = match parsed {
+            ParsedColor::Color(color) => style.fg(color),
+            ParsedColor::Reset => style.reset_fg(),
+        };
     }
-    if let Some(color) = spec.bg.as_deref().and_then(parse_color) {
-        style = style.bg(color);
+    if let Some(parsed) = spec.bg.as_deref().and_then(parse_color) {
+        style = match parsed {
+            ParsedColor::Color(color) => style.bg(color),
+            ParsedColor::Reset => style.reset_bg(),
+        };
     }
     for (effect, enabled) in [
         (Effects::BOLD, spec.bold),
@@ -221,6 +258,7 @@ pub fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
                 LIGHT_CONTRAST_FG
             }
         }
+        Color::Ansi256(Ansi256Color(idx)) => contrast_fg_for(ansi256_to_base_color(idx), preferred),
         Color::Ansi(
             AnsiColor::Black
             | AnsiColor::Blue
@@ -228,25 +266,91 @@ pub fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
             | AnsiColor::Magenta
             | AnsiColor::BrightBlack,
         ) => Color::Ansi(AnsiColor::BrightWhite),
-        _ => Color::Ansi(AnsiColor::Black),
+        Color::Ansi(_) => Color::Ansi(AnsiColor::Black),
+    }
+}
+
+const fn ansi256_to_base_color(idx: u8) -> Color {
+    match idx {
+        0 => Color::Ansi(AnsiColor::Black),
+        1 => Color::Ansi(AnsiColor::Red),
+        2 => Color::Ansi(AnsiColor::Green),
+        3 => Color::Ansi(AnsiColor::Yellow),
+        4 => Color::Ansi(AnsiColor::Blue),
+        5 => Color::Ansi(AnsiColor::Magenta),
+        6 => Color::Ansi(AnsiColor::Cyan),
+        7 => Color::Ansi(AnsiColor::White),
+        8 => Color::Ansi(AnsiColor::BrightBlack),
+        9 => Color::Ansi(AnsiColor::BrightRed),
+        10 => Color::Ansi(AnsiColor::BrightGreen),
+        11 => Color::Ansi(AnsiColor::BrightYellow),
+        12 => Color::Ansi(AnsiColor::BrightBlue),
+        13 => Color::Ansi(AnsiColor::BrightMagenta),
+        14 => Color::Ansi(AnsiColor::BrightCyan),
+        15 => Color::Ansi(AnsiColor::BrightWhite),
+        16..=231 => {
+            const fn cube_channel(step: u8) -> u8 {
+                if step == 0 { 0 } else { 55 + step * 40 }
+            }
+            let offset = idx - 16;
+            let r = cube_channel(offset / 36);
+            let g = cube_channel((offset / 6) % 6);
+            let b = cube_channel(offset % 6);
+            rgb(r, g, b)
+        }
+        232..=255 => {
+            let level = 8 + (idx - 232) * 10;
+            rgb(level, level, level)
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        AnsiColor, Color, DARK_CONTRAST_FG, LIGHT_CONTRAST_FG, contrast_fg_for, parse_color, rgb,
+        Ansi256Color, AnsiColor, Color, DARK_CONTRAST_FG, LIGHT_CONTRAST_FG, ParsedColor, Style,
+        contrast_fg_for, parse_color, resolve_theme_style, rgb,
     };
+    use crate::protocol::ThemeStyle;
 
     #[test]
-    fn parse_color_supports_hex_and_named_ansi_colors() {
+    fn parse_color_supports_hex_named_ansi_reset_and_indexed_colors() {
         let cases = [
-            ("#b4befe", Some(rgb(0xb4, 0xbe, 0xfe))),
-            ("  #1E1E2E ", Some(rgb(0x1e, 0x1e, 0x2e))),
-            ("yellow", Some(Color::Ansi(AnsiColor::Yellow))),
-            ("dark-gray", Some(Color::Ansi(AnsiColor::BrightBlack))),
-            ("light_blue", Some(Color::Ansi(AnsiColor::BrightBlue))),
-            ("reset", None),
+            ("#b4befe", Some(ParsedColor::Color(rgb(0xb4, 0xbe, 0xfe)))),
+            (
+                "  #1E1E2E ",
+                Some(ParsedColor::Color(rgb(0x1e, 0x1e, 0x2e))),
+            ),
+            (
+                "yellow",
+                Some(ParsedColor::Color(Color::Ansi(AnsiColor::Yellow))),
+            ),
+            (
+                "dark-gray",
+                Some(ParsedColor::Color(Color::Ansi(AnsiColor::BrightBlack))),
+            ),
+            (
+                "light_blue",
+                Some(ParsedColor::Color(Color::Ansi(AnsiColor::BrightBlue))),
+            ),
+            (
+                "bright_white",
+                Some(ParsedColor::Color(Color::Ansi(AnsiColor::BrightWhite))),
+            ),
+            (
+                "0",
+                Some(ParsedColor::Color(Color::Ansi256(Ansi256Color(0)))),
+            ),
+            (
+                "208",
+                Some(ParsedColor::Color(Color::Ansi256(Ansi256Color(208)))),
+            ),
+            (
+                "255",
+                Some(ParsedColor::Color(Color::Ansi256(Ansi256Color(255)))),
+            ),
+            ("256", None),
+            ("reset", Some(ParsedColor::Reset)),
             ("#12345", None),
             ("chartreuse", None),
         ];
@@ -254,6 +358,44 @@ mod tests {
         for (raw, expected) in cases {
             assert_eq!(parse_color(raw), expected, "raw `{raw}`");
         }
+    }
+
+    #[test]
+    fn resolve_theme_style_applies_reset_and_indexed_overrides_when_patching() {
+        let base = Style::default()
+            .fg(rgb(0xcd, 0xd6, 0xf4))
+            .bg(rgb(0x31, 0x32, 0x44));
+        let override_style = resolve_theme_style(&ThemeStyle {
+            fg: Some("208".into()),
+            bg: Some("reset".into()),
+            ..ThemeStyle::default()
+        });
+        let patched = base.patch(override_style);
+        assert_eq!(patched.fg, Some(Color::Ansi256(Ansi256Color(208))));
+        assert_eq!(patched.bg, None);
+
+        let reset_fg = resolve_theme_style(&ThemeStyle {
+            fg: Some("reset".into()),
+            ..ThemeStyle::default()
+        });
+        assert_eq!(patched.patch(reset_fg).fg, None);
+
+        let theme_style = resolve_theme_style(&ThemeStyle {
+            fg: Some("#89b4fa".into()),
+            bg: Some("#45475a".into()),
+            ..ThemeStyle::default()
+        });
+        let combined_reset = theme_style.patch(override_style);
+        let two_stage = base.patch(combined_reset);
+        assert_eq!(two_stage.fg, Some(Color::Ansi256(Ansi256Color(208))));
+        assert_eq!(two_stage.bg, None);
+
+        let recolor = resolve_theme_style(&ThemeStyle {
+            bg: Some("blue".into()),
+            ..ThemeStyle::default()
+        });
+        let recolored = base.patch(override_style.patch(recolor));
+        assert_eq!(recolored.bg, Some(Color::Ansi(AnsiColor::Blue)));
     }
 
     #[test]
@@ -293,6 +435,36 @@ mod tests {
                 Color::Ansi(AnsiColor::Yellow),
                 None,
                 Color::Ansi(AnsiColor::Black),
+            ),
+            (
+                "ansi256_black_0",
+                Color::Ansi256(Ansi256Color(0)),
+                None,
+                Color::Ansi(AnsiColor::BrightWhite),
+            ),
+            (
+                "ansi256_cube_black_16",
+                Color::Ansi256(Ansi256Color(16)),
+                None,
+                LIGHT_CONTRAST_FG,
+            ),
+            (
+                "ansi256_dark_gray_235",
+                Color::Ansi256(Ansi256Color(235)),
+                None,
+                LIGHT_CONTRAST_FG,
+            ),
+            (
+                "ansi256_cube_white_231",
+                Color::Ansi256(Ansi256Color(231)),
+                None,
+                DARK_CONTRAST_FG,
+            ),
+            (
+                "ansi256_light_gray_255",
+                Color::Ansi256(Ansi256Color(255)),
+                None,
+                DARK_CONTRAST_FG,
             ),
         ];
 

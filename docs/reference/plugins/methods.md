@@ -160,6 +160,9 @@ Request:
         "model": "claude-sonnet-5-5",
         "latest_context_tokens": 42000,
         "system_tokens": 1200,
+        "instructions_tokens": 700,
+        "skills_tokens": 300,
+        "mcp_index_tokens": 200,
         "tool_schema_tokens": 2400,
         "compaction_summary_tokens": 0,
         "user_tokens": 800,
@@ -172,11 +175,16 @@ Request:
         "tool_count": 10,
         "deferred_tools_loaded": 2,
         "tool_result_count": 5,
+        "session_input_tokens": 18000,
+        "session_cache_read_tokens": 24000,
+        "session_cache_write_tokens": 3600,
         // Optional (omitted when unset)
+        "model_display_name": "Claude Sonnet 5.5",
         "provider": "anthropic",
         "session_id": "session-1",
         "context_window": 1000000,
         "auto_compact_threshold_pct": 80,
+        "compaction_threshold_tokens": 800000,
         "largest_tool_output": ["bash", 1400]
       }
     },
@@ -317,7 +325,7 @@ Request:
 }
 ```
 
-The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files.
+The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files. Response `blocks` follow the [`WireContentBlock`][wire-messages] schema, where returned `attachment` blocks must include a concrete `base64` or `blob_ref` `source`.
 
 Response:
 
@@ -394,6 +402,8 @@ Response:
 
 The host owns the `<compaction-summary>` XML envelope and renders `<modified-files>`, `<read-files>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks one-way from structured compaction metadata.
 
+Request `messages` follow the [`WireMessage`][wire-messages] schema. Before serializing `compaction/compact`, the host replaces inline `base64` attachment sources with metadata-only `{ "kind": "omitted", "size_bytes": ... }` placeholders so large binary attachments do not bloat or exceed the JSON-RPC frame cap.
+
 Plugins receive plain prior summary prose in `previous_summary` together with structured `previous_modified_files` and `previous_read_files` arrays (omitting the leading prior summary message from `messages`), and return plain Markdown prose in `summary` with structured `modified_files` and `read_files` arrays.
 
 ## `task/cancel`
@@ -408,7 +418,9 @@ Request:
   "id": 10,
   "method": "task/cancel",
   "params": {
-    "task_id": "task-1"
+    "task_id": "task-1",
+    // Optional (omitted when unset)
+    "session_id": "session-1" // scopes cancellation to a specific session in multi-session hosts
   }
 }
 ```
@@ -480,7 +492,7 @@ Response:
   "result": {
     "service": {
       "name": "github",
-      "state": "ready", // "ready", "auth_required", "degraded", or "failed"
+      "state": "ready", // "ready", "auth_required", "degraded", "failed", or "unknown"
       "summary": "4 tools"
     },
     // Optional refreshed manifest when restarting the service changes
@@ -525,3 +537,4 @@ Response:
 [task-cancel]: #taskcancel
 [task-detach]: #taskdetach
 [tool-call]: #toolcall
+[wire-messages]: ../../../crates/ox-protocol/src/plugin/messages.rs
