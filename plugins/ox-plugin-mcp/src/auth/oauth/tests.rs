@@ -255,62 +255,6 @@ async fn discovery_rejects_mismatched_or_missing_issuer_and_accepts_loopback_ser
 }
 
 #[tokio::test]
-async fn silent_refresh_rejects_loopback_token_endpoint_for_remote_https_server() {
-    let server = MockServer::start().await;
-    let uri = server.uri();
-    Mock::given(method("POST"))
-        .and(path("/token"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "access_token": "should-never-be-called",
-            "expires_in": 3600
-        })))
-        .expect(0)
-        .mount(&server)
-        .await;
-
-    let dir = TempDir::new().expect("tempdir");
-    let store = TokenStore::new(dir.path().join("tokens.json"));
-    let mcp_url = "https://mcp.example.com/mcp";
-    let key = token_store_key(mcp_url, Some("cid"));
-    store
-        .save(
-            &key,
-            StoredToken {
-                access_token: "expired-access".to_owned(),
-                refresh_token: Some("refresh-tok".to_owned()),
-                expires_at: Some(1),
-                ttl_secs: Some(3600),
-                client_id: Some("cid".to_owned()),
-                client_secret: None,
-                token_endpoint: Some(format!("{uri}/token")),
-                scopes: None,
-            },
-        )
-        .await
-        .expect("seed expired token");
-
-    let provider = OAuthTokenProvider::new(
-        "remote",
-        mcp_url,
-        OAuthConfig {
-            client_id: Some("cid".to_owned()),
-            ..OAuthConfig::default()
-        },
-        reqwest::Client::new(),
-        store,
-    );
-
-    let err = provider
-        .get_token(&CancellationToken::new())
-        .await
-        .expect_err("remote https server must reject loopback http token_endpoint on refresh");
-    assert!(
-        matches!(err, McpError::AuthCommand { ref reason } if reason.contains("loopback http://")),
-        "expected loopback policy AuthCommand error, got: {err:?}"
-    );
-}
-
-#[tokio::test]
 async fn token_exchange_treats_zero_expires_in_as_immediately_expired() {
     let server = MockServer::start().await;
     let uri = server.uri();
@@ -657,6 +601,62 @@ async fn silent_refresh_serializes_concurrent_refreshers_and_purges_invalid_gran
     assert!(
         store.load(&key).await.expect("load").is_none(),
         "stale token must be purged on invalid_grant"
+    );
+}
+
+#[tokio::test]
+async fn silent_refresh_rejects_loopback_token_endpoint_for_remote_https_server() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "should-never-be-called",
+            "expires_in": 3600
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new().expect("tempdir");
+    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let mcp_url = "https://mcp.example.com/mcp";
+    let key = token_store_key(mcp_url, Some("cid"));
+    store
+        .save(
+            &key,
+            StoredToken {
+                access_token: "expired-access".to_owned(),
+                refresh_token: Some("refresh-tok".to_owned()),
+                expires_at: Some(1),
+                ttl_secs: Some(3600),
+                client_id: Some("cid".to_owned()),
+                client_secret: None,
+                token_endpoint: Some(format!("{uri}/token")),
+                scopes: None,
+            },
+        )
+        .await
+        .expect("seed expired token");
+
+    let provider = OAuthTokenProvider::new(
+        "remote",
+        mcp_url,
+        OAuthConfig {
+            client_id: Some("cid".to_owned()),
+            ..OAuthConfig::default()
+        },
+        reqwest::Client::new(),
+        store,
+    );
+
+    let err = provider
+        .get_token(&CancellationToken::new())
+        .await
+        .expect_err("remote https server must reject loopback http token_endpoint on refresh");
+    assert!(
+        matches!(err, McpError::AuthCommand { ref reason } if reason.contains("loopback http://")),
+        "expected loopback policy AuthCommand error, got: {err:?}"
     );
 }
 
