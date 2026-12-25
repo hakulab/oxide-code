@@ -2088,6 +2088,104 @@ fn focus_view_formats_thinking_only_ascii_and_nonzero_duration() {
     );
 }
 
+#[test]
+fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_view_modes() {
+    let mut app = test_app();
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "empty-run".into(),
+        name: "noop_run".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "empty-ok".into(),
+        name: "noop_ok".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "empty-ok".into(),
+        name: "noop_ok".into(),
+        content: String::new(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "subagent-run".into(),
+        name: "invoke_subagent".into(),
+        arguments: serde_json::json!({
+            "profile": "explorer",
+            "prompt": "inspect workspace crates"
+        }),
+        summary: None,
+    });
+    app.set_turn_started_at(None);
+
+    let screen = render_to_string(&app, 100, 24);
+    assert!(
+        screen.contains("   ⣾ noop_run"),
+        "empty running tool call must render blank marker:\n{screen}"
+    );
+    assert!(
+        screen.contains("   ✓ noop_ok"),
+        "empty ok tool call must render blank marker:\n{screen}"
+    );
+    assert!(
+        screen.contains("▸  ⣾ invoke_subagent"),
+        "running tool call with structured args must render collapsed chevron:\n{screen}"
+    );
+
+    let row_of = |text: &str, needle: &str| {
+        let row = text
+            .lines()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("expected `{needle}` in:\n{text}"));
+        u16::try_from(row).expect("row fits in u16")
+    };
+    let empty_run_row = row_of(&screen, "noop_run");
+    let empty_ok_row = row_of(&screen, "noop_ok");
+    let subagent_row = row_of(&screen, "invoke_subagent");
+
+    assert_ne!(
+        app.hit_map().borrow().hit_test(2, empty_run_row),
+        Some(HitTarget::TranscriptToggleEntry(0)),
+        "empty running tool call must not register toggle hit target"
+    );
+    assert_ne!(
+        app.hit_map().borrow().hit_test(2, empty_ok_row),
+        Some(HitTarget::TranscriptToggleEntry(1)),
+        "empty ok tool call must not register toggle hit target"
+    );
+    assert_eq!(
+        app.hit_map().borrow().hit_test(2, subagent_row),
+        Some(HitTarget::TranscriptToggleEntry(2)),
+        "running tool call with args must register toggle hit target"
+    );
+
+    click_at(&mut app, 2, subagent_row);
+    let expanded_in_normal = render_to_string(&app, 100, 24);
+    assert!(
+        expanded_in_normal.contains("▾  ⣾ invoke_subagent")
+            && expanded_in_normal.contains(r#""prompt": "inspect workspace crates""#),
+        "clicking running tool call in Normal mode must reveal structured args:\n{expanded_in_normal}"
+    );
+
+    app.set_transcript_view(TranscriptViewMode::Focus);
+    let in_focus = render_to_string(&app, 100, 24);
+    assert!(
+        in_focus.contains("▸  ⣾ invoke_subagent"),
+        "running tool call remains visible and expandable in Focus mode:\n{in_focus}"
+    );
+
+    app.set_transcript_view(TranscriptViewMode::Expanded);
+    let in_expanded = render_to_string(&app, 100, 24);
+    assert!(
+        in_expanded.contains("▾  ⣾ invoke_subagent")
+            && in_expanded.contains(r#""prompt": "inspect workspace crates""#),
+        "running tool call expands structured args in Expanded mode:\n{in_expanded}"
+    );
+}
+
 fn push_focus_tool_result(app: &mut App, id: &str, name: &str, content: &str, is_error: bool) {
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: id.into(),

@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::super::{
     ToolCallCtx, ToolCallView, clamped_markdown_block, digit_width, render_tool_call,
-    render_tool_call_full, sanitize_body_line,
+    render_tool_call_full, render_tool_call_with_action, sanitize_body_line,
 };
 use super::{default_call, line_width, render_lines_at};
 use crate::app::ToolCallStatus;
@@ -1314,4 +1314,114 @@ fn preview_badge_normalizes_status_separator_for_ascii_and_empty_expanded_omits_
         header.starts_with("   "),
         "expanded empty-body tool call must replace chevron with blank spacer: {header:?}"
     );
+}
+
+#[test]
+fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_empty_markers() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let now = Instant::now();
+    let make_ctx = |expanded| ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 80,
+        ascii: false,
+        now,
+    };
+
+    let running = ToolCallStatus::Running(None);
+
+    let subagent_args = r#"{"profile":"explorer","prompt":"audit git status"}"#;
+    let subagent_call = default_call("invoke_subagent", subagent_args, &running);
+    let mut collapsed = Vec::new();
+    let collapsed_res =
+        render_tool_call_with_action(&mut collapsed, subagent_call, make_ctx(false), true);
+    assert!(collapsed_res.toggleable);
+    assert!(line_text(&collapsed[0]).starts_with("▸  * invoke_subagent"));
+
+    let mut expanded = Vec::new();
+    let expanded_res =
+        render_tool_call_with_action(&mut expanded, subagent_call, make_ctx(true), true);
+    assert!(expanded_res.toggleable);
+    let expanded_lines: Vec<String> = expanded.iter().map(line_text).collect();
+    assert!(expanded_lines[0].starts_with("▾  * invoke_subagent"));
+    assert_eq!(expanded_lines[1], "   │ args  json");
+    assert!(
+        expanded_lines
+            .iter()
+            .any(|l| l.contains(r#""profile": "explorer""#)),
+        "expected structured JSON args in expanded running call: {expanded_lines:?}"
+    );
+    assert!(
+        expanded_lines
+            .iter()
+            .any(|l| l.contains(r#""prompt": "audit git status""#)),
+        "expected prompt field in expanded running call: {expanded_lines:?}"
+    );
+
+    let mut viewer = Vec::new();
+    render_tool_call_full(&mut viewer, subagent_call, &theme, 80, false, 100);
+    let viewer_text = viewer.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(viewer_text.contains("args  json"), "{viewer_text}");
+    assert!(
+        viewer_text.contains(r#""prompt": "audit git status""#),
+        "{viewer_text}"
+    );
+
+    let bash_args = r#"{"command":"cargo test --workspace"}"#;
+    let bash_call = default_call("bash", bash_args, &running);
+    let mut bash_expanded = Vec::new();
+    let bash_res =
+        render_tool_call_with_action(&mut bash_expanded, bash_call, make_ctx(true), true);
+    assert!(bash_res.toggleable);
+    let bash_lines: Vec<String> = bash_expanded.iter().map(line_text).collect();
+    assert!(bash_lines[0].starts_with("▾  * bash cargo test --workspace"));
+    assert_eq!(bash_lines[1], "   │ command");
+    assert_eq!(bash_lines[2], "   │ cargo test --workspace");
+
+    let mut bash_viewer = Vec::new();
+    render_tool_call_full(&mut bash_viewer, bash_call, &theme, 80, false, 100);
+    let bash_viewer_lines: Vec<String> = bash_viewer.iter().map(line_text).collect();
+    assert_eq!(bash_viewer_lines, vec!["command", "cargo test --workspace"]);
+
+    let raw_call = default_call("custom", "--raw-flag=1", &running);
+    let mut raw_expanded = Vec::new();
+    let raw_res = render_tool_call_with_action(&mut raw_expanded, raw_call, make_ctx(true), true);
+    assert!(raw_res.toggleable);
+    let raw_lines: Vec<String> = raw_expanded.iter().map(line_text).collect();
+    assert!(raw_lines[0].starts_with("▾  * custom --raw-flag=1"));
+    assert_eq!(raw_lines[1], "   │ args");
+    assert_eq!(raw_lines[2], "   │ --raw-flag=1");
+
+    let mut raw_viewer = Vec::new();
+    render_tool_call_full(&mut raw_viewer, raw_call, &theme, 80, false, 100);
+    let raw_viewer_lines: Vec<String> = raw_viewer.iter().map(line_text).collect();
+    assert_eq!(raw_viewer_lines, vec!["args", "--raw-flag=1"]);
+
+    for empty_args in ["", "  \n\t ", "{}", "{   }"] {
+        let call = default_call("noop", empty_args, &running);
+        for is_expanded in [false, true] {
+            let mut out = Vec::new();
+            let res = render_tool_call_with_action(&mut out, call, make_ctx(is_expanded), true);
+            assert!(
+                !res.toggleable,
+                "empty running args {empty_args:?} (expanded={is_expanded}) must not be toggleable"
+            );
+            assert_eq!(out.len(), 1);
+            let header = line_text(&out[0]);
+            assert!(
+                header.starts_with("   * noop"),
+                "empty running args {empty_args:?} (expanded={is_expanded}) must render blank marker: `{header}`"
+            );
+        }
+        let mut empty_viewer = Vec::new();
+        render_tool_call_full(&mut empty_viewer, call, &theme, 80, false, 100);
+        let empty_viewer_lines: Vec<String> = empty_viewer.iter().map(line_text).collect();
+        assert_eq!(empty_viewer_lines, vec!["Running..."]);
+    }
 }

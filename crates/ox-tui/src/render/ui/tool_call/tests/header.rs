@@ -196,7 +196,7 @@ fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
         },
         ctx,
     );
-    assert_eq!(line_text(&empty_out[0]), "▸  ✓ noop");
+    assert_eq!(line_text(&empty_out[0]), "   ✓ noop");
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn explicit_summary_and_preview_strip_ansi_and_control_sequences() {
         false,
         Instant::now(),
     );
-    assert_eq!(lines, vec!["▸  ✓ grep src/lib.rs  3 matches"]);
+    assert_eq!(lines, vec!["   ✓ grep src/lib.rs  3 matches"]);
 
     let ansi_only_summary = ToolDisplay::default().with_summary("\x1b[31m\x1b[0m   ");
     let fallback_lines = render_lines_at(
@@ -229,7 +229,7 @@ fn explicit_summary_and_preview_strip_ansi_and_control_sequences() {
         false,
         Instant::now(),
     );
-    assert_eq!(fallback_lines, vec!["▸  ✓ read fallback.rs"]);
+    assert_eq!(fallback_lines, vec!["   ✓ read fallback.rs"]);
 }
 
 #[test]

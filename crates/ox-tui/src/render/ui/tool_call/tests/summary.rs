@@ -669,7 +669,7 @@ fn render_tool_call_summarizes_args_with_text_and_diff_badges_at_constrained_wid
     let wide_text_badge = render_lines_at(text_badge_call, 100, false, false, now);
     assert_eq!(
         wide_text_badge,
-        vec![r#"▸  ✓ search owner=acme query="hello world search" limit=10  3 matches  1.4s"#]
+        vec![r#"   ✓ search owner=acme query="hello world search" limit=10  3 matches  1.4s"#]
     );
 
     let narrow_text_badge = render_lines_at(text_badge_call, 60, false, false, now);
