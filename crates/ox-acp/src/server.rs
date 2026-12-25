@@ -46,18 +46,16 @@ where
     let mut host_config = SessionHostConfig::stdio(config.attachment_max_bytes);
     host_config.proxy_client_capabilities = config.proxy_client_capabilities;
     host_config.session_store = config.session_store;
+    host_config.plugin_lifecycle_rx = config.plugin_lifecycle_rx;
 
     let (factory_tx, mut factory_rx) = mpsc::unbounded_channel();
     let host = SessionHost::new(
         host_config,
         Arc::new(ChannelSessionFactory { tx: factory_tx }),
     );
-    let plugin_lifecycle_rx = config.plugin_lifecycle_rx;
 
     let serve_fut = async move {
-        let res = host
-            .serve_connection(reader, writer, None, plugin_lifecycle_rx)
-            .await;
+        let res = host.serve_connection(reader, writer, None).await;
         drop(host);
         res
     };

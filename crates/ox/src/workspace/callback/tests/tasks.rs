@@ -257,64 +257,12 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
     assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), []);
 }
 
-fn test_task_callback(
-    workdir: &Path,
-    task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
-) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
-    let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
-    let mailbox = Arc::new(AgentMailbox::new());
-    let (root_tx, _root_rx) = steering_channel();
-    let (worker_tx, _worker_rx) = steering_channel();
-    _ = mailbox.register(ROOT_PEER_ID, root_tx);
-    _ = mailbox.register("worker-1", worker_tx);
-    callback.set_mailbox(Some(Arc::clone(&mailbox)));
-    (callback, mailbox)
-}
-
 #[tokio::test]
 async fn per_session_mailbox_isolates_send_message_list_peers_and_task_completions() {
-    struct AllowAll;
-
-    #[async_trait::async_trait]
-    impl ox_core::agent::PermissionHandler for AllowAll {
-        async fn check(
-            &self,
-            _req: &ox_core::permissions::PermissionRequest<'_>,
-        ) -> PermissionDecision {
-            PermissionDecision::Allow
-        }
-    }
-
     let dir = TempDir::new().expect("tempdir");
     let (task_tx, _task_rx) = tokio::sync::mpsc::unbounded_channel();
     let (callback, default_mailbox) = test_task_callback(dir.path(), task_tx);
-
-    let session_mailbox = Arc::new(AgentMailbox::new());
-    let (s_root_tx, _s_root_rx) = steering_channel();
-    let (s_peer_tx, _s_peer_rx) = steering_channel();
-    _ = session_mailbox.register(ROOT_PEER_ID, s_root_tx);
-    _ = session_mailbox.register("session-peer", s_peer_tx);
-
-    let wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let tools = Arc::new(ToolRegistry::new());
-    callback.register_session(
-        "session-a".to_owned(),
-        SessionContextUpdate {
-            workdir: dir.path().to_path_buf(),
-            trusted: Some(true),
-            hooks: HookRunner::default(),
-            tools: Arc::clone(&tools),
-            base_spawner: AgentSpawner::new(Arc::clone(&wire), tools, TEST_MODEL.to_owned()),
-            team: None,
-            mailbox: Some(Arc::clone(&session_mailbox)),
-            subagent_permission_handler: None,
-            session_mode: Arc::new(RwLock::new(SessionMode::Manual)),
-            wire,
-            model: TEST_MODEL.to_owned(),
-            model_resolver: None,
-        },
-        Arc::new(AllowAll),
-    );
+    let session_mailbox = register_mailbox_session(&callback, "session-a", dir.path());
 
     let listed = callback
         .handle_request(HOST_METHOD_LIST_PEERS, json!({ "session_id": "session-a" }))
@@ -335,7 +283,9 @@ async fn per_session_mailbox_isolates_send_message_list_peers_and_task_completio
         )
         .await
         .expect("send_message to session-peer");
-    assert_eq!(session_mailbox.drain_inbox("session-peer").len(), 1);
+    let peer_inbox = session_mailbox.drain_inbox("session-peer");
+    assert_eq!(peer_inbox.len(), 1);
+    assert_eq!(peer_inbox[0].body, "hello session-a");
     assert_eq!(default_mailbox.drain_inbox("worker-1"), []);
 
     let scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
@@ -367,6 +317,91 @@ async fn per_session_mailbox_isolates_send_message_list_peers_and_task_completio
         )
         .await;
 
-    assert_eq!(session_mailbox.drain_inbox(ROOT_PEER_ID).len(), 1);
+    let root_inbox = session_mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(root_inbox.len(), 1);
+    assert!(root_inbox[0].body.contains("bg-session"));
     assert_eq!(default_mailbox.drain_inbox(ROOT_PEER_ID), []);
+
+    scoped
+        .handle_notification(
+            METHOD_TASK_STARTED,
+            serde_json::to_value(TaskStartedParams {
+                task_id: "bg-orphan".into(),
+                kind: "bash".into(),
+                label: "sleep 60".into(),
+                description: None,
+                output_path: None,
+                agent_id: None,
+                session_id: Some("session-a".into()),
+            })
+            .expect("serialize orphan started"),
+        )
+        .await;
+    callback.fail_plugin_tasks("tools", "plugin crashed");
+
+    let orphan_inbox = session_mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(orphan_inbox.len(), 1);
+    assert!(orphan_inbox[0].body.contains("bg-orphan"));
+    assert!(orphan_inbox[0].body.contains("plugin crashed"));
+    assert_eq!(default_mailbox.drain_inbox(ROOT_PEER_ID), []);
+}
+
+fn register_mailbox_session(
+    callback: &WorkspaceHostCallback,
+    session_id: &str,
+    workdir: &Path,
+) -> Arc<AgentMailbox> {
+    let session_mailbox = Arc::new(AgentMailbox::new());
+    let (s_root_tx, _s_root_rx) = steering_channel();
+    let (s_peer_tx, _s_peer_rx) = steering_channel();
+    _ = session_mailbox.register(ROOT_PEER_ID, s_root_tx);
+    _ = session_mailbox.register("session-peer", s_peer_tx);
+
+    let wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let tools = Arc::new(ToolRegistry::new());
+    callback.register_session(
+        session_id.to_owned(),
+        SessionContextUpdate {
+            workdir: workdir.to_path_buf(),
+            trusted: Some(true),
+            hooks: HookRunner::default(),
+            tools: Arc::clone(&tools),
+            base_spawner: AgentSpawner::new(Arc::clone(&wire), tools, TEST_MODEL.to_owned()),
+            team: None,
+            mailbox: Some(Arc::clone(&session_mailbox)),
+            subagent_permission_handler: None,
+            session_mode: Arc::new(RwLock::new(SessionMode::Manual)),
+            wire,
+            model: TEST_MODEL.to_owned(),
+            model_resolver: None,
+        },
+        Arc::new(AllowAllHandler),
+    );
+    session_mailbox
+}
+
+struct AllowAllHandler;
+
+#[async_trait::async_trait]
+impl ox_core::agent::PermissionHandler for AllowAllHandler {
+    async fn check(
+        &self,
+        _req: &ox_core::permissions::PermissionRequest<'_>,
+    ) -> PermissionDecision {
+        PermissionDecision::Allow
+    }
+}
+
+fn test_task_callback(
+    workdir: &Path,
+    task_tx: tokio::sync::mpsc::UnboundedSender<PluginTaskEvent>,
+) -> (Arc<WorkspaceHostCallback>, Arc<AgentMailbox>) {
+    let callback = Arc::new(test_callback(workdir).with_task_event_sender(Some(task_tx)));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (root_tx, _root_rx) = steering_channel();
+    let (worker_tx, _worker_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, root_tx);
+    _ = mailbox.register("worker-1", worker_tx);
+    callback.set_mailbox(Some(Arc::clone(&mailbox)));
+    (callback, mailbox)
 }

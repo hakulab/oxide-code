@@ -562,9 +562,9 @@ mod tests {
     #[tokio::test]
     async fn snapshot_replay_tracks_committed_messages_atomically_across_turn_and_compaction() {
         let bus = SessionEventBus::new(true, false);
-        bus.set_committed_messages(vec![Message::user("turn 1"), Message::assistant("reply 1")]);
+        let turn1 = vec![Message::user("turn 1"), Message::assistant("reply 1")];
+        bus.set_committed_messages(turn1.clone());
 
-        // Start turn 2 and publish an in-flight frame.
         bus.mark_turn_start();
         _ = bus
             .publish_update("session-1", json!({ "sessionUpdate": "in_flight_turn_2" }))
@@ -576,41 +576,43 @@ mod tests {
                 committed_messages,
                 in_flight_frames,
             } => {
-                assert_eq!(committed_messages.len(), 2);
-                assert_eq!(in_flight_frames.len(), 1);
+                assert_eq!(*committed_messages, turn1);
+                let sequences: Vec<u64> = in_flight_frames.iter().map(|(seq, _)| *seq).collect();
+                assert_eq!(sequences, vec![1]);
+                assert!(in_flight_frames[0].1.contains("in_flight_turn_2"));
             }
             ReplayStrategy::Delta { .. } => panic!("expected snapshot strategy"),
         }
 
-        // Finishing the turn atomically publishes the new committed history and clears in-flight.
-        bus.finish_turn(vec![
+        let after_turn2 = vec![
             Message::user("turn 1"),
             Message::assistant("reply 1"),
             Message::user("turn 2"),
             Message::assistant("reply 2"),
-        ]);
+        ];
+        bus.finish_turn(after_turn2.clone());
         let post_turn = bus.subscribe_and_plan_replay(2, ReplayMode::Snapshot);
         match post_turn.strategy {
             ReplayStrategy::Snapshot {
                 committed_messages,
                 in_flight_frames,
             } => {
-                assert_eq!(committed_messages.len(), 4);
-                assert_eq!(in_flight_frames.len(), 0);
+                assert_eq!(*committed_messages, after_turn2);
+                assert_eq!(in_flight_frames, Vec::new());
             }
             ReplayStrategy::Delta { .. } => panic!("expected snapshot strategy"),
         }
 
-        // Manual compaction replaces the committed history snapshot.
-        bus.set_committed_messages(vec![Message::user("compacted summary")]);
+        let compacted = vec![Message::user("compacted summary")];
+        bus.set_committed_messages(compacted.clone());
         let post_compact = bus.subscribe_and_plan_replay(3, ReplayMode::Snapshot);
         match post_compact.strategy {
             ReplayStrategy::Snapshot {
                 committed_messages,
                 in_flight_frames,
             } => {
-                assert_eq!(committed_messages.len(), 1);
-                assert_eq!(in_flight_frames.len(), 0);
+                assert_eq!(*committed_messages, compacted);
+                assert_eq!(in_flight_frames, Vec::new());
             }
             ReplayStrategy::Delta { .. } => panic!("expected snapshot strategy"),
         }

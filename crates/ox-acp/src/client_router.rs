@@ -515,54 +515,27 @@ impl AttachedClientRouter {
         rpc_req: RpcRequest,
         targets: Vec<(ClientId, OutboundWriter)>,
     ) -> Result<Option<String>, ()> {
-        let mut any_written = false;
-        for (cid, writer) in targets {
-            match writer.send_request(&rpc_req).await {
-                Ok(WriteStatus::Written) => {
-                    any_written = true;
-                }
-                Ok(WriteStatus::Closed) | Err(_) => {
-                    if let Some(entry) = lock_unpoisoned(&self.state)
-                        .pending_permissions
-                        .get_mut(&req_id)
-                    {
-                        entry.delivered_to.remove(&cid);
-                    }
-                }
-            }
-        }
-
-        if !any_written {
-            let should_deny = {
-                let mut guard = lock_unpoisoned(&self.state);
-                let Some(entry) = guard.pending_permissions.get_mut(&req_id) else {
-                    return Ok(Some(req_id));
-                };
-                if entry.delivered_to.is_empty() {
-                    match self.detached_policy {
-                        DetachedPermissionPolicy::Deny => true,
-                        DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
-                            if entry.timeout_task.is_none() {
-                                entry.timeout_task = Some(spawn_permission_timeout(
-                                    Arc::clone(self),
-                                    req_id.clone(),
-                                    dur,
-                                ));
-                            }
-                            false
-                        }
-                        DetachedPermissionPolicy::ParkWithTimeout(_) => false,
-                    }
-                } else {
-                    false
-                }
+        let (any_written, failed_clients) = broadcast_to_targets(&rpc_req, targets).await;
+        let should_deny = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let Some(entry) = guard.pending_permissions.get_mut(&req_id) else {
+                return Ok(Some(req_id));
             };
-            if should_deny {
-                self.deny_permission(&req_id).await;
-                return Err(());
+            for cid in failed_clients {
+                entry.delivered_to.remove(&cid);
             }
+            !any_written
+                && resolve_detached_after_broadcast(
+                    self.detached_policy,
+                    &entry.delivered_to,
+                    &mut entry.timeout_task,
+                    |dur| spawn_permission_timeout(Arc::clone(self), req_id.clone(), dur),
+                )
+        };
+        if should_deny {
+            self.deny_permission(&req_id).await;
+            return Err(());
         }
-
         Ok(Some(req_id))
     }
 
@@ -771,51 +744,26 @@ impl AttachedClientRouter {
         if targets.is_empty() {
             return true;
         }
-        let mut any_written = false;
-        for (cid, writer) in targets {
-            match writer.send_request(rpc_req).await {
-                Ok(WriteStatus::Written) => {
-                    any_written = true;
-                }
-                Ok(WriteStatus::Closed) | Err(_) => {
-                    if let Some(entry) = lock_unpoisoned(&self.state)
-                        .pending_elicitations
-                        .get_mut(req_id)
-                    {
-                        entry.delivered_to.remove(&cid);
-                    }
-                }
-            }
-        }
-        if !any_written {
-            let should_cancel = {
-                let mut guard = lock_unpoisoned(&self.state);
-                let Some(entry) = guard.pending_elicitations.get_mut(req_id) else {
-                    return true;
-                };
-                if entry.delivered_to.is_empty() {
-                    match self.detached_policy {
-                        DetachedPermissionPolicy::Deny => true,
-                        DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
-                            if entry.timeout_task.is_none() {
-                                entry.timeout_task = Some(spawn_elicitation_timeout(
-                                    Arc::clone(self),
-                                    req_id.to_owned(),
-                                    dur,
-                                ));
-                            }
-                            false
-                        }
-                        DetachedPermissionPolicy::ParkWithTimeout(_) => false,
-                    }
-                } else {
-                    false
-                }
+        let (any_written, failed_clients) = broadcast_to_targets(rpc_req, targets).await;
+        let should_cancel = {
+            let mut guard = lock_unpoisoned(&self.state);
+            let Some(entry) = guard.pending_elicitations.get_mut(req_id) else {
+                return true;
             };
-            if should_cancel {
-                self.cancel_elicitation(req_id).await;
-                return false;
+            for cid in failed_clients {
+                entry.delivered_to.remove(&cid);
             }
+            !any_written
+                && resolve_detached_after_broadcast(
+                    self.detached_policy,
+                    &entry.delivered_to,
+                    &mut entry.timeout_task,
+                    |dur| spawn_elicitation_timeout(Arc::clone(self), req_id.to_owned(), dur),
+                )
+        };
+        if should_cancel {
+            self.cancel_elicitation(req_id).await;
+            return false;
         }
         true
     }
@@ -1017,6 +965,46 @@ impl ElicitationHandler for SessionElicitationHandler {
             _ => {}
         }
         self.router.request_elicitation(request, cancel).await
+    }
+}
+
+async fn broadcast_to_targets(
+    rpc_req: &RpcRequest,
+    targets: Vec<(ClientId, OutboundWriter)>,
+) -> (bool, Vec<ClientId>) {
+    let mut any_written = false;
+    let mut failed_clients = Vec::new();
+    for (cid, writer) in targets {
+        match writer.send_request(rpc_req).await {
+            Ok(WriteStatus::Written) => {
+                any_written = true;
+            }
+            Ok(WriteStatus::Closed) | Err(_) => {
+                failed_clients.push(cid);
+            }
+        }
+    }
+    (any_written, failed_clients)
+}
+
+fn resolve_detached_after_broadcast(
+    policy: DetachedPermissionPolicy,
+    delivered_to: &HashSet<ClientId>,
+    timeout_task: &mut Option<JoinHandle<()>>,
+    spawn_timeout: impl FnOnce(Duration) -> JoinHandle<()>,
+) -> bool {
+    if !delivered_to.is_empty() {
+        return false;
+    }
+    match policy {
+        DetachedPermissionPolicy::Deny => true,
+        DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
+            if timeout_task.is_none() {
+                *timeout_task = Some(spawn_timeout(dur));
+            }
+            false
+        }
+        DetachedPermissionPolicy::ParkWithTimeout(_) => false,
     }
 }
 
@@ -1651,17 +1639,70 @@ mod tests {
                 .expect("json");
         let req_id = delivered_frame["id"].as_str().expect("req id").to_owned();
 
-        // Close client 1's receiver so broadcast_permission_request observes any_written == false.
         drop(rx1);
         let req_res = req_task.await.expect("join req_task");
         assert_eq!(req_res, Ok(Some(req_id.clone())));
 
-        // Client 2 can still approve the permission.
         let allow_resp = RpcResponse::ok(
             json!(req_id),
             json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
         );
         assert!(router.resolve_permission_response(2, &allow_resp).await);
         assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
+    }
+
+    #[tokio::test]
+    async fn broadcast_elicitation_does_not_cancel_when_concurrent_client_attaches() {
+        let router = new_router(DetachedPermissionPolicy::Deny);
+        let caps = AcpClientCapabilities {
+            elicitation: ClientElicitationCapabilities {
+                form: true,
+                url: false,
+            },
+            ..AcpClientCapabilities::default()
+        };
+
+        let (w1, rx1, _c1) = OutboundWriter::channel_with_capacity(1);
+        assert_eq!(
+            w1.try_send_line("{\"filler\":1}".to_owned()),
+            crate::writer::TrySendStatus::Sent
+        );
+        router.attach(1, AttachMode::Interactive, w1, caps).await;
+
+        let r_clone = Arc::clone(&router);
+        let elicit_task = tokio::spawn(async move {
+            r_clone
+                .request_elicitation(
+                    ElicitationRequest {
+                        message: "Confirm?".to_owned(),
+                        mode: ElicitationMode::Form {
+                            requested_schema: json!({
+                                "type": "object",
+                                "properties": { "ok": { "type": "boolean" } },
+                            }),
+                        },
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+
+        let (w2, mut rx2, _c2) = OutboundWriter::channel();
+        router.attach(2, AttachMode::Interactive, w2, caps).await;
+        let delivered_frame: Value =
+            serde_json::from_str(&rx2.recv().await.expect("client 2 receives elicitation"))
+                .expect("json");
+        let req_id = delivered_frame["id"].as_str().expect("req id").to_owned();
+
+        drop(rx1);
+        tokio::task::yield_now().await;
+
+        let accept_resp = RpcResponse::ok(json!(req_id), json!({ "action": "accept" }));
+        assert!(router.resolve_elicitation_response(2, &accept_resp).await);
+        assert_eq!(
+            elicit_task.await.expect("join elicit_task"),
+            Ok(ElicitationOutcome::Accept { content: None })
+        );
     }
 }

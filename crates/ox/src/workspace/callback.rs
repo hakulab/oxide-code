@@ -5,6 +5,7 @@ mod tasks;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
@@ -88,19 +89,22 @@ impl SessionCallbackSet {
         session_id: &str,
         context: &SessionContextUpdate,
         permission_handler: &Arc<dyn PermissionHandler>,
-    ) {
-        for callback in &self.callbacks {
-            callback.register_session(
-                session_id.to_owned(),
-                context.clone(),
-                Arc::clone(permission_handler),
-            );
-        }
+    ) -> Vec<u64> {
+        self.callbacks
+            .iter()
+            .map(|callback| {
+                callback.register_session(
+                    session_id.to_owned(),
+                    context.clone(),
+                    Arc::clone(permission_handler),
+                )
+            })
+            .collect()
     }
 
-    pub(crate) fn unregister_session(&self, session_id: &str) {
-        for callback in &self.callbacks {
-            callback.unregister_session(session_id);
+    pub(crate) fn unregister_session(&self, session_id: &str, tokens: &[u64]) {
+        for (callback, &token) in self.callbacks.iter().zip(tokens) {
+            callback.unregister_session(session_id, token);
         }
     }
 
@@ -146,6 +150,7 @@ pub(super) struct ReloadedRuntimeUpdate {
 
 #[derive(Clone)]
 struct SessionCallbackContext {
+    registration_token: u64,
     context: SessionContextUpdate,
     permission_handler: Arc<dyn PermissionHandler>,
 }
@@ -153,6 +158,7 @@ struct SessionCallbackContext {
 pub(crate) struct WorkspaceHostCallback {
     state: RwLock<WorkspaceState>,
     sessions: RwLock<HashMap<String, SessionCallbackContext>>,
+    next_registration_token: AtomicU64,
     session_id: Arc<RwLock<Option<String>>>,
     hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
@@ -183,6 +189,7 @@ impl WorkspaceHostCallback {
                 active_tasks: BTreeMap::new(),
             }),
             sessions: RwLock::new(HashMap::new()),
+            next_registration_token: AtomicU64::new(1),
             session_id: Arc::new(RwLock::new(None)),
             hint_tx,
             task_event_tx: None,
@@ -203,18 +210,27 @@ impl WorkspaceHostCallback {
         session_id: String,
         context: SessionContextUpdate,
         permission_handler: Arc<dyn PermissionHandler>,
-    ) {
+    ) -> u64 {
+        let registration_token = self.next_registration_token.fetch_add(1, Ordering::Relaxed);
         self.write_sessions().insert(
             session_id,
             SessionCallbackContext {
+                registration_token,
                 context,
                 permission_handler,
             },
         );
+        registration_token
     }
 
-    pub(crate) fn unregister_session(&self, session_id: &str) {
-        self.write_sessions().remove(session_id);
+    pub(crate) fn unregister_session(&self, session_id: &str, token: u64) {
+        let mut sessions = self.write_sessions();
+        if sessions
+            .get(session_id)
+            .is_some_and(|entry| entry.registration_token == token)
+        {
+            sessions.remove(session_id);
+        }
     }
 
     pub(crate) fn set_trusted(&self, trusted: Option<bool>) {

@@ -473,7 +473,7 @@ async fn compact_messages_forwards_structured_prior_metadata_and_renders_one_way
         model: "mock-model",
         cwd: dir.path(),
         trusted: true,
-        session_id: None,
+        session_id: Some("session-compact-1"),
         config: &cfg,
         skills: &skills,
         pinned_skills: &[],
@@ -564,6 +564,7 @@ fn assert_incremental_rpc_params(sent: &Value, cwd: &Path) {
     assert_eq!(sent["hook_guidance"], "preserve paths");
     assert_eq!(sent["cwd"], cwd.display().to_string());
     assert_eq!(sent["trusted"], true);
+    assert_eq!(sent["session_id"], "session-compact-1");
     assert_eq!(
         sent["prompt_file"],
         cwd.join("custom.md").display().to_string()

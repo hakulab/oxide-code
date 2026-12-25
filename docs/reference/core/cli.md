@@ -84,12 +84,12 @@ Attaches to a live session hosted by `ox daemon` and streams its updates until i
 
 ### `ox daemon`
 
-Manages the local Unix-socket session host daemon. Accepts `--socket <path>` (also read from `OX_DAEMON_SOCKET`) globally.
+Manages the local Unix-socket session host daemon. Accepts `--socket <path>` (also read from `OX_DAEMON_SOCKET`) and `--config <path>` (also read from `OX_CONFIG`) globally.
 
-- `ox daemon start [--foreground] [--config <path>] [--session-db <path>] [--no-session] [--trust]`: Start the local daemon in the background (or in the foreground with `--foreground` for `systemd` / `launchd`).
+- `ox daemon start [--foreground] [--session-db <path>] [--no-session] [--trust]`: Start the local daemon in the background (or in the foreground with `--foreground` for `systemd` / `launchd`).
 - `ox daemon stop [--force]`: Stop a running local daemon (`--force` aborts active turns immediately).
 - `ox daemon status [--json]`: Show daemon liveness, PID, socket path, uptime, attached client count, and live sessions (or pretty-printed JSON with `--json`).
-- `ox daemon restart [--config <path>] [--session-db <path>] [--no-session] [--trust]`: Stop any running daemon and start a fresh background instance.
+- `ox daemon restart [--session-db <path>] [--no-session] [--trust]`: Stop any running daemon and start a fresh background instance.
 
 ### `ox run`
 

@@ -13,10 +13,9 @@ use ox_acp::{
     AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
     parse_required_params,
 };
-use ox_core::plugin::PluginLifecycleEvent;
 use ox_jsonrpc::unix::{bind_private_unix_listener, is_transient_accept_error, verify_peer_uid};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
@@ -40,8 +39,6 @@ pub struct DaemonServerConfig {
     pub idle_timeout: Option<Duration>,
     /// External cancellation token (for example, SIGINT or SIGTERM in `--foreground` mode).
     pub shutdown: CancellationToken,
-    /// Optional receiver for plugin lifecycle events so restarted plugins refresh session commands.
-    pub plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
 }
 
 /// Local Unix-socket session host daemon.
@@ -93,7 +90,7 @@ impl DaemonServer {
 
     /// Binds the private Unix domain socket and serves connections until `daemon/shutdown`,
     /// external shutdown signal, or auto-start idle timeout.
-    pub async fn run(mut self) -> Result<()> {
+    pub async fn run(self) -> Result<()> {
         let (listener, _socket_guard) = bind_private_unix_listener(&self.config.socket_path)
             .with_context(|| {
                 format!(
@@ -108,7 +105,6 @@ impl DaemonServer {
             self.build_extra_handler(Arc::clone(&shutdown_requested), Arc::clone(&shutdown_force));
 
         let session_closed = self.host.session_closed_notify();
-        let mut plugin_lifecycle_rx = self.config.plugin_lifecycle_rx.take();
         let mut client_tasks = JoinSet::new();
         let mut idle_deadline: Option<TokioInstant> = None;
         let mut accept_err: Option<anyhow::Error> = None;
@@ -179,15 +175,6 @@ impl DaemonServer {
                 }
                 () = &mut activity_wait => {}
                 () = &mut session_closed_wait => {}
-                event = recv_plugin_lifecycle(&mut plugin_lifecycle_rx) => {
-                    match event {
-                        Some(PluginLifecycleEvent::Restarted { .. }) => {
-                            self.host.refresh_all_commands();
-                        }
-                        Some(_) => {}
-                        None => plugin_lifecycle_rx = None,
-                    }
-                }
             }
         }
 
@@ -234,7 +221,7 @@ impl DaemonServer {
             let (read_half, write_half) = stream.into_split();
             tokio::select! {
                 biased;
-                res = host.serve_connection(read_half, write_half, Some(handler), None) => {
+                res = host.serve_connection(read_half, write_half, Some(handler)) => {
                     if let Err(err) = res {
                         tracing::debug!(error = %format_args!("{err:#}"), "daemon client connection ended with error");
                     }
@@ -245,15 +232,6 @@ impl DaemonServer {
                 () = conn_shutdown.cancelled() => {}
             }
         });
-    }
-}
-
-async fn recv_plugin_lifecycle(
-    rx: &mut Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
-) -> Option<PluginLifecycleEvent> {
-    match rx.as_mut() {
-        Some(rx) => rx.recv().await,
-        None => std::future::pending().await,
     }
 }
 

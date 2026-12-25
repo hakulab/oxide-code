@@ -291,7 +291,6 @@ mod tests {
             ]
         );
 
-        // A second replacement preserves the original user prompt display.
         replace_leading_text(&mut message, "Re-expanded".to_owned());
         assert_eq!(message.display_content(), original_content.as_slice());
     }

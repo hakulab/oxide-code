@@ -14,6 +14,7 @@ use ox_acp::{
     SessionHostConfig,
 };
 use ox_core::message::ToolSpec;
+use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
     AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
@@ -148,7 +149,6 @@ fn spawn_test_daemon(
             auto_started,
             idle_timeout,
             shutdown: shutdown.clone(),
-            plugin_lifecycle_rx: None,
         },
         host,
     );
@@ -726,6 +726,86 @@ async fn wait_for_permission_request(client: &mut DaemonClient) -> Value {
             && req.method == "session/request_permission"
         {
             return req.id.expect("request id");
+        }
+    }
+}
+
+#[tokio::test]
+async fn plugin_lifecycle_restart_refreshes_session_commands() {
+    let dir = TempDir::new().expect("tempdir");
+    let socket_path = dir.path().join("lifecycle.sock");
+    let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let mut host_cfg = SessionHostConfig::daemon(1024 * 1024);
+    host_cfg.plugin_lifecycle_rx = Some(lifecycle_rx);
+    let factory = Arc::new(TestSessionFactory {
+        workdir: dir.path().to_path_buf(),
+        builder: Arc::new(|req, cwd| {
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }),
+    });
+    let host = SessionHost::new(host_cfg, factory);
+    let shutdown = CancellationToken::new();
+    let server = DaemonServer::new(
+        DaemonServerConfig {
+            socket_path: socket_path.clone(),
+            auto_started: false,
+            idle_timeout: None,
+            shutdown: shutdown.clone(),
+        },
+        host,
+    );
+    let join = tokio::spawn(server.run());
+
+    let mut client = connect_ready(&socket_path).await;
+    _ = client.initialize(None).await.expect("initialize");
+    let created = client
+        .call(
+            "session/new",
+            json!({ "cwd": dir.path().display().to_string() }),
+        )
+        .await
+        .expect("session/new");
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+
+    // Drain initial available_commands_update from session creation.
+    wait_for_available_commands_update(&mut client, &session_id).await;
+
+    lifecycle_tx
+        .send(PluginLifecycleEvent::Restarted {
+            plugin: "mock-plugin".to_owned(),
+        })
+        .expect("send Restarted event");
+    wait_for_available_commands_update(&mut client, &session_id).await;
+
+    // Dropping the sender closes the monitor cleanly without affecting the daemon.
+    drop(lifecycle_tx);
+    let status = client.status().await.expect("status after sender drop");
+    assert_eq!(status.live_sessions, 1);
+
+    shutdown.cancel();
+    join.await.expect("join server").expect("server ok");
+}
+
+async fn wait_for_available_commands_update(client: &mut DaemonClient, session_id: &str) {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(2), client.next_frame())
+            .await
+            .expect("available_commands_update timeout")
+            .expect("frame ok")
+            .expect("some frame");
+        if let DaemonFrame::Notification(n) = frame
+            && n.method == "session/update"
+            && let Some(params) = n.params
+            && params["sessionId"] == session_id
+            && params["update"]["sessionUpdate"] == "available_commands_update"
+        {
+            return;
         }
     }
 }

@@ -162,25 +162,9 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
 /// Opens or creates a private (`0o600`) regular file at `path` without following symlinks
 /// (`O_NOFOLLOW`), tightening permissions on the open file descriptor when needed.
 pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.file_type().is_file() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            format!("{} must be a regular file", path.display()),
-        ));
-    }
-    if (meta.permissions().mode() & 0o777) != 0o600 {
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(file)
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    open_private_regular_file(path, &mut options)
 }
 
 /// Opens or creates a private (`0o600`) regular file for appending without following symlinks
@@ -195,9 +179,13 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
             .mode(0o700)
             .create(parent)?;
     }
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    open_private_regular_file(path, &mut options)
+}
+
+fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let file = options
         .mode(0o600)
         .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)?;
@@ -437,7 +425,7 @@ fn component_eq_ignore_case(a: Component<'_>, b: Component<'_>) -> bool {
 mod tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::io::{ErrorKind, Read as _};
+    use std::io::{ErrorKind, Read as _, Write as _};
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
@@ -449,8 +437,9 @@ mod tests {
     use super::{
         atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
         canonicalize_best_effort, collapse_tilde, ensure_private_dir, ensure_private_parent_dir,
-        expand_tilde, list_files_with_extension, open_private_lock_file, open_regular_nonblocking,
-        path_starts_with_case_insensitive, read_optional, set_private_file_mode,
+        expand_tilde, list_files_with_extension, open_private_append, open_private_lock_file,
+        open_regular_nonblocking, path_starts_with_case_insensitive, read_optional,
+        set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -686,6 +675,42 @@ mod tests {
         mkfifo(&fifo);
         let err = open_private_lock_file(&fifo).expect_err("FIFO lock path must be rejected");
         assert_eq!(err.kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn open_private_append_creates_appends_tightens_and_rejects_symlinks_and_dirs() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let nested = dir.path().join("state").join("daemon.log");
+        let mut file = open_private_append(&nested).expect("create nested private log");
+        writeln!(file, "first").expect("write first");
+        drop(file);
+        assert_mode(&dir.path().join("state"), 0o777, 0o700);
+        assert_mode(&nested, 0o777, 0o600);
+
+        fs::set_permissions(&nested, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        let mut file = open_private_append(&nested).expect("reopen and tighten");
+        writeln!(file, "second").expect("write second");
+        drop(file);
+        assert_mode(&nested, 0o777, 0o600);
+        assert_eq!(
+            fs::read_to_string(&nested).expect("read appended"),
+            "first\nsecond\n"
+        );
+
+        let target = dir.path().join("target.log");
+        fs::write(&target, "untouched").expect("write target");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod target");
+        let link = dir.path().join("link.log");
+        symlink(&target, &link).expect("create symlink");
+        assert!(open_private_append(&link).is_err());
+        assert_mode(&target, 0o777, 0o644);
+        assert_eq!(
+            fs::read_to_string(&target).expect("read target"),
+            "untouched"
+        );
+
+        assert!(open_private_append(dir.path()).is_err());
     }
 
     fn mkfifo(path: &Path) {

@@ -413,7 +413,7 @@ async fn run_adopted_task(
                 command,
                 description: None,
                 timeout_secs: None,
-                session_id: None,
+                session_id: Some("session-adopted-1".to_owned()),
                 agent_id: None,
                 sandbox,
                 notifications: None,

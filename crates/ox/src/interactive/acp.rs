@@ -569,7 +569,8 @@ impl AcpSessionFactory {
             json: false,
         };
 
-        host_callbacks.register_session(&session_id, &session_context, &permission_handler);
+        let registration_tokens =
+            host_callbacks.register_session(&session_id, &session_context, &permission_handler);
         agent.set_session_id(&session_id);
 
         let model_callbacks = host_callbacks.clone();
@@ -590,7 +591,7 @@ impl AcpSessionFactory {
                 plugin_refresher.refresh(agent, plugin_name, refreshed_sections);
             })
             .with_on_drop(move || {
-                host_callbacks.unregister_session(&session_id);
+                host_callbacks.unregister_session(&session_id, &registration_tokens);
             });
 
         if let Some(mcp_client) = session_mcp_client {

@@ -46,6 +46,16 @@ const DAEMON_STOP_WAIT: Duration = Duration::from_secs(5);
 const WORKSPACE_POOL_DRAIN_INTERVAL: Duration = Duration::from_secs(60);
 const WORKSPACE_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
 
+pub(crate) fn load_daemon_config(explicit_config: Option<&Path>) -> Result<DaemonConfig> {
+    Ok(load_daemon_and_attachment_config(explicit_config)?.0)
+}
+
+pub(crate) fn load_daemon_and_attachment_config(
+    explicit_config: Option<&Path>,
+) -> Result<(DaemonConfig, usize)> {
+    load_daemon_and_attachment_config_from(explicit_config, resolve_default_config_path())
+}
+
 fn load_daemon_and_attachment_config_from(
     explicit_config: Option<&Path>,
     default_config_path: Option<PathBuf>,
@@ -63,22 +73,9 @@ fn load_daemon_and_attachment_config_from(
     Ok((daemon, loaded.config.attachments.max_bytes))
 }
 
-pub(crate) fn load_daemon_and_attachment_config(
-    explicit_config: Option<&Path>,
-) -> Result<(DaemonConfig, usize)> {
-    load_daemon_and_attachment_config_from(explicit_config, resolve_default_config_path())
-}
-
-pub(crate) fn load_daemon_config(explicit_config: Option<&Path>) -> Result<DaemonConfig> {
-    Ok(load_daemon_and_attachment_config(explicit_config)?.0)
-}
-
 /// Shared runtime flags for starting or restarting `ox daemon`.
 #[derive(Debug, Default, Args)]
 pub(crate) struct DaemonRuntimeArgs {
-    /// Path to an `ox` TOML configuration file.
-    #[arg(long, env = "OX_CONFIG")]
-    pub(crate) config: Option<PathBuf>,
     /// Override the SQLite session database path.
     #[arg(long)]
     pub(crate) session_db: Option<PathBuf>,
@@ -110,18 +107,12 @@ pub(crate) enum DaemonCommand {
         /// Force immediate shutdown without waiting for active turns.
         #[arg(long)]
         force: bool,
-        /// Path to an `ox` TOML configuration file.
-        #[arg(long, env = "OX_CONFIG")]
-        config: Option<PathBuf>,
     },
     /// Show daemon status and live hosted sessions.
     Status {
         /// Emit machine-readable JSON.
         #[arg(long)]
         json: bool,
-        /// Path to an `ox` TOML configuration file.
-        #[arg(long, env = "OX_CONFIG")]
-        config: Option<PathBuf>,
     },
     /// Stop any running daemon and start a fresh background instance.
     Restart {
@@ -151,23 +142,23 @@ pub(crate) struct AttachArgs {
 pub(crate) async fn run_daemon_command(
     action: DaemonCommand,
     socket: Option<PathBuf>,
+    config: Option<PathBuf>,
     mut stdout: impl Write,
 ) -> Result<()> {
+    let daemon_cfg = load_daemon_config(config.as_deref())?;
+    let socket_path = resolve_socket_path(socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
     match action {
         DaemonCommand::Start {
             foreground,
             auto_started,
             runtime,
         } => {
-            let daemon_cfg = load_daemon_config(runtime.config.as_deref())?;
-            let socket_path =
-                resolve_socket_path(socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
             if foreground {
                 run_daemon_foreground(
                     socket_path,
                     auto_started,
                     daemon_cfg,
-                    runtime.config,
+                    config,
                     runtime.session_db,
                     runtime.no_session,
                     runtime.trust,
@@ -176,7 +167,7 @@ pub(crate) async fn run_daemon_command(
             } else {
                 start_daemon_background(
                     &socket_path,
-                    runtime.config.as_deref(),
+                    config.as_deref(),
                     runtime.session_db.as_deref(),
                     runtime.no_session,
                     runtime.trust,
@@ -186,29 +177,18 @@ pub(crate) async fn run_daemon_command(
             }
         }
 
-        DaemonCommand::Stop { force, config } => {
-            let daemon_cfg = load_daemon_config(config.as_deref())?;
-            let socket_path =
-                resolve_socket_path(socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
-            stop_daemon(&socket_path, force, &mut stdout).await
-        }
+        DaemonCommand::Stop { force } => stop_daemon(&socket_path, force, &mut stdout).await,
 
-        DaemonCommand::Status { json, config } => {
-            let daemon_cfg = load_daemon_config(config.as_deref())?;
-            let socket_path =
-                resolve_socket_path(socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
+        DaemonCommand::Status { json } => {
             print_daemon_status(&socket_path, json, &mut stdout).await
         }
 
         DaemonCommand::Restart { runtime } => {
-            let daemon_cfg = load_daemon_config(runtime.config.as_deref())?;
-            let socket_path =
-                resolve_socket_path(socket.as_deref(), daemon_cfg.socket_path.as_deref())?;
             let mut sink = std::io::sink();
             stop_daemon(&socket_path, false, &mut sink).await?;
             start_daemon_background(
                 &socket_path,
-                runtime.config.as_deref(),
+                config.as_deref(),
                 runtime.session_db.as_deref(),
                 runtime.no_session,
                 runtime.trust,
@@ -305,6 +285,9 @@ pub(crate) async fn run_headless_via_daemon(
     mut stderr: impl Write,
 ) -> Result<()> {
     validate_daemon_workspace_overrides(&args.workspace, DaemonOverrideMode::Run)?;
+    let workdir = resolve_workdir(args.workspace.cwd.clone())?;
+    let prompt_blocks =
+        build_daemon_prompt_blocks(&args.prompt, &args.attach, attachment_max_bytes)?;
     let extra_args = build_autostart_args(
         args.workspace.provider.config.as_deref(),
         args.session.storage.session_db.as_deref(),
@@ -314,13 +297,18 @@ pub(crate) async fn run_headless_via_daemon(
     let mut client = DaemonClient::connect_or_autostart(socket_path, None, &extra_args).await?;
     _ = client.initialize(None).await?;
 
-    let workdir = resolve_workdir(args.workspace.cwd.clone())?;
-    let session_id =
+    let (session_id, created_new) =
         open_or_create_daemon_session(&mut client, args.session.to_mode(), &workdir, &mut stderr)
             .await?;
-    apply_daemon_run_config_options(&mut client, &session_id, &args).await?;
-    let prompt_blocks =
-        build_daemon_prompt_blocks(&args.prompt, &args.attach, attachment_max_bytes)?;
+    if let Err(err) = apply_daemon_run_config_options(&mut client, &session_id, &args).await {
+        if created_new {
+            _ = client
+                .call("session/close", json!({ "sessionId": session_id }))
+                .await;
+        }
+        _ = client.close_connection().await;
+        return Err(err);
+    }
 
     let prompt_req_id = client
         .send_request(
@@ -448,6 +436,79 @@ pub(crate) fn validate_daemon_workspace_overrides(
     Ok(())
 }
 
+async fn open_or_create_daemon_session(
+    client: &mut DaemonClient,
+    session_mode: Option<SessionMode>,
+    workdir: &Path,
+    stderr: &mut impl Write,
+) -> Result<(String, bool)> {
+    let cwd = workdir.display().to_string();
+    match session_mode {
+        Some(SessionMode::Resume(id)) => {
+            _ = client
+                .call("session/resume", json!({ "sessionId": id, "cwd": cwd }))
+                .await?;
+            writeln!(stderr, "[session] resumed {id}")?;
+            Ok((id, false))
+        }
+        Some(SessionMode::Continue) => {
+            if let Some(latest_id) = latest_session_id_for_cwd(client, &cwd).await? {
+                _ = client
+                    .call(
+                        "session/resume",
+                        json!({ "sessionId": latest_id, "cwd": cwd }),
+                    )
+                    .await?;
+                writeln!(stderr, "[session] resumed {latest_id}")?;
+                Ok((latest_id, false))
+            } else {
+                let res = client.call("session/new", json!({ "cwd": cwd })).await?;
+                let id = res["sessionId"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("session/new response missing sessionId"))?
+                    .to_owned();
+                Ok((id, true))
+            }
+        }
+        Some(SessionMode::Fork(id)) => {
+            let res = client
+                .call("session/fork", json!({ "sessionId": id, "cwd": cwd }))
+                .await?;
+            let new_id = res["sessionId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("session/fork response missing sessionId"))?
+                .to_owned();
+            writeln!(stderr, "[session] forked {new_id}")?;
+            Ok((new_id, true))
+        }
+        Some(SessionMode::ForkLatest) => {
+            let latest_id = latest_session_id_for_cwd(client, &cwd)
+                .await?
+                .ok_or_else(|| anyhow!("no prior session found for {cwd} to fork"))?;
+            let res = client
+                .call(
+                    "session/fork",
+                    json!({ "sessionId": latest_id, "cwd": cwd }),
+                )
+                .await?;
+            let new_id = res["sessionId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("session/fork response missing sessionId"))?
+                .to_owned();
+            writeln!(stderr, "[session] forked {new_id}")?;
+            Ok((new_id, true))
+        }
+        _ => {
+            let res = client.call("session/new", json!({ "cwd": cwd })).await?;
+            let id = res["sessionId"]
+                .as_str()
+                .ok_or_else(|| anyhow!("session/new response missing sessionId"))?
+                .to_owned();
+            Ok((id, true))
+        }
+    }
+}
+
 async fn apply_daemon_run_config_options(
     client: &mut DaemonClient,
     session_id: &str,
@@ -489,77 +550,6 @@ async fn apply_daemon_run_config_options(
             .await?;
     }
     Ok(())
-}
-
-async fn open_or_create_daemon_session(
-    client: &mut DaemonClient,
-    session_mode: Option<SessionMode>,
-    workdir: &Path,
-    stderr: &mut impl Write,
-) -> Result<String> {
-    let cwd = workdir.display().to_string();
-    match session_mode {
-        Some(SessionMode::Resume(id)) => {
-            _ = client
-                .call("session/resume", json!({ "sessionId": id, "cwd": cwd }))
-                .await?;
-            writeln!(stderr, "[session] resumed {id}")?;
-            Ok(id)
-        }
-        Some(SessionMode::Continue) => {
-            if let Some(latest_id) = latest_session_id_for_cwd(client, &cwd).await? {
-                _ = client
-                    .call(
-                        "session/resume",
-                        json!({ "sessionId": latest_id, "cwd": cwd }),
-                    )
-                    .await?;
-                writeln!(stderr, "[session] resumed {latest_id}")?;
-                Ok(latest_id)
-            } else {
-                let res = client.call("session/new", json!({ "cwd": cwd })).await?;
-                Ok(res["sessionId"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("session/new response missing sessionId"))?
-                    .to_owned())
-            }
-        }
-        Some(SessionMode::Fork(id)) => {
-            let res = client
-                .call("session/fork", json!({ "sessionId": id, "cwd": cwd }))
-                .await?;
-            let new_id = res["sessionId"]
-                .as_str()
-                .ok_or_else(|| anyhow!("session/fork response missing sessionId"))?
-                .to_owned();
-            writeln!(stderr, "[session] forked {new_id}")?;
-            Ok(new_id)
-        }
-        Some(SessionMode::ForkLatest) => {
-            let latest_id = latest_session_id_for_cwd(client, &cwd)
-                .await?
-                .ok_or_else(|| anyhow!("no prior session found for {cwd} to fork"))?;
-            let res = client
-                .call(
-                    "session/fork",
-                    json!({ "sessionId": latest_id, "cwd": cwd }),
-                )
-                .await?;
-            let new_id = res["sessionId"]
-                .as_str()
-                .ok_or_else(|| anyhow!("session/fork response missing sessionId"))?
-                .to_owned();
-            writeln!(stderr, "[session] forked {new_id}")?;
-            Ok(new_id)
-        }
-        _ => {
-            let res = client.call("session/new", json!({ "cwd": cwd })).await?;
-            Ok(res["sessionId"]
-                .as_str()
-                .ok_or_else(|| anyhow!("session/new response missing sessionId"))?
-                .to_owned())
-        }
-    }
 }
 
 async fn latest_session_id_for_cwd(client: &mut DaemonClient, cwd: &str) -> Result<Option<String>> {
@@ -722,6 +712,7 @@ async fn run_daemon_foreground(
     host_config.proxy_client_capabilities = acp_cfg.proxy_client_capabilities;
     host_config.session_store = session_store;
     host_config.detached_permission_policy = daemon_cfg.to_acp_detached_policy();
+    host_config.plugin_lifecycle_rx = Some(plugin_lifecycle_rx);
 
     let host = SessionHost::new(host_config, factory);
     let shutdown = CancellationToken::new();
@@ -742,7 +733,6 @@ async fn run_daemon_foreground(
             auto_started,
             idle_timeout,
             shutdown: shutdown.clone(),
-            plugin_lifecycle_rx: Some(plugin_lifecycle_rx),
         },
         host,
     );
@@ -1224,10 +1214,40 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        DaemonOverrideMode, load_daemon_and_attachment_config_from, stop_daemon_with_timeout,
-        validate_daemon_workspace_overrides,
+        DaemonCommand, DaemonOverrideMode, load_daemon_and_attachment_config_from,
+        stop_daemon_with_timeout, validate_daemon_workspace_overrides,
     };
     use crate::{Cli, Command, ProviderArgs, WorkspaceArgs};
+
+    #[test]
+    fn load_daemon_and_attachment_config_reads_config_d_without_config_toml() {
+        let dir = TempDir::new().expect("tempdir");
+        let config_d = dir.path().join("config.d");
+        std::fs::create_dir_all(&config_d).expect("create config.d");
+        std::fs::write(
+            config_d.join("10-daemon.toml"),
+            indoc! {r#"
+                [daemon]
+                enabled = true
+                socket_path = "/tmp/custom-ox.sock"
+
+                [attachments]
+                max_bytes = 2048
+            "#},
+        )
+        .expect("write drop-in config");
+
+        let missing_config_toml = dir.path().join("config.toml");
+        let (daemon_cfg, max_bytes) =
+            load_daemon_and_attachment_config_from(None, Some(missing_config_toml))
+                .expect("load config.d drop-in");
+        assert!(daemon_cfg.enabled);
+        assert_eq!(
+            daemon_cfg.socket_path,
+            Some(PathBuf::from("/tmp/custom-ox.sock"))
+        );
+        assert_eq!(max_bytes, 2048);
+    }
 
     #[test]
     fn cli_parses_run_daemon_mode_and_daemon_config_flags() {
@@ -1244,23 +1264,19 @@ mod tests {
         assert!(matches!(
             stop.command,
             Some(Command::Daemon {
-                action: super::DaemonCommand::Stop {
-                    config: Some(ref path),
-                    ..
-                },
+                action: DaemonCommand::Stop { force: false },
+                config: Some(ref path),
                 ..
             }) if path == &PathBuf::from("/tmp/ox.toml")
         ));
 
-        let status = Cli::try_parse_from(["ox", "daemon", "status", "--config", "/tmp/ox.toml"])
-            .expect("parse ox daemon status --config");
+        let status = Cli::try_parse_from(["ox", "daemon", "--config", "/tmp/ox.toml", "status"])
+            .expect("parse ox daemon --config status");
         assert!(matches!(
             status.command,
             Some(Command::Daemon {
-                action: super::DaemonCommand::Status {
-                    config: Some(ref path),
-                    ..
-                },
+                action: DaemonCommand::Status { json: false },
+                config: Some(ref path),
                 ..
             }) if path == &PathBuf::from("/tmp/ox.toml")
         ));
@@ -1295,36 +1311,6 @@ mod tests {
         let run_msg = run_err.to_string();
         assert!(run_msg.contains("--profile"));
         assert!(run_msg.contains("--max-turns"));
-    }
-
-    #[test]
-    fn load_daemon_and_attachment_config_reads_config_d_without_config_toml() {
-        let dir = TempDir::new().expect("tempdir");
-        let config_d = dir.path().join("config.d");
-        std::fs::create_dir_all(&config_d).expect("create config.d");
-        std::fs::write(
-            config_d.join("10-daemon.toml"),
-            indoc! {r#"
-                [daemon]
-                enabled = true
-                socket_path = "/tmp/custom-ox.sock"
-
-                [attachments]
-                max_bytes = 2048
-            "#},
-        )
-        .expect("write drop-in config");
-
-        let missing_config_toml = dir.path().join("config.toml");
-        let (daemon_cfg, max_bytes) =
-            load_daemon_and_attachment_config_from(None, Some(missing_config_toml))
-                .expect("load config.d drop-in");
-        assert!(daemon_cfg.enabled);
-        assert_eq!(
-            daemon_cfg.socket_path,
-            Some(PathBuf::from("/tmp/custom-ox.sock"))
-        );
-        assert_eq!(max_bytes, 2048);
     }
 
     #[tokio::test]

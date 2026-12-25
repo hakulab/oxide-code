@@ -780,7 +780,7 @@ async fn workspace_host_callback_invoke_tool_rejects_disallowed_invoke_subagent(
         SessionContextUpdate {
             workdir: dir.path().to_path_buf(),
             trusted: Some(true),
-            hooks: ox_core::hooks::HookRunner::default(),
+            hooks: HookRunner::default(),
             tools: Arc::new(ToolRegistry::new()),
             base_spawner: spawner,
             team: None,
@@ -832,7 +832,7 @@ async fn registered_sessions_isolate_mode_workdir_model_and_permission_handler()
         None,
     );
 
-    let (calls_a, perm_calls_a) = register_test_session(
+    let (calls_a, perm_calls_a, token_a) = register_test_session(
         &callback,
         "session-a",
         dir_a.path().to_path_buf(),
@@ -841,7 +841,7 @@ async fn registered_sessions_isolate_mode_workdir_model_and_permission_handler()
         TEST_MODEL,
         PermissionDecision::Deny,
     );
-    let (calls_b, perm_calls_b) = register_test_session(
+    let (calls_b, perm_calls_b, token_b) = register_test_session(
         &callback,
         "session-b",
         dir_b.path().to_path_buf(),
@@ -893,8 +893,28 @@ async fn registered_sessions_isolate_mode_workdir_model_and_permission_handler()
     assert_eq!(comp_b["content"], "reply from B");
     assert_eq!(wire_b.recorded_requests()[0].model, TEST_MODEL_ALT);
 
-    callback.unregister_session("session-a");
-    callback.unregister_session("session-b");
+    let (_, perm_calls_a_v2, token_a_v2) = register_test_session(
+        &callback,
+        "session-a",
+        dir_a.path().to_path_buf(),
+        SessionMode::Manual,
+        Arc::clone(&wire_a) as Arc<dyn Wire>,
+        TEST_MODEL,
+        PermissionDecision::Allow,
+    );
+    callback.unregister_session("session-a", token_a);
+    let ask_a_v2 = callback
+        .handle_request(
+            HOST_METHOD_ASK_PERMISSION,
+            json!({ "tool_name": "bash", "arguments": {}, "session_id": "session-a" }),
+        )
+        .await
+        .expect("ask for re-registered session-a after stale unregister");
+    assert_eq!(ask_a_v2["decision"], "allow");
+    assert_eq!(perm_calls_a_v2.load(Ordering::SeqCst), 1);
+
+    callback.unregister_session("session-a", token_a_v2);
+    callback.unregister_session("session-b", token_b);
 }
 
 #[tokio::test]
@@ -951,6 +971,87 @@ async fn workspace_host_callback_invoke_tool_observes_refreshed_tools_after_pre_
     assert_eq!(v2_calls.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn per_session_hooks_isolate_ask_permission_and_update_on_set_tools_for_session() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+
+    let deny_hook_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            hooks: vec![PluginHookSubscription {
+                event: HookEvent::PermissionRequest,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Block,
+            }],
+            ..PluginManifest::new("ox-plugin-session-guard", "0.1.0")
+        })
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({
+                "hookSpecificOutput": {
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "blocked by session hook"
+                }
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect deny hook plugin"),
+    );
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let tools = Arc::new(ToolRegistry::new());
+    let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::clone(&tools), TEST_MODEL.to_owned());
+    callback.register_session(
+        "session-hooks".to_owned(),
+        SessionContextUpdate {
+            workdir: dir.path().to_path_buf(),
+            trusted: Some(true),
+            hooks: HookRunner::default().with_plugins(vec![deny_hook_plugin]),
+            tools: Arc::clone(&tools),
+            base_spawner: spawner.clone(),
+            team: None,
+            mailbox: None,
+            subagent_permission_handler: None,
+            session_mode: Arc::new(RwLock::new(SessionMode::Auto)),
+            wire,
+            model: TEST_MODEL.to_owned(),
+            model_resolver: None,
+        },
+        Arc::new(CountingCallbackHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::new(AtomicUsize::new(0)),
+        }),
+    );
+
+    let denied = callback
+        .handle_request(
+            HOST_METHOD_ASK_PERMISSION,
+            json!({
+                "tool_name": "bash",
+                "arguments": { "command": "rm -rf /" },
+                "session_id": "session-hooks"
+            }),
+        )
+        .await
+        .expect("ask_permission response");
+    assert_eq!(denied["decision"], json!("deny"));
+    assert_eq!(denied["reason"], json!("blocked by session hook"));
+
+    callback.set_tools_for_session("session-hooks", HookRunner::default(), tools, spawner);
+    let allowed = callback
+        .handle_request(
+            HOST_METHOD_ASK_PERMISSION,
+            json!({
+                "tool_name": "bash",
+                "arguments": { "command": "echo ok" },
+                "session_id": "session-hooks"
+            }),
+        )
+        .await
+        .expect("ask_permission after hook update");
+    assert_eq!(allowed["decision"], json!("allow"));
+}
+
 async fn invoke_tool_result(callback: &WorkspaceHostCallback, name: &str) -> HostInvokeToolResult {
     let val = callback
         .handle_request(
@@ -970,7 +1071,7 @@ fn register_test_session(
     wire: Arc<dyn Wire>,
     model: &str,
     permission_decision: PermissionDecision,
-) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+) -> (Arc<AtomicUsize>, Arc<AtomicUsize>, u64) {
     let tool_calls = Arc::new(AtomicUsize::new(0));
     let perm_calls = Arc::new(AtomicUsize::new(0));
     let mut tools = ToolRegistry::new();
@@ -980,12 +1081,12 @@ fn register_test_session(
     }));
     let tools = Arc::new(tools);
     let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::clone(&tools), model);
-    callback.register_session(
+    let token = callback.register_session(
         session_id.to_owned(),
         SessionContextUpdate {
             workdir,
             trusted: Some(true),
-            hooks: ox_core::hooks::HookRunner::default(),
+            hooks: HookRunner::default(),
             tools,
             base_spawner: spawner,
             team: None,
@@ -1001,7 +1102,7 @@ fn register_test_session(
             calls: Arc::clone(&perm_calls),
         }),
     );
-    (tool_calls, perm_calls)
+    (tool_calls, perm_calls, token)
 }
 
 struct StubTool {
@@ -1198,87 +1299,4 @@ async fn invoke_with_mid_hook_tool_swap(
         )
         .await
         .expect("invoke_tool should return response")
-}
-
-#[tokio::test]
-async fn per_session_hooks_isolate_ask_permission_and_update_on_set_tools_for_session() {
-    let dir = TempDir::new().expect("create temp dir");
-    let callback = Arc::new(test_callback(dir.path()));
-
-    let deny_hook_plugin = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            hooks: vec![PluginHookSubscription {
-                event: HookEvent::PermissionRequest,
-                matchers: vec!["bash".into()],
-                on_error: HookErrorPolicy::Block,
-            }],
-            ..PluginManifest::new("ox-plugin-session-guard", "0.1.0")
-        })
-        .on_request("hook/invoke", |_| {
-            ScriptedReply::Result(json!({
-                "hookSpecificOutput": {
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": "blocked by session hook"
-                }
-            }))
-        })
-        .connect()
-        .await
-        .expect("connect deny hook plugin"),
-    );
-
-    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
-    let tools = Arc::new(ToolRegistry::new());
-    let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::clone(&tools), TEST_MODEL.to_owned());
-    callback.register_session(
-        "session-hooks".to_owned(),
-        SessionContextUpdate {
-            workdir: dir.path().to_path_buf(),
-            trusted: Some(true),
-            hooks: HookRunner::default().with_plugins(vec![deny_hook_plugin]),
-            tools: Arc::clone(&tools),
-            base_spawner: spawner.clone(),
-            team: None,
-            mailbox: None,
-            subagent_permission_handler: None,
-            session_mode: Arc::new(RwLock::new(SessionMode::Auto)),
-            wire,
-            model: TEST_MODEL.to_owned(),
-            model_resolver: None,
-        },
-        Arc::new(CountingCallbackHandler {
-            decision: PermissionDecision::Allow,
-            calls: Arc::new(AtomicUsize::new(0)),
-        }),
-    );
-
-    // Session-scoped hook denies bash permission even though default state has no hooks.
-    let denied = callback
-        .handle_request(
-            HOST_METHOD_ASK_PERMISSION,
-            json!({
-                "tool_name": "bash",
-                "arguments": { "command": "rm -rf /" },
-                "session_id": "session-hooks"
-            }),
-        )
-        .await
-        .expect("ask_permission response");
-    assert_eq!(denied["decision"], json!("deny"));
-    assert_eq!(denied["reason"], json!("blocked by session hook"));
-
-    // Replacing hooks via set_tools_for_session updates the session entry even when not current.
-    callback.set_tools_for_session("session-hooks", HookRunner::default(), tools, spawner);
-    let allowed = callback
-        .handle_request(
-            HOST_METHOD_ASK_PERMISSION,
-            json!({
-                "tool_name": "bash",
-                "arguments": { "command": "echo ok" },
-                "session_id": "session-hooks"
-            }),
-        )
-        .await
-        .expect("ask_permission after hook update");
-    assert_eq!(allowed["decision"], json!("allow"));
 }

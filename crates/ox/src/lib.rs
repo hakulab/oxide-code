@@ -338,6 +338,9 @@ enum Command {
         /// Path to the `ox daemon` Unix domain socket.
         #[arg(long, env = "OX_DAEMON_SOCKET", global = true, value_name = "PATH")]
         socket: Option<PathBuf>,
+        /// Path to an `ox` TOML configuration file.
+        #[arg(long, env = "OX_CONFIG", global = true)]
+        config: Option<PathBuf>,
     },
     /// Run offline read-only diagnostics for configuration, plugins, hooks, and storage.
     Doctor(DoctorArgs),
@@ -506,9 +509,11 @@ async fn dispatch(cli: Cli) -> Result<()> {
         }
         Some(Command::Chat(chat)) => run_chat(chat).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
-        Some(Command::Daemon { action, socket }) => {
-            run_daemon_command(action, socket, std::io::stdout()).await
-        }
+        Some(Command::Daemon {
+            action,
+            socket,
+            config,
+        }) => run_daemon_command(action, socket, config, std::io::stdout()).await,
         Some(Command::Doctor(args)) => run_doctor(args, std::io::stdout()).await,
         Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
         Some(Command::Plugin { action }) => match action {
@@ -1363,6 +1368,7 @@ mod tests {
             Some(Command::Daemon {
                 action: DaemonCommand::Start { foreground: true, .. },
                 ref socket,
+                ..
             }) if socket.as_deref() == Some(std::path::Path::new("/tmp/test.sock"))
         ));
 
@@ -1371,7 +1377,7 @@ mod tests {
         assert!(matches!(
             stop.command,
             Some(Command::Daemon {
-                action: DaemonCommand::Stop { force: true, .. },
+                action: DaemonCommand::Stop { force: true },
                 ..
             })
         ));
@@ -1381,7 +1387,7 @@ mod tests {
         assert!(matches!(
             status.command,
             Some(Command::Daemon {
-                action: DaemonCommand::Status { json: true, .. },
+                action: DaemonCommand::Status { json: true },
                 ..
             })
         ));

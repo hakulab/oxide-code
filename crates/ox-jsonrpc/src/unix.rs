@@ -548,27 +548,6 @@ mod tests {
         assert!(!sock_path.exists());
     }
 
-    #[test]
-    fn verify_private_parent_dir_tightens_loose_dir_and_rejects_symlink_or_file() {
-        let dir = tempdir().expect("tempdir");
-
-        let loose = dir.path().join("loose");
-        std::fs::create_dir(&loose).expect("create loose dir");
-        std::fs::set_permissions(&loose, Permissions::from_mode(0o755)).expect("chmod 0755");
-        verify_private_parent_dir(&loose).expect("loose owned dir should be tightened");
-        assert_mode(&loose, 0o700);
-
-        let link = dir.path().join("link-parent");
-        symlink(&loose, &link).expect("create symlink parent");
-        let link_err = verify_private_parent_dir(&link).expect_err("symlink parent must fail");
-        assert_eq!(link_err.kind(), ErrorKind::PermissionDenied);
-
-        let regular = dir.path().join("not-a-dir");
-        std::fs::write(&regular, "hi").expect("write regular file");
-        let file_err = verify_private_parent_dir(&regular).expect_err("file parent must fail");
-        assert_eq!(file_err.kind(), ErrorKind::PermissionDenied);
-    }
-
     #[tokio::test]
     async fn bind_private_unix_listener_concurrent_race_elects_single_winner() {
         const CONTENDERS: usize = 8;
@@ -615,6 +594,27 @@ mod tests {
         accepted.expect("winner accepts client");
         drop(listener);
         drop(guard);
+    }
+
+    #[test]
+    fn verify_private_parent_dir_tightens_loose_dir_and_rejects_symlink_or_file() {
+        let dir = tempdir().expect("tempdir");
+
+        let loose = dir.path().join("loose");
+        std::fs::create_dir(&loose).expect("create loose dir");
+        std::fs::set_permissions(&loose, Permissions::from_mode(0o755)).expect("chmod 0755");
+        verify_private_parent_dir(&loose).expect("loose owned dir should be tightened");
+        assert_mode(&loose, 0o700);
+
+        let link = dir.path().join("link-parent");
+        symlink(&loose, &link).expect("create symlink parent");
+        let link_err = verify_private_parent_dir(&link).expect_err("symlink parent must fail");
+        assert_eq!(link_err.kind(), ErrorKind::PermissionDenied);
+
+        let regular = dir.path().join("not-a-dir");
+        std::fs::write(&regular, "hi").expect("write regular file");
+        let file_err = verify_private_parent_dir(&regular).expect_err("file parent must fail");
+        assert_eq!(file_err.kind(), ErrorKind::PermissionDenied);
     }
 
     #[tokio::test]

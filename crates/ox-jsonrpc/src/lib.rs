@@ -619,13 +619,6 @@ pub(crate) fn is_response_value(val: &Value) -> bool {
     val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
 }
 
-/// Returns `true` when `line` parses as a JSON-RPC 2.0 response frame (no `method` field, with
-/// `result` or `error`).
-#[must_use]
-pub fn is_response_frame(line: &str) -> bool {
-    serde_json::from_str::<Value>(line).is_ok_and(|val| is_response_value(&val))
-}
-
 #[cfg(test)]
 mod tests {
     use serde::{Deserialize, Serialize};
@@ -633,9 +626,65 @@ mod tests {
 
     use super::{
         CANCEL_REQUEST_METHOD, CancelRequestParams, INTERNAL_ERROR, INVALID_PARAMS,
-        INVALID_REQUEST, JSONRPC_VERSION, Notification, PARSE_ERROR, Request, Response, RpcError,
-        parse_optional_params, parse_params, parse_request,
+        INVALID_REQUEST, JSONRPC_VERSION, Notification, PARSE_ERROR, ParsedFrame, Request,
+        Response, RpcError, parse_frame, parse_optional_params, parse_params, parse_request,
     };
+
+    #[test]
+    fn parse_frame_handles_requests_notifications_responses_and_errors() {
+        let valid_cases = [
+            (
+                "request",
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"a":1}}"#,
+                ParsedFrame::Request(Request::new(1, "ping", json!({"a": 1}))),
+            ),
+            (
+                "notification",
+                r#"{"jsonrpc":"2.0","method":"notify","params":{}}"#,
+                ParsedFrame::Request(Request::notification("notify", json!({}))),
+            ),
+            (
+                "ok_response",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"ok":true}}"#,
+                ParsedFrame::Response(Response::ok(2, json!({"ok": true}))),
+            ),
+            (
+                "err_response",
+                r#"{"jsonrpc":"2.0","id":"x","error":{"code":-32601,"message":"nope"}}"#,
+                ParsedFrame::Response(Response::err("x", RpcError::new(-32601, "nope"))),
+            ),
+        ];
+        for (label, line, expected) in valid_cases {
+            assert_eq!(parse_frame(line).expect(label), expected, "case `{label}`");
+        }
+
+        let err_cases = [
+            ("invalid_json", "{broken", PARSE_ERROR),
+            (
+                "invalid_request",
+                r#"{"jsonrpc":"2.0","id":3}"#,
+                INVALID_REQUEST,
+            ),
+            (
+                "wrong_version",
+                r#"{"jsonrpc":"1.0","id":4,"method":"ping"}"#,
+                INVALID_REQUEST,
+            ),
+            (
+                "invalid_response",
+                r#"{"jsonrpc":"2.0","result":{"ok":true}}"#,
+                INVALID_REQUEST,
+            ),
+        ];
+        for (label, line, expected_code) in err_cases {
+            let err_resp = parse_frame(line).expect_err(label);
+            assert_eq!(
+                err_resp.error.expect("error payload").code,
+                expected_code,
+                "case `{label}`"
+            );
+        }
+    }
 
     #[test]
     fn rpc_error_and_cancel_wire_contracts_use_standard_codes() {
