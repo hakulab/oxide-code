@@ -10,7 +10,7 @@ use std::time::Duration;
 use ox_jsonrpc::unix::{
     SocketGuard, bind_private_unix_listener, connect_verified, lock_path_for, serve_unix_socket,
 };
-use ox_jsonrpc::write_message;
+use ox_jsonrpc::{read_line_capped, write_message};
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
     atomic_write_private, ensure_private_dir, list_files_with_extension, read_optional,
@@ -19,7 +19,7 @@ use ox_sys::process::is_pid_alive;
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::io::BufReader;
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -653,7 +653,13 @@ async fn handle_connection(
     target_peer_id: &str,
 ) {
     let (read_half, mut write_half) = stream.split();
-    let line = match tokio::time::timeout(SERVER_READ_TIMEOUT, read_capped_line(read_half)).await {
+    let mut reader = BufReader::new(read_half);
+    let line = match tokio::time::timeout(
+        SERVER_READ_TIMEOUT,
+        read_line_capped(&mut reader, MAX_WIRE_LINE_BYTES),
+    )
+    .await
+    {
         Ok(Ok(Some(line))) => line,
         Ok(Ok(None)) => return,
         Ok(Err(err)) => {
@@ -720,40 +726,17 @@ async fn send_wire_request(
         write_message(&mut stream, request).await?;
 
         let (read_half, _write_half) = stream.split();
-        let line = read_capped_line(read_half).await?.ok_or_else(|| {
-            io::Error::new(
-                ErrorKind::UnexpectedEof,
-                "peer closed connection before replying",
-            )
-        })?;
+        let mut reader = BufReader::new(read_half);
+        let line = read_line_capped(&mut reader, MAX_WIRE_LINE_BYTES)
+            .await?
+            .ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "peer closed connection before replying",
+                )
+            })?;
         serde_json::from_str(&line).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
     })
     .await
     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "peer IPC request timed out"))?
-}
-
-async fn read_capped_line<R: tokio::io::AsyncRead + Unpin>(
-    reader: R,
-) -> io::Result<Option<String>> {
-    let mut limited = BufReader::new(reader.take((MAX_WIRE_LINE_BYTES + 1) as u64));
-    let mut buf = Vec::new();
-    let n = limited.read_until(b'\n', &mut buf).await?;
-    if n == 0 {
-        return Ok(None);
-    }
-    if buf.len() > MAX_WIRE_LINE_BYTES {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            format!("wire message exceeds {MAX_WIRE_LINE_BYTES} byte limit"),
-        ));
-    }
-    if buf.last() == Some(&b'\n') {
-        buf.pop();
-        if buf.last() == Some(&b'\r') {
-            buf.pop();
-        }
-    }
-    String::from_utf8(buf)
-        .map(Some)
-        .map_err(|err| io::Error::new(ErrorKind::InvalidData, format!("invalid UTF-8 line: {err}")))
 }

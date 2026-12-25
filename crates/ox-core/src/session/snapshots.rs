@@ -617,15 +617,8 @@ fn read_validated_staged_snapshot(path: &Path, canonical_tmp: Option<&Path>) -> 
         return None;
     }
 
-    let file = match ox_sys::fs::open_regular_nonblocking(path) {
-        Ok(Some(file)) => file,
-        Ok(None) => {
-            tracing::warn!(
-                path = %path.display(),
-                "skipping non-regular staged pre-edit snapshot"
-            );
-            return None;
-        }
+    let file = match ox_sys::fs::open_regular_nofollow_nonblocking(path) {
+        Ok(file) => file,
         Err(err) => {
             tracing::warn!(
                 path = %path.display(),
@@ -789,10 +782,12 @@ impl io::Write for HashWriter {
 }
 
 fn sha256_file_streaming(path: &Path) -> Result<DiskFileHash, SessionError> {
-    let mut file = match ox_sys::fs::open_regular_nonblocking(path) {
-        Ok(Some(file)) => file,
-        Ok(None) => return Ok(DiskFileHash::NotRegularFile),
+    let mut file = match ox_sys::fs::open_regular_nofollow_nonblocking(path) {
+        Ok(file) => file,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(DiskFileHash::NotFound),
+        Err(err) if err.kind() == io::ErrorKind::InvalidInput => {
+            return Ok(DiskFileHash::NotRegularFile);
+        }
         Err(source) => {
             return Err(SessionError::Io {
                 path: path.to_path_buf(),

@@ -1,6 +1,5 @@
 //! Linux hybrid sandbox backend combining `bwrap` mount isolation with Landlock and seccomp.
 
-use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Seek as _, Write as _};
@@ -271,11 +270,27 @@ fn build_bwrap_argv(
         .filter(|path| path.exists())
         .cloned()
         .collect();
-    let ro_set: BTreeSet<&Path> = existing_ro_paths.iter().map(PathBuf::as_path).collect();
-    // Pin ancestor directories between each writable root and its read-only subpaths as writable
+    let existing_deny_paths: Vec<PathBuf> = spec
+        .deny_read_paths
+        .iter()
+        .filter(|path| path.exists())
+        .cloned()
+        .collect();
+    let protected_paths: Vec<&Path> = existing_ro_paths
+        .iter()
+        .chain(&existing_deny_paths)
+        .map(PathBuf::as_path)
+        .collect();
+    // Pin ancestor directories between each writable root and its protected subpaths as writable
     // mountpoints so Linux `rename(2)` returns `EBUSY` instead of moving the subtree aside.
-    for ancestor in collect_protected_ancestors(&spec.writable_roots, &existing_ro_paths) {
-        if !ro_set.contains(ancestor.as_path()) {
+    for ancestor in collect_protected_ancestors(
+        &spec.writable_roots,
+        existing_ro_paths.iter().chain(&existing_deny_paths),
+    ) {
+        if !protected_paths
+            .iter()
+            .any(|protected| ancestor.starts_with(protected))
+        {
             bwrap_args.push(OsString::from("--bind"));
             bwrap_args.push(ancestor.as_os_str().to_os_string());
             bwrap_args.push(ancestor.as_os_str().to_os_string());
@@ -286,11 +301,11 @@ fn build_bwrap_argv(
         bwrap_args.push(ro_path.as_os_str().to_os_string());
         bwrap_args.push(ro_path.as_os_str().to_os_string());
     }
-    for deny_path in &spec.deny_read_paths {
+    for deny_path in &existing_deny_paths {
         if deny_path.is_dir() {
             bwrap_args.push(OsString::from("--tmpfs"));
             bwrap_args.push(deny_path.as_os_str().to_os_string());
-        } else if deny_path.exists() {
+        } else {
             bwrap_args.push(OsString::from("--ro-bind"));
             bwrap_args.push(OsString::from("/dev/null"));
             bwrap_args.push(deny_path.as_os_str().to_os_string());
@@ -494,6 +509,81 @@ mod tests {
             &workdir,
         );
         assert!(!allow_net_argv.contains(&OsString::from("--unshare-net")));
+    }
+
+    #[test]
+    fn build_bwrap_argv_pins_ancestors_for_deny_read_paths_without_reopening_protected_subtrees() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("work");
+        let nested_dir = workdir.join("nested");
+        let secrets_dir = nested_dir.join("secrets");
+        let token_file = secrets_dir.join("token");
+        let ro_root = workdir.join(".git");
+        let ro_sub = ro_root.join("sub");
+        let ro_secret = ro_sub.join("secret");
+        let deny_dir = workdir.join("vault");
+        let deny_inner = deny_dir.join("inner");
+        let deny_key = deny_inner.join("key");
+
+        fs::create_dir_all(&secrets_dir).expect("create secrets dir");
+        fs::write(&token_file, "tok").expect("write token");
+        fs::create_dir_all(&ro_sub).expect("create ro sub");
+        fs::write(&ro_secret, "sec").expect("write ro secret");
+        fs::create_dir_all(&deny_inner).expect("create deny inner");
+        fs::write(&deny_key, "key").expect("write deny key");
+
+        let spec = SandboxSpec {
+            workdir: workdir.clone(),
+            writable_roots: vec![workdir.clone()],
+            read_only_subpaths: vec![ro_root.clone()],
+            deny_read_paths: vec![
+                token_file.clone(),
+                ro_secret.clone(),
+                deny_dir.clone(),
+                deny_key.clone(),
+            ],
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        };
+
+        let argv = build_bwrap_argv(
+            &spec,
+            Path::new("/usr/bin/ox"),
+            "/bin/sh",
+            &["-c", "true"],
+            &workdir,
+        );
+        let triple_pos = |flag: &str, src: &Path, dst: &Path| {
+            argv.windows(3)
+                .position(|w| w[0] == flag && w[1] == src.as_os_str() && w[2] == dst.as_os_str())
+        };
+
+        let workdir_pos = triple_pos("--bind", &workdir, &workdir).expect("workdir bind");
+        let nested_pos = triple_pos("--bind", &nested_dir, &nested_dir).expect("nested bind");
+        let secrets_pos = triple_pos("--bind", &secrets_dir, &secrets_dir).expect("secrets bind");
+        let token_pos =
+            triple_pos("--ro-bind", Path::new("/dev/null"), &token_file).expect("token mask");
+        assert!(workdir_pos < nested_pos);
+        assert!(nested_pos < secrets_pos);
+        assert!(secrets_pos < token_pos);
+
+        assert!(
+            triple_pos("--bind", &ro_root, &ro_root).is_none(),
+            "read-only root must not receive writable --bind"
+        );
+        assert!(
+            triple_pos("--bind", &ro_sub, &ro_sub).is_none(),
+            "ancestor beneath read-only root must not receive writable --bind"
+        );
+        assert!(
+            triple_pos("--bind", &deny_dir, &deny_dir).is_none(),
+            "denied directory must not receive writable --bind"
+        );
+        assert!(
+            triple_pos("--bind", &deny_inner, &deny_inner).is_none(),
+            "ancestor beneath denied directory must not receive writable --bind"
+        );
     }
 
     #[test]

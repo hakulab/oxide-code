@@ -199,7 +199,7 @@ fn build_seatbelt_profile(spec: &SandboxSpec) -> (String, Vec<(String, OsString)
         spec.read_only_subpaths.iter().chain(&spec.deny_read_paths),
     );
     for (idx, ancestor) in ancestors.iter().enumerate() {
-        let key = format!("RO_ANCESTOR_{idx}");
+        let key = format!("PROTECTED_ANCESTOR_{idx}");
         params.push((key.clone(), ancestor.as_os_str().to_os_string()));
         _ = writeln!(
             profile,
@@ -266,7 +266,20 @@ mod tests {
         "#}));
         assert!(profile.contains(r#"(deny file-write* (subpath (param "RO_SUBPATH_0")))"#));
         assert!(profile.contains(r#"(deny file-write* (subpath (param "RO_SUBPATH_1")))"#));
-        assert!(profile.contains(r#"(deny file-write-unlink (literal (param "RO_ANCESTOR_0")))"#));
+        assert!(
+            profile
+                .contains(r#"(deny file-write-unlink (literal (param "PROTECTED_ANCESTOR_0")))"#)
+        );
+        let allow_root_pos = profile
+            .find(r#"(subpath (param "WRITABLE_ROOT_0"))"#)
+            .expect("writable root rule");
+        let ancestor_pos = profile
+            .find(r#"(deny file-write-unlink (literal (param "PROTECTED_ANCESTOR_0")))"#)
+            .expect("protected ancestor rule");
+        assert!(
+            ancestor_pos > allow_root_pos,
+            "ancestor unlink deny must appear after writable root allow rule"
+        );
         assert!(profile.contains(indoc! {r#"
             (deny file-read* (subpath (param "DENY_READ_0")))
             (deny file-write* (subpath (param "DENY_READ_0")))
@@ -291,7 +304,7 @@ mod tests {
                     OsString::from(r#"/tmp/work "quoted" (paren)"#)
                 ),
                 (
-                    "RO_ANCESTOR_0".to_owned(),
+                    "PROTECTED_ANCESTOR_0".to_owned(),
                     OsString::from(r#"/tmp/work "quoted" (paren)/.git"#)
                 ),
                 ("DENY_READ_0".to_owned(), OsString::from("/Users/test/.ssh")),
@@ -324,18 +337,26 @@ mod tests {
 
         let (profile, params) = build_seatbelt_profile(&spec);
 
-        assert!(profile.contains(r#"(deny file-write-unlink (literal (param "RO_ANCESTOR_0")))"#));
-        assert!(profile.contains(r#"(deny file-write-unlink (literal (param "RO_ANCESTOR_1")))"#));
+        let allow_root = r#"(allow file-write* (subpath (param "WRITABLE_ROOT_0")))"#;
+        let ancestor_0 = r#"(deny file-write-unlink (literal (param "PROTECTED_ANCESTOR_0")))"#;
+        let ancestor_1 = r#"(deny file-write-unlink (literal (param "PROTECTED_ANCESTOR_1")))"#;
+        let allow_root_pos = profile.find(allow_root).expect("writable root allow rule");
+        let ancestor_0_pos = profile.find(ancestor_0).expect("first protected ancestor");
+        let ancestor_1_pos = profile.find(ancestor_1).expect("second protected ancestor");
+        assert!(
+            ancestor_0_pos > allow_root_pos && ancestor_1_pos > allow_root_pos,
+            "PROTECTED_ANCESTOR rules must appear after writable root allow rule"
+        );
         assert_eq!(
             params,
             vec![
                 ("WRITABLE_ROOT_0".to_owned(), OsString::from("/tmp/work")),
                 (
-                    "RO_ANCESTOR_0".to_owned(),
+                    "PROTECTED_ANCESTOR_0".to_owned(),
                     OsString::from("/tmp/work/nested")
                 ),
                 (
-                    "RO_ANCESTOR_1".to_owned(),
+                    "PROTECTED_ANCESTOR_1".to_owned(),
                     OsString::from("/tmp/work/nested/secrets")
                 ),
                 (

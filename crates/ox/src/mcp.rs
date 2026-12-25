@@ -346,7 +346,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
 
     use indoc::indoc;
@@ -490,25 +489,8 @@ mod tests {
     #[tokio::test]
     async fn execute_standalone_mcp_auth_pipes_inline_config_forwards_stdout_and_reports_errors() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let script = dir.path().join("fake-mcp-plugin.sh");
-        std::fs::write(
-            &script,
-            indoc! {r#"
-                #!/bin/sh
-                if [ "$1" = "--fail" ]; then
-                  exit 2
-                fi
-                printf 'args:%s\n' "$*"
-                if [ "$1" = "--config-stdin" ]; then
-                  printf 'stdin:'
-                  cat
-                  printf '\n'
-                fi
-            "#},
-        )
-        .expect("write script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod script");
+        let script =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_mcp_plugin.sh");
 
         let mut out = Vec::new();
         execute_standalone_mcp_auth(

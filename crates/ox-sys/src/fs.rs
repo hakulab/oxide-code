@@ -223,22 +223,30 @@ fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Resu
 /// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW` and returns the open file
 /// only if it refers to a regular file.
 ///
-/// Rejects symlinks (propagating `ELOOP`) and non-regular files such as directories, FIFOs, or
-/// device nodes (returning [`ErrorKind::InvalidInput`]) without blocking on `open`.
+/// Rejects symlinks (mapping `ELOOP` to [`ErrorKind::InvalidInput`]) and non-regular files such as
+/// directories, FIFOs, or device nodes (returning [`ErrorKind::InvalidInput`]) without blocking on
+/// `open`.
 pub fn open_regular_nofollow_nonblocking(path: &Path) -> io::Result<File> {
-    let fd = rustix::fs::open(
+    open_regular_readonly(
         path,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-        Mode::empty(),
-    )?;
-    let file = File::from(fd);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
+    )
+    .map_err(|err| {
+        if Errno::from_io_error(&err) == Some(Errno::LOOP) {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} must not be a symlink", path.display()),
+            )
+        } else {
+            err
+        }
+    })?
+    .ok_or_else(|| {
+        io::Error::new(
             ErrorKind::InvalidInput,
             format!("{} must be a regular file", path.display()),
-        ));
-    }
-    Ok(file)
+        )
+    })
 }
 
 /// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC` and returns `Ok(Some(file))` only if it
@@ -247,11 +255,11 @@ pub fn open_regular_nofollow_nonblocking(path: &Path) -> io::Result<File> {
 /// Returns `Ok(None)` for non-regular files such as directories, FIFOs, or device nodes without
 /// blocking on `open`.
 pub fn open_regular_nonblocking(path: &Path) -> io::Result<Option<File>> {
-    let fd = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    open_regular_readonly(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC)
+}
+
+fn open_regular_readonly(path: &Path, flags: OFlags) -> io::Result<Option<File>> {
+    let fd = rustix::fs::open(path, flags, Mode::empty())?;
     let file = File::from(fd);
     if file.metadata()?.is_file() {
         Ok(Some(file))
@@ -496,7 +504,6 @@ mod tests {
 
     use indoc::indoc;
     use rustix::fs::{OFlags, fcntl_getfl};
-    use rustix::io::Errno;
     use tempfile::TempDir;
 
     use super::{
@@ -691,7 +698,11 @@ mod tests {
         symlink(&regular, &link).expect("create symlink");
         let symlink_err = open_regular_nofollow_nonblocking(&link)
             .expect_err("symlink must be rejected via O_NOFOLLOW");
-        assert_eq!(Errno::from_io_error(&symlink_err), Some(Errno::LOOP));
+        assert_eq!(symlink_err.kind(), ErrorKind::InvalidInput);
+        assert!(
+            symlink_err.to_string().contains("symlink"),
+            "unexpected symlink error message: {symlink_err}"
+        );
 
         let dir_err =
             open_regular_nofollow_nonblocking(dir.path()).expect_err("directory must be rejected");

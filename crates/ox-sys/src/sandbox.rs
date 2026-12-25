@@ -302,6 +302,18 @@ mod tests {
 
         let cases = [
             Case {
+                label: "multi-level nesting",
+                roots: &["/work"],
+                subpaths: &["/work/a/b/c/secret"],
+                expected: &["/work/a", "/work/a/b", "/work/a/b/c"],
+            },
+            Case {
+                label: "deduplication across overlapping roots and subpaths",
+                roots: &["/work", "/work/a"],
+                subpaths: &["/work/a/b/c", "/work/a/b/d"],
+                expected: &["/work/a", "/work/a/b"],
+            },
+            Case {
                 label: "path equals root",
                 roots: &["/work"],
                 subpaths: &["/work"],
@@ -324,18 +336,6 @@ mod tests {
                 roots: &["/work"],
                 subpaths: &["/workspace/a/secret"],
                 expected: &[],
-            },
-            Case {
-                label: "multi-level nesting",
-                roots: &["/work"],
-                subpaths: &["/work/a/b/c/secret"],
-                expected: &["/work/a", "/work/a/b", "/work/a/b/c"],
-            },
-            Case {
-                label: "deduplication across overlapping roots and subpaths",
-                roots: &["/work", "/work/a"],
-                subpaths: &["/work/a/b/c", "/work/a/b/d"],
-                expected: &["/work/a", "/work/a/b"],
             },
         ];
 
