@@ -13,9 +13,10 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::progress::{SubagentProgressTracker, next_event_with_progress};
+use super::progress::SubagentProgressTracker;
 use super::{
     AgentSpawner, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult, SpawnRun, SpawnSpec,
+    SpawnStreamOutcome, drive_spawn_stream,
 };
 use crate::agent::{
     Agent, AgentEvent, AgentStopReason, RunOptions, SteeringOrigin, steering_channel,
@@ -143,6 +144,7 @@ pub struct ForegroundSubagentHandle {
     wire_model: String,
     cancel: CancellationToken,
     agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
+    state_notify: Arc<Notify>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     spawner: AgentSpawner,
     bridge: Arc<Mutex<ForegroundBridge>>,
@@ -247,6 +249,7 @@ impl ForegroundSubagentHandle {
                 );
             }
         }
+        self.state_notify.notify_waiters();
 
         for event in replay {
             emit_event(
@@ -317,6 +320,7 @@ pub struct TeamHandle {
     spawner: Arc<RwLock<AgentSpawner>>,
     cancel: CancellationToken,
     agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
+    state_notify: Arc<Notify>,
     retired_tasks: Mutex<Vec<JoinHandle<()>>>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     next_agent_id: AtomicU64,
@@ -337,6 +341,7 @@ impl TeamHandle {
             spawner: Arc::new(RwLock::new(spawner)),
             cancel: CancellationToken::new(),
             agents: Arc::new(Mutex::new(BTreeMap::new())),
+            state_notify: Arc::new(Notify::new()),
             retired_tasks: Mutex::new(Vec::new()),
             event_tx: None,
             next_agent_id: AtomicU64::new(1),
@@ -419,6 +424,7 @@ impl TeamHandle {
             wire_model: prepared.agent.wire_model().to_owned(),
             cancel: prepared.cancel.clone(),
             agents: Arc::clone(&self.agents),
+            state_notify: Arc::clone(&self.state_notify),
             event_tx: self.event_tx.clone(),
             spawner: prepared.spawner.clone(),
             bridge: Arc::clone(&bridge),
@@ -537,6 +543,7 @@ impl TeamHandle {
             cancel,
             cancelled_individually,
             agents: Arc::clone(&self.agents),
+            state_notify: Arc::clone(&self.state_notify),
             notify,
             event_tx: self.event_tx.clone(),
             notify_peer,
@@ -549,11 +556,7 @@ impl TeamHandle {
             let mut agents = lock_unpoisoned(&self.agents);
             if self.cancel.is_cancelled() {
                 self.mailbox.unregister(&name);
-                if let Some(prev) = previous_entry {
-                    agents.insert(name, prev);
-                } else {
-                    agents.remove(&name);
-                }
+                rollback_slot_locked(&mut agents, &name, previous_entry);
                 return Err(SpawnError::AgentError("team is shutting down".to_owned()));
             }
 
@@ -583,6 +586,7 @@ impl TeamHandle {
             ));
             entry.task = Some(handle);
         }
+        self.state_notify.notify_waiters();
 
         if let Some(prev) = previous_entry
             && let Some(old_task) = prev.task
@@ -594,11 +598,7 @@ impl TeamHandle {
 
     fn rollback_slot(&self, name: &str, previous_entry: Option<AgentEntry>) {
         let mut agents = lock_unpoisoned(&self.agents);
-        if let Some(prev) = previous_entry {
-            agents.insert(name.to_owned(), prev);
-        } else {
-            agents.remove(name);
-        }
+        rollback_slot_locked(&mut agents, name, previous_entry);
     }
 
     fn reserve_agent_slot(
@@ -717,6 +717,11 @@ impl TeamHandle {
             .collect()
     }
 
+    #[cfg(test)]
+    pub(super) fn state_notify(&self) -> &Arc<Notify> {
+        &self.state_notify
+    }
+
     /// Cancels all agents, awaits clean task completion, and returns their final snapshots.
     pub async fn shutdown_all(&self) -> Vec<TeammateSnapshot> {
         self.cancel.cancel();
@@ -770,6 +775,7 @@ struct AgentTaskContext {
     cancel: CancellationToken,
     cancelled_individually: Arc<AtomicBool>,
     agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
+    state_notify: Arc<Notify>,
     notify: Arc<Notify>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     notify_peer: Option<String>,
@@ -866,6 +872,18 @@ enum TurnOutcome {
         compacted: bool,
     },
     Failed(String),
+}
+
+fn rollback_slot_locked(
+    agents: &mut BTreeMap<String, AgentEntry>,
+    name: &str,
+    previous_entry: Option<AgentEntry>,
+) {
+    if let Some(prev) = previous_entry {
+        agents.insert(name.to_owned(), prev);
+    } else {
+        agents.remove(name);
+    }
 }
 
 fn ensure_mailbox_tools_allowed(allowed_tools: &mut Option<Vec<String>>) {
@@ -1049,7 +1067,7 @@ fn persist_completed_turn(
     if compacted {
         prefix.unpersisted = 0;
     }
-    add_turns(&ctx.agents, &ctx.name, turns);
+    add_turns(&ctx.agents, &ctx.state_notify, &ctx.name, turns);
     Ok(super::extract_final_assistant_text(messages).unwrap_or(fallback_text))
 }
 
@@ -1115,22 +1133,9 @@ async fn complete_foreground_turn(
     if let Some(tx) = result_tx {
         _ = tx.send(spawn_result);
     }
-    if ctx.base_spec.fire_hooks {
-        let effective_trust = ctx.base_spec.trusted.or(ctx.spawner.trusted);
-        let hook_session_id = ctx
-            .base_spec
-            .session_id
-            .as_deref()
-            .or(ctx.spawner.session_id.as_deref());
-        ctx.spawner
-            .run_subagent_stop_hook(
-                &ctx.base_spec.cwd,
-                effective_trust,
-                hook_session_id,
-                last_assistant_message,
-            )
-            .await;
-    }
+    ctx.spawner
+        .run_subagent_stop_for_spec(&ctx.base_spec, None, last_assistant_message)
+        .await;
     guard.finish_foreground();
 }
 
@@ -1142,106 +1147,68 @@ async fn drive_turn_stream(
     cancelled_messages: &Mutex<Option<Vec<Message>>>,
 ) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
-    let mut compacted = false;
-    let mut usage = Usage::default();
-    let mut has_completed_turn = prior_turn_completed;
-    let mut fallback_text = String::new();
     let mut partial_turn_text = String::new();
+    let pricing = run.pricing;
 
-    while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
-        let event = match event {
-            AgentEvent::Error(err) if !ctx.cancel.is_cancelled() => {
-                AgentEvent::Error(ctx.spawner.format_agent_error(
-                    err,
-                    has_completed_turn,
-                    &run.resolution,
-                    run.provider.as_deref(),
-                ))
+    let step = drive_spawn_stream(
+        &ctx.spawner,
+        &mut run,
+        prior_turn_completed,
+        progress,
+        || ctx.cancel.is_cancelled(),
+        |event, tracker| {
+            forward_stream_event(ctx, event, tracker);
+            match event {
+                AgentEvent::TextDelta(delta) => partial_turn_text.push_str(delta),
+                AgentEvent::TurnUsage(turn_usage) => {
+                    emit_turn_cost(ctx, pricing, turn_usage);
+                    partial_turn_text.clear();
+                }
+                AgentEvent::ToolCallStart { .. } | AgentEvent::Compacted { .. } => {
+                    partial_turn_text.clear();
+                }
+                AgentEvent::SteeringInjected { .. } => steering_injected += 1,
+                _ => {}
             }
-            other => other,
-        };
-        forward_stream_event(ctx, &event, progress);
+        },
+    )
+    .await;
 
-        match event {
-            AgentEvent::TextDelta(delta) => {
-                fallback_text.push_str(&delta);
-                partial_turn_text.push_str(&delta);
-            }
-
-            AgentEvent::TurnUsage(turn_usage) => {
-                emit_turn_cost(ctx, run.pricing, &turn_usage);
-                usage += turn_usage;
-                has_completed_turn = true;
-                partial_turn_text.clear();
-            }
-
-            AgentEvent::ToolCallStart { .. } => partial_turn_text.clear(),
-
-            AgentEvent::ToolResult { .. } => {
-                has_completed_turn = true;
-            }
-
-            AgentEvent::SteeringInjected { .. } => steering_injected += 1,
-
-            AgentEvent::Compacted { .. } => {
-                compacted = true;
-                partial_turn_text.clear();
-            }
-
-            AgentEvent::Done {
-                reason,
-                turns,
-                messages,
-            } => {
-                return (
-                    TurnOutcome::Done {
-                        model: run.model,
-                        reason,
-                        turns,
-                        usage,
-                        messages,
-                        compacted,
-                        fallback_text,
-                    },
-                    steering_injected,
-                );
-            }
-
-            event @ (AgentEvent::PromptRejected { .. } | AgentEvent::Error(_)) => {
-                let err = match event {
-                    AgentEvent::PromptRejected { reason } => format!("Blocked by hook: {reason}"),
-                    AgentEvent::Error(err) => err,
-                    _ => unreachable!(),
-                };
-                let outcome = finish_stream_failure(
-                    &mut run.stream,
-                    &ctx.cancel,
-                    cancelled_messages,
-                    partial_turn_text,
-                    compacted,
-                    err,
-                )
-                .await;
-                return (outcome, steering_injected);
-            }
-
-            AgentEvent::ThinkingDelta(_)
-            | AgentEvent::ToolProgress { .. }
-            | AgentEvent::SteeringRejected { .. }
-            | AgentEvent::Compacting { .. }
-            | AgentEvent::CompactionFailed { .. }
-            | AgentEvent::CompactionWarning(_)
-            | AgentEvent::SessionModeChanged(_) => {}
+    let outcome = match step.outcome {
+        SpawnStreamOutcome::Done {
+            model,
+            reason,
+            turns,
+            usage,
+            messages,
+            fallback_text,
+        } => TurnOutcome::Done {
+            model,
+            reason,
+            turns,
+            usage,
+            messages,
+            compacted: step.compacted,
+            fallback_text,
+        },
+        SpawnStreamOutcome::Failed(err) => {
+            finish_stream_failure(
+                &mut run.stream,
+                &ctx.cancel,
+                cancelled_messages,
+                partial_turn_text,
+                step.compacted,
+                err,
+            )
+            .await
         }
-    }
-
-    let outcome = if ctx.cancel.is_cancelled() {
-        TurnOutcome::Cancelled {
+        SpawnStreamOutcome::UnexpectedEnd if ctx.cancel.is_cancelled() => TurnOutcome::Cancelled {
             messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
-            compacted,
+            compacted: step.compacted,
+        },
+        SpawnStreamOutcome::UnexpectedEnd => {
+            TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
         }
-    } else {
-        TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
     };
     (outcome, steering_injected)
 }
@@ -1343,10 +1310,16 @@ fn forward_stream_event(
     }
 }
 
-fn add_turns(agents: &Mutex<BTreeMap<String, AgentEntry>>, name: &str, turns: usize) {
+fn add_turns(
+    agents: &Mutex<BTreeMap<String, AgentEntry>>,
+    state_notify: &Notify,
+    name: &str,
+    turns: usize,
+) {
     if let Some(entry) = lock_unpoisoned(agents).get_mut(name) {
         entry.snapshot.turns += turns;
     }
+    state_notify.notify_waiters();
 }
 
 fn cancelled_state(ctx: &AgentTaskContext) -> TeammateState {
@@ -1423,20 +1396,9 @@ async fn finalize_agent(
     last_assistant_message: Option<String>,
     oneshot_notification: Option<Result<String, String>>,
 ) {
-    if ctx.base_spec.fire_hooks {
-        let effective_trust = ctx.base_spec.trusted.or(ctx.spawner.trusted);
-        let hook_session_id = session_id
-            .or(ctx.base_spec.session_id.as_deref())
-            .or(ctx.spawner.session_id.as_deref());
-        ctx.spawner
-            .run_subagent_stop_hook(
-                &ctx.base_spec.cwd,
-                effective_trust,
-                hook_session_id,
-                last_assistant_message,
-            )
-            .await;
-    }
+    ctx.spawner
+        .run_subagent_stop_for_spec(&ctx.base_spec, session_id, last_assistant_message)
+        .await;
     if ctx.base_spec.lifecycle == SpawnLifecycle::OneShot
         && let Some(peer) = notify_peer
         && let Some(outcome) = oneshot_notification
@@ -1524,6 +1486,7 @@ fn summarize_subagent_error(err: &str) -> String {
 fn finish_foreground_agent(ctx: &AgentTaskContext) {
     ctx.mailbox.unregister(&ctx.name);
     _ = lock_unpoisoned(&ctx.agents).remove(&ctx.name);
+    ctx.state_notify.notify_waiters();
 }
 
 fn finish_teammate(ctx: &AgentTaskContext, final_state: TeammateState) {
@@ -1532,23 +1495,26 @@ fn finish_teammate(ctx: &AgentTaskContext, final_state: TeammateState) {
 }
 
 fn set_state(ctx: &AgentTaskContext, state: TeammateState, model: Option<&str>) {
-    let mut agents = lock_unpoisoned(&ctx.agents);
-    if let Some(entry) = agents.get_mut(&ctx.name) {
-        if let Some(model) = model {
-            model.clone_into(&mut entry.snapshot.model);
+    {
+        let mut agents = lock_unpoisoned(&ctx.agents);
+        if let Some(entry) = agents.get_mut(&ctx.name) {
+            if let Some(model) = model {
+                model.clone_into(&mut entry.snapshot.model);
+            }
+            entry.snapshot.state = state;
+            emit_event(
+                ctx.event_tx.as_ref(),
+                TeamEvent::StateChanged {
+                    name: ctx.name.clone(),
+                    model: entry.snapshot.model.clone(),
+                    state: entry.snapshot.state.clone(),
+                    turns: entry.snapshot.turns,
+                    session_id: entry.snapshot.session_id.clone(),
+                },
+            );
         }
-        entry.snapshot.state = state;
-        emit_event(
-            ctx.event_tx.as_ref(),
-            TeamEvent::StateChanged {
-                name: ctx.name.clone(),
-                model: entry.snapshot.model.clone(),
-                state: entry.snapshot.state.clone(),
-                turns: entry.snapshot.turns,
-                session_id: entry.snapshot.session_id.clone(),
-            },
-        );
     }
+    ctx.state_notify.notify_waiters();
 }
 
 fn emit_event(tx: Option<&mpsc::UnboundedSender<TeamEvent>>, event: TeamEvent) {

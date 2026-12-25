@@ -778,40 +778,69 @@ fn list_toml_files(dir: &Path) -> Result<Vec<PathBuf>, ConfigError> {
 }
 
 fn list_files_with_ext(dir: &Path, expected_ext: &str) -> Result<Vec<PathBuf>, ConfigError> {
+    list_regular_files_with_extensions(
+        dir,
+        &[expected_ext],
+        |path, source| {
+            Err(ConfigError::ReadDir {
+                path: path.to_path_buf(),
+                source,
+            })
+        },
+        |path, source| {
+            Err(ConfigError::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            })
+        },
+    )
+}
+
+/// Lists non-hidden regular files (following symlinks) inside `dir` whose extension matches one of
+/// `extensions` case-insensitively, sorted by filename.
+pub(super) fn list_regular_files_with_extensions<E>(
+    dir: &Path,
+    extensions: &[&str],
+    mut on_dir_err: impl FnMut(&Path, std::io::Error) -> Result<(), E>,
+    mut on_file_err: impl FnMut(&Path, std::io::Error) -> Result<(), E>,
+) -> Result<Vec<PathBuf>, E> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(ConfigError::ReadDir {
-                path: dir.to_path_buf(),
-                source,
-            });
+        Err(err) => {
+            on_dir_err(dir, err)?;
+            return Ok(Vec::new());
         }
     };
 
     let mut files = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|source| ConfigError::ReadDir {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                on_dir_err(dir, err)?;
+                continue;
+            }
+        };
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        let has_ext = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(expected_ext));
+        let has_ext = path.extension().is_some_and(|ext| {
+            extensions
+                .iter()
+                .any(|expected| ext.eq_ignore_ascii_case(expected))
+        });
         if name.starts_with('.') || !has_ext {
             continue;
         }
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() => files.push(path),
             Ok(_) => {}
-            Err(source) => return Err(ConfigError::ReadFile { path, source }),
+            Err(err) => on_file_err(&path, err)?,
         }
     }
-    files.sort();
+    files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     Ok(files)
 }
 

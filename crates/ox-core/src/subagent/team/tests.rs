@@ -863,14 +863,16 @@ pub(in crate::subagent) async fn wait_for_snapshot(
     name: &str,
     predicate: impl Fn(&TeammateSnapshot) -> bool,
 ) -> TeammateSnapshot {
+    let notify = team.state_notify();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
+            let notified = notify.notified();
             if let Some(snapshot) = team.snapshots().into_iter().find(|s| s.name == name)
                 && predicate(&snapshot)
             {
                 return snapshot;
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            notified.await;
         }
     })
     .await

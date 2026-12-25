@@ -1,0 +1,32 @@
+//! Guard verifying that the bundled default package manifest parses and stays compatible.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use ox_core::config::{PACKAGE_MANIFEST_FILENAME, PackageManifest, VersionCompatibility};
+
+#[test]
+fn official_default_package_manifest_is_valid_and_compatible() {
+    let manifest_path = workspace_root()
+        .join("packages")
+        .join("default")
+        .join(PACKAGE_MANIFEST_FILENAME);
+    let raw = fs::read_to_string(&manifest_path).unwrap_or_else(|err| {
+        panic!("failed to read {}: {err}", manifest_path.display());
+    });
+    let manifest: PackageManifest = toml::from_str(&raw).expect("parse default package.toml");
+
+    assert_eq!(manifest.name.as_deref(), Some("default"));
+    assert_eq!(
+        manifest.check_min_ox_version(env!("CARGO_PKG_VERSION")),
+        VersionCompatibility::Compatible
+    );
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/ox-core must live two levels below workspace root")
+        .to_path_buf()
+}

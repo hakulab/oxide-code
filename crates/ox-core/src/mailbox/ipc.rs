@@ -232,16 +232,11 @@ impl PeerRegistry {
     /// Removes stale record, socket, and unlocked companion `.lock` files for `session_id`, and
     /// sweeps any orphaned `*.sock.lock` files in the registry directory.
     pub fn prune_stale(&self, session_id: &str, socket_path: Option<&Path>) {
-        if is_safe_session_id(session_id) {
-            _ = fs::remove_file(self.record_path(session_id));
-        }
+        let record_path = is_safe_session_id(session_id).then(|| self.record_path(session_id));
         let target_socket = socket_path
             .map(Path::to_path_buf)
             .or_else(|| is_safe_session_id(session_id).then(|| self.socket_path(session_id)));
-        if let Some(socket) = target_socket {
-            _ = fs::remove_file(&socket);
-            try_remove_unlocked_lock_file(&lock_path_for(&socket));
-        }
+        remove_stale_files(record_path.as_deref(), target_socket.as_deref());
         prune_orphaned_lock_files(&self.dir);
     }
 
@@ -260,15 +255,12 @@ impl PeerRegistry {
             };
 
             if !is_pid_alive(record.pid) {
-                _ = fs::remove_file(&path);
-                _ = fs::remove_file(&record.socket_path);
-                try_remove_unlocked_lock_file(&lock_path_for(&record.socket_path));
+                remove_stale_files(Some(&path), Some(&record.socket_path));
                 continue;
             }
 
             if !record.socket_path.exists() {
-                _ = fs::remove_file(&path);
-                try_remove_unlocked_lock_file(&lock_path_for(&record.socket_path));
+                remove_stale_files(Some(&path), Some(&record.socket_path));
                 continue;
             }
 
@@ -280,9 +272,7 @@ impl PeerRegistry {
                         ErrorKind::NotFound | ErrorKind::ConnectionRefused
                     ) =>
                 {
-                    _ = fs::remove_file(&path);
-                    _ = fs::remove_file(&record.socket_path);
-                    try_remove_unlocked_lock_file(&lock_path_for(&record.socket_path));
+                    remove_stale_files(Some(&path), Some(&record.socket_path));
                 }
                 Err(err) => {
                     tracing::debug!(
@@ -611,6 +601,16 @@ fn is_safe_session_id(session_id: &str) -> bool {
         && !session_id.contains('\\')
         && !session_id.contains("..")
         && !session_id.contains('\0')
+}
+
+fn remove_stale_files(record_path: Option<&Path>, socket_path: Option<&Path>) {
+    if let Some(record) = record_path {
+        _ = fs::remove_file(record);
+    }
+    if let Some(socket) = socket_path {
+        _ = fs::remove_file(socket);
+        try_remove_unlocked_lock_file(&lock_path_for(socket));
+    }
 }
 
 fn try_remove_unlocked_lock_file(lock_path: &Path) {
