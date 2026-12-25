@@ -286,6 +286,7 @@ fn cancelled_bash_drops_spill_files_instead_of_leaking() {
             path: tmp.into_temp_path(),
             capped: false,
         }),
+        denial: None,
     };
 
     let output = build_tool_output(
@@ -615,6 +616,7 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: b"touch: /outside/file: Operation not permitted\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         Termination::Exited(1),
         Some(&runtime),
@@ -640,11 +642,13 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: vec![b'a'; MAX_OUTPUT_BYTES + 128],
             truncated: true,
             spill: None,
+            denial: None,
         },
         StreamCapture {
             bytes: b"Permission denied\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         Termination::Exited(1),
         Some(&runtime),
@@ -664,6 +668,7 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: b"Permission denied\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         Termination::Exited(1),
         None,
@@ -686,6 +691,7 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: b"Permission denied\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         StreamCapture::default(),
         Termination::Exited(0),
@@ -693,6 +699,47 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
     );
     assert!(!succeeded.is_error);
     assert!(!succeeded.content.contains("[sandbox:"));
+}
+
+#[test]
+fn build_tool_output_uses_streaming_denial_detector_past_tail_window() {
+    let dir = tempdir().expect("tempdir");
+    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+    let runtime = SandboxRuntime::new(
+        SandboxSpec {
+            workdir: canonical_root.clone(),
+            writable_roots: vec![canonical_root],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        },
+        None,
+    );
+
+    let mut detector = crate::sandbox::DenialDetector::default();
+    detector.observe(b"Permission denied\n");
+    detector.observe(&vec![b'x'; MAX_OUTPUT_BYTES + 1024]);
+    let rolled_past_tail = build_tool_output(
+        "noisy-denied",
+        StreamCapture::default(),
+        StreamCapture {
+            bytes: vec![b'x'; MAX_OUTPUT_BYTES],
+            truncated: true,
+            spill: None,
+            denial: Some(detector),
+        },
+        Termination::Exited(1),
+        Some(&runtime),
+    );
+    assert!(
+        rolled_past_tail
+            .content
+            .contains("[sandbox: Command ran inside the "),
+        "streaming denial detector should preserve foreground sandbox hint past 64 KiB: {}",
+        rolled_past_tail.content
+    );
 }
 
 async fn wait_for_marker(path: &Path) {

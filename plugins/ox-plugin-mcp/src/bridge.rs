@@ -333,6 +333,11 @@ impl McpBridge {
                 failure.message
             )));
         }
+        if self.config.servers.contains_key(server_name) {
+            return Err(RpcError::internal_error(format!(
+                "MCP server `{server_name}` is reconnecting"
+            )));
+        }
         Err(RpcError::invalid_params(format!(
             "unknown MCP server `{server_name}`"
         )))

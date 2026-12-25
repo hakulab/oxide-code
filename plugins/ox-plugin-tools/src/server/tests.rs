@@ -1377,7 +1377,8 @@ async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
         .await
         .expect("start background unsandboxed bash");
     assert!(!start_unsandboxed.is_error);
-    let task_id = extract_task_id(&start_unsandboxed);
+    let task_id = extract_display_field(&start_unsandboxed, "task_id");
+    let unsandboxed_log = extract_display_field(&start_unsandboxed, "output_path");
     let out = client
         .call_tool(
             "bash_output",
@@ -1392,6 +1393,7 @@ async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
         fs::read_to_string(&bg_escaped).expect("read bg escaped"),
         "bg-ok"
     );
+    _ = fs::remove_file(&unsandboxed_log);
 
     if matches!(
         ox_sys::sandbox::probe_backend().backend,
@@ -1410,7 +1412,8 @@ async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
             .await
             .expect("start background sandboxed bash");
         assert!(!start_sandboxed.is_error);
-        let task_id = extract_task_id(&start_sandboxed);
+        let task_id = extract_display_field(&start_sandboxed, "task_id");
+        let sandboxed_log = extract_display_field(&start_sandboxed, "output_path");
         let out = client
             .call_tool(
                 "bash_output",
@@ -1427,13 +1430,130 @@ async fn initialize_with_sandbox_enforces_background_bash_and_escape_hatch() {
             out.content
         );
         assert!(!bg_blocked.exists());
+        _ = fs::remove_file(&sandboxed_log);
     }
 
     client.shutdown().await.expect("shutdown");
     server_task.await.expect("join server").expect("server ok");
 }
 
-fn extract_task_id(output: &ToolOutput) -> String {
+#[tokio::test]
+async fn task_finished_summary_includes_sandbox_hint_only_for_sandboxed_permission_failures() {
+    let fx = create_sandbox_fixture();
+    let (client_in, server_in) = tokio::io::duplex(64 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+
+    let server_task = tokio::spawn(crate::serve(server_in, server_out));
+    let mut writer = client_in;
+    let mut reader = BufReader::new(client_out);
+
+    send_rpc(
+        &mut writer,
+        "init-sandbox",
+        "initialize",
+        json!({
+            "protocol_version": 1,
+            "config": { "sandbox": fx.spec },
+        }),
+    )
+    .await;
+    assert!(matches!(
+        read_wire_frame(&mut reader).await,
+        WireFrame::Response(_)
+    ));
+
+    let unsandboxed_summary = run_wire_bg_bash(
+        &mut writer,
+        &mut reader,
+        "bg-unsandboxed-perm",
+        &fx.workdir,
+        json!({
+            "command": "printf 'Permission denied\\n' >&2; exit 1",
+            "run_in_background": true,
+            "sandbox": false,
+            "reason": "verify unsandboxed permission failure omits sandbox hint",
+        }),
+    )
+    .await;
+    assert!(
+        !unsandboxed_summary.contains("[sandbox:"),
+        "unsandboxed failure should not include sandbox hint: {unsandboxed_summary}"
+    );
+
+    if matches!(
+        ox_sys::sandbox::probe_backend().backend,
+        ox_sys::sandbox::SandboxBackend::Seatbelt
+    ) {
+        let bg_blocked = fx.outside.join("bg-wire-blocked.txt");
+        let denied_summary = run_wire_bg_bash(
+            &mut writer,
+            &mut reader,
+            "bg-sandboxed-perm",
+            &fx.workdir,
+            json!({
+                "command": format!("printf nope > '{}'", bg_blocked.display()),
+                "run_in_background": true,
+            }),
+        )
+        .await;
+        assert!(
+            denied_summary.contains("[sandbox: Command ran inside the "),
+            "sandboxed permission failure should include sandbox hint: {denied_summary}"
+        );
+
+        let other_summary = run_wire_bg_bash(
+            &mut writer,
+            &mut reader,
+            "bg-sandboxed-other",
+            &fx.workdir,
+            json!({
+                "command": "printf 'ordinary failure\\n' >&2; exit 2",
+                "run_in_background": true,
+            }),
+        )
+        .await;
+        assert!(
+            !other_summary.contains("[sandbox:"),
+            "sandboxed non-permission failure should not include sandbox hint: {other_summary}"
+        );
+    }
+
+    send_rpc(&mut writer, "shutdown", "shutdown", json!({})).await;
+    assert!(matches!(
+        read_wire_frame(&mut reader).await,
+        WireFrame::Response(_)
+    ));
+    drop(writer);
+    server_task.await.expect("join server").expect("server ok");
+}
+
+async fn run_wire_bg_bash<W, R>(
+    writer: &mut W,
+    reader: &mut R,
+    req_id: &str,
+    cwd: &Path,
+    arguments: Value,
+) -> String
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+{
+    send_rpc(
+        writer,
+        req_id,
+        "tool/call",
+        json!({ "name": "bash", "arguments": arguments, "cwd": cwd }),
+    )
+    .await;
+    let run = collect_background_run(reader, req_id).await;
+    assert_eq!(run.finished.state, TaskFinalState::Failed);
+    if let Some(path) = &run.started.output_path {
+        _ = fs::remove_file(path);
+    }
+    run.finished.summary.expect("task/finished summary")
+}
+
+fn extract_display_field(output: &ToolOutput, key: &str) -> String {
     output
         .display
         .as_ref()
@@ -1442,10 +1562,10 @@ fn extract_task_id(output: &ToolOutput) -> String {
             d.blocks.iter().find_map(|block| match block {
                 DisplayBlock::Fields { fields, .. } => fields
                     .iter()
-                    .find(|f| f.key == "task_id")
+                    .find(|f| f.key == key)
                     .map(|f| f.value.clone()),
                 _ => None,
             })
         })
-        .expect("background bash display must include task_id field")
+        .unwrap_or_else(|| panic!("background bash display must include {key} field"))
 }

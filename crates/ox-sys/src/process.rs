@@ -4,8 +4,9 @@
 //! cancellations, and dropped futures terminate the entire process tree (including grandchildren
 //! that trap `SIGTERM`) without signaling the host's foreground terminal group.
 
+use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
-use std::process::{ExitStatus, Output};
+use std::process::{ExitStatus, Output, Stdio};
 use std::time::Duration;
 
 use rustix::io::Errno;
@@ -327,6 +328,83 @@ async fn read_pipe_capped<R: AsyncRead + Unpin>(
         _ = pipe.read_to_end(&mut buf).await?;
     }
     Ok(buf)
+}
+
+/// Default time to wait for a platform launcher (`open` / `xdg-open`) to exit before detaching.
+pub const DEFAULT_LAUNCHER_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Returns the platform browser / default-viewer launcher binary name (`open` on macOS,
+/// `xdg-open` elsewhere).
+#[cfg(target_os = "macos")]
+#[must_use]
+pub const fn platform_open_program() -> &'static str {
+    "open"
+}
+
+/// Returns the platform browser / default-viewer launcher binary name (`open` on macOS,
+/// `xdg-open` elsewhere).
+#[cfg(not(target_os = "macos"))]
+#[must_use]
+pub const fn platform_open_program() -> &'static str {
+    "xdg-open"
+}
+
+/// Launches `target` in the platform browser or default viewer and waits up to
+/// [`DEFAULT_LAUNCHER_WAIT_TIMEOUT`] for fast launcher errors before detaching a background reaper.
+pub async fn open_in_browser(target: impl AsRef<OsStr>) -> io::Result<()> {
+    open_with_program(
+        platform_open_program(),
+        target,
+        DEFAULT_LAUNCHER_WAIT_TIMEOUT,
+    )
+    .await
+}
+
+/// Launches `program` with `target` and detached stdio, waiting up to `wait_timeout` for early
+/// exit failures and spawning a background reaper if the launcher remains running.
+pub async fn open_with_program(
+    program: &str,
+    target: impl AsRef<OsStr>,
+    wait_timeout: Duration,
+) -> io::Result<()> {
+    let mut child = Command::new(program)
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(false)
+        .spawn()?;
+
+    match tokio::time::timeout(wait_timeout, child.wait()).await {
+        Ok(Ok(status)) if status.success() => Ok(()),
+        Ok(Ok(status)) => Err(io::Error::other(format!(
+            "{program} exited with status {status}"
+        ))),
+        Ok(Err(err)) => Err(err),
+        Err(_elapsed) => {
+            // Reap the detached launcher in the background so it never becomes a zombie.
+            _ = tokio::spawn(async move {
+                _ = child.wait().await;
+            });
+            Ok(())
+        }
+    }
+}
+
+/// Spawns the platform browser / default-viewer launcher for `target` without waiting for exit,
+/// reaping the child process in a background Tokio task so it never becomes a zombie.
+pub fn spawn_detached_opener(target: impl AsRef<OsStr>) -> io::Result<()> {
+    let mut child = Command::new(platform_open_program())
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(false)
+        .spawn()?;
+    _ = tokio::spawn(async move {
+        _ = child.wait().await;
+    });
+    Ok(())
 }
 
 #[cfg(test)]

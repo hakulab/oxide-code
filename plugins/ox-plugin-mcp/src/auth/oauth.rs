@@ -6,7 +6,6 @@ mod provider;
 mod token;
 
 use std::net::Ipv4Addr;
-use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -275,21 +274,9 @@ fn build_authorization_url(
 }
 
 fn open_browser_best_effort(url: &str) {
-    #[cfg(target_os = "macos")]
-    let launcher = "open";
-    #[cfg(not(target_os = "macos"))]
-    let launcher = "xdg-open";
-
-    // ast-grep-ignore: ox-no-std-command
-    let result = std::process::Command::new(launcher)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if let Err(err) = result {
+    if let Err(err) = ox_sys::process::spawn_detached_opener(url) {
         tracing::debug!(
-            launcher,
+            launcher = ox_sys::process::platform_open_program(),
             error = %err,
             "failed to open browser for OAuth authorization"
         );

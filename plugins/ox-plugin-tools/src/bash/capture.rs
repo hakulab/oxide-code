@@ -12,7 +12,8 @@ use tokio::process::{ChildStderr, ChildStdout};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use crate::{BoundedLogWriter, MAX_OUTPUT_BYTES};
+use crate::sandbox::DenialDetector;
+use crate::{BoundedLogWriter, MAX_OUTPUT_BYTES, push_tail_bytes};
 
 pub(crate) const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
@@ -22,6 +23,7 @@ pub(crate) struct StreamCapture {
     pub(crate) bytes: Vec<u8>,
     pub(super) truncated: bool,
     pub(crate) spill: Option<SpillFile>,
+    pub(crate) denial: Option<DenialDetector>,
 }
 
 #[derive(Debug)]
@@ -62,18 +64,20 @@ pub(super) struct ForegroundReaders {
 }
 
 impl ForegroundReaders {
-    pub(super) fn spawn(child: &mut ProcessGroupChild) -> Self {
+    pub(super) fn spawn(child: &mut ProcessGroupChild, sandboxed: bool) -> Self {
         let stdout = child.take_stdout().expect("stdout piped");
         let stderr = child.take_stderr().expect("stderr piped");
         let detach = CancellationToken::new();
         let stdout_task = ReaderTask::new(tokio::spawn(capture_stream(
             stdout,
             CaptureMode::Head,
+            sandboxed,
             detach.clone(),
         )));
         let stderr_task = ReaderTask::new(tokio::spawn(capture_stream(
             stderr,
             CaptureMode::Tail,
+            sandboxed,
             detach.clone(),
         )));
         let guard = AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
@@ -256,11 +260,13 @@ enum CaptureMode {
 async fn capture_stream<R: AsyncRead + Unpin>(
     mut reader: R,
     mode: CaptureMode,
+    sandboxed: bool,
     reader_detach: CancellationToken,
 ) -> std::io::Result<CaptureStop<R>> {
     let mut head_buf = Vec::new();
     let mut tail_buf = VecDeque::new();
     let mut spill = SpillWriter::new(MAX_SPILL_BYTES);
+    let mut denial = sandboxed.then(DenialDetector::default);
     let mut total_seen: usize = 0;
     let mut chunk = vec![0u8; 8192];
 
@@ -278,6 +284,7 @@ async fn capture_stream<R: AsyncRead + Unpin>(
                         bytes,
                         truncated: total_seen > MAX_OUTPUT_BYTES,
                         spill: spill.finish().await,
+                        denial,
                     },
                 });
             }
@@ -288,6 +295,9 @@ async fn capture_stream<R: AsyncRead + Unpin>(
         }
         let slice = &chunk[..n];
         total_seen = total_seen.saturating_add(n);
+        if let Some(detector) = &mut denial {
+            detector.observe(slice);
+        }
 
         if spill.is_active() {
             spill.write_chunk(slice).await;
@@ -313,16 +323,7 @@ async fn capture_stream<R: AsyncRead + Unpin>(
                 }
             }
             CaptureMode::Tail => {
-                if slice.len() >= MAX_OUTPUT_BYTES {
-                    tail_buf.clear();
-                    tail_buf.extend(&slice[slice.len() - MAX_OUTPUT_BYTES..]);
-                } else {
-                    let overflow = (tail_buf.len() + slice.len()).saturating_sub(MAX_OUTPUT_BYTES);
-                    if overflow > 0 {
-                        tail_buf.drain(..overflow);
-                    }
-                    tail_buf.extend(slice);
-                }
+                _ = push_tail_bytes(&mut tail_buf, slice, MAX_OUTPUT_BYTES);
             }
         }
     }
@@ -336,6 +337,7 @@ async fn capture_stream<R: AsyncRead + Unpin>(
         bytes,
         truncated: total_seen > MAX_OUTPUT_BYTES,
         spill: spill.finish().await,
+        denial,
     }))
 }
 

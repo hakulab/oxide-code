@@ -73,3 +73,30 @@ fn mock_mcp_command(mode: &str) -> Vec<String> {
         mode.to_owned(),
     ]
 }
+
+#[test]
+fn resolve_client_reports_reconnecting_for_configured_server_without_active_client() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "docs".to_owned(),
+        http_server_config("http://127.0.0.1:9999/mcp".to_owned()),
+    );
+    let bridge = McpBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+
+    let reconnecting = bridge
+        .resolve_client("docs")
+        .err()
+        .expect("configured server without active client should report reconnecting");
+    assert_eq!(reconnecting.code, ox_jsonrpc::INTERNAL_ERROR);
+    assert_eq!(reconnecting.message, "MCP server `docs` is reconnecting");
+
+    let unknown = bridge
+        .resolve_client("missing")
+        .err()
+        .expect("unknown server should report invalid params");
+    assert_eq!(unknown.code, ox_jsonrpc::INVALID_PARAMS);
+    assert_eq!(unknown.message, "unknown MCP server `missing`");
+}

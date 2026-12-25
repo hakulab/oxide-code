@@ -6,12 +6,6 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::pin::Pin;
-use std::process::Stdio;
-use std::time::Duration;
-
-use tokio::process::Command;
-
-const LAUNCHER_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Opens a generated report file in the user's browser or default viewer.
 pub(crate) trait ReportLauncher: Send + Sync {
@@ -30,7 +24,7 @@ impl ReportLauncher for OsReportLauncher {
         &'a self,
         path: &'a Path,
     ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>> {
-        Box::pin(launch_with_program(platform_open_program(), path))
+        Box::pin(ox_sys::process::open_in_browser(path))
     }
 }
 
@@ -52,41 +46,6 @@ pub(crate) fn file_uri_from_path(abs_path: &Path) -> String {
     uri
 }
 
-#[cfg(target_os = "macos")]
-fn platform_open_program() -> &'static str {
-    "open"
-}
-
-#[cfg(not(target_os = "macos"))]
-fn platform_open_program() -> &'static str {
-    "xdg-open"
-}
-
-async fn launch_with_program(program: &str, path: &Path) -> io::Result<()> {
-    let mut child = Command::new(program)
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(false)
-        .spawn()?;
-
-    match tokio::time::timeout(LAUNCHER_WAIT_TIMEOUT, child.wait()).await {
-        Ok(Ok(status)) if status.success() => Ok(()),
-        Ok(Ok(status)) => Err(io::Error::other(format!(
-            "{program} exited with status {status}"
-        ))),
-        Ok(Err(err)) => Err(err),
-        Err(_elapsed) => {
-            // Reap the detached launcher in the background so it never becomes a zombie.
-            _ = tokio::spawn(async move {
-                _ = child.wait().await;
-            });
-            Ok(())
-        }
-    }
-}
-
 fn is_uri_path_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
 }
@@ -95,7 +54,9 @@ fn is_uri_path_unreserved(byte: u8) -> bool {
 mod tests {
     use std::path::Path;
 
-    use super::{file_uri_from_path, launch_with_program};
+    use ox_sys::process::{DEFAULT_LAUNCHER_WAIT_TIMEOUT, open_with_program};
+
+    use super::file_uri_from_path;
 
     #[test]
     fn file_uri_from_path_encodes_reserved_and_utf8_bytes() {
@@ -125,18 +86,27 @@ mod tests {
 
     #[tokio::test]
     async fn launch_with_program_handles_success_failure_and_missing_binary() {
-        launch_with_program("true", Path::new("/tmp/report.html"))
-            .await
-            .expect("true should succeed");
+        open_with_program(
+            "true",
+            Path::new("/tmp/report.html"),
+            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
+        )
+        .await
+        .expect("true should succeed");
 
-        let err = launch_with_program("false", Path::new("/tmp/report.html"))
-            .await
-            .expect_err("false should report non-zero exit");
+        let err = open_with_program(
+            "false",
+            Path::new("/tmp/report.html"),
+            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
+        )
+        .await
+        .expect_err("false should report non-zero exit");
         assert!(err.to_string().contains("exited with status"));
 
-        let missing = launch_with_program(
+        let missing = open_with_program(
             "ox-nonexistent-report-launcher-binary",
             Path::new("/tmp/report.html"),
+            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
         )
         .await
         .expect_err("missing binary should fail to spawn");
