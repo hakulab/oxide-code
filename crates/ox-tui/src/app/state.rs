@@ -299,8 +299,7 @@ impl TopScrollState {
         }
     }
 
-    /// Handles arrow, paging, home / end, and vim vertical scroll keys, returning `true` when
-    /// consumed.
+    /// Handles arrow, paging, home / end, and Vim scroll keys, returning `true` when consumed.
     pub fn handle_scroll_key(&self, key: KeyEvent) -> bool {
         match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE | KeyModifiers::SHIFT)

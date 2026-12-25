@@ -28,14 +28,6 @@ const SESSION_REWIND_NOTICE_KEY: &str = "session.rewind";
 
 const MAX_SUMMARY_DETAIL_PATHS: usize = 4;
 
-impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
-    fn on_session_transition(&mut self) {
-        self.state.active_idle_compact.cancel_and_clear();
-        cancel_active_recap(self.app, &mut self.state.active_recap);
-        self.state.advance_session_generation();
-    }
-}
-
 pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     turn_index: usize,
@@ -679,6 +671,14 @@ fn effective_persisted_prefix_len(app: &App, turn_persistence: TurnPersistence) 
     })
     .ok()
     .map(|store_len| base.max(store_len))
+}
+
+impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
+    fn on_session_transition(&mut self) {
+        self.state.active_idle_compact.cancel_and_clear();
+        cancel_active_recap(self.app, &mut self.state.active_recap);
+        self.state.advance_session_generation();
+    }
 }
 
 fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(

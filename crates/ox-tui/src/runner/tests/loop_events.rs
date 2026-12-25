@@ -3270,6 +3270,10 @@ async fn injected_shell_completing_during_active_turn_buffers_until_done_and_pre
         diag-ok"
     };
     assert!(state.pending_injected_shells.is_empty());
+    assert!(
+        !state.turn_persistence.has_unsaved_turn(),
+        "detached app without a session store must not mark turn_persistence unsaved"
+    );
     assert_eq!(app.messages().len(), 3);
     assert_eq!(app.messages()[2], Message::user(expected_injected));
     assert!(matches!(
@@ -3328,13 +3332,7 @@ async fn injected_shell_completing_during_active_turn_flushes_on_interrupt() {
     state.active_turn.stream = Some(Box::pin(stream::pending()));
 
     handle_background_event(
-        BackgroundEvent::ShellCommand(ShellCommandOutcome {
-            command: "echo after-int".into(),
-            output: "int-ok".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
+        shell_outcome("echo after-int", "int-ok", true, state.session_generation),
         &mut app,
         &mut state,
         &mut host,
@@ -3390,13 +3388,7 @@ async fn injected_shell_completing_during_manual_compact_flushes_after_compactio
 
     // Idle `!cmd` finishes while manual compaction is running.
     handle_background_event(
-        BackgroundEvent::ShellCommand(ShellCommandOutcome {
-            command: "git status".into(),
-            output: "clean".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
+        shell_outcome("git status", "clean", true, state.session_generation),
         &mut app,
         &mut state,
         &mut host,
@@ -3572,13 +3564,7 @@ async fn idle_injected_shell_persists_before_fork_and_clear() {
     let mut state = LoopState::new((80, 16), &mut app, &host);
 
     handle_background_event(
-        BackgroundEvent::ShellCommand(ShellCommandOutcome {
-            command: "echo seed".into(),
-            output: "seeded".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
+        shell_outcome("echo seed", "seeded", true, state.session_generation),
         &mut app,
         &mut state,
         &mut host,
@@ -3611,13 +3597,7 @@ async fn idle_injected_shell_persists_before_fork_and_clear() {
     assert_eq!(forked_msgs, vec![Message::user(expected_first)]);
 
     handle_background_event(
-        BackgroundEvent::ShellCommand(ShellCommandOutcome {
-            command: "echo second".into(),
-            output: "two".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
+        shell_outcome("echo second", "two", true, state.session_generation),
         &mut app,
         &mut state,
         &mut host,

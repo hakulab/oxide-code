@@ -878,14 +878,12 @@ fn resume_cwd_filter_matches_normalized_and_legacy_raw_working_dirs() {
     let real_str = SessionStore::normalize_working_dir(real_proj.to_str().expect("utf8 path"));
     let other_str = SessionStore::normalize_working_dir(other_proj.to_str().expect("utf8 path"));
     let link_with_slash = format!("{}/", link_proj.display());
+    assert_ne!(link_with_slash, real_str);
 
-    let (mut app, _store) = test_app_with_sessions([
+    let (mut app, store) = test_app_with_sessions([
         SessionSeed::new("s-real")
             .title("Canonical project")
             .working_dir(&real_str),
-        SessionSeed::new("s-legacy")
-            .title("Legacy raw cwd")
-            .working_dir(&link_with_slash),
         SessionSeed::new("s-other")
             .title("Other project")
             .working_dir(&other_str),
@@ -894,15 +892,43 @@ fn resume_cwd_filter_matches_normalized_and_legacy_raw_working_dirs() {
 
     open_resume_picker(&mut app);
 
-    let mut visible_ids: Vec<&str> = resume_state(&app)
+    let visible_ids: Vec<&str> = resume_state(&app)
         .filtered_sessions()
         .into_iter()
         .map(|s| s.id.as_str())
         .collect();
-    visible_ids.sort_unstable();
     assert_eq!(
         visible_ids,
+        vec!["s-real"],
+        "symlinked cwd with trailing slash must match canonicalized session working_dir"
+    );
+
+    // Also verify legacy non-canonical `working_dir` rows match the raw cwd branch directly.
+    let mut summaries = store
+        .lock()
+        .expect("lock store")
+        .list_session_summaries(SessionArchiveFilter::All)
+        .expect("list summaries");
+    let mut legacy = summaries
+        .iter()
+        .find(|s| s.id == "s-real")
+        .expect("canonical summary")
+        .clone();
+    legacy.id = "s-legacy".into();
+    legacy.title = "Legacy raw cwd".into();
+    legacy.working_dir.clone_from(&link_with_slash);
+    summaries.push(legacy);
+
+    let state = ResumeState::new(summaries, Some(&link_with_slash));
+    let mut matched_ids: Vec<&str> = state
+        .filtered_sessions()
+        .into_iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    matched_ids.sort_unstable();
+    assert_eq!(
+        matched_ids,
         vec!["s-legacy", "s-real"],
-        "symlinked cwd with trailing slash must match both canonicalized and legacy raw working_dir rows"
+        "ResumeState must match both legacy raw and canonicalized working_dir rows"
     );
 }

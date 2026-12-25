@@ -83,15 +83,13 @@ impl ResumeState {
     /// Scopes to `cwd` when `Some`, or all projects when `None`.
     #[must_use]
     pub fn new(sessions: Vec<SessionSummary>, cwd: Option<&str>) -> Self {
-        let raw_cwd = cwd.map(str::to_owned);
-        let normalized_cwd = cwd.map(SessionStore::normalize_working_dir);
+        let cwd_scope = cwd.map(|dir| (dir.to_owned(), SessionStore::normalize_working_dir(dir)));
         Self {
             sessions,
             query: String::new(),
             query_cursor: 0,
             selected: 0,
-            raw_cwd,
-            normalized_cwd,
+            cwd_scope,
             all_projects: cwd.is_none(),
             archive_filter: SessionArchiveFilter::Active,
             show_preview: false,
@@ -105,18 +103,6 @@ impl ResumeState {
             renaming: None,
             rename_cursor: 0,
             notice: None,
-        }
-    }
-
-    fn matches_cwd_scope(&self, working_dir: &str) -> bool {
-        if self.all_projects {
-            return true;
-        }
-        match (self.raw_cwd.as_deref(), self.normalized_cwd.as_deref()) {
-            (Some(raw), Some(normalized)) => working_dir == raw || working_dir == normalized,
-            (Some(raw), None) => working_dir == raw,
-            (None, Some(normalized)) => working_dir == normalized,
-            (None, None) => true,
         }
     }
 
@@ -275,6 +261,14 @@ impl ResumeState {
             SessionArchiveFilter::Archived => is_archived,
             SessionArchiveFilter::All => true,
         }
+    }
+
+    fn matches_cwd_scope(&self, working_dir: &str) -> bool {
+        self.all_projects
+            || self
+                .cwd_scope
+                .as_ref()
+                .is_none_or(|(raw, normalized)| working_dir == raw || working_dir == normalized)
     }
 
     fn emit_tree_rows<'a>(

@@ -405,10 +405,8 @@ pub struct ResumeState {
     /// Cursor byte offset within [`Self::query`].
     pub query_cursor: usize,
     pub selected: usize,
-    /// Raw working directory captured when the picker opened, for legacy exact matches.
-    pub(crate) raw_cwd: Option<String>,
-    /// Canonicalized working directory captured when the picker opened.
-    pub(crate) normalized_cwd: Option<String>,
+    /// `(raw, normalized)` working directory captured when the picker opened.
+    pub(crate) cwd_scope: Option<(String, String)>,
     /// `true` for all projects, `false` for the current folder.
     pub all_projects: bool,
     /// Archive visibility filter for the picker (`Active`, `Archived`, or `All`).
