@@ -691,11 +691,11 @@ async fn compaction_rpc_and_find_compactor() {
 }
 
 #[tokio::test]
-async fn convert_attachment_maps_wire_blocks_and_rejects_omitted_or_missing_source() {
+async fn convert_attachment_maps_allowed_blocks() {
     let mut converter_manifest = test_manifest("converter");
     converter_manifest.attachment_converters = vec!["application/pdf".into()];
 
-    let valid = ScriptedPlugin::new(converter_manifest.clone())
+    let valid = ScriptedPlugin::new(converter_manifest)
         .on_request("attachment/convert", |_| {
             ScriptedReply::Result(json!({
                 "blocks": [
@@ -705,15 +705,6 @@ async fn convert_attachment_maps_wire_blocks_and_rejects_omitted_or_missing_sour
                         "media_type": "image/png",
                         "filename": "page-1.png",
                         "source": { "kind": "base64", "data": "aGVsbG8=" }
-                    },
-                    {
-                        "type": "attachment",
-                        "media_type": "application/pdf",
-                        "source": {
-                            "kind": "blob_ref",
-                            "sha256": "deadbeef",
-                            "size_bytes": 42
-                        }
                     }
                 ]
             }))
@@ -746,18 +737,32 @@ async fn convert_attachment_maps_wire_blocks_and_rejects_omitted_or_missing_sour
                     data: "aGVsbG8=".into(),
                 },
             },
-            ContentBlock::Attachment {
-                media_type: "application/pdf".into(),
-                filename: None,
-                source: AttachmentSource::BlobRef {
-                    sha256: "deadbeef".into(),
-                    size_bytes: 42,
-                },
-            },
         ]
     );
+}
 
-    for (label, bad_block, expected_needle) in [
+#[tokio::test]
+async fn convert_attachment_rejects_disallowed_wire_blocks() {
+    let mut converter_manifest = test_manifest("converter");
+    converter_manifest.attachment_converters = vec!["application/pdf".into()];
+    let params = AttachmentConvertParams {
+        media_type: "application/pdf".into(),
+        filename: Some("doc.pdf".into()),
+        path: None,
+        data_base64: Some("aGVsbG8=".into()),
+        target_modalities: Vec::new(),
+    };
+
+    let rejected_cases = [
+        (
+            "blob_ref_source",
+            json!({
+                "type": "attachment",
+                "media_type": "application/pdf",
+                "source": { "kind": "blob_ref", "sha256": "deadbeef", "size_bytes": 42 }
+            }),
+            "blob_ref",
+        ),
         (
             "omitted_source",
             json!({
@@ -769,13 +774,32 @@ async fn convert_attachment_maps_wire_blocks_and_rejects_omitted_or_missing_sour
         ),
         (
             "missing_source",
-            json!({
-                "type": "attachment",
-                "media_type": "image/png"
-            }),
+            json!({ "type": "attachment", "media_type": "image/png" }),
             "missing source",
         ),
-    ] {
+        (
+            "tool_call",
+            json!({ "type": "tool_call", "id": "c1", "name": "bash", "arguments": {} }),
+            "tool_call",
+        ),
+        (
+            "tool_result",
+            json!({ "type": "tool_result", "call_id": "c1", "content": "injected" }),
+            "tool_result",
+        ),
+        (
+            "reasoning",
+            json!({ "type": "reasoning", "text": "thought" }),
+            "reasoning",
+        ),
+        (
+            "redacted_reasoning",
+            json!({ "type": "redacted_reasoning", "data": "opaque" }),
+            "redacted_reasoning",
+        ),
+    ];
+
+    for (label, bad_block, expected_needle) in rejected_cases {
         let client = ScriptedPlugin::new(converter_manifest.clone())
             .on_request("attachment/convert", move |_| {
                 ScriptedReply::Result(json!({ "blocks": [bad_block.clone()] }))
@@ -786,7 +810,7 @@ async fn convert_attachment_maps_wire_blocks_and_rejects_omitted_or_missing_sour
         let err = client
             .convert_attachment(&params)
             .await
-            .expect_err("invalid attachment source must fail");
+            .expect_err("disallowed converter block must fail");
         assert!(
             matches!(&err, PluginError::Protocol(msg) if msg.contains(expected_needle)),
             "case `{label}`: unexpected error {err:?}"
@@ -2631,7 +2655,7 @@ async fn task_detach_rpc_sends_request_id_and_gates_supports_background() {
     ];
 
     let tool_started = Arc::new(Notify::new());
-    let detach_seen = Arc::new(StdMutex::new(None::<Value>));
+    let detach_seen = Arc::new(StdMutex::new(None::<(Value, Value)>));
     let manifest_json = serde_json::to_value(&manifest).expect("serialize manifest");
 
     let started_tx = Arc::clone(&tool_started);
@@ -2652,7 +2676,8 @@ async fn task_detach_rpc_sends_request_id_and_gates_supports_background() {
 
                 let detach = peer.read_message().await.expect("read task/detach");
                 assert_eq!(detach["method"], METHOD_TASK_DETACH);
-                *detach_tx.lock().expect("lock detach_seen") = Some(detach["params"].clone());
+                *detach_tx.lock().expect("lock detach_seen") =
+                    Some((call_id.clone(), detach["params"].clone()));
                 peer.respond_ok(
                     &detach["id"],
                     json!({ "detached": true, "task_id": "bg-42" }),
@@ -2674,6 +2699,19 @@ async fn task_detach_rpc_sends_request_id_and_gates_supports_background() {
     assert!(bg_tool.supports_background());
     assert!(!fg_tool.supports_background());
 
+    // Without `capabilities.task_detach`, even a `backgroundable = true` tool must report false.
+    let mut no_detach_manifest = test_manifest("no-detach");
+    no_detach_manifest.capabilities.task_detach = false;
+    no_detach_manifest.tools = vec![manifest.tools[0].clone()];
+    let no_detach_client = Arc::new(
+        ScriptedPlugin::new(no_detach_manifest.clone())
+            .connect()
+            .await
+            .expect("connect no-detach client"),
+    );
+    let gated_bg_tool = PluginTool::new(no_detach_client, no_detach_manifest.tools[0].clone());
+    assert!(!gated_bg_tool.supports_background());
+
     let detach = CancellationToken::new();
     let detach_trigger = detach.clone();
     let trigger_task = tokio::spawn(async move {
@@ -2693,15 +2731,12 @@ async fn task_detach_rpc_sends_request_id_and_gates_supports_background() {
 
     assert!(!output.is_error);
     assert!(output.content.contains("bg-42"));
-    let detach_params = detach_seen
+    let (expected_call_id, detach_params) = detach_seen
         .lock()
         .expect("lock detach_seen")
         .clone()
         .expect("plugin must receive task/detach");
-    assert!(
-        detach_params["request_id"].is_number(),
-        "task/detach must carry the in-flight tool/call request_id: {detach_params}"
-    );
+    assert_eq!(detach_params["request_id"], expected_call_id);
 }
 
 #[tokio::test]

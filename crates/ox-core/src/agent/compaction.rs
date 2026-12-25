@@ -127,7 +127,7 @@ impl Agent {
             focus,
         ))
         .await?;
-        self.apply_and_persist_compaction(None, output, messages)
+        self.apply_and_persist_compaction(output, messages)
     }
 
     /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
@@ -180,27 +180,16 @@ impl Agent {
                 actual_len: messages.len(),
             }));
         }
-        let PreparedCompaction {
-            original_messages,
-            output,
-        } = prepared;
-        self.apply_and_persist_compaction(Some(&original_messages), output, messages)
+        self.apply_and_persist_compaction(prepared.output, messages)
     }
 
     fn apply_and_persist_compaction(
         &mut self,
-        original_messages: Option<&[Message]>,
         mut output: CompactOutput,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
         if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(
-                store,
-                session_id,
-                original_messages.unwrap_or(messages.as_slice()),
-                None,
-                &mut output,
-            )?;
+            persist_compaction(store, session_id, messages.as_slice(), None, &mut output)?;
         }
 
         *messages = output.next_messages;

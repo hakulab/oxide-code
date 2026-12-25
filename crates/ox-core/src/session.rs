@@ -401,7 +401,7 @@ impl SessionStore {
     pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self, SessionError> {
         let path = path.as_ref();
         let conn = sqlite::open_sqlite_readonly(path)?;
-        let _version = sqlite::check_schema_version(
+        let version = sqlite::check_schema_version(
             &conn,
             CURRENT_SCHEMA_VERSION,
             |version, max_supported| SessionError::UnsupportedSchemaVersion {
@@ -409,7 +409,7 @@ impl SessionStore {
                 max_supported,
             },
         )?;
-        let schema = SchemaCaps::probe(&conn)?;
+        let schema = SchemaCaps::probe(&conn, version)?;
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
@@ -904,52 +904,17 @@ impl SessionStore {
         persisted_prefix_len: usize,
         compacted: bool,
     ) -> Result<(), SessionError> {
+        let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM sessions WHERE id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            });
-        }
-
-        let (persisted, _) = load_active_history_conn(&tx, session_id, &self.schema)?;
-        let persisted_len = persisted.len();
-        let prefix_conflict = (!compacted && persisted_len < persisted_prefix_len)
-            || persisted_len > messages.len()
-            || !persisted
-                .iter()
-                .zip(messages)
-                .all(|(lhs, rhs)| messages_match(lhs, rhs));
-        if prefix_conflict {
-            return Err(SessionError::ConcurrentWrite {
-                session_id: session_id.to_owned(),
-                expected_prefix_len: persisted_prefix_len,
-                actual_len: persisted_len,
-            });
-        }
-
-        let new_messages = &messages[persisted_len..];
-        if !new_messages.is_empty() {
-            let now = now_millis();
-            touch_and_unarchive_if_eligible(&tx, session_id, now)?;
-
-            let start_seq: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )?;
-
-            for (seq, message) in (start_seq..).zip(new_messages) {
-                _ = insert_message_row(&tx, session_id, seq, message, now)?;
-            }
-        }
-
+        _ = sync_active_messages_tx(
+            &tx,
+            session_id,
+            &self.schema,
+            messages,
+            (!compacted).then_some(persisted_prefix_len),
+            persisted_prefix_len,
+            now,
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -1423,6 +1388,62 @@ fn persist_message_display(
     };
     let json = serde_json::to_string(&persisted)?;
     Ok((Some(Box::new(persisted)), Some(json)))
+}
+
+fn sync_active_messages_tx(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    schema: &SchemaCaps,
+    messages: &[Message],
+    min_persisted_prefix_len: Option<usize>,
+    reported_expected_prefix_len: usize,
+    now: i64,
+) -> Result<(Option<CompactionRecord>, bool), SessionError> {
+    let exists: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sessions WHERE id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(SessionError::NotFound {
+            id: session_id.to_owned(),
+        });
+    }
+
+    let (persisted, latest_compaction) =
+        load_active_history_with_compaction(tx, session_id, schema)?;
+    let persisted_len = persisted.len();
+    let prefix_conflict = min_persisted_prefix_len.is_some_and(|min| persisted_len < min)
+        || persisted_len > messages.len()
+        || !persisted
+            .iter()
+            .zip(messages)
+            .all(|(lhs, rhs)| messages_match(lhs, rhs));
+    if prefix_conflict {
+        return Err(SessionError::ConcurrentWrite {
+            session_id: session_id.to_owned(),
+            expected_prefix_len: reported_expected_prefix_len,
+            actual_len: persisted_len,
+        });
+    }
+
+    let new_messages = &messages[persisted_len..];
+    if !new_messages.is_empty() {
+        touch_and_unarchive_if_eligible(tx, session_id, now)?;
+        let start_seq: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
+            params![session_id],
+            |row| row.get(0),
+        )?;
+        for (seq, message) in (start_seq..).zip(new_messages) {
+            _ = insert_message_row(tx, session_id, seq, message, now)?;
+        }
+        return Ok((latest_compaction, true));
+    }
+
+    Ok((latest_compaction, false))
 }
 
 fn load_active_history_conn(

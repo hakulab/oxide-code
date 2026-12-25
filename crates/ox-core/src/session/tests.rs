@@ -3445,7 +3445,7 @@ fn list_root_sessions_page_filters_before_limit_and_paginates_roots_only() {
 
 #[test]
 fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
-    let dir = tempfile::TempDir::new().expect("tempdir");
+    let dir = tempdir().expect("tempdir");
     let db_path = dir.path().join("legacy-v1.sqlite");
     seed_legacy_v1_db_with_blob(&db_path);
 
@@ -3472,6 +3472,7 @@ fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
         .expect("latest_compaction")
         .expect("compaction exists");
     assert_eq!(latest.up_to_seq, 0);
+    assert_eq!(latest.summary, "Prior summary");
     assert_eq!(latest.active_skills, Vec::<String>::new());
     assert_eq!(latest.archived_start_seq, None);
     assert_eq!(latest.modified_files, Vec::<String>::new());
@@ -3483,13 +3484,13 @@ fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
 
     let active = ro.load_active_messages("s1").expect("load_active_messages");
     assert_eq!(active.len(), 2);
-    assert_eq!(
-        ro.load_recent_messages("s1", 5)
-            .expect("load_recent_messages")
-            .0
-            .len(),
-        2
-    );
+    assert_single_compaction_summary_wrapper(&active[0], "Prior summary");
+
+    let (recent, _) = ro
+        .load_recent_messages("s1", 5)
+        .expect("load_recent_messages");
+    assert_eq!(recent.len(), 2);
+    assert_single_compaction_summary_wrapper(&recent[0], "Prior summary");
     assert_eq!(
         ro.load_epoch_messages("s1", 0, 1)
             .expect("load_epoch_messages")
@@ -3500,6 +3501,25 @@ fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
         ro.list_file_snapshots("s1")
             .expect("list_file_snapshots on v1"),
         Vec::new()
+    );
+    assert_eq!(
+        ro.active_turn_file_change_counts("s1")
+            .expect("active_turn_file_change_counts on v1"),
+        ActiveTurnFileCounts {
+            per_turn: vec![0],
+            cumulative_from: vec![0],
+            unlinked_count: 0,
+        }
+    );
+    assert_eq!(
+        ro.plan_file_restore("s1", RewindTarget::BeforeActiveUserTurn(0))
+            .expect("plan_file_restore on v1"),
+        FileRestorePlan::default()
+    );
+    assert_eq!(
+        ro.plan_file_restore_for_unpersisted_turn("s1")
+            .expect("plan_file_restore_for_unpersisted_turn on v1"),
+        FileRestorePlan::default()
     );
 
     let report = ro
@@ -3513,8 +3533,20 @@ fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
     assert_eq!(report.pruned_blobs, 2);
 }
 
+fn assert_single_compaction_summary_wrapper(message: &Message, expected_body: &str) {
+    let ContentBlock::Text { text } = &message.content[0] else {
+        panic!("expected text compaction summary, got {message:?}");
+    };
+    assert!(text.contains(expected_body), "missing summary body: {text}");
+    assert_eq!(
+        text.matches("<compaction-summary>").count(),
+        1,
+        "legacy v1 compaction summary must not be double-wrapped: {text}"
+    );
+}
+
 fn seed_legacy_v1_db_with_blob(db_path: &Path) {
-    let conn = rusqlite::Connection::open(db_path).expect("create v1 db");
+    let conn = Connection::open(db_path).expect("create v1 db");
     conn.execute_batch(indoc! {r#"
         CREATE TABLE sessions (
             id TEXT PRIMARY KEY,
@@ -3562,7 +3594,7 @@ fn seed_legacy_v1_db_with_blob(db_path: &Path) {
             ('s1', 0, 'user', '[{"type":"text","text":"older"}]', 1000),
             ('s1', 1, 'user', '[{"type":"attachment","media_type":"image/png","source":{"kind":"blob_ref","sha256":"ref-blob","size_bytes":4}}]', 1001);
         INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
-        VALUES ('s1', 0, 'Prior summary', 'manual', 1001);
+        VALUES ('s1', 0, '<compaction-summary>Prior summary</compaction-summary>', 'manual', 1001);
         PRAGMA user_version = 1;
     "#})
     .expect("seed v1 db");
@@ -3628,4 +3660,48 @@ fn persist_compaction_rejects_concurrent_write_atomically() {
         store.latest_compaction("s1").expect("latest compaction"),
         None
     );
+}
+
+#[test]
+fn persist_compaction_rolls_back_tail_inserts_when_prefix_len_is_zero_or_out_of_range() {
+    for compacted_prefix_len in [0usize, 10usize] {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("s1", "Rollback", TEST_MODEL, "/work")
+            .expect("create session");
+        store
+            .append_message("s1", &Message::user("first"))
+            .expect("append first");
+
+        let pre_compaction = vec![
+            Message::user("first"),
+            Message::assistant("unpersisted tail"),
+        ];
+        let result = store
+            .persist_compaction(
+                "s1",
+                &pre_compaction,
+                Some(1),
+                compacted_prefix_len,
+                &CompactionInsert {
+                    summary: "Summary",
+                    trigger: "manual",
+                    ..Default::default()
+                },
+            )
+            .expect("invalid prefix length returns Ok(None)");
+        assert_eq!(
+            result, None,
+            "compacted_prefix_len={compacted_prefix_len} must return None"
+        );
+        assert_eq!(
+            store.load_messages("s1").expect("load messages").len(),
+            1,
+            "unpersisted tail message must be rolled back on Ok(None)"
+        );
+        assert_eq!(
+            store.latest_compaction("s1").expect("latest compaction"),
+            None
+        );
+    }
 }

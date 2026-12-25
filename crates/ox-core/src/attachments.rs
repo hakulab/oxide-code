@@ -89,19 +89,6 @@ pub enum AttachmentError {
         /// MIME media type of the attachment.
         media_type: String,
     },
-    /// Converter plugin returned a disallowed content block kind (such as a tool call or reasoning
-    /// block).
-    #[error(
-        "converter plugin `{plugin}` returned unsupported block kind `{kind}` for `{media_type}`"
-    )]
-    InvalidConvertedBlock {
-        /// Name of the converter plugin.
-        plugin: String,
-        /// MIME media type of the attachment.
-        media_type: String,
-        /// Disallowed content block kind name.
-        kind: &'static str,
-    },
     /// Text attachment payload could not be decoded from base64 or UTF-8.
     #[error("failed to decode text attachment `{media_type}`: {reason}")]
     InvalidText {
@@ -191,8 +178,7 @@ impl AttachmentResolver {
         &self.model
     }
 
-    /// Returns a clone of this resolver targeting `model`, preserving attachment config and
-    /// plugins.
+    /// Returns a clone of this resolver targeting `model`, preserving config and plugins.
     #[must_use]
     pub fn with_model(&self, model: CatalogModel) -> Self {
         Self {
@@ -352,38 +338,22 @@ impl AttachmentResolver {
         let max_bytes = self.effective_max_bytes();
         let mut resolved = Vec::with_capacity(blocks.len());
         for block in blocks {
-            match block {
-                ContentBlock::Text { .. } => resolved.push(block),
-
-                ContentBlock::Attachment {
-                    media_type: ref out_media_type,
-                    source: ref out_source @ AttachmentSource::Base64 { .. },
-                    ..
-                } => {
-                    self.ensure_supported(out_media_type)?;
-                    let out_size = attachment_size_bytes(out_source);
-                    Self::ensure_within_limit(out_media_type, out_size, max_bytes)?;
-                    resolved.extend(decode_text_or_passthrough(
-                        &block,
-                        out_media_type,
-                        out_source,
-                    )?);
-                }
-
-                ContentBlock::Attachment {
-                    source: AttachmentSource::BlobRef { sha256, .. },
-                    ..
-                } => {
-                    return Err(AttachmentError::BlobRefUnresolved { sha256 });
-                }
-
-                other => {
-                    return Err(AttachmentError::InvalidConvertedBlock {
-                        plugin: plugin_name,
-                        media_type: media_type.to_owned(),
-                        kind: content_block_kind(&other),
-                    });
-                }
+            if let ContentBlock::Attachment {
+                media_type: ref out_media_type,
+                source: ref out_source,
+                ..
+            } = block
+            {
+                self.ensure_supported(out_media_type)?;
+                let out_size = attachment_size_bytes(out_source);
+                Self::ensure_within_limit(out_media_type, out_size, max_bytes)?;
+                resolved.extend(decode_text_or_passthrough(
+                    &block,
+                    out_media_type,
+                    out_source,
+                )?);
+            } else {
+                resolved.push(block);
             }
         }
 
@@ -659,17 +629,6 @@ fn decode_text_or_passthrough(
         reason: err.to_string(),
     })?;
     Ok(vec![ContentBlock::Text { text }])
-}
-
-const fn content_block_kind(block: &ContentBlock) -> &'static str {
-    match block {
-        ContentBlock::Text { .. } => "text",
-        ContentBlock::Attachment { .. } => "attachment",
-        ContentBlock::Reasoning { .. } => "reasoning",
-        ContentBlock::RedactedReasoning { .. } => "redacted_reasoning",
-        ContentBlock::ToolCall { .. } => "tool_call",
-        ContentBlock::ToolResult { .. } => "tool_result",
-    }
 }
 
 fn sniff_magic_bytes(bytes: &[u8]) -> Option<&'static str> {

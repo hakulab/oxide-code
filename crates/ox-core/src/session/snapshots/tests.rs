@@ -204,14 +204,6 @@ fn mid_turn_ingestion_links_on_append_and_restores_edited_new_binary_and_oversiz
     );
 }
 
-struct RemoveFileOnDrop(PathBuf);
-
-impl Drop for RemoveFileOnDrop {
-    fn drop(&mut self) {
-        _ = fs::remove_file(&self.0);
-    }
-}
-
 #[test]
 fn rejects_invalid_staged_snapshot_paths_without_reading_or_unlinking() {
     let dir = tempdir().expect("tempdir");
@@ -752,4 +744,12 @@ fn tool_result_message(call_id: &str, content: &str) -> Message {
             is_error: false,
         }],
     )
+}
+
+struct RemoveFileOnDrop(PathBuf);
+
+impl Drop for RemoveFileOnDrop {
+    fn drop(&mut self) {
+        _ = fs::remove_file(&self.0);
+    }
 }

@@ -424,8 +424,7 @@ impl HeadlessCommandCatalog {
     }
 }
 
-/// Parses `input` against `catalog`, matching only cataloged built-ins, skills, and plugin
-/// commands.
+/// Parses `input` against `catalog`, matching cataloged built-ins, skills, and plugin commands.
 ///
 /// Uncataloged leading slashes (such as `/Users/foo/bar` or `/tmp/test`) return `None` so callers
 /// forward them to the LLM untouched.

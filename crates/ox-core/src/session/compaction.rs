@@ -4,11 +4,10 @@ use indoc::{formatdoc, indoc};
 use ox_protocol::display::sanitize_single_line_checked;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
-use super::schema::SchemaCaps;
+use super::schema::{SchemaCaps, unwrap_compaction_summary_tags};
 use super::{
     CompactionRecord, SessionEpoch, SessionError, SessionStore, StoredMessage, decode_message_rows,
-    insert_message_row, is_user_turn, load_active_history_with_compaction, messages_match,
-    touch_and_unarchive_if_eligible, touch_session,
+    is_user_turn, sync_active_messages_tx, touch_session,
 };
 use crate::compaction::CompactedSubagentOutput;
 use crate::message::{ContentBlock, Message};
@@ -78,10 +77,10 @@ impl SessionStore {
     /// any unpersisted messages, calculates `up_to_seq` and `archived_seq_range`, and records the
     /// structured compaction boundary inside one immediate SQLite transaction.
     ///
-    /// Returns `Ok(None)` when no prior compaction exists and `compacted_prefix_len` exceeds the
-    /// persisted message count, and returns [`SessionError::ConcurrentWrite`] when the persisted
-    /// active history diverged from `pre_compaction_messages`.
-    pub fn persist_compaction(
+    /// Returns `Ok(None)` without committing any changes when `compacted_prefix_len` is `0` or
+    /// exceeds the available message count, and returns [`SessionError::ConcurrentWrite`] when the
+    /// persisted active history diverged from `pre_compaction_messages`.
+    pub(crate) fn persist_compaction(
         &self,
         session_id: &str,
         pre_compaction_messages: &[Message],
@@ -91,50 +90,15 @@ impl SessionStore {
     ) -> Result<Option<CompactionRecord>, SessionError> {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM sessions WHERE id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            });
-        }
-
-        let (persisted_active, latest_compaction) =
-            load_active_history_with_compaction(&tx, session_id, &self.schema)?;
-        let persisted_len = persisted_active.len();
-        let prefix_conflict = persisted_prefix_len.is_some_and(|expected| persisted_len < expected)
-            || persisted_len > pre_compaction_messages.len()
-            || !persisted_active
-                .iter()
-                .zip(pre_compaction_messages)
-                .all(|(lhs, rhs)| messages_match(lhs, rhs));
-        if prefix_conflict {
-            return Err(SessionError::ConcurrentWrite {
-                session_id: session_id.to_owned(),
-                expected_prefix_len: persisted_prefix_len.unwrap_or(pre_compaction_messages.len()),
-                actual_len: persisted_len,
-            });
-        }
-
-        let new_messages = &pre_compaction_messages[persisted_len..];
-        if new_messages.is_empty() {
-            touch_session(&tx, session_id, now)?;
-        } else {
-            touch_and_unarchive_if_eligible(&tx, session_id, now)?;
-            let start_seq: i64 = tx.query_row(
-                "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
-                params![session_id],
-                |row| row.get(0),
-            )?;
-            for (seq, message) in (start_seq..).zip(new_messages) {
-                _ = insert_message_row(&tx, session_id, seq, message, now)?;
-            }
-        }
+        let (latest_compaction, inserted_any) = sync_active_messages_tx(
+            &tx,
+            session_id,
+            &self.schema,
+            pre_compaction_messages,
+            persisted_prefix_len,
+            persisted_prefix_len.unwrap_or(pre_compaction_messages.len()),
+            now,
+        )?;
 
         let sequences: Vec<i64> = {
             let mut stmt =
@@ -143,28 +107,17 @@ impl SessionStore {
             rows.collect::<Result<Vec<_>, _>>()?
         };
 
-        let up_to_seq = if let Some(prev) = latest_compaction {
-            // Active history had [prev_summary, ...stored[seq > prev.up_to_seq]].
-            // `compacted_prefix_len` includes the leading summary message at index 0.
-            let tail_count = compacted_prefix_len.saturating_sub(1);
-            if tail_count == 0 {
-                prev.up_to_seq
-            } else {
-                sequences
-                    .iter()
-                    .copied()
-                    .filter(|&seq| seq > prev.up_to_seq)
-                    .nth(tail_count - 1)
-                    .unwrap_or(prev.up_to_seq)
-            }
-        } else {
-            let idx = compacted_prefix_len.saturating_sub(1);
-            let Some(&seq) = sequences.get(idx) else {
-                tx.commit()?;
-                return Ok(None);
-            };
-            seq
+        let Some(up_to_seq) = resolve_compaction_up_to_seq(
+            &sequences,
+            latest_compaction.as_ref(),
+            compacted_prefix_len,
+        ) else {
+            return Ok(None);
         };
+
+        if !inserted_any {
+            touch_session(&tx, session_id, now)?;
+        }
 
         let start_seq = sequences.first().copied().unwrap_or(0);
         let mut resolved_insert = insert.clone();
@@ -204,7 +157,7 @@ impl SessionStore {
         let raw_rows = stmt.query_map(params![session_id], read_compaction_row)?;
         let mut raw_compactions = Vec::new();
         for row in raw_rows {
-            raw_compactions.push(decode_compaction_row(row?)?);
+            raw_compactions.push(decode_compaction_row(row?, self.schema.is_legacy_v1)?);
         }
 
         let mut compactions: Vec<CompactionRecord> = Vec::new();
@@ -291,6 +244,29 @@ impl SessionStore {
     }
 }
 
+fn resolve_compaction_up_to_seq(
+    sequences: &[i64],
+    latest_compaction: Option<&CompactionRecord>,
+    compacted_prefix_len: usize,
+) -> Option<i64> {
+    let idx = compacted_prefix_len.checked_sub(1)?;
+    if let Some(prev) = latest_compaction {
+        // Active history had [prev_summary, ...stored[seq > prev.up_to_seq]].
+        // `compacted_prefix_len` includes the leading summary message at index 0.
+        if idx == 0 {
+            Some(prev.up_to_seq)
+        } else {
+            sequences
+                .iter()
+                .copied()
+                .filter(|&seq| seq > prev.up_to_seq)
+                .nth(idx - 1)
+        }
+    } else {
+        sequences.get(idx).copied()
+    }
+}
+
 fn insert_compaction_row(
     tx: &Transaction<'_>,
     session_id: &str,
@@ -364,7 +340,8 @@ pub(super) fn latest_compaction_conn(
     let raw = conn
         .query_row(&sql, params![session_id], read_compaction_row)
         .optional()?;
-    raw.map(decode_compaction_row).transpose()
+    raw.map(|row| decode_compaction_row(row, schema.is_legacy_v1))
+        .transpose()
 }
 
 struct RawCompactionRow {
@@ -401,7 +378,16 @@ fn read_compaction_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawCompactio
     })
 }
 
-fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, SessionError> {
+fn decode_compaction_row(
+    row: RawCompactionRow,
+    is_legacy_v1: bool,
+) -> Result<CompactionRecord, SessionError> {
+    let summary =
+        if is_legacy_v1 && let Some(unwrapped) = unwrap_compaction_summary_tags(&row.summary) {
+            unwrapped.to_owned()
+        } else {
+            row.summary
+        };
     let active_skills: Vec<String> = serde_json::from_str(&row.active_skills_raw)?;
     let subagent_outputs: Vec<CompactedSubagentOutput> =
         serde_json::from_str(&row.subagent_outputs_raw)?;
@@ -411,7 +397,7 @@ fn decode_compaction_row(row: RawCompactionRow) -> Result<CompactionRecord, Sess
         id: row.id,
         session_id: row.session_id,
         up_to_seq: row.up_to_seq,
-        summary: row.summary,
+        summary,
         trigger: row.trigger,
         active_skills,
         archived_start_seq: row.archived_start_seq,

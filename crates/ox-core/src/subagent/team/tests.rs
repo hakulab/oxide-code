@@ -863,16 +863,19 @@ pub(in crate::subagent) async fn wait_for_snapshot(
     name: &str,
     predicate: impl Fn(&TeammateSnapshot) -> bool,
 ) -> TeammateSnapshot {
-    let notify = team.state_notify();
+    let mut rx = team.subscribe_state();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let notified = notify.notified();
+            _ = *rx.borrow_and_update();
             if let Some(snapshot) = team.snapshots().into_iter().find(|s| s.name == name)
                 && predicate(&snapshot)
             {
                 return snapshot;
             }
-            notified.await;
+            assert!(
+                rx.changed().await.is_ok(),
+                "team state channel closed while waiting for teammate `{name}`"
+            );
         }
     })
     .await

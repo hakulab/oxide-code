@@ -79,7 +79,7 @@ impl CredentialCache {
     }
 
     /// Resolves request headers for `config` using custom clock and environment lookup hooks.
-    pub(crate) async fn resolve_with(
+    async fn resolve_with(
         &self,
         config: &ProviderConfig,
         now: impl FnOnce() -> SystemTime,

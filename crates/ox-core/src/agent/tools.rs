@@ -213,44 +213,6 @@ pub(super) async fn execute_tools(
     }
 }
 
-async fn prepare_tool_call<'a>(
-    ctx: &RunContext,
-    state: &ToolBatchState<'_>,
-    id: &'a str,
-    name: &'a str,
-    arguments: &mut Value,
-) -> (PreparedToolCall<'a>, Option<ToolOutput>, Option<String>) {
-    let mut call = PreparedToolCall::resolve(ctx, id, name);
-    let plan_blocked = plan_mode_blocked_output(ctx, call.name, call.read_only());
-    let ran_pre_tool_hooks =
-        plan_blocked.is_none() && ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse);
-    let (pre_blocked, pre_context) = if let Some(blocked) = plan_blocked {
-        (Some(blocked), None)
-    } else if ran_pre_tool_hooks {
-        tokio::select! {
-            biased;
-            () = cancelled_or_pending(state.cancel) => {
-                (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
-            }
-            outcome = run_pre_tool_hooks(
-                ctx,
-                state,
-                call.name,
-                arguments,
-                call.read_only(),
-            ) => outcome,
-        }
-    } else {
-        (None, None)
-    };
-
-    if ran_pre_tool_hooks && pre_blocked.is_none() {
-        call = PreparedToolCall::resolve(ctx, id, name);
-    }
-
-    (call, pre_blocked, pre_context)
-}
-
 pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {
     skills
         .always_active()
@@ -315,6 +277,44 @@ fn emit_tool_result(
     sent
 }
 
+async fn prepare_tool_call<'a>(
+    ctx: &RunContext,
+    state: &ToolBatchState<'_>,
+    id: &'a str,
+    name: &'a str,
+    arguments: &mut Value,
+) -> (PreparedToolCall<'a>, Option<ToolOutput>, Option<String>) {
+    let mut call = PreparedToolCall::resolve(ctx, id, name);
+    let plan_blocked = plan_mode_blocked_output(ctx, call.name, call.read_only());
+    let ran_pre_tool_hooks =
+        plan_blocked.is_none() && ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse);
+    let (pre_blocked, pre_context) = if let Some(blocked) = plan_blocked {
+        (Some(blocked), None)
+    } else if ran_pre_tool_hooks {
+        tokio::select! {
+            biased;
+            () = cancelled_or_pending(state.cancel) => {
+                (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
+            }
+            outcome = run_pre_tool_hooks(
+                ctx,
+                state,
+                call.name,
+                arguments,
+                call.read_only(),
+            ) => outcome,
+        }
+    } else {
+        (None, None)
+    };
+
+    if ran_pre_tool_hooks && pre_blocked.is_none() {
+        call = PreparedToolCall::resolve(ctx, id, name);
+    }
+
+    (call, pre_blocked, pre_context)
+}
+
 async fn run_pre_tool_hooks(
     ctx: &RunContext,
     state: &ToolBatchState<'_>,
@@ -369,10 +369,8 @@ async fn run_single_tool(
         return blocked;
     }
 
-    let mode = ctx.session_mode();
-
     let started = Instant::now();
-    let mut out = dispatch_allowed_tool(ctx, state, call, arguments, mode).await;
+    let mut out = dispatch_allowed_tool(ctx, state, call, arguments).await;
     cap_tool_output(ctx, name, tool_call_id, &mut out).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let post_context = run_post_tool_hooks(
@@ -411,7 +409,6 @@ async fn dispatch_allowed_tool(
     state: &ToolBatchState<'_>,
     call: &PreparedToolCall<'_>,
     arguments: &Value,
-    mode: SessionMode,
 ) -> ToolOutput {
     let tool_call_id = call.id;
     let name = call.name;
@@ -419,7 +416,7 @@ async fn dispatch_allowed_tool(
         let (out, activated) = execute_load_tool_schemas_filtered(
             arguments,
             &ctx.runtime.tools,
-            mode == SessionMode::Plan,
+            ctx.session_mode() == SessionMode::Plan,
         );
         if !activated.is_empty() {
             let mut active = lock_unpoisoned(&ctx.runtime.active_deferred_tools);

@@ -778,36 +778,27 @@ async fn json_xml_and_converter_text_attachments_decode_inline() {
 #[tokio::test]
 async fn converter_plugin_rejects_blob_ref_and_disallowed_block_kinds() {
     let pdf = base64_attachment("application/pdf", &BASE64_STANDARD.encode(b"%PDF-1.4"));
-    let blob_ref_plugin = converter_plugin_returning(
-        "blob-ref-plugin",
-        vec!["application/pdf"],
-        json!({
-            "blocks": [{
-                "type": "attachment",
-                "media_type": "image/png",
-                "source": { "kind": "blob_ref", "sha256": "deadbeef", "size_bytes": 4 }
-            }]
-        }),
-    )
-    .await;
-    let resolver = AttachmentResolver::new(
-        AttachmentsConfig {
-            policy: AttachmentPolicy::PluginFirst,
-            ..Default::default()
-        },
-        test_catalog_model(vec![InputModality::Text], None),
-    )
-    .with_plugins(Arc::new(PluginManager::from_clients(vec![blob_ref_plugin])));
-    let err = resolver
-        .resolve_block(&pdf)
-        .await
-        .expect_err("blob_ref returned from converter must be rejected");
-    assert!(matches!(
-        err,
-        AttachmentError::BlobRefUnresolved { sha256 } if sha256 == "deadbeef"
-    ));
-
     let disallowed_cases = [
+        (
+            "blob_ref",
+            json!({
+                "blocks": [{
+                    "type": "attachment",
+                    "media_type": "image/png",
+                    "source": { "kind": "blob_ref", "sha256": "deadbeef", "size_bytes": 4 }
+                }]
+            }),
+        ),
+        (
+            "omitted",
+            json!({
+                "blocks": [{
+                    "type": "attachment",
+                    "media_type": "image/png",
+                    "source": { "kind": "omitted", "reason": "stripped" }
+                }]
+            }),
+        ),
         (
             "tool_call",
             json!({
@@ -838,9 +829,18 @@ async fn converter_plugin_rejects_blob_ref_and_disallowed_block_kinds() {
                 }]
             }),
         ),
+        (
+            "redacted_reasoning",
+            json!({
+                "blocks": [{
+                    "type": "redacted_reasoning",
+                    "data": "opaque"
+                }]
+            }),
+        ),
     ];
 
-    for (expected_kind, payload) in disallowed_cases {
+    for (expected_term, payload) in disallowed_cases {
         let plugin =
             converter_plugin_returning("bad-block-plugin", vec!["application/pdf"], payload).await;
         let resolver = AttachmentResolver::new(
@@ -859,9 +859,12 @@ async fn converter_plugin_rejects_blob_ref_and_disallowed_block_kinds() {
         assert!(
             matches!(
                 err,
-                AttachmentError::InvalidConvertedBlock { kind, .. } if kind == expected_kind
+                AttachmentError::PluginConvert {
+                    source: PluginError::Protocol(ref msg),
+                    ..
+                } if msg.contains(expected_term)
             ),
-            "expected InvalidConvertedBlock({expected_kind}), got {err:?}"
+            "expected PluginError::Protocol mentioning `{expected_term}`, got {err:?}"
         );
     }
 }
@@ -891,22 +894,14 @@ async fn converter_plugin(
     patterns: Vec<&str>,
     reply_text: &str,
 ) -> Arc<crate::plugin::PluginClient> {
-    let reply = reply_text.to_owned();
-    let manifest = PluginManifest {
-        attachment_converters: patterns.into_iter().map(str::to_owned).collect(),
-        ..test_manifest(name)
-    };
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("attachment/convert", move |_| {
-                ScriptedReply::Result(json!({
-                    "blocks": [{ "type": "text", "text": reply }],
-                }))
-            })
-            .connect()
-            .await
-            .unwrap(),
+    converter_plugin_returning(
+        name,
+        patterns,
+        json!({
+            "blocks": [{ "type": "text", "text": reply_text }],
+        }),
     )
+    .await
 }
 
 fn base64_attachment(media_type: &str, data: &str) -> ContentBlock {

@@ -1,9 +1,12 @@
+use std::fs;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{StreamExt as _, stream};
+use ox_protocol::plugin::FileChangeSnapshot;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::sync::Notify;
@@ -13,10 +16,12 @@ use super::super::{
     SteeringMessage, SteeringMode, SteeringOrigin, SteeringSender, steering_channel,
 };
 use super::stub_file_tools_registry;
+use crate::CANCELLED_BY_USER_MESSAGE;
 use crate::attachments::{AttachmentResolver, attachment_from_bytes};
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
+    anthropic, openai,
 };
 use crate::config::{AttachmentPolicy, AttachmentsConfig};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionHookStage};
@@ -2072,7 +2077,7 @@ impl Tool for SteeringMutatingTool {
 
 #[tokio::test]
 async fn new_run_discards_stale_unlinked_snapshots_from_abandoned_turn() {
-    let dir = tempfile::TempDir::new().expect("create tempdir");
+    let dir = tempdir().expect("create tempdir");
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("open store"),
     ));
@@ -2084,11 +2089,12 @@ async fn new_run_discards_stale_unlinked_snapshots_from_abandoned_turn() {
 
     let stale_file = dir.path().join("abandoned.txt");
     let fresh_file = dir.path().join("fresh.txt");
-    std::fs::write(&stale_file, b"abandoned-after").expect("write stale");
-    std::fs::write(&fresh_file, b"fresh-after").expect("write fresh");
+    fs::write(&stale_file, b"abandoned-after").expect("write stale");
+    fs::write(&fresh_file, b"fresh-after").expect("write fresh");
 
-    // Simulate a prior crashed/interrupted turn that recorded an unlinked snapshot (`turn_seq IS NULL`).
-    let stale_snapshot = ox_protocol::plugin::FileChangeSnapshot {
+    // Simulate a prior crashed / interrupted turn that recorded an unlinked snapshot
+    // (`turn_seq IS NULL`).
+    let stale_snapshot = FileChangeSnapshot {
         path: stale_file.clone(),
         existed: false,
         staged_pre_path: None,
@@ -2116,7 +2122,7 @@ async fn new_run_discards_stale_unlinked_snapshots_from_abandoned_turn() {
         .prefix("ox-snap-")
         .tempfile()
         .expect("create staged fresh temp");
-    std::fs::write(staged_fresh.path(), b"fresh-before").expect("write staged fresh");
+    fs::write(staged_fresh.path(), b"fresh-before").expect("write staged fresh");
     let staged_fresh_path = staged_fresh.into_temp_path().keep().expect("keep staged");
 
     let mut tools = ToolRegistry::new();
@@ -2169,7 +2175,6 @@ async fn external_cancel_mid_tool_batch_preserves_replay_invariant() {
     struct CancelMidBatchTool {
         name: &'static str,
         cancel_on_run: Option<CancellationToken>,
-        gate: Option<Arc<Notify>>,
     }
 
     #[async_trait]
@@ -2191,26 +2196,20 @@ async fn external_cancel_mid_tool_batch_preserves_replay_invariant() {
             if let Some(cancel) = &self.cancel_on_run {
                 cancel.cancel();
             }
-            if let Some(gate) = &self.gate {
-                gate.notified().await;
-            }
             Ok(ToolOutput::ok(format!("ran {}", self.name)))
         }
     }
 
-    let dir = tempfile::TempDir::new().expect("create tempdir");
+    let dir = tempdir().expect("create tempdir");
     let cancel_mid = CancellationToken::new();
-    let never_released = Arc::new(Notify::new());
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(CancelMidBatchTool {
         name: "first",
         cancel_on_run: Some(cancel_mid.clone()),
-        gate: None,
     }));
     tools.register(Arc::new(CancelMidBatchTool {
         name: "second",
         cancel_on_run: None,
-        gate: Some(Arc::clone(&never_released)),
     }));
     let wire_mid = Arc::new(ScriptedWire::from_turns([events_turn([
         ResponseEvent::ToolCall {
@@ -2262,31 +2261,168 @@ async fn external_cancel_mid_tool_batch_preserves_replay_invariant() {
         &last_blocks[1],
         ContentBlock::ToolResult {
             call_id,
+            content,
             is_error: true,
-            ..
-        } if call_id == "c2"
+        } if call_id == "c2" && content == CANCELLED_BY_USER_MESSAGE
     ));
 }
 
 #[tokio::test]
+async fn dropping_event_stream_mid_tool_batch_preserves_replay_invariant() {
+    let dir = tempdir().expect("create tempdir");
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let task_finished = Arc::new(Notify::new());
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(GatedDropTool {
+        name: "first",
+        started: Some(Arc::clone(&started)),
+        release: Some(Arc::clone(&release)),
+        on_drop: Some(Arc::clone(&task_finished)),
+    }));
+    tools.register(Arc::new(GatedDropTool {
+        name: "second",
+        started: None,
+        release: None,
+        on_drop: None,
+    }));
+    let wire = Arc::new(ScriptedWire::from_turns([events_turn([
+        ResponseEvent::ToolCall {
+            id: "c1".into(),
+            name: "first".into(),
+            arguments: json!({}),
+            thought_signature: None,
+        },
+        ResponseEvent::ToolCall {
+            id: "c2".into(),
+            name: "second".into(),
+            arguments: json!({}),
+            thought_signature: None,
+        },
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])]));
+    let agent = Agent::new(
+        wire,
+        Arc::new(tools),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    );
+    let sink = Arc::new(Mutex::new(None));
+    let mut stream = agent.run(
+        vec![Message::user("drop stream mid batch")],
+        RunOptions::default().with_cancelled_messages_sink(Arc::clone(&sink)),
+    );
+    // Drop `agent` so only the background run task owns the tool registry and signals `on_drop`
+    // after populating `cancelled_messages`.
+    drop(agent);
+
+    let saw_first_start = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(event) = stream.next().await {
+            if matches!(event, AgentEvent::ToolCallStart { ref id, .. } if id == "c1") {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("timed out waiting for ToolCallStart");
+    assert!(saw_first_start);
+
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("c1 should enter execute");
+    drop(stream);
+    release.notify_one();
+
+    tokio::time::timeout(Duration::from_secs(2), task_finished.notified())
+        .await
+        .expect("agent task should finish after stream drop");
+
+    let messages = sink
+        .lock()
+        .expect("lock sink")
+        .take()
+        .expect("cancelled_messages should be populated on stream drop");
+    assert_replay_invariant_and_wire_encoding(&messages, &["c1", "c2"]);
+    let last_blocks = &messages.last().expect("tool result msg").content;
+    assert!(matches!(
+        &last_blocks[0],
+        ContentBlock::ToolResult {
+            call_id,
+            content,
+            is_error: false,
+        } if call_id == "c1" && content == "ran first"
+    ));
+    assert!(matches!(
+        &last_blocks[1],
+        ContentBlock::ToolResult {
+            call_id,
+            content,
+            is_error: true,
+        } if call_id == "c2" && content == CANCELLED_BY_USER_MESSAGE
+    ));
+}
+
+struct GatedDropTool {
+    name: &'static str,
+    started: Option<Arc<Notify>>,
+    release: Option<Arc<Notify>>,
+    on_drop: Option<Arc<Notify>>,
+}
+
+impl Drop for GatedDropTool {
+    fn drop(&mut self) {
+        if let Some(notify) = &self.on_drop {
+            notify.notify_one();
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for GatedDropTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.to_owned(),
+            description: "Gated test tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        if let Some(started) = &self.started {
+            started.notify_one();
+        }
+        if let Some(release) = &self.release {
+            release.notified().await;
+        }
+        Ok(ToolOutput::ok(format!("ran {}", self.name)))
+    }
+}
+
+#[tokio::test]
 async fn external_cancel_before_tool_dispatch_synthesizes_cancelled_results() {
-    let dir = tempfile::TempDir::new().expect("create tempdir");
+    let dir = tempdir().expect("create tempdir");
     let cancel_before = CancellationToken::new();
     let cancel_hook_trigger = cancel_before.clone();
-    let turn_end_manifest = crate::plugin::PluginManifest {
-        hooks: vec![crate::plugin::PluginHookSubscription {
-            event: crate::hooks::HookEvent::TurnEnd,
+    let turn_end_manifest = PluginManifest {
+        hooks: vec![PluginHookSubscription {
+            event: HookEvent::TurnEnd,
             matchers: Vec::new(),
-            on_error: crate::hooks::HookErrorPolicy::Allow,
+            on_error: HookErrorPolicy::Allow,
             stage: None,
         }],
-        ..crate::test_support::test_manifest("cancel-on-turn-end")
+        ..test_manifest("cancel-on-turn-end")
     };
     let turn_end_plugin = Arc::new(
-        crate::test_support::ScriptedPlugin::new(turn_end_manifest)
+        ScriptedPlugin::new(turn_end_manifest)
             .on_request("hook/invoke", move |_| {
                 cancel_hook_trigger.cancel();
-                crate::test_support::ScriptedReply::Result(json!({ "block": false }))
+                ScriptedReply::Result(json!({ "block": false }))
             })
             .connect()
             .await
@@ -2337,7 +2473,7 @@ async fn external_cancel_before_tool_dispatch_synthesizes_cancelled_results() {
                 content,
                 is_error: true,
                 ..
-            } if content == "Tool execution cancelled."
+            } if content == CANCELLED_BY_USER_MESSAGE
         ));
     }
     _ = turn_end_plugin.shutdown().await;
@@ -2370,19 +2506,51 @@ fn assert_replay_invariant_and_wire_encoding(messages: &[Message], expected_ids:
         reasoning_effort: None,
         prompt_cache_key: None,
     };
-    let anthropic_json =
-        crate::client::anthropic::serialize_request_json(&req).expect("anthropic replay encoding");
-    let openai_json =
-        crate::client::openai::serialize_request_json(&req).expect("openai replay encoding");
-    for id in expected_ids {
-        assert!(anthropic_json.contains(id));
-        assert!(openai_json.contains(id));
-    }
+
+    let anthropic_val: Value =
+        serde_json::from_str(&anthropic::serialize_request_json(&req).expect("anthropic replay"))
+            .expect("parse anthropic JSON");
+    let anthropic_msgs = anthropic_val["messages"]
+        .as_array()
+        .expect("anthropic messages array");
+    let anthropic_tool_use_ids: Vec<&str> = anthropic_msgs[1]["content"]
+        .as_array()
+        .expect("anthropic assistant content")
+        .iter()
+        .filter(|b| b["type"] == "tool_use")
+        .filter_map(|b| b["id"].as_str())
+        .collect();
+    let anthropic_tool_result_ids: Vec<&str> = anthropic_msgs[2]["content"]
+        .as_array()
+        .expect("anthropic tool_result content")
+        .iter()
+        .filter(|b| b["type"] == "tool_result")
+        .filter_map(|b| b["tool_use_id"].as_str())
+        .collect();
+    assert_eq!(anthropic_tool_use_ids, expected_ids);
+    assert_eq!(anthropic_tool_result_ids, expected_ids);
+
+    let openai_val: Value =
+        serde_json::from_str(&openai::serialize_request_json(&req).expect("openai replay"))
+            .expect("parse openai JSON");
+    let openai_input = openai_val["input"].as_array().expect("openai input array");
+    let openai_call_ids: Vec<&str> = openai_input
+        .iter()
+        .filter(|item| item["type"] == "function_call")
+        .filter_map(|item| item["call_id"].as_str())
+        .collect();
+    let openai_output_ids: Vec<&str> = openai_input
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .filter_map(|item| item["call_id"].as_str())
+        .collect();
+    assert_eq!(openai_call_ids, expected_ids);
+    assert_eq!(openai_output_ids, expected_ids);
 }
 
 #[tokio::test]
 async fn consecutive_signed_reasoning_blocks_are_preserved_without_merging() {
-    let dir = tempfile::TempDir::new().expect("create tempdir");
+    let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([events_turn([
         ResponseEvent::ReasoningDelta {
             text: "first ".into(),

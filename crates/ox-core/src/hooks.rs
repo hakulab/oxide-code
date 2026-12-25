@@ -291,8 +291,9 @@ impl HookRunner {
 
     /// Runs all hooks matching `input` in order while observing `cancel`.
     ///
-    /// When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and aborts
-    /// remaining hooks cleanly without logging a warning.
+    /// When `cancel` fires, terminates any in-flight command-hook process group, sends
+    /// `$/cancelRequest` to any in-flight plugin hook, and aborts remaining hooks cleanly without
+    /// logging a warning.
     pub async fn run_cancellable(
         &self,
         input: &HookInput,
@@ -349,8 +350,9 @@ impl HookRunner {
     /// When `stage` is `Some`, command hooks run only when `stage != Some(Classifier)` and plugin
     /// subscriptions are filtered to those whose [`PluginHookSubscription::effective_stage`]
     /// matches `stage`. The flag records whether a classifier ran, even if it returned no
-    /// decision. When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and
-    /// aborts cleanly without logging a warning.
+    /// decision. When `cancel` fires, terminates any in-flight command-hook process group, sends
+    /// `$/cancelRequest` to any in-flight plugin hook, and aborts cleanly without logging a
+    /// warning.
     pub(crate) async fn evaluate_permission_cancellable(
         &self,
         input: &HookInput,

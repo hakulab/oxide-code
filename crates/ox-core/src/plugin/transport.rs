@@ -1249,25 +1249,6 @@ mod tests {
         }
     }
 
-    async fn wait_for_captured_events(
-        events: &Mutex<Vec<RecordedEvent>>,
-        notify: &Notify,
-        min_count: usize,
-        label: &str,
-    ) {
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let notified = notify.notified();
-                if events.lock().expect("lock events").len() >= min_count {
-                    return;
-                }
-                notified.await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
-    }
-
     impl Subscriber for CaptureSubscriber {
         fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
             true
@@ -1295,6 +1276,27 @@ mod tests {
         fn enter(&self, _span: &Id) {}
 
         fn exit(&self, _span: &Id) {}
+    }
+
+    async fn wait_for_captured_events(
+        events: &Mutex<Vec<RecordedEvent>>,
+        notify: &Notify,
+        min_count: usize,
+        label: &str,
+    ) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if events.lock().expect("lock events").len() >= min_count {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
     }
 
     #[tokio::test]

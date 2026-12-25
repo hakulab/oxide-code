@@ -338,37 +338,31 @@ mod tests {
         });
         assert!(validate_form_schema(&valid).is_ok());
 
-        let nested = json!({
-            "type": "object",
-            "properties": {
-                "nested": { "type": "object", "properties": { "a": { "type": "string" } } }
-            }
-        });
-        assert!(matches!(
-            validate_form_schema(&nested),
-            Err(ElicitationError::InvalidSchema(_))
-        ));
-
-        let unknown_required = json!({
-            "type": "object",
-            "properties": { "a": { "type": "string" } },
-            "required": ["missing"]
-        });
-        assert!(matches!(
-            validate_form_schema(&unknown_required),
-            Err(ElicitationError::InvalidSchema(_))
-        ));
-
-        let empty_props = json!({
-            "type": "object",
-            "properties": {}
-        });
-        assert!(matches!(
-            validate_form_schema(&empty_props),
-            Err(ElicitationError::InvalidSchema(_))
-        ));
-
         let invalid_cases = [
+            (
+                "nested object property",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "nested": { "type": "object", "properties": { "a": { "type": "string" } } }
+                    }
+                }),
+            ),
+            (
+                "unknown required field",
+                json!({
+                    "type": "object",
+                    "properties": { "a": { "type": "string" } },
+                    "required": ["missing"]
+                }),
+            ),
+            (
+                "empty properties",
+                json!({
+                    "type": "object",
+                    "properties": {}
+                }),
+            ),
             ("non-object root", json!("not-an-object")),
             (
                 "primitive with nested properties",
@@ -425,7 +419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ask_user_tool_maps_accept_decline_cancel_and_errors() {
+    async fn ask_user_tool_maps_accept_and_decline_with_default_schema() {
         let ctx = ToolContext::new(".");
         let mut content = BTreeMap::new();
         content.insert("env".to_owned(), json!("staging"));

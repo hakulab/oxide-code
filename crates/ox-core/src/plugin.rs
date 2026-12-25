@@ -783,8 +783,11 @@ fn wire_block_to_content_block(block: WireContentBlock) -> Result<ContentBlock, 
         } => {
             let source = match source {
                 Some(WireAttachmentSource::Base64 { data }) => AttachmentSource::Base64 { data },
-                Some(WireAttachmentSource::BlobRef { sha256, size_bytes }) => {
-                    AttachmentSource::BlobRef { sha256, size_bytes }
+                Some(WireAttachmentSource::BlobRef { .. }) => {
+                    return Err(PluginError::Protocol(
+                        "attachment/convert returned attachment with unresolved blob_ref source"
+                            .to_owned(),
+                    ));
                 }
                 Some(WireAttachmentSource::Omitted { .. }) => {
                     return Err(PluginError::Protocol(
@@ -804,35 +807,21 @@ fn wire_block_to_content_block(block: WireContentBlock) -> Result<ContentBlock, 
             })
         }
 
-        WireContentBlock::Reasoning { text, signature } => {
-            Ok(ContentBlock::Reasoning { text, signature })
-        }
+        WireContentBlock::Reasoning { .. } => Err(PluginError::Protocol(
+            "attachment/convert returned disallowed `reasoning` block".to_owned(),
+        )),
 
-        WireContentBlock::RedactedReasoning { data } => {
-            Ok(ContentBlock::RedactedReasoning { data })
-        }
+        WireContentBlock::RedactedReasoning { .. } => Err(PluginError::Protocol(
+            "attachment/convert returned disallowed `redacted_reasoning` block".to_owned(),
+        )),
 
-        WireContentBlock::ToolCall {
-            id,
-            name,
-            arguments,
-            thought_signature,
-        } => Ok(ContentBlock::ToolCall {
-            id,
-            name,
-            arguments,
-            thought_signature,
-        }),
+        WireContentBlock::ToolCall { .. } => Err(PluginError::Protocol(
+            "attachment/convert returned disallowed `tool_call` block".to_owned(),
+        )),
 
-        WireContentBlock::ToolResult {
-            call_id,
-            content,
-            is_error,
-        } => Ok(ContentBlock::ToolResult {
-            call_id,
-            content,
-            is_error,
-        }),
+        WireContentBlock::ToolResult { .. } => Err(PluginError::Protocol(
+            "attachment/convert returned disallowed `tool_result` block".to_owned(),
+        )),
     }
 }
 

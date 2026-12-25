@@ -23,23 +23,11 @@ const FULL_COMPACTION_SELECT_COLUMNS: &str = "\
     archived_start_seq, archived_end_seq, active_skills_block, \
     subagent_outputs, modified_files, read_files, created_at";
 
-const COMPACTION_V2_COLUMNS: &[(&str, &str)] = &[
-    ("archived_start_seq", "INTEGER"),
-    ("archived_end_seq", "INTEGER"),
-    ("active_skills_block", "TEXT"),
-    ("subagent_outputs", "TEXT NOT NULL DEFAULT '[]'"),
-    ("modified_files", "TEXT NOT NULL DEFAULT '[]'"),
-    ("read_files", "TEXT NOT NULL DEFAULT '[]'"),
-];
-
-const MESSAGE_V2_COLUMNS: &[(&str, &str)] = &[("display", "TEXT")];
-
-const SESSION_V2_COLUMNS: &[(&str, &str)] = &[("cost_micros", "INTEGER")];
-
 /// Probed SQLite schema capabilities allowing read-only opens of legacy `v1` or early `v2`
 /// databases to project literal defaults for missing columns and skip absent tables.
 #[derive(Debug, Clone)]
 pub(super) struct SchemaCaps {
+    pub(super) is_legacy_v1: bool,
     pub(super) has_message_display: bool,
     pub(super) has_file_snapshots: bool,
     message_loaded_skills_expr: &'static str,
@@ -51,6 +39,7 @@ pub(super) struct SchemaCaps {
 impl SchemaCaps {
     pub(super) const fn full_v2() -> Self {
         Self {
+            is_legacy_v1: false,
             has_message_display: true,
             has_file_snapshots: true,
             message_loaded_skills_expr: "loaded_skills",
@@ -60,46 +49,26 @@ impl SchemaCaps {
         }
     }
 
-    pub(super) fn probe(conn: &Connection) -> Result<Self, SessionError> {
+    pub(super) fn probe(conn: &Connection, schema_version: u32) -> Result<Self, SessionError> {
         let message_cols = table_columns(conn, "messages")?;
         let session_cols = table_columns(conn, "sessions")?;
         let compaction_cols = table_columns(conn, "compactions")?;
         let has_file_snapshots = has_table(conn, "file_snapshots")?;
 
         let has_message_display = message_cols.contains("display");
-        let message_loaded_skills_expr = if message_cols.contains("loaded_skills") {
-            "loaded_skills"
-        } else {
-            "'[]'"
-        };
-        let message_display_expr = if has_message_display {
-            "display"
-        } else {
-            "NULL"
-        };
-        let session_cost_expr = if session_cols.contains("cost_micros") {
-            "cost_micros"
-        } else {
-            "NULL"
-        };
+        let message_loaded_skills_expr =
+            column_or_default(&message_cols, MESSAGE_V2_COLUMNS, "loaded_skills");
+        let message_display_expr = column_or_default(&message_cols, MESSAGE_V2_COLUMNS, "display");
+        let session_cost_expr = column_or_default(&session_cols, SESSION_V2_COLUMNS, "cost_micros");
 
-        let optional_compaction_cols: [(&str, &str); 7] = [
-            ("active_skills", "'[]'"),
-            ("archived_start_seq", "NULL"),
-            ("archived_end_seq", "NULL"),
-            ("active_skills_block", "NULL"),
-            ("subagent_outputs", "'[]'"),
-            ("modified_files", "'[]'"),
-            ("read_files", "'[]'"),
-        ];
-        let compaction_select_columns = if optional_compaction_cols
+        let compaction_select_columns = if COMPACTION_V2_COLUMNS
             .iter()
-            .all(|(col, _)| compaction_cols.contains(*col))
+            .all(|(col, _, _)| compaction_cols.contains(*col))
         {
             Cow::Borrowed(FULL_COMPACTION_SELECT_COLUMNS)
         } else {
             let mut parts = vec!["id", "session_id", "up_to_seq", "summary", "trigger"];
-            for (col, default_expr) in optional_compaction_cols {
+            for &(col, _, default_expr) in COMPACTION_V2_COLUMNS {
                 parts.push(if compaction_cols.contains(col) {
                     col
                 } else {
@@ -111,6 +80,7 @@ impl SchemaCaps {
         };
 
         Ok(Self {
+            is_legacy_v1: schema_version < 2,
             has_message_display,
             has_file_snapshots,
             message_loaded_skills_expr,
@@ -136,6 +106,27 @@ impl SchemaCaps {
         &self.compaction_select_columns
     }
 }
+
+/// Column definition tuple `(column_name, alter_table_definition, readonly_fallback_expr)` shared
+/// between schema migration and read-only probing.
+type ColumnUpgrade = (&'static str, &'static str, &'static str);
+
+const SESSION_V2_COLUMNS: &[ColumnUpgrade] = &[("cost_micros", "INTEGER", "NULL")];
+
+const MESSAGE_V2_COLUMNS: &[ColumnUpgrade] = &[
+    ("loaded_skills", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
+    ("display", "TEXT", "NULL"),
+];
+
+const COMPACTION_V2_COLUMNS: &[ColumnUpgrade] = &[
+    ("active_skills", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
+    ("archived_start_seq", "INTEGER", "NULL"),
+    ("archived_end_seq", "INTEGER", "NULL"),
+    ("active_skills_block", "TEXT", "NULL"),
+    ("subagent_outputs", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
+    ("modified_files", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
+    ("read_files", "TEXT NOT NULL DEFAULT '[]'", "'[]'"),
+];
 
 const FRESH_V2_CORE_DDL: &str = indoc! {"
     CREATE TABLE IF NOT EXISTS sessions (
@@ -200,11 +191,6 @@ const FRESH_V2_CORE_DDL: &str = indoc! {"
         ON compactions (session_id, up_to_seq DESC, id DESC);
 "};
 
-const V1_TO_V2_ALTER_DDL: &str = indoc! {"
-    ALTER TABLE messages ADD COLUMN loaded_skills TEXT NOT NULL DEFAULT '[]';
-    ALTER TABLE compactions ADD COLUMN active_skills TEXT NOT NULL DEFAULT '[]';
-"};
-
 const FILE_SNAPSHOTS_DDL: &str = indoc! {"
     CREATE TABLE IF NOT EXISTS file_snapshots (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,8 +216,6 @@ const FILE_SNAPSHOTS_DDL: &str = indoc! {"
     CREATE INDEX IF NOT EXISTS idx_file_snapshots_pre_blob
         ON file_snapshots (pre_blob_sha256)
         WHERE pre_blob_sha256 IS NOT NULL;
-
-    PRAGMA user_version = 2;
 "};
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
@@ -247,18 +231,27 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     if version == 0 {
         tx.execute_batch(FRESH_V2_CORE_DDL)?;
         tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
-    } else if version < 2 {
-        tx.execute_batch(V1_TO_V2_ALTER_DDL)?;
+    } else {
+        ensure_table_columns(&tx, "sessions", SESSION_V2_COLUMNS)?;
+        ensure_table_columns(&tx, "messages", MESSAGE_V2_COLUMNS)?;
+        ensure_table_columns(&tx, "compactions", COMPACTION_V2_COLUMNS)?;
         tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
-        unwrap_v1_compaction_summaries(&tx)?;
+        if version < 2 {
+            unwrap_v1_compaction_summaries(&tx)?;
+        }
     }
 
-    ensure_compaction_columns(&tx)?;
-    ensure_message_columns(&tx)?;
-    ensure_session_columns(&tx)?;
-
+    tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
+}
+
+pub(super) fn unwrap_compaction_summary_tags(summary: &str) -> Option<&str> {
+    summary
+        .trim()
+        .strip_prefix(SUMMARY_OPEN_TAG)
+        .and_then(|rest| rest.strip_suffix(SUMMARY_CLOSE_TAG))
+        .map(str::trim)
 }
 
 fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionError> {
@@ -270,38 +263,22 @@ fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionErr
 
     let mut update = tx.prepare("UPDATE compactions SET summary = ?1 WHERE id = ?2")?;
     for (id, summary) in rows {
-        let trimmed = summary.trim();
-        if let Some(inner) = trimmed
-            .strip_prefix(SUMMARY_OPEN_TAG)
-            .and_then(|rest| rest.strip_suffix(SUMMARY_CLOSE_TAG))
-        {
-            update.execute(params![inner.trim(), id])?;
+        if let Some(inner) = unwrap_compaction_summary_tags(&summary) {
+            update.execute(params![inner, id])?;
         }
     }
     Ok(())
 }
 
-fn ensure_compaction_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
-    ensure_table_columns(tx, "compactions", COMPACTION_V2_COLUMNS)
-}
-
-fn ensure_message_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
-    ensure_table_columns(tx, "messages", MESSAGE_V2_COLUMNS)
-}
-
-fn ensure_session_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
-    ensure_table_columns(tx, "sessions", SESSION_V2_COLUMNS)
-}
-
 fn ensure_table_columns(
     tx: &Transaction<'_>,
     table: &str,
-    columns: &[(&str, &str)],
+    columns: &[ColumnUpgrade],
 ) -> Result<(), SessionError> {
     let existing = table_columns(tx, table)?;
 
-    for (name, definition) in columns {
-        if !existing.contains(*name) {
+    for &(name, definition, _) in columns {
+        if !existing.contains(name) {
             tx.execute_batch(&format!(
                 "ALTER TABLE {table} ADD COLUMN {name} {definition};"
             ))?;
@@ -309,6 +286,23 @@ fn ensure_table_columns(
     }
 
     Ok(())
+}
+
+fn column_or_default(
+    existing: &HashSet<String>,
+    columns: &[ColumnUpgrade],
+    name: &'static str,
+) -> &'static str {
+    let (_, _, default_expr) = columns
+        .iter()
+        .copied()
+        .find(|&(col, _, _)| col == name)
+        .expect("probed column must be listed in v2 column upgrades");
+    if existing.contains(name) {
+        name
+    } else {
+        default_expr
+    }
 }
 
 fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, SessionError> {
@@ -563,6 +557,74 @@ mod tests {
         assert!(
             super::has_column(&conn, "sessions", "cost_micros")
                 .expect("check sessions.cost_micros column")
+        );
+    }
+
+    #[test]
+    fn upgrades_early_v2_database_missing_skills_and_file_snapshots() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory connection");
+        conn.execute_batch(&formatdoc! {r#"
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model TEXT NOT NULL,
+                working_dir TEXT NOT NULL,
+                parent_session_id TEXT,
+                forked_from_seq INTEGER,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                archived_at INTEGER
+            );
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE (session_id, seq)
+            );
+            CREATE TABLE blobs (
+                sha256 TEXT PRIMARY KEY,
+                media_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE compactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                up_to_seq INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+            VALUES ('s3', 'Bare v2', '{TEST_MODEL}', '/tmp', 1, 1);
+            INSERT INTO messages (session_id, seq, role, content, created_at)
+            VALUES ('s3', 0, 'user', '[{{"type":"text","text":"hello"}}]', 1);
+            INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+            VALUES ('s3', 0, 'Summary body', 'manual', 1);
+            PRAGMA user_version = 2;
+        "#})
+            .expect("seed bare v2 schema");
+
+        migrate(&mut conn).expect("upgrade bare v2 db to full v2 schema");
+
+        let loaded_skills: String = conn
+            .query_row(
+                "SELECT loaded_skills FROM messages WHERE session_id = 's3' AND seq = 0",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read upgraded messages.loaded_skills");
+        assert_eq!(loaded_skills, "[]");
+
+        let row = read_migrated_compaction_row(&conn, "s3");
+        assert_eq!(row.summary, "Summary body");
+        assert_eq!(row.active_skills, "[]");
+        assert!(
+            super::has_table(&conn, "file_snapshots").expect("check upgraded file_snapshots table")
         );
     }
 

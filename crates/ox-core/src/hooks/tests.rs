@@ -1,10 +1,11 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indoc::indoc;
 use serde_json::json;
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
+use tracing::Level;
 
 use super::{
     HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision,
@@ -1341,14 +1342,20 @@ async fn permission_plugin(
 
 #[tokio::test]
 async fn cancelling_command_hook_kills_process_and_logs_duration_without_error() {
-    let dir = tempfile::TempDir::new().expect("create tempdir");
-    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let dir = tempdir().expect("create tempdir");
+    let pid_file = dir.path().join("cancel-hook-grandchild.pid");
+    let script = grandchild_script();
+    let captured = Arc::new(Mutex::new(Vec::new()));
     let _guard = tracing::subscriber::set_default(CaptureSubscriber(Arc::clone(&captured)));
 
     let runner = HookRunner::new(vec![HookConfig {
         event: HookEvent::PreToolUse,
         matchers: vec!["bash".into()],
-        command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
+        command: vec![
+            "sh".into(),
+            script.to_string_lossy().into_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        ],
         timeout_ms: Some(10_000),
         on_error: HookErrorPolicy::Block,
     }]);
@@ -1356,8 +1363,9 @@ async fn cancelling_command_hook_kills_process_and_logs_duration_without_error()
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
     let cancel_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let grandchild = wait_for_pid_file(&pid_file).await;
         trigger.cancel();
+        grandchild
     });
 
     let outcome = tokio::time::timeout(
@@ -1366,7 +1374,8 @@ async fn cancelling_command_hook_kills_process_and_logs_duration_without_error()
     )
     .await
     .expect("cancelled command hook must return promptly");
-    cancel_task.await.expect("cancel task");
+    let grandchild = cancel_task.await.expect("cancel task");
+    assert_process_exits(grandchild, "cancelled hook should kill grandchild").await;
 
     assert_eq!(
         outcome,
@@ -1380,7 +1389,7 @@ async fn cancelling_command_hook_kills_process_and_logs_duration_without_error()
         .iter()
         .find(|ev| ev.fields.get("message").map(String::as_str) == Some("hook cancelled"))
         .expect("expected debug hook cancelled event");
-    assert_eq!(cancelled_event.level, tracing::Level::DEBUG);
+    assert_eq!(cancelled_event.level, Level::DEBUG);
     assert_eq!(
         cancelled_event
             .fields
@@ -1394,7 +1403,7 @@ async fn cancelling_command_hook_kills_process_and_logs_duration_without_error()
         cancelled_event.fields
     );
     assert!(
-        !events.iter().any(|ev| ev.level == tracing::Level::WARN),
+        !events.iter().any(|ev| ev.level == Level::WARN),
         "cancelled command hook must not log a warning: {:?}",
         events.iter().map(|e| &e.fields).collect::<Vec<_>>()
     );

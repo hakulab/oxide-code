@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{
-    Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionRequest, RunOptions,
+    Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler, PermissionRequest,
+    RunOptions, SessionMode,
 };
 use super::{FixedPermissionHandler, GatedStreamWire, stub_file_tools_registry};
 use crate::catalog::ModelPricing;
@@ -22,7 +23,7 @@ use crate::test_support::{
     command_hook, events_turn, fixture_script, hook_response, mock_hook_command, test_manifest,
     text_turn, tool_call_turn,
 };
-use crate::tools::{Tool, ToolContext, ToolOutput, ToolRegistry};
+use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolContext, ToolOutput, ToolRegistry};
 
 #[tokio::test]
 async fn lifecycle_hooks_fire_and_inject_context() {
@@ -1565,17 +1566,17 @@ async fn idle_peer_mail_and_background_notifications_skip_user_prompt_submit_hoo
 
 #[tokio::test]
 async fn plan_mode_switch_during_permission_await_blocks_mutating_tool() {
-    struct SwitchToPlanOnCheck(Arc<std::sync::RwLock<super::super::SessionMode>>);
+    struct SwitchToPlanOnCheck(Arc<RwLock<SessionMode>>);
 
     #[async_trait]
-    impl super::super::PermissionHandler for SwitchToPlanOnCheck {
+    impl PermissionHandler for SwitchToPlanOnCheck {
         async fn check(&self, _request: &PermissionRequest<'_>) -> PermissionDecision {
-            *self.0.write().expect("lock session mode") = super::super::SessionMode::Plan;
+            *self.0.write().expect("lock session mode") = SessionMode::Plan;
             PermissionDecision::Allow
         }
     }
 
-    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([
         tool_call_turn("c1", "write", json!({ "path": "a.txt" })),
         text_turn("blocked"),
@@ -1585,7 +1586,7 @@ async fn plan_mode_switch_during_permission_await_blocks_mutating_tool() {
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(CountingWriteTool(Arc::clone(&write_calls))));
 
-    let mode_handle = Arc::new(std::sync::RwLock::new(super::super::SessionMode::Manual));
+    let mode_handle = Arc::new(RwLock::new(SessionMode::Manual));
     let agent = Agent::new(
         wire,
         Arc::new(tools),
@@ -1618,103 +1619,101 @@ async fn plan_mode_switch_during_permission_await_blocks_mutating_tool() {
 
 #[tokio::test]
 async fn exit_plan_mode_handles_decline_auto_classifier_and_non_plan_rejection() {
-    let dir = tempfile::TempDir::new().expect("create temp dir");
-    let mut plan_cfg = AgentConfig::new(TEST_MODEL);
-    plan_cfg.session_mode = super::super::SessionMode::Plan;
+    struct ExitPlanCase {
+        label: &'static str,
+        initial_mode: SessionMode,
+        with_classifier: bool,
+        decision: PermissionDecision,
+        expected_mode: SessionMode,
+        expected_mode_event: Option<SessionMode>,
+        expected_is_error: bool,
+        expected_substr: &'static str,
+    }
 
-    // 1. User declines exit_plan_mode -> stays in Plan mode and emits no SessionModeChanged.
-    let decline_agent = Agent::new(
-        Arc::new(ScriptedWire::from_turns([
-            tool_call_turn(
-                "c-decline",
-                crate::tools::EXIT_PLAN_MODE_TOOL_NAME,
-                json!({ "summary": "Ready?" }),
-            ),
-            text_turn("continuing plan"),
-        ])),
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        plan_cfg.clone(),
-    )
-    .with_permission_handler(Arc::new(FixedPermissionHandler(PermissionDecision::Deny)));
-    let decline_events: Vec<AgentEvent> = decline_agent
-        .run(vec![Message::user("plan")], RunOptions::default())
-        .collect()
-        .await;
-    assert_eq!(
-        decline_agent.session_mode(),
-        super::super::SessionMode::Plan
-    );
-    assert!(decline_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult {
-            call_id,
-            is_error: true,
-            content,
-            ..
-        } if call_id == "c-decline" && content.contains("declined to exit Plan mode")
-    )));
-    assert!(
-        !decline_events
-            .iter()
-            .any(|ev| matches!(ev, AgentEvent::SessionModeChanged(_)))
-    );
+    let cases = [
+        ExitPlanCase {
+            label: "decline stays in Plan mode",
+            initial_mode: SessionMode::Plan,
+            with_classifier: false,
+            decision: PermissionDecision::Deny,
+            expected_mode: SessionMode::Plan,
+            expected_mode_event: None,
+            expected_is_error: true,
+            expected_substr: "declined to exit Plan mode",
+        },
+        ExitPlanCase {
+            label: "approve with classifier enters Auto mode",
+            initial_mode: SessionMode::Plan,
+            with_classifier: true,
+            decision: PermissionDecision::Allow,
+            expected_mode: SessionMode::Auto,
+            expected_mode_event: Some(SessionMode::Auto),
+            expected_is_error: false,
+            expected_substr: "Exited Plan mode",
+        },
+        ExitPlanCase {
+            label: "non-Plan call is rejected",
+            initial_mode: SessionMode::Manual,
+            with_classifier: false,
+            decision: PermissionDecision::Allow,
+            expected_mode: SessionMode::Manual,
+            expected_mode_event: None,
+            expected_is_error: true,
+            expected_substr: "only available while in Plan mode",
+        },
+    ];
 
-    // 2. Approving exit_plan_mode when a permission classifier is active transitions Plan -> Auto.
-    let auto_agent = Agent::new(
-        Arc::new(ScriptedWire::from_turns([
-            tool_call_turn(
-                "c-auto",
-                crate::tools::EXIT_PLAN_MODE_TOOL_NAME,
-                json!({ "summary": "Proceed with auto" }),
-            ),
-            text_turn("in auto mode"),
-        ])),
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        plan_cfg,
-    )
-    .with_hooks(permission_hook_runner(
-        "*",
-        r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
-    ))
-    .with_permission_handler(Arc::new(FixedPermissionHandler(PermissionDecision::Allow)));
-    let auto_events: Vec<AgentEvent> = auto_agent
-        .run(vec![Message::user("plan")], RunOptions::default())
-        .collect()
-        .await;
-    assert_eq!(auto_agent.session_mode(), super::super::SessionMode::Auto);
-    assert!(auto_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::SessionModeChanged(super::super::SessionMode::Auto)
-    )));
+    let dir = tempdir().expect("create tempdir");
+    for case in cases {
+        let mut cfg = AgentConfig::new(TEST_MODEL);
+        cfg.session_mode = case.initial_mode;
 
-    // 3. Calling exit_plan_mode outside Plan mode is rejected.
-    let non_plan_agent = Agent::new(
-        Arc::new(ScriptedWire::from_turns([
-            tool_call_turn(
-                "c-non-plan",
-                crate::tools::EXIT_PLAN_MODE_TOOL_NAME,
-                json!({ "summary": "Not in plan" }),
-            ),
-            text_turn("ok"),
-        ])),
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        AgentConfig::new(TEST_MODEL),
-    )
-    .with_permission_handler(Arc::new(FixedPermissionHandler(PermissionDecision::Allow)));
-    let non_plan_events: Vec<AgentEvent> = non_plan_agent
-        .run(vec![Message::user("go")], RunOptions::default())
-        .collect()
-        .await;
-    assert!(non_plan_events.iter().any(|ev| matches!(
-        ev,
-        AgentEvent::ToolResult {
-            call_id,
-            is_error: true,
-            content,
-            ..
-        } if call_id == "c-non-plan" && content.contains("only available while in Plan mode")
-    )));
+        let mut agent = Agent::new(
+            Arc::new(ScriptedWire::from_turns([
+                tool_call_turn(
+                    "c-exit",
+                    EXIT_PLAN_MODE_TOOL_NAME,
+                    json!({ "summary": case.label }),
+                ),
+                text_turn("done"),
+            ])),
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            cfg,
+        )
+        .with_permission_handler(Arc::new(FixedPermissionHandler(case.decision)));
+        if case.with_classifier {
+            agent = agent.with_hooks(permission_hook_runner(
+                "*",
+                r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
+            ));
+        }
+
+        let events: Vec<AgentEvent> = agent
+            .run(vec![Message::user("plan")], RunOptions::default())
+            .collect()
+            .await;
+
+        assert_eq!(agent.session_mode(), case.expected_mode, "{}", case.label);
+        let mode_event = events.iter().find_map(|ev| match ev {
+            AgentEvent::SessionModeChanged(mode) => Some(*mode),
+            _ => None,
+        });
+        assert_eq!(mode_event, case.expected_mode_event, "{}", case.label);
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                AgentEvent::ToolResult {
+                    call_id,
+                    is_error,
+                    content,
+                    ..
+                } if call_id == "c-exit"
+                    && *is_error == case.expected_is_error
+                    && content.contains(case.expected_substr)
+            )),
+            "case `{}` events: {events:?}",
+            case.label
+        );
+    }
 }

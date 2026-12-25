@@ -1447,7 +1447,7 @@ impl LoopState {
             if !completed_ids.contains(call_id) {
                 tool_results.push(ContentBlock::ToolResult {
                     call_id: call_id.clone(),
-                    content: CANCELLED_TOOL_RESULT_MESSAGE.to_owned(),
+                    content: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
                     is_error: true,
                 });
             }
@@ -1501,7 +1501,6 @@ fn build_turn_request(
 
 pub(crate) const MAX_PERMISSION_USER_PROMPT_BYTES: usize = 2 * 1024;
 const USER_PROMPT_TRUNCATED_SUFFIX: &str = " [truncated]";
-const CANCELLED_TOOL_RESULT_MESSAGE: &str = "Tool execution cancelled.";
 
 fn discard_stale_unlinked_snapshots(ctx: &RunContext) {
     let Some((store, session_id)) = &ctx.runtime.session else {

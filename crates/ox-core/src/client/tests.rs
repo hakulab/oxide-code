@@ -20,7 +20,7 @@ use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTe
 use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
     ClientError, MAX_ERROR_BODY_BYTES, MAX_RETRY_DELAY, MAX_SSE_EVENT_BYTES, MAX_SSE_LINE_BYTES,
-    Request, ResponseEvent, SseParser, StopReason, build_http_client, build_wire,
+    Request, ResponseEvent, SseParser, StopReason, Usage, build_http_client, build_wire,
     collect_sse_chunks, format_http_error, map_sse_error, normalize_media_type, parse_retry_after,
     retry_delay, send_with_retry, sse_event_stream_from_bytes,
 };
@@ -97,14 +97,14 @@ impl SseParser for RecordingParser {
 
 #[test]
 fn usage_add_assign_saturates_on_overflow() {
-    let mut usage = super::Usage {
+    let mut usage = Usage {
         input_tokens: u64::MAX - 5,
         output_tokens: u64::MAX - 1,
         cache_read_tokens: u64::MAX - 2,
         cache_write_tokens: u64::MAX - 3,
         reasoning_tokens: u64::MAX - 4,
     };
-    usage += super::Usage {
+    usage += Usage {
         input_tokens: 100,
         output_tokens: 100,
         cache_read_tokens: 100,

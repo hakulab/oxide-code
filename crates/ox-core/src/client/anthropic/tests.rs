@@ -861,3 +861,41 @@ async fn concatenates_split_signature_deltas_and_separates_consecutive_thinking_
         ]
     );
 }
+
+#[tokio::test]
+async fn message_stop_flushes_pending_thinking_signature_without_content_block_stop() {
+    let chunk = indoc! {r#"
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"thought"}}
+
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-tail"}}
+
+        data: {"type":"message_stop"}
+
+    "#};
+
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        AnthropicSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(
+        events,
+        vec![
+            ResponseEvent::ReasoningDelta {
+                text: "thought".into(),
+                signature: None,
+            },
+            ResponseEvent::ReasoningDelta {
+                text: String::new(),
+                signature: Some("sig-tail".into()),
+            },
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    );
+}
