@@ -535,7 +535,6 @@ fn render_completion_popup_clamps_visible_rows_on_short_viewport() {
 
     let mut cfg = TuiConfig::default();
     cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input];
-    cfg.chrome.hints = false;
     let mut app = test_app().with_tui_config(cfg);
     app.set_active_trigger(Some(trigger.clone()));
 

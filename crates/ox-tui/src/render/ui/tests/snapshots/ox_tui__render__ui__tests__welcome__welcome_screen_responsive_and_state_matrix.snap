@@ -19,26 +19,26 @@ expression: matrix
 
 
 
+
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === wide_no_margin_100x14 ===
- oxide-code v0.3.0 · test-model (medium) · ● sandbox
- 2 plugins · 3 skills
+          oxide-code v0.3.0 · test-model (medium) · ● sandbox
+          2 plugins · 3 skills
 
+          Recent
+          › Fix plugin RPC timeout handling                                    12m ago
+          › Unify overlay search and confirm UI                                 2h ago
+          › Collapse multi-line thinking blocks                                 1d ago
 
-
-
-
-
+          /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
 
 
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === loading_plugins_100x16 ===
 
@@ -52,11 +52,11 @@ expression: matrix
 
 
 
+
                                                             ⣾ Loading plugins... · click or /plugin
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === unavailable_plugins_100x16 ===
 
@@ -70,11 +70,11 @@ expression: matrix
 
 
 
+
                                                           ✗ 1 plugin unavailable · click or /plugin
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === medium_compact_64x12 ===
  oxide-code v0.3.0 · test-model (medium) · ● sandbox
@@ -85,10 +85,10 @@ expression: matrix
 
 
 
+
 ──────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === height_compact_90x10 ===
  oxide-code v0.3.0 · test-model (medium) · ● sandbox
@@ -97,10 +97,10 @@ expression: matrix
 
 
 
+
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === narrow_fallback_44x12 ===
 Type a prompt below and press Enter to begi…
@@ -111,10 +111,10 @@ Type a prompt below and press Enter to begi…
 
 
 
+
 ──────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand
 
 === short_fallback_90x6 ===
 Type a prompt below and press Enter to begin (/help for commands).
@@ -122,7 +122,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
+──────────────────────────────────────────────────────────────────────────────────────────
 
 === disabled_90x16 ===
 Type a prompt below and press Enter to begin (/help for commands).
@@ -137,10 +137,10 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
+
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === ascii_100x18 ===
 
@@ -157,7 +157,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
+
 -------------------------------------------------------------------------------------------- MANUAL
 > Ask anything... (/help)
 ----------------------------------------------------------------------------------------------------
-  /help | Shift+Tab mode | Ctrl+O expand | Ctrl+Shift+P palette

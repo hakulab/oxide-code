@@ -20,16 +20,17 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
+
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 › @src/main.rs  Entry point
   @src/lib.rs   Library root
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === distinct_tag_past_window ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 
@@ -52,10 +53,10 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === nerd_icons ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 
@@ -78,4 +79,3 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette

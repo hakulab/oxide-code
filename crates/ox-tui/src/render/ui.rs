@@ -295,32 +295,14 @@ fn render_main_layout(
     );
 
     let hint = prepare_contextual_hint(app, ctx, config);
-    let mut layout_inputs = LayoutPlanInputs {
-        config,
-        hint_height: prepared_hint_height(hint.as_deref()),
-        system_status_height: activity_notice.height(),
-        pending_steering_rows: pending_steering_height(&pending_steering),
-        input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
-        task_strip_height: 0,
-        statusline_gap: false,
-        statusline_height: statusline_height(app),
-    };
-    let task_strip_budget = root_area
-        .height
-        .saturating_sub(layout_inputs.reserved_rows());
-    let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
-    layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
-    let hint_padding = apply_optional_hint_padding(
+    let (slots, constraints, task_strip_plan, hint_padding) = plan_main_layout(
         app,
-        root_area.height,
-        !matches!(activity_notice, ActivityNoticeLayout::None),
-        &mut layout_inputs,
+        config,
+        root_area,
+        prepared_hint_height(hint.as_deref()),
+        activity_notice,
+        pending_steering_height(&pending_steering),
     );
-    layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
-        && layout_inputs.statusline_height > 0
-        && layout_inputs.task_strip_height > 0
-        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
-    let (slots, constraints) = build_layout_plan(&layout_inputs);
     let areas = Layout::vertical(constraints).split(root_area);
 
     let mut header_area = None;
@@ -385,6 +367,48 @@ fn render_main_layout(
         frame,
         hits,
     );
+}
+
+fn plan_main_layout(
+    app: &App,
+    config: &TuiConfig,
+    root_area: Rect,
+    hint_height: u16,
+    activity_notice: ActivityNoticeLayout<'_>,
+    pending_steering_rows: u16,
+) -> (
+    Vec<ResolvedSlot>,
+    Vec<Constraint>,
+    Option<TaskStripPlan>,
+    HintPadding,
+) {
+    let mut layout_inputs = LayoutPlanInputs {
+        config,
+        hint_height,
+        system_status_height: activity_notice.height(),
+        pending_steering_rows,
+        input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
+        task_strip_height: 0,
+        statusline_gap: false,
+        statusline_height: statusline_height(app),
+    };
+    let task_strip_budget = root_area
+        .height
+        .saturating_sub(layout_inputs.reserved_rows());
+    let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
+    layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
+    let hint_padding = apply_optional_hint_padding(
+        app,
+        root_area.height,
+        !matches!(activity_notice, ActivityNoticeLayout::None),
+        &mut layout_inputs,
+    );
+    layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
+        && layout_inputs.statusline_height > 0
+        && layout_inputs.task_strip_height > 0
+        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
+    let (slots, constraints) = build_layout_plan(&layout_inputs);
+    (slots, constraints, task_strip_plan, hint_padding)
 }
 
 fn apply_optional_hint_padding(
