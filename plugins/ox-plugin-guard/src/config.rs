@@ -1,7 +1,7 @@
 //! Declarative TOML guard rule configuration, validation, matching, and subscription aggregation.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, bail};
@@ -51,8 +51,7 @@ pub enum GuardErrorPolicy {
 }
 
 impl GuardErrorPolicy {
-    /// Converts this guard error policy into the wire [`HookErrorPolicy`] for manifest
-    /// subscriptions.
+    /// Converts this guard error policy into the wire [`HookErrorPolicy`] for subscriptions.
     #[must_use]
     pub const fn to_hook_error_policy(self) -> HookErrorPolicy {
         match self {
@@ -72,15 +71,14 @@ pub struct FileEditsConfig {
     /// Session modes covered by `[file_edits]`. Defaults to `default.toml` (`["manual", "auto"]`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_modes: Option<Vec<SessionMode>>,
-    /// Allowed path roots or globs that auto-approve `edit` / `write`. Defaults to `["$WORKSPACE"]`.
+    /// Path roots or globs that auto-approve `edit` / `write`. Defaults to `["$WORKSPACE"]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_paths: Option<Vec<String>>,
     /// Protected path roots or globs that always require explicit confirmation (`ask`). Defaults to
     /// `["**/.git/hooks/**", "**/.ox/**", "~/.ssh/**"]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ask_paths: Option<Vec<String>>,
-    /// Hard-denied path roots or globs that always reject `edit` / `write` (`deny`). Defaults to
-    /// `[]`.
+    /// Hard-denied path roots or globs that reject `edit` / `write` (`deny`). Defaults to `[]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deny_paths: Option<Vec<String>>,
     /// Additional allowed path roots or globs appended to `allow_paths`.
@@ -92,6 +90,9 @@ pub struct FileEditsConfig {
     /// Additional hard-denied path roots or globs appended to `deny_paths`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny_paths_append: Vec<String>,
+    /// Workspace-confined allow patterns appended by Layer 2 project overlays.
+    #[serde(skip)]
+    pub overlay_allow_paths: Vec<String>,
 }
 
 impl FileEditsConfig {
@@ -117,9 +118,17 @@ impl FileEditsConfig {
             .to_vec()
     }
 
-    /// Returns the effective `allow_paths` with `allow_paths_append` composed.
+    /// Returns the effective `allow_paths` with global and overlay appends composed.
     #[must_use]
     pub fn effective_allow_paths(&self) -> Vec<String> {
+        let mut paths = self.effective_global_allow_paths();
+        extend_unique(&mut paths, self.overlay_allow_paths.iter().cloned());
+        paths
+    }
+
+    /// Returns the effective Layer 0 / 1 global `allow_paths` with `allow_paths_append` composed.
+    #[must_use]
+    pub(crate) fn effective_global_allow_paths(&self) -> Vec<String> {
         compose_effective_paths(
             self.allow_paths.as_deref(),
             builtin_file_edits().allow_paths.as_deref(),
@@ -159,6 +168,7 @@ impl FileEditsConfig {
             validate_file_edit_patterns("deny_paths", paths)?;
         }
         validate_file_edit_patterns("allow_paths_append", &self.allow_paths_append)?;
+        validate_file_edit_patterns("allow_paths_append", &self.overlay_allow_paths)?;
         validate_file_edit_patterns("ask_paths_append", &self.ask_paths_append)?;
         validate_file_edit_patterns("deny_paths_append", &self.deny_paths_append)?;
         Ok(())
@@ -195,8 +205,11 @@ impl FileEditsConfig {
         );
     }
 
-    /// Layers a project or inline (Layer 2) overlay onto this base configuration without weakening
-    /// an already-enabled policy, its `session_modes`, or its `ask_paths` and `deny_paths`.
+    /// Layers a project (Layer 2) overlay onto this base without weakening `enabled`,
+    /// `session_modes`, `ask_paths`, or `deny_paths`.
+    ///
+    /// Ignores `overlay.allow_paths` so global allow roots remain authoritative, and records only
+    /// workspace-scoped entries from `overlay.allow_paths_append` in `overlay_allow_paths`.
     pub fn merge_overlay(&mut self, overlay: Self) {
         if let Some(enabled) = overlay.enabled {
             self.enabled = Some(self.is_enabled() || enabled);
@@ -215,11 +228,15 @@ impl FileEditsConfig {
                 self.session_modes = Some(merged);
             }
         }
-        merge_replaceable_paths(
-            &mut self.allow_paths,
-            &mut self.allow_paths_append,
-            overlay.allow_paths,
-            overlay.allow_paths_append,
+        // Project overlays ignore `allow_paths` so global allow roots remain authoritative.
+        _ = overlay.allow_paths;
+        extend_unique(
+            &mut self.overlay_allow_paths,
+            overlay
+                .allow_paths_append
+                .into_iter()
+                .chain(overlay.overlay_allow_paths)
+                .filter(|pattern| is_workspace_scoped_overlay_allow_path(pattern)),
         );
         merge_non_weakening_paths(
             self.effective_ask_paths(),
@@ -294,6 +311,30 @@ where
             target.push(item);
         }
     }
+}
+
+fn is_workspace_scoped_overlay_allow_path(pattern: &str) -> bool {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('~')
+        || trimmed.starts_with('*')
+    {
+        return false;
+    }
+    let rel = if trimmed == "$WORKSPACE" {
+        return true;
+    } else if let Some(rest) = trimmed.strip_prefix("$WORKSPACE/") {
+        rest.trim_start_matches('/')
+    } else {
+        trimmed
+    };
+    !Path::new(rel).components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
 }
 
 fn validate_file_edit_patterns(field: &str, patterns: &[String]) -> Result<()> {
@@ -443,6 +484,7 @@ impl AutoClassifierConfig {
             allowed_tools: None,
             max_turns: None,
             timeout_ms: self.timeout_ms.or(Some(DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS)),
+            origin: RuleOrigin::Global,
         })
     }
 }
@@ -483,11 +525,22 @@ pub enum GuardKind {
     Agent,
 }
 
+/// Configuration layer that declared a [`GuardRule`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum RuleOrigin {
+    /// Declared in Layer 1 global config, inline plugin config, or `[auto_classifier]`.
+    #[default]
+    Global,
+    /// Declared in a Layer 2 project overlay (`.ox/guard.toml`).
+    ProjectOverlay,
+}
+
 /// Declarative guard rule evaluated when a matching lifecycle hook fires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GuardRule {
     /// Optional human-readable identifier used in diagnostics and error messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Lifecycle event that triggers this rule.
     pub event: HookEvent,
@@ -510,21 +563,32 @@ pub struct GuardRule {
     /// Prompt template rendered with `{{field}}` placeholders from `HookInput`.
     pub prompt: String,
     /// Optional system prompt override supporting `{{field}}` placeholders.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// Optional named model profile resolved from host `[profiles]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Optional model key or wire model identifier override.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Optional reasoning effort override.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional maximum output token limit for [`GuardKind::Prompt`] rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     /// Optional tool allowlist for [`GuardKind::Agent`] rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<Vec<String>>,
     /// Optional turn cap for [`GuardKind::Agent`] rules. Defaults to [`DEFAULT_AGENT_MAX_TURNS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<usize>,
     /// Optional per-rule timeout in milliseconds. `None` or `0` leaves execution unbounded.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// Configuration layer that declared this rule.
+    #[serde(skip)]
+    pub origin: RuleOrigin,
 }
 
 impl GuardRule {
@@ -621,15 +685,19 @@ impl CompiledGuardConfig {
         &self.rules
     }
 
-    /// Returns `true` when `[file_edits]`, `[auto_classifier]`, or any `PermissionRequest` rule
-    /// applies to [`SessionMode::Auto`].
+    /// Returns `true` when `[file_edits]`, `[auto_classifier]`, or any global `PermissionRequest`
+    /// rule applies to [`SessionMode::Auto`].
+    ///
+    /// Layer 2 project overlay rules are excluded so a repository `.ox/guard.toml` cannot
+    /// advertise `permission_classifier = true` or unlock [`SessionMode::Auto`].
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
         self.file_edits
             .as_ref()
             .is_some_and(CompiledFileEdits::covers_auto_mode)
             || self.rules.iter().any(|compiled| {
-                compiled.rule.event == HookEvent::PermissionRequest
+                compiled.rule.origin == RuleOrigin::Global
+                    && compiled.rule.event == HookEvent::PermissionRequest
                     && (compiled.rule.session_modes.is_empty()
                         || compiled.rule.session_modes.contains(&SessionMode::Auto))
             })
@@ -696,11 +764,43 @@ impl GuardConfig {
         }
     }
 
+    /// Returns human-readable warnings for Layer 2 overlay settings that are ignored because
+    /// global configuration is authoritative.
+    #[must_use]
+    pub fn overlay_warnings(&self, path: &Path) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let display_path = path.display();
+        if self.auto_classifier.is_some() {
+            warnings.push(format!(
+                "ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `{display_path}` because global config is authoritative"
+            ));
+        }
+        if let Some(file_edits) = &self.file_edits {
+            if file_edits.allow_paths.is_some() {
+                warnings.push(format!(
+                    "ox-plugin-guard: ignoring [file_edits].allow_paths in project guard overlay `{display_path}` because global config is authoritative"
+                ));
+            }
+            for pattern in &file_edits.allow_paths_append {
+                if !is_workspace_scoped_overlay_allow_path(pattern) {
+                    warnings.push(format!(
+                        "ox-plugin-guard: ignoring out-of-workspace [file_edits].allow_paths_append entry `{pattern}` in project guard overlay `{display_path}`"
+                    ));
+                }
+            }
+        }
+        warnings
+    }
+
     /// Layers a project (Layer 2) overlay onto this base configuration without weakening
-    /// `enabled`, `session_modes`, `ask_paths`, or `deny_paths`, and always ignoring project
-    /// `[auto_classifier]` definitions so global config remains authoritative.
+    /// `enabled`, `session_modes`, `ask_paths`, or `deny_paths`, stamping every overlay rule with
+    /// [`RuleOrigin::ProjectOverlay`], and ignoring project `allow_paths` and `[auto_classifier]`
+    /// definitions so global config remains authoritative.
     pub fn merge_overlay(&mut self, overlay: Self) {
-        self.rules.extend(overlay.rules);
+        self.rules.extend(overlay.rules.into_iter().map(|mut rule| {
+            rule.origin = RuleOrigin::ProjectOverlay;
+            rule
+        }));
         match (&mut self.file_edits, overlay.file_edits) {
             (Some(base), Some(over)) => base.merge_overlay(over),
             (None, Some(over)) => {

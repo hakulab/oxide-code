@@ -15,7 +15,7 @@ mod verdict;
 pub use self::config::{
     AutoClassifierConfig, DEFAULT_AGENT_MAX_TURNS, DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS,
     DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS, FileEditsConfig, GuardConfig, GuardErrorPolicy, GuardKind,
-    GuardRule,
+    GuardRule, RuleOrigin,
 };
 pub use self::file_edits::{CompiledFileEdits, FileEditsDecision};
 pub use self::server::{serve, serve_with_overlays};

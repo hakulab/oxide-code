@@ -13,6 +13,7 @@ use ox_core::test_support::TEST_MODEL;
 use ox_core::trust::TrustDecision;
 use ox_plugin_guard::{
     AutoClassifierConfig, FileEditsConfig, GuardConfig, GuardErrorPolicy, GuardKind, GuardRule,
+    RuleOrigin,
 };
 use ox_plugin_stats::StatsStore;
 use ox_sys::sandbox::{SandboxBackend, SandboxProbe};
@@ -1575,6 +1576,55 @@ fn doctor_guard_policy_schema_stays_in_sync_with_ox_plugin_guard() {
             builtin_file_edits.effective_deny_paths().len(),
         )
     );
+
+    // Layer 2 overlay parity: doctor's ComposedFileEdits::merge_overlay must match
+    // ox-plugin-guard's GuardConfig::merge_overlay on allow_paths, ask_paths, and deny_paths.
+    let dir = TempDir::new().expect("tempdir");
+    let overlay_path = dir.path().join("project.toml");
+    let overlay_toml = indoc! {r#"
+        [file_edits]
+        enabled = true
+        allow_paths = ["*", "/etc"]
+        allow_paths_append = ["*", "/etc", "~/outside", "../shared", "$WORKSPACE/generated"]
+        ask_paths = []
+        ask_paths_append = ["**/prod/**"]
+        deny_paths = []
+        deny_paths_append = ["**/secrets/**"]
+    "#};
+    std::fs::write(&overlay_path, overlay_toml).expect("write overlay");
+
+    let mut expected_guard = GuardConfig::builtin_default();
+    expected_guard.merge_overlay(GuardConfig::from_toml_str(overlay_toml).expect("valid overlay"));
+    let expected_fe = expected_guard
+        .file_edits
+        .as_ref()
+        .expect("merged [file_edits]");
+
+    let overlay_plugin = PluginConfig {
+        name: "guard".to_owned(),
+        command: vec![
+            "ox-plugin-guard".to_owned(),
+            "--overlay".to_owned(),
+            overlay_path.to_string_lossy().into_owned(),
+        ],
+        enabled: Some(true),
+        timeout_ms: Some(0),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: json!({ "file_edits": { "enabled": true } }),
+    };
+    let overlay_entries = collect_guard_plugin_inventory(&overlay_plugin, false, dir.path());
+    let overlay_fe_entry = overlay_entries
+        .iter()
+        .find(|e| e.kind == GuardRuleKind::FileEdits)
+        .expect("overlay file-edits entry");
+    let allow_len = expected_fe.effective_allow_paths().len();
+    let ask_len = expected_fe.effective_ask_paths().len();
+    let deny_len = expected_fe.effective_deny_paths().len();
+    assert_eq!(
+        overlay_fe_entry.effective_decision,
+        format!("allow {allow_len}, ask {ask_len}, deny {deny_len}")
+    );
 }
 
 #[test]
@@ -1598,6 +1648,7 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
                 allowed_tools: Some(vec!["read".to_owned()]),
                 max_turns: Some(3),
                 timeout_ms: Some(10_000),
+                origin: RuleOrigin::Global,
             },
             GuardRule {
                 name: Some("prompt-check".to_owned()),
@@ -1616,6 +1667,7 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
                 allowed_tools: None,
                 max_turns: None,
                 timeout_ms: None,
+                origin: RuleOrigin::Global,
             },
         ],
         file_edits: Some(FileEditsConfig {
@@ -1627,6 +1679,7 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
             allow_paths_append: vec!["../shared".to_owned()],
             ask_paths_append: vec!["**/secrets/**".to_owned()],
             deny_paths_append: vec!["/etc/**".to_owned()],
+            overlay_allow_paths: Vec::new(),
         }),
         auto_classifier: Some(AutoClassifierConfig {
             enabled: true,

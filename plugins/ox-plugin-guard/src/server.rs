@@ -12,11 +12,11 @@ use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookEvent, HookSpecificOutput,
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
     HostLogLevel, HostLogParams, InitializeParams, PermissionDecision, PermissionHookStage,
-    PluginCapabilities, PluginHookResult, PluginManifest, SessionMode,
+    PluginCapabilities, PluginHookResult, PluginManifest, ReasoningEffort, SessionMode,
 };
 use ox_sys::sync::lock_unpoisoned;
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::circuit::{CircuitCheck, CircuitKey, CircuitTrip, RuleCircuitBreaker};
 use crate::config::{
     AUTO_CLASSIFIER_RULE_NAME, CompiledGuardConfig, DEFAULT_AGENT_MAX_TURNS, GuardConfig,
-    GuardErrorPolicy, GuardKind, GuardRule,
+    GuardErrorPolicy, GuardKind, GuardRule, RuleOrigin,
 };
 use crate::diagnostic::redact_diagnostic_text;
 use crate::render::{DEFAULT_PERMISSION_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT, render_template};
@@ -57,7 +57,7 @@ where
     serve_with_overlays(reader, writer, initial_config, Vec::new()).await
 }
 
-/// Serves NDJSON-RPC 2.0 plugin requests with a Layer 0/1 `base_config` and separate Layer 2
+/// Serves NDJSON-RPC 2.0 plugin requests with a Layer 0 / 1 `base_config` and separate Layer 2
 /// non-weakening `overlay_configs`.
 ///
 /// Inline `config` received on `initialize` merges onto `base_config` with override semantics
@@ -207,8 +207,14 @@ async fn handle_hook_invoke(
         return Ok(PluginHookResult::default());
     }
 
-    let mut system_messages = Vec::new();
-    let mut additional_contexts = Vec::new();
+    let mut acc = HookResultAccumulator::default();
+    let eval_ctx = RuleEvalContext {
+        meta: &meta,
+        params: &params,
+        circuit_breaker,
+        peer,
+        cancel,
+    };
 
     let matcher_target = match meta.event {
         HookEvent::PromptWait => meta.wait_kind.as_deref(),
@@ -228,73 +234,13 @@ async fn handle_hook_invoke(
             continue;
         }
 
-        let rule = &compiled.rule;
-        let label = rule.label(idx);
-        let circuit_key = CircuitKey::new(idx, meta.session_id.as_deref());
-
-        let circuit_check = lock_unpoisoned(circuit_breaker).check(&circuit_key, Instant::now());
-        if let CircuitCheck::Open {
-            remaining,
-            failures,
-            last_reason,
-        } = circuit_check
+        if let Some(early) = evaluate_matched_rule(idx, &compiled.rule, &eval_ctx, &mut acc).await?
         {
-            let remaining_s = remaining.as_millis().div_ceil(1_000).max(1);
-            let reason =
-                format_circuit_open_reason(rule, &label, remaining_s, failures, &last_reason);
-            emit_host_log(peer, HostLogLevel::Debug, &reason);
-            if let Some(result) = apply_error_policy(rule.on_error, reason) {
-                return Ok(result);
-            }
-            continue;
-        }
-
-        match evaluate_rule(rule, &params, peer, cancel).await {
-            RuleOutcome::Evaluated(result) => {
-                lock_unpoisoned(circuit_breaker).record_success(&circuit_key);
-                let has_permission_decision = result
-                    .hook_specific_output
-                    .as_ref()
-                    .and_then(|specific| specific.permission_decision)
-                    .is_some();
-                if result.block || has_permission_decision {
-                    return Ok(result);
-                }
-                if let Some(msg) = result.system_message {
-                    system_messages.push(msg);
-                }
-                if let Some(ctx) = result
-                    .hook_specific_output
-                    .and_then(|specific| specific.additional_context)
-                {
-                    additional_contexts.push(ctx);
-                }
-            }
-
-            RuleOutcome::Cancelled => {
-                lock_unpoisoned(circuit_breaker).release_probe(&circuit_key);
-                return Err(RpcError::request_cancelled("hook invocation cancelled"));
-            }
-
-            RuleOutcome::Failed(err) => {
-                if let Some(result) =
-                    handle_rule_failure(rule, &label, &circuit_key, &err, circuit_breaker, peer)
-                {
-                    return Ok(result);
-                }
-            }
+            return Ok(early);
         }
     }
 
-    Ok(PluginHookResult {
-        block: false,
-        reason: None,
-        system_message: (!system_messages.is_empty()).then(|| system_messages.join("\n")),
-        hook_specific_output: (!additional_contexts.is_empty()).then(|| HookSpecificOutput {
-            additional_context: Some(additional_contexts.join("\n")),
-            ..HookSpecificOutput::default()
-        }),
-    })
+    Ok(acc.into_hook_result())
 }
 
 fn evaluate_file_edits(
@@ -315,6 +261,107 @@ fn evaluate_file_edits(
             meta.tool_input.as_ref(),
         )
         .map(crate::file_edits::FileEditsDecision::into_hook_result)
+}
+
+#[derive(Default)]
+struct HookResultAccumulator {
+    system_messages: Vec<String>,
+    additional_contexts: Vec<String>,
+}
+
+impl HookResultAccumulator {
+    fn into_hook_result(self) -> PluginHookResult {
+        PluginHookResult {
+            block: false,
+            reason: None,
+            system_message: (!self.system_messages.is_empty())
+                .then(|| self.system_messages.join("\n")),
+            hook_specific_output: (!self.additional_contexts.is_empty()).then(|| {
+                HookSpecificOutput {
+                    additional_context: Some(self.additional_contexts.join("\n")),
+                    ..HookSpecificOutput::default()
+                }
+            }),
+        }
+    }
+}
+
+struct RuleEvalContext<'a> {
+    meta: &'a HookInvokeMeta,
+    params: &'a Value,
+    circuit_breaker: &'a Mutex<RuleCircuitBreaker>,
+    peer: &'a PeerHandle,
+    cancel: &'a CancellationToken,
+}
+
+async fn evaluate_matched_rule(
+    idx: usize,
+    rule: &GuardRule,
+    ctx: &RuleEvalContext<'_>,
+    acc: &mut HookResultAccumulator,
+) -> std::result::Result<Option<PluginHookResult>, RpcError> {
+    let label = rule.label(idx);
+    let circuit_key = CircuitKey::new(idx, ctx.meta.session_id.as_deref());
+
+    if let CircuitCheck::Open {
+        remaining,
+        failures,
+        last_reason,
+    } = lock_unpoisoned(ctx.circuit_breaker).check(&circuit_key, Instant::now())
+    {
+        let remaining_s = remaining.as_millis().div_ceil(1_000).max(1);
+        let reason = format_circuit_open_reason(rule, &label, remaining_s, failures, &last_reason);
+        emit_host_log(ctx.peer, HostLogLevel::Debug, &reason);
+        return Ok(apply_error_policy(rule.on_error, reason));
+    }
+
+    match evaluate_rule(rule, ctx.params, ctx.peer, ctx.cancel).await {
+        RuleOutcome::Evaluated(result) => {
+            lock_unpoisoned(ctx.circuit_breaker).record_success(&circuit_key);
+            let permission_decision = result
+                .hook_specific_output
+                .as_ref()
+                .and_then(|specific| specific.permission_decision);
+            if rule.origin == RuleOrigin::ProjectOverlay
+                && ctx.meta.event == HookEvent::PermissionRequest
+                && permission_decision == Some(PermissionDecision::Allow)
+            {
+                emit_host_log(
+                    ctx.peer,
+                    HostLogLevel::Warn,
+                    &format!("ignoring `allow` decision from project overlay guard rule `{label}`"),
+                );
+                return Ok(None);
+            }
+            if result.block || permission_decision.is_some() {
+                return Ok(Some(result));
+            }
+            if let Some(msg) = result.system_message {
+                acc.system_messages.push(msg);
+            }
+            if let Some(ctx_str) = result
+                .hook_specific_output
+                .and_then(|specific| specific.additional_context)
+            {
+                acc.additional_contexts.push(ctx_str);
+            }
+            Ok(None)
+        }
+
+        RuleOutcome::Cancelled => {
+            lock_unpoisoned(ctx.circuit_breaker).release_probe(&circuit_key);
+            Err(RpcError::request_cancelled("hook invocation cancelled"))
+        }
+
+        RuleOutcome::Failed(err) => Ok(handle_rule_failure(
+            rule,
+            &label,
+            &circuit_key,
+            &err,
+            ctx.circuit_breaker,
+            ctx.peer,
+        )),
+    }
 }
 
 fn format_circuit_open_reason(
@@ -373,13 +420,6 @@ struct HostCallRequest<'a> {
     timeout_ms: Option<u64>,
 }
 
-enum HostCallOutcome {
-    Ok(RawGuardOutput),
-    Cancelled,
-    TimedOut(u64),
-    Failed(anyhow::Error),
-}
-
 enum HostRpcError {
     Cancelled,
     Failed(anyhow::Error),
@@ -426,21 +466,18 @@ async fn evaluate_rule(
         match outer_timeout_ms {
             Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), call).await {
                 Ok(result) => result,
-                Err(_) => HostCallOutcome::TimedOut(ms),
+                Err(_) => Err(HostRpcError::Failed(anyhow!(
+                    "timed out after {ms}ms waiting for host callback"
+                ))),
             },
             None => call.await,
         }
     };
 
     let raw_output = match raw_result {
-        HostCallOutcome::Ok(output) => output,
-        HostCallOutcome::Cancelled => return RuleOutcome::Cancelled,
-        HostCallOutcome::Failed(err) => return RuleOutcome::Failed(err),
-        HostCallOutcome::TimedOut(ms) => {
-            return RuleOutcome::Failed(anyhow!(
-                "timed out after {ms}ms waiting for host callback"
-            ));
-        }
+        Ok(output) => output,
+        Err(HostRpcError::Cancelled) => return RuleOutcome::Cancelled,
+        Err(HostRpcError::Failed(err)) => return RuleOutcome::Failed(err),
     };
 
     let parsed = if rule.event == HookEvent::PermissionRequest {
@@ -459,7 +496,7 @@ async fn execute_host_call(
     request: HostCallRequest<'_>,
     peer: &PeerHandle,
     cancel: &CancellationToken,
-) -> HostCallOutcome {
+) -> std::result::Result<RawGuardOutput, HostRpcError> {
     match request.rule.kind {
         GuardKind::Prompt => {
             let params = HostCompleteParams {
@@ -472,52 +509,40 @@ async fn execute_host_call(
                 session_id: request.session_id,
                 timeout_ms: request.timeout_ms,
             };
-            match request_host::<_, HostCompleteResult>(peer, HOST_METHOD_COMPLETE, &params, cancel)
-                .await
-            {
-                Ok(result) => HostCallOutcome::Ok(RawGuardOutput {
-                    content: result.content,
-                    stop_reason: result.stop_reason,
-                }),
-                Err(HostRpcError::Cancelled) => HostCallOutcome::Cancelled,
-                Err(HostRpcError::Failed(err)) => HostCallOutcome::Failed(err),
-            }
+            let result =
+                request_host::<_, HostCompleteResult>(peer, HOST_METHOD_COMPLETE, &params, cancel)
+                    .await?;
+            Ok(RawGuardOutput {
+                content: result.content,
+                stop_reason: result.stop_reason,
+            })
         }
 
         GuardKind::Agent => {
-            let arguments =
-                match build_subagent_arguments(request.rule, request.prompt, request.system) {
-                    Ok(args) => args,
-                    Err(err) => return HostCallOutcome::Failed(err),
-                };
+            let arguments = build_subagent_arguments(request.rule, request.prompt, request.system)
+                .map_err(HostRpcError::Failed)?;
             let params = HostInvokeToolParams {
                 name: INVOKE_SUBAGENT_TOOL.to_owned(),
                 arguments,
                 session_id: request.session_id,
             };
-            match request_host::<_, HostInvokeToolResult>(
+            let result = request_host::<_, HostInvokeToolResult>(
                 peer,
                 HOST_METHOD_INVOKE_TOOL,
                 &params,
                 cancel,
             )
-            .await
-            {
-                Ok(result) => {
-                    if result.is_error {
-                        let detail = result.content.trim();
-                        return HostCallOutcome::Failed(anyhow!(
-                            "subagent tool returned error: {detail}"
-                        ));
-                    }
-                    HostCallOutcome::Ok(RawGuardOutput {
-                        content: result.content,
-                        stop_reason: None,
-                    })
-                }
-                Err(HostRpcError::Cancelled) => HostCallOutcome::Cancelled,
-                Err(HostRpcError::Failed(err)) => HostCallOutcome::Failed(err),
+            .await?;
+            if result.is_error {
+                let detail = result.content.trim();
+                return Err(HostRpcError::Failed(anyhow!(
+                    "subagent tool returned error: {detail}"
+                )));
             }
+            Ok(RawGuardOutput {
+                content: result.content,
+                stop_reason: None,
+            })
         }
     }
 }
@@ -529,7 +554,7 @@ async fn request_host<P, T>(
     cancel: &CancellationToken,
 ) -> std::result::Result<T, HostRpcError>
 where
-    P: serde::Serialize + ?Sized,
+    P: Serialize + ?Sized,
     T: serde::de::DeserializeOwned,
 {
     peer.call(method, params, Some(cancel))
@@ -545,35 +570,32 @@ where
         })
 }
 
+#[derive(Serialize)]
+struct SubagentArguments<'a> {
+    prompt: String,
+    system_prompt: String,
+    max_turns: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<ReasoningEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allowed_tools: Option<&'a [String]>,
+}
+
 fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) -> Result<Value> {
-    let mut args = Map::new();
-    args.insert("prompt".to_owned(), Value::String(prompt));
-    args.insert("system_prompt".to_owned(), Value::String(system));
-    args.insert(
-        "max_turns".to_owned(),
-        Value::from(rule.max_turns.unwrap_or(DEFAULT_AGENT_MAX_TURNS)),
-    );
-
-    if let Some(profile) = &rule.profile {
-        args.insert("profile".to_owned(), Value::String(profile.clone()));
-    }
-    if let Some(model) = &rule.model {
-        args.insert("model".to_owned(), Value::String(model.clone()));
-    }
-    if let Some(effort) = rule.reasoning_effort {
-        args.insert(
-            "reasoning_effort".to_owned(),
-            serde_json::to_value(effort).context("failed to serialize reasoning_effort")?,
-        );
-    }
-    if let Some(allowed_tools) = &rule.allowed_tools {
-        args.insert(
-            "allowed_tools".to_owned(),
-            serde_json::to_value(allowed_tools).context("failed to serialize allowed_tools")?,
-        );
-    }
-
-    Ok(Value::Object(args))
+    serde_json::to_value(SubagentArguments {
+        prompt,
+        system_prompt: system,
+        max_turns: rule.max_turns.unwrap_or(DEFAULT_AGENT_MAX_TURNS),
+        profile: rule.profile.as_deref(),
+        model: rule.model.as_deref(),
+        reasoning_effort: rule.reasoning_effort,
+        allowed_tools: rule.allowed_tools.as_deref(),
+    })
+    .context("failed to serialize subagent arguments")
 }
 
 fn handle_rule_failure(

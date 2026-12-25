@@ -92,6 +92,7 @@ Invokes another tool registered in the host tool registry after passing through 
 
 - `PreToolUse` hooks run before permission evaluation and tool execution. A hook may rewrite `arguments` (passed to both the permission gate and the target tool) or block the call (`is_error: true`). Any `system_message` returned by a `PreToolUse` hook is omitted from `host/invoke_tool` results to preserve structured tool outputs.
 - `is_error` defaults to `false` when omitted, and denied or unapproved calls return `is_error: true`.
+- Foreground non-persistent `invoke_subagent` calls are treated as read-only when they select a `read_only` profile or a non-empty `allowed_tools` allowlist of registered read-only tools. In `Plan` mode, those calls run with the child spawner pinned to `SessionMode::Plan`.
 - To prevent re-entrant deadlocks and recursive `Stop` loops, the host excludes the calling plugin from the `PreToolUse` and permission hook runner and from spawned child hook runners on `invoke_subagent` (with `max_stop_blocks = 0`).
 
 Request:

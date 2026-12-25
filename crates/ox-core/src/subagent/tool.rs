@@ -24,7 +24,7 @@ use crate::client::ReasoningEffort;
 use crate::config::AgentProfile;
 use crate::mailbox::{ROOT_PEER_ID, peer_name_from_agent_id};
 use crate::message::ToolSpec;
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// Tool name registered by [`InvokeSubagentTool`].
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
@@ -473,6 +473,57 @@ impl Tool for InvokeSubagentTool {
         Ok(self
             .execute_foreground_direct(ctx, spec, parsed.description.as_deref())
             .await)
+    }
+}
+
+impl AgentSpawner {
+    /// Returns `true` when `arguments` describe a foreground, non-persistent `invoke_subagent`
+    /// call whose effective tool set is provably read-only against `tools`.
+    ///
+    /// Returns `true` when neither `background` nor `persistent` is `true`, any named profile
+    /// exists in this spawner, and either the resolved profile declares `read_only = true` or the
+    /// effective `allowed_tools` (intersected with any profile `tools` list) is non-empty and
+    /// every named tool is registered in `tools` with `read_only == true`.
+    #[must_use]
+    pub fn is_read_only_invocation(&self, arguments: &Value, tools: &ToolRegistry) -> bool {
+        let Ok(parsed) = InvokeSubagentArgs::deserialize(arguments) else {
+            return false;
+        };
+        if parsed.background == Some(true) || parsed.persistent == Some(true) {
+            return false;
+        }
+
+        let profile = match parsed.profile.as_deref() {
+            Some(raw) => {
+                let name = raw.trim();
+                if name.is_empty() {
+                    return false;
+                }
+                let Some(found) = self.profiles.get(name) else {
+                    return false;
+                };
+                Some(found)
+            }
+            None => None,
+        };
+
+        if profile.is_some_and(|p| p.read_only) {
+            return true;
+        }
+
+        let effective_tools = intersect_allowed_tools(
+            profile.and_then(|p| p.tools.as_deref()),
+            parsed.allowed_tools,
+        );
+        let Some(effective_tools) = effective_tools else {
+            return false;
+        };
+        !effective_tools.is_empty()
+            && effective_tools.iter().all(|tool_name| {
+                tools
+                    .get(tool_name)
+                    .is_some_and(|tool| tool.spec().read_only)
+            })
     }
 }
 

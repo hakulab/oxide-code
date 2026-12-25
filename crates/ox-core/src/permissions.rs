@@ -166,7 +166,7 @@ pub async fn evaluate_pre_tool_use(
         .with_session_mode(ctx.session_mode)
         .with_tool_read_only(read_only);
 
-    match ctx.hooks.run(&pre_input).await {
+    match ctx.hooks.run_cancellable(&pre_input, ctx.cancel).await {
         HookOutcome::Block { reason } => PreToolUseDecision::Block {
             message: format!("Blocked by hook: {reason}"),
         },

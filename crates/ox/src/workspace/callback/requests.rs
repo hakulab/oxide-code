@@ -23,15 +23,39 @@ use serde_json::Value;
 
 use super::WorkspaceHostCallback;
 
+struct LiveToolTargets {
+    tools: Option<Arc<ToolRegistry>>,
+    base_spawner: Option<AgentSpawner>,
+    team: Option<Arc<TeamHandle>>,
+}
+
+impl LiveToolTargets {
+    fn resolve(
+        is_subagent: bool,
+        tools: Option<Arc<ToolRegistry>>,
+        base_spawner: Option<AgentSpawner>,
+        team: Option<Arc<TeamHandle>>,
+    ) -> Self {
+        let subagent_allowed = is_subagent
+            && tools
+                .as_ref()
+                .is_some_and(|registry| registry.get(INVOKE_SUBAGENT_TOOL_NAME).is_some());
+        let base_spawner = subagent_allowed.then_some(base_spawner).flatten();
+        let team = base_spawner.is_some().then_some(team).flatten();
+        Self {
+            tools,
+            base_spawner,
+            team,
+        }
+    }
+}
+
 struct ResolvedInvokeToolContext {
     workdir: PathBuf,
     trusted: Option<bool>,
     hooks: HookRunner,
     handler: Option<Arc<dyn PermissionHandler>>,
     subagent_handler: Option<Arc<dyn PermissionHandler>>,
-    base_spawner: Option<AgentSpawner>,
-    team: Option<Arc<TeamHandle>>,
-    tools: Option<Arc<ToolRegistry>>,
     session_mode: Arc<RwLock<SessionMode>>,
 }
 
@@ -102,19 +126,28 @@ impl WorkspaceHostCallback {
         &self,
         plugin_name: &str,
         invoke: HostInvokeToolParams,
+        cancel: Option<CancellationToken>,
     ) -> Result<Value, RpcError> {
+        ensure_not_cancelled(cancel.as_ref())?;
+
+        let is_subagent = invoke.name == INVOKE_SUBAGENT_TOOL_NAME;
         let requested_session_id = invoke.session_id;
-        let resolved = self.resolve_invoke_tool_context(
+        let (resolved, initial_targets) = self.resolve_invoke_tool_context(
             plugin_name,
             requested_session_id.as_deref(),
-            invoke.name == INVOKE_SUBAGENT_TOOL_NAME,
+            is_subagent,
         );
         let session_id = requested_session_id
             .clone()
             .or_else(|| self.current_session_id());
         let session_mode = resolved.current_session_mode();
-        let read_only = resolve_invoke_tool_read_only(&invoke.name, resolved.tools.as_deref());
         let mut arguments = invoke.arguments;
+        let read_only = resolve_invoke_tool_read_only(
+            &invoke.name,
+            &arguments,
+            initial_targets.tools.as_deref(),
+            initial_targets.base_spawner.as_ref(),
+        );
 
         if session_mode == SessionMode::Plan && read_only != Some(true) {
             return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
@@ -130,23 +163,25 @@ impl WorkspaceHostCallback {
             user_prompt: None,
             model: None,
             provider: None,
-            cancel: None,
+            cancel: cancel.as_ref(),
         };
-        if let PreToolUseDecision::Block { message } =
-            evaluate_pre_tool_use(&pre_gate_ctx, &invoke.name, &mut arguments, read_only).await
-        {
+        let pre_decision =
+            evaluate_pre_tool_use(&pre_gate_ctx, &invoke.name, &mut arguments, read_only).await;
+        ensure_not_cancelled(cancel.as_ref())?;
+        if let PreToolUseDecision::Block { message } = pre_decision {
             return invoke_tool_error_json(message);
         }
 
-        // Re-read live mode and tool metadata after awaiting PreToolUse so a concurrent mode
-        // switch or plugin restart cannot bypass Plan or Manual enforcement.
+        // Re-read live mode, tools, and spawner after awaiting PreToolUse so a concurrent mode
+        // switch or plugin restart cannot bypass Plan or Manual enforcement or use a stale spawner.
         let session_mode = resolved.current_session_mode();
-        let live_tools = if resolved.base_spawner.is_some() {
-            None
-        } else {
-            self.resolve_live_tools(requested_session_id.as_deref())
-        };
-        let read_only = resolve_invoke_tool_read_only(&invoke.name, live_tools.as_deref());
+        let live_targets = self.resolve_live_targets(requested_session_id.as_deref(), is_subagent);
+        let read_only = resolve_invoke_tool_read_only(
+            &invoke.name,
+            &arguments,
+            live_targets.tools.as_deref(),
+            live_targets.base_spawner.as_ref(),
+        );
         if session_mode == SessionMode::Plan && read_only != Some(true) {
             return invoke_tool_error_json(format_plan_mode_tool_disabled(&invoke.name, false));
         }
@@ -158,6 +193,7 @@ impl WorkspaceHostCallback {
         let perm_request =
             PermissionRequest::new(&invoke.name, &arguments).with_read_only(read_only);
         let perm_outcome = evaluate_tool_permission(&perm_gate_ctx, &perm_request).await;
+        ensure_not_cancelled(cancel.as_ref())?;
         if perm_outcome.decision != PermissionDecision::Allow {
             return invoke_tool_error_json(format_permission_denied(
                 perm_outcome.decision,
@@ -165,46 +201,16 @@ impl WorkspaceHostCallback {
             ));
         }
 
-        let ctx = build_invoke_tool_context(resolved.workdir, resolved.trusted, session_id);
-        let outcome = if let Some(mut spawner) = resolved.base_spawner {
-            spawner = spawner.with_hooks(resolved.hooks).with_max_stop_blocks(0);
-            if let Some(handler) = resolved.subagent_handler.or(resolved.handler) {
-                spawner = spawner.with_permission_handler(handler);
-            }
-            let tool = match resolved.team {
-                Some(team) => InvokeSubagentTool::with_team(spawner, team),
-                None => InvokeSubagentTool::new(spawner),
-            };
-            tool.execute(&ctx, arguments).await
-        } else {
-            let Some(tools) = live_tools else {
-                return Err(RpcError::internal_error("tool registry is not initialized"));
-            };
-            let Some(tool) = tools.get(&invoke.name) else {
-                return Err(RpcError::invalid_params(format!(
-                    "tool not found: {}",
-                    invoke.name
-                )));
-            };
-            tool.execute(&ctx, arguments).await
-        };
-
-        let result = match outcome {
-            Ok(mut output) => {
-                cleanup_invoke_tool_snapshots(std::mem::take(&mut output.file_changes)).await;
-                HostInvokeToolResult {
-                    content: output.content,
-                    is_error: output.is_error,
-                }
-            }
-            Err(err) => HostInvokeToolResult {
-                content: err.to_string(),
-                is_error: true,
-            },
-        };
-        serde_json::to_value(result).map_err(|err| {
-            RpcError::internal_error(format!("failed to serialize tool result: {err}"))
+        execute_resolved_tool(ResolvedToolDispatch {
+            resolved,
+            live_targets,
+            tool_name: &invoke.name,
+            arguments,
+            session_id,
+            session_mode,
+            cancel,
         })
+        .await
     }
 
     pub(super) async fn handle_complete(
@@ -321,26 +327,26 @@ impl WorkspaceHostCallback {
         plugin_name: &str,
         session_id: Option<&str>,
         is_subagent: bool,
-    ) -> ResolvedInvokeToolContext {
-        let session_ctx = self.session_context(session_id);
-        if let Some(ctx) = session_ctx {
+    ) -> (ResolvedInvokeToolContext, LiveToolTargets) {
+        if let Some(ctx) = self.session_context(session_id) {
             let hooks = ctx.context.hooks.without_plugin(plugin_name);
-            let subagent_allowed =
-                is_subagent && ctx.context.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
-            let base_spawner = subagent_allowed.then_some(ctx.context.base_spawner);
-            let team = base_spawner.is_some().then_some(ctx.context.team).flatten();
-            let tools = base_spawner.is_none().then_some(ctx.context.tools);
-            ResolvedInvokeToolContext {
-                workdir: ctx.context.workdir,
-                trusted: ctx.context.trusted,
-                hooks,
-                handler: Some(ctx.permission_handler),
-                subagent_handler: ctx.context.subagent_permission_handler,
-                base_spawner,
-                team,
-                tools,
-                session_mode: ctx.context.session_mode,
-            }
+            let targets = LiveToolTargets::resolve(
+                is_subagent,
+                Some(ctx.context.tools),
+                Some(ctx.context.base_spawner),
+                ctx.context.team,
+            );
+            (
+                ResolvedInvokeToolContext {
+                    workdir: ctx.context.workdir,
+                    trusted: ctx.context.trusted,
+                    hooks,
+                    handler: Some(ctx.permission_handler),
+                    subagent_handler: ctx.context.subagent_permission_handler,
+                    session_mode: ctx.context.session_mode,
+                },
+                targets,
+            )
         } else {
             let state = self.read_state();
             let hooks = state
@@ -348,50 +354,67 @@ impl WorkspaceHostCallback {
                 .as_ref()
                 .map(|runner| runner.without_plugin(plugin_name))
                 .unwrap_or_default();
-            let subagent_allowed = is_subagent
-                && state
-                    .tools
-                    .as_ref()
-                    .is_some_and(|tools| tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some());
-            let base_spawner = subagent_allowed
-                .then(|| state.base_spawner.clone())
-                .flatten();
-            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
-            let tools = base_spawner
-                .is_none()
-                .then(|| state.tools.clone())
-                .flatten();
-            ResolvedInvokeToolContext {
-                workdir: state.workdir.clone(),
-                trusted: state.trusted,
-                hooks,
-                handler: state.permission_handler.clone(),
-                subagent_handler: None,
-                base_spawner,
-                team,
-                tools,
-                session_mode: Arc::clone(&state.session_mode),
-            }
+            let targets = LiveToolTargets::resolve(
+                is_subagent,
+                state.tools.clone(),
+                state.base_spawner.clone(),
+                state.team.clone(),
+            );
+            (
+                ResolvedInvokeToolContext {
+                    workdir: state.workdir.clone(),
+                    trusted: state.trusted,
+                    hooks,
+                    handler: state.permission_handler.clone(),
+                    subagent_handler: None,
+                    session_mode: Arc::clone(&state.session_mode),
+                },
+                targets,
+            )
         }
     }
 
-    fn resolve_live_tools(&self, session_id: Option<&str>) -> Option<Arc<ToolRegistry>> {
+    fn resolve_live_targets(&self, session_id: Option<&str>, is_subagent: bool) -> LiveToolTargets {
         if let Some(ctx) = self.session_context(session_id) {
-            Some(ctx.context.tools)
+            LiveToolTargets::resolve(
+                is_subagent,
+                Some(ctx.context.tools),
+                Some(ctx.context.base_spawner),
+                ctx.context.team,
+            )
         } else {
-            self.read_state().tools.clone()
+            let state = self.read_state();
+            LiveToolTargets::resolve(
+                is_subagent,
+                state.tools.clone(),
+                state.base_spawner.clone(),
+                state.team.clone(),
+            )
         }
     }
 }
 
-fn resolve_invoke_tool_read_only(name: &str, tools: Option<&ToolRegistry>) -> Option<bool> {
-    if name == INVOKE_SUBAGENT_TOOL_NAME {
-        Some(false)
-    } else {
-        tools
-            .and_then(|registry| registry.get(name))
-            .map(|tool| tool.spec().read_only)
+fn ensure_not_cancelled(cancel: Option<&CancellationToken>) -> Result<(), RpcError> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(RpcError::request_cancelled("tool invocation cancelled"));
     }
+    Ok(())
+}
+
+fn resolve_invoke_tool_read_only(
+    name: &str,
+    arguments: &Value,
+    tools: Option<&ToolRegistry>,
+    base_spawner: Option<&AgentSpawner>,
+) -> Option<bool> {
+    if name == INVOKE_SUBAGENT_TOOL_NAME {
+        return Some(base_spawner.zip(tools).is_some_and(|(spawner, registry)| {
+            spawner.is_read_only_invocation(arguments, registry)
+        }));
+    }
+    tools
+        .and_then(|registry| registry.get(name))
+        .map(|tool| tool.spec().read_only)
 }
 
 fn invoke_tool_error_json(content: String) -> Result<Value, RpcError> {
@@ -403,10 +426,78 @@ fn invoke_tool_error_json(content: String) -> Result<Value, RpcError> {
         .map_err(|err| RpcError::internal_error(format!("failed to serialize tool result: {err}")))
 }
 
+struct ResolvedToolDispatch<'a> {
+    resolved: ResolvedInvokeToolContext,
+    live_targets: LiveToolTargets,
+    tool_name: &'a str,
+    arguments: Value,
+    session_id: Option<String>,
+    session_mode: SessionMode,
+    cancel: Option<CancellationToken>,
+}
+
+async fn execute_resolved_tool(dispatch: ResolvedToolDispatch<'_>) -> Result<Value, RpcError> {
+    let ctx = build_invoke_tool_context(
+        dispatch.resolved.workdir,
+        dispatch.resolved.trusted,
+        dispatch.session_id,
+        dispatch.cancel.clone(),
+    );
+    let outcome = if let Some(mut spawner) = dispatch.live_targets.base_spawner {
+        spawner = spawner
+            .with_hooks(dispatch.resolved.hooks)
+            .with_max_stop_blocks(0);
+        if dispatch.session_mode == SessionMode::Plan {
+            spawner = spawner.with_session_mode_handle(Arc::new(RwLock::new(SessionMode::Plan)));
+        }
+        if let Some(handler) = dispatch
+            .resolved
+            .subagent_handler
+            .or(dispatch.resolved.handler)
+        {
+            spawner = spawner.with_permission_handler(handler);
+        }
+        let tool = match dispatch.live_targets.team {
+            Some(team) => InvokeSubagentTool::with_team(spawner, team),
+            None => InvokeSubagentTool::new(spawner),
+        };
+        tool.execute(&ctx, dispatch.arguments).await
+    } else {
+        let Some(tools) = dispatch.live_targets.tools else {
+            return Err(RpcError::internal_error("tool registry is not initialized"));
+        };
+        let tool_name = dispatch.tool_name;
+        let Some(tool) = tools.get(tool_name) else {
+            return Err(RpcError::invalid_params(format!(
+                "tool not found: {tool_name}"
+            )));
+        };
+        tool.execute(&ctx, dispatch.arguments).await
+    };
+
+    let result = match outcome {
+        Ok(mut output) => {
+            cleanup_invoke_tool_snapshots(std::mem::take(&mut output.file_changes)).await;
+            HostInvokeToolResult {
+                content: output.content,
+                is_error: output.is_error,
+            }
+        }
+        Err(err) => HostInvokeToolResult {
+            content: err.to_string(),
+            is_error: true,
+        },
+    };
+    ensure_not_cancelled(dispatch.cancel.as_ref())?;
+    serde_json::to_value(result)
+        .map_err(|err| RpcError::internal_error(format!("failed to serialize tool result: {err}")))
+}
+
 fn build_invoke_tool_context(
     workdir: PathBuf,
     trusted: Option<bool>,
     session_id: Option<String>,
+    cancel: Option<CancellationToken>,
 ) -> ToolContext {
     let mut ctx = ToolContext::new(workdir);
     if let Some(trusted) = trusted {
@@ -414,6 +505,9 @@ fn build_invoke_tool_context(
     }
     if let Some(sid) = session_id {
         ctx = ctx.with_session_id(sid);
+    }
+    if let Some(cancel) = cancel {
+        ctx = ctx.with_cancel(cancel);
     }
     ctx
 }

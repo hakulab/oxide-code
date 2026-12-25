@@ -351,7 +351,8 @@ impl WorkspaceHostCallback {
                 self.handle_ask_permission(hook_plugin_name, perm).await
             }
             Some(HostRequest::InvokeTool(invoke)) => {
-                self.handle_invoke_tool(hook_plugin_name, invoke).await
+                self.handle_invoke_tool(hook_plugin_name, invoke, cancel)
+                    .await
             }
             Some(HostRequest::Complete(complete)) => self.handle_complete(complete, cancel).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),

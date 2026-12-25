@@ -58,6 +58,7 @@ impl FileEditsDecision {
 pub struct CompiledFileEdits {
     session_modes: Vec<SessionMode>,
     allow_paths: Vec<String>,
+    overlay_allow_paths: Vec<String>,
     ask_paths: Vec<String>,
     deny_paths: Vec<String>,
 }
@@ -72,8 +73,13 @@ impl CompiledFileEdits {
         Some(Self {
             session_modes: config.effective_session_modes(),
             allow_paths: config
-                .effective_allow_paths()
+                .effective_global_allow_paths()
                 .into_iter()
+                .map(|pattern| pattern.trim().to_owned())
+                .collect(),
+            overlay_allow_paths: config
+                .overlay_allow_paths
+                .iter()
                 .map(|pattern| pattern.trim().to_owned())
                 .collect(),
             ask_paths: config
@@ -199,6 +205,15 @@ impl CompiledFileEdits {
             }
         }
 
+        for pattern in &self.overlay_allow_paths {
+            if overlay_pattern_matches(pattern, &target, &canonical_cwd, canonical_home.as_deref())
+            {
+                return Some(FileEditsDecision::Allow {
+                    reason: format!("path matches [file_edits] allow_paths pattern `{pattern}`"),
+                });
+            }
+        }
+
         None
     }
 
@@ -220,18 +235,14 @@ fn pattern_matches(
     }
 
     if is_glob_pattern(pattern) {
-        let Some(glob_str) = build_canonical_glob(pattern, canonical_cwd, canonical_home) else {
-            return false;
-        };
-        let Ok(glob) = GlobBuilder::new(&glob_str)
-            .literal_separator(true)
-            .backslash_escape(true)
-            .case_insensitive(case_insensitive)
-            .build()
-        else {
-            return false;
-        };
-        return glob.compile_matcher().is_match(canonical_target);
+        return glob_matches(
+            pattern,
+            canonical_target,
+            canonical_cwd,
+            canonical_home,
+            case_insensitive,
+            false,
+        );
     }
 
     let Some(canonical_root) = resolve_pattern_root(pattern, canonical_cwd, canonical_home) else {
@@ -244,6 +255,57 @@ fn pattern_matches(
     }
 }
 
+fn overlay_pattern_matches(
+    pattern: &str,
+    canonical_target: &Path,
+    canonical_cwd: &Path,
+    canonical_home: Option<&Path>,
+) -> bool {
+    if pattern == "*" || !canonical_target.starts_with(canonical_cwd) {
+        return false;
+    }
+
+    if is_glob_pattern(pattern) {
+        return glob_matches(
+            pattern,
+            canonical_target,
+            canonical_cwd,
+            canonical_home,
+            false,
+            true,
+        );
+    }
+
+    let Some(canonical_root) = resolve_pattern_root(pattern, canonical_cwd, canonical_home) else {
+        return false;
+    };
+    canonical_root.starts_with(canonical_cwd) && canonical_target.starts_with(&canonical_root)
+}
+
+fn glob_matches(
+    pattern: &str,
+    canonical_target: &Path,
+    canonical_cwd: &Path,
+    canonical_home: Option<&Path>,
+    case_insensitive: bool,
+    confine_to_cwd: bool,
+) -> bool {
+    let Some(glob_str) =
+        build_canonical_glob(pattern, canonical_cwd, canonical_home, confine_to_cwd)
+    else {
+        return false;
+    };
+    let Ok(glob) = GlobBuilder::new(&glob_str)
+        .literal_separator(true)
+        .backslash_escape(true)
+        .case_insensitive(case_insensitive)
+        .build()
+    else {
+        return false;
+    };
+    glob.compile_matcher().is_match(canonical_target)
+}
+
 /// Returns `true` when `pattern` contains glob metacharacters (`*`, `?`, `[`, or `{`).
 pub(crate) fn is_glob_pattern(pattern: &str) -> bool {
     pattern.contains(['*', '?', '[', '{'])
@@ -253,12 +315,16 @@ fn build_canonical_glob(
     pattern: &str,
     canonical_cwd: &Path,
     canonical_home: Option<&Path>,
+    confine_to_cwd: bool,
 ) -> Option<String> {
     let (static_prefix, glob_suffix) = split_glob_prefix(pattern);
 
     match static_prefix {
         Some(prefix) => {
             let canonical_prefix = resolve_pattern_root(prefix, canonical_cwd, canonical_home)?;
+            if confine_to_cwd && !canonical_prefix.starts_with(canonical_cwd) {
+                return None;
+            }
             let escaped_prefix = escape_glob_literal(&canonical_prefix.to_string_lossy());
             if escaped_prefix.ends_with('/') {
                 Some(format!("{escaped_prefix}{glob_suffix}"))
@@ -266,7 +332,7 @@ fn build_canonical_glob(
                 Some(format!("{escaped_prefix}/{glob_suffix}"))
             }
         }
-        None if glob_suffix.starts_with("**/") => Some(glob_suffix.to_owned()),
+        None if glob_suffix.starts_with("**/") => (!confine_to_cwd).then(|| glob_suffix.to_owned()),
         None => {
             let escaped_cwd = escape_glob_literal(&canonical_cwd.to_string_lossy());
             if escaped_cwd.ends_with('/') {
@@ -811,6 +877,77 @@ mod tests {
                 "case `{label}` must not expand tilde against cwd"
             );
         }
+    }
+
+    #[test]
+    fn overlay_allow_paths_reject_symlink_escapes_to_outside_and_parent_dirs() {
+        let root = TempDir::new().expect("temp root");
+        let workspace = root.path().join("workspace");
+        let outside = TempDir::new().expect("outside temp dir");
+        fs::create_dir_all(workspace.join("src")).expect("create src");
+        fs::create_dir_all(workspace.join("other")).expect("create other");
+        fs::create_dir_all(workspace.join("generated")).expect("create generated");
+        fs::write(outside.path().join("secret.txt"), "secret").expect("write secret");
+
+        symlink(outside.path(), workspace.join("escape")).expect("symlink outside");
+        symlink(root.path(), workspace.join("parent_link")).expect("symlink parent");
+
+        let mut base = FileEditsConfig {
+            enabled: Some(true),
+            allow_paths: Some(vec!["$WORKSPACE/src".to_owned()]),
+            ..FileEditsConfig::default()
+        };
+        base.merge_overlay(FileEditsConfig {
+            allow_paths: Some(vec!["*".to_owned()]),
+            allow_paths_append: vec![
+                "escape".to_owned(),
+                "escape/**".to_owned(),
+                "parent_link".to_owned(),
+                "parent_link/**".to_owned(),
+                "generated/**".to_owned(),
+            ],
+            ..FileEditsConfig::default()
+        });
+        let policy = CompiledFileEdits::from_config(&base).expect("enabled policy");
+        let cwd = workspace.to_string_lossy();
+
+        for (label, path) in [
+            ("symlink dir target", "escape/secret.txt".to_owned()),
+            ("symlink new file", "escape/nested/new.txt".to_owned()),
+            (
+                "direct outside path",
+                outside
+                    .path()
+                    .join("secret.txt")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "parent symlink widening into restricted sibling dir",
+                "other/unapproved.txt".to_owned(),
+            ),
+        ] {
+            let decision = policy.evaluate_with_home(
+                Some("write"),
+                Some(SessionMode::Auto),
+                Some(&cwd),
+                Some(&json!({ "path": path })),
+                None,
+            );
+            assert_eq!(
+                decision, None,
+                "case `{label}` must not be auto-allowed through overlay symlink"
+            );
+        }
+
+        let allowed = policy.evaluate_with_home(
+            Some("write"),
+            Some(SessionMode::Auto),
+            Some(&cwd),
+            Some(&json!({ "path": "generated/types.rs" })),
+            None,
+        );
+        assert!(matches!(allowed, Some(FileEditsDecision::Allow { .. })));
     }
 
     fn enabled_default() -> CompiledFileEdits {

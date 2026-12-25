@@ -30,11 +30,8 @@ async fn main() -> Result<()> {
         .iter()
         .map(|path| {
             let cfg = GuardConfig::from_file(path)?;
-            if cfg.auto_classifier.is_some() {
-                eprintln!(
-                    "ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `{}` because global config is authoritative",
-                    path.display()
-                );
+            for warning in cfg.overlay_warnings(path) {
+                eprintln!("{warning}");
             }
             Ok(cfg)
         })
