@@ -56,18 +56,13 @@ fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
         }
         let (start, scheme_len) = best?;
         let tail = &s[start..];
-        let raw_end = tail
-            .find(|ch: char| ch.is_whitespace() || matches!(ch, '<' | '>'))
-            .unwrap_or(tail.len());
+        let raw_end = scan_bare_url_end(tail, scheme_len);
         let raw = &tail[..raw_end];
         let trimmed = raw.trim_end_matches(|ch: char| {
-            matches!(
-                ch,
-                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\'' | '"'
-            )
+            matches!(ch, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"')
         });
         if trimmed.len() <= scheme_len {
-            offset = start + raw_end;
+            offset = start + raw_end.max(scheme_len);
             continue;
         }
         return Some(AutolinkMatch {
@@ -77,6 +72,43 @@ fn find_next_bare_url(s: &str) -> Option<AutolinkMatch<'_>> {
         });
     }
     None
+}
+
+fn scan_bare_url_end(tail: &str, scheme_len: usize) -> usize {
+    let mut paren_depth: usize = 0;
+    let mut bracket_depth: usize = 0;
+    let mut brace_depth: usize = 0;
+
+    for (rel_idx, ch) in tail[scheme_len..].char_indices() {
+        if !ch.is_ascii_graphic() || matches!(ch, '<' | '>' | '"' | '`') {
+            return scheme_len + rel_idx;
+        }
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => {
+                if paren_depth == 0 {
+                    return scheme_len + rel_idx;
+                }
+                paren_depth -= 1;
+            }
+            '[' => bracket_depth += 1,
+            ']' => {
+                if bracket_depth == 0 {
+                    return scheme_len + rel_idx;
+                }
+                bracket_depth -= 1;
+            }
+            '{' => brace_depth += 1,
+            '}' => {
+                if brace_depth == 0 {
+                    return scheme_len + rel_idx;
+                }
+                brace_depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    tail.len()
 }
 
 fn find_next_issue_ref(s: &str) -> Option<AutolinkMatch<'_>> {
@@ -185,6 +217,77 @@ mod tests {
                 "owner/repo#42",
             ]
         );
+    }
+
+    #[test]
+    fn push_autolinked_spans_stops_bare_urls_at_cjk_punctuation_prose_and_unbalanced_delimiters() {
+        let theme = Theme::default();
+        let cases: &[(&str, &str, &[&str])] = &[
+            (
+                "fullwidth parens with trailing CJK prose",
+                "（https://example.com/1865）的勾选列表",
+                &["https://example.com/1865"],
+            ),
+            (
+                "CJK prose directly following URL",
+                "详见https://example.com/1865的勾选列表",
+                &["https://example.com/1865"],
+            ),
+            (
+                "CJK punctuation separating multiple URLs",
+                "参见https://example.com/1865，以及https://example.com/1866。",
+                &["https://example.com/1865", "https://example.com/1866"],
+            ),
+            (
+                "CJK corner and lenticular brackets",
+                "「https://example.com/a」和【https://example.com/b】",
+                &["https://example.com/a", "https://example.com/b"],
+            ),
+            (
+                "ASCII enclosing parens and brackets",
+                "(https://example.com/1865) [https://example.com/2] {https://example.com/3}",
+                &[
+                    "https://example.com/1865",
+                    "https://example.com/2",
+                    "https://example.com/3",
+                ],
+            ),
+            (
+                "unbalanced closing delimiter without following space",
+                "(https://example.com/1865)next [https://example.com/2]next",
+                &["https://example.com/1865", "https://example.com/2"],
+            ),
+            (
+                "balanced Wikipedia-style parens and query brackets",
+                "See https://en.wikipedia.org/wiki/Rust_(programming_language) and https://example.com/a?x[0]=1.",
+                &[
+                    "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+                    "https://example.com/a?x[0]=1",
+                ],
+            ),
+            (
+                "enclosing parens around URL with balanced inner parens",
+                "(https://en.wikipedia.org/wiki/Rust_(programming_language)).",
+                &["https://en.wikipedia.org/wiki/Rust_(programming_language)"],
+            ),
+            (
+                "ASCII trailing punctuation and bare scheme before CJK delimiter",
+                "https://） https://example.com/a.,;:!? 'https://example.com/b'",
+                &["https://example.com/a", "https://example.com/b"],
+            ),
+        ];
+
+        for &(name, input, expected) in cases {
+            let mut spans = Vec::new();
+            push_autolinked_spans(input, Style::default(), &theme, &mut spans);
+            let actual = linked_labels(&spans, &theme);
+            assert_eq!(actual, expected, "case: {name}");
+            let reconstructed: String = spans.iter().map(|s| s.content.as_ref()).collect();
+            assert_eq!(
+                reconstructed, input,
+                "case {name}: spans must preserve text"
+            );
+        }
     }
 
     #[test]
