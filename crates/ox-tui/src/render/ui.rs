@@ -34,7 +34,7 @@ use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::{CHROME_LEFT_RAIL, inset_left, render_fullscreen_notice_footer};
 pub use self::side_pane::statusline_slot_width;
-use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
+use self::task_strip::{TaskStripPlan, plan_task_strip, render_background_task_strip};
 pub(crate) use self::transcript::is_focus_collapsible;
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::dismiss::DismissPolicy;
@@ -59,7 +59,6 @@ enum ResolvedSlot {
 
 struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
-    has_active_hint: bool,
     hint_height: u16,
     system_status_height: u16,
     pending_steering_rows: u16,
@@ -71,7 +70,7 @@ struct LayoutPlanInputs<'a> {
 
 impl LayoutPlanInputs<'_> {
     fn has_transient_contextual_hint(&self) -> bool {
-        self.has_active_hint && !self.config.layout.slots.contains(&LayoutSlot::Hints)
+        self.hint_height > 0 && !self.config.layout.slots.contains(&LayoutSlot::Hints)
     }
 
     fn configured_slot_min_height(&self, slot: LayoutSlot) -> u16 {
@@ -85,7 +84,15 @@ impl LayoutPlanInputs<'_> {
     }
 
     fn reserved_rows(&self) -> u16 {
-        reserved_rows_without_task_strip(self)
+        let mut rows = 0u16;
+        for &slot in &self.config.layout.slots {
+            rows = rows.saturating_add(self.configured_slot_min_height(slot));
+        }
+        if self.has_transient_contextual_hint() {
+            rows = rows.saturating_add(self.hint_height);
+        }
+        rows.saturating_add(self.system_status_height)
+            .saturating_add(self.pending_steering_rows)
             .saturating_add(self.task_strip_height)
             .saturating_add(u16::from(self.statusline_gap))
     }
@@ -290,7 +297,6 @@ fn render_main_layout(
     let hint = prepare_contextual_hint(app, ctx, config);
     let mut layout_inputs = LayoutPlanInputs {
         config,
-        has_active_hint: hint.is_some(),
         hint_height: prepared_hint_height(hint.as_deref()),
         system_status_height: activity_notice.height(),
         pending_steering_rows: pending_steering_height(&pending_steering),
@@ -299,7 +305,11 @@ fn render_main_layout(
         statusline_gap: false,
         statusline_height: statusline_height(app),
     };
-    let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
+    let task_strip_budget = root_area
+        .height
+        .saturating_sub(layout_inputs.reserved_rows());
+    let task_strip_plan = plan_task_strip(app, config, task_strip_budget);
+    layout_inputs.task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
     let hint_padding = apply_optional_hint_padding(
         app,
         root_area.height,
@@ -392,24 +402,11 @@ fn apply_optional_hint_padding(
         inputs.hint_height = inputs.hint_height.saturating_add(1);
         min_rows = min_rows.saturating_add(1);
     }
-    let has_lower_transient_row = has_active_status || inputs.pending_steering_rows > 0;
-    let bottom = has_lower_transient_row && min_rows.saturating_add(1) <= viewport_height;
+    let bottom = has_active_status && min_rows.saturating_add(1) <= viewport_height;
     if bottom {
         inputs.hint_height = inputs.hint_height.saturating_add(1);
     }
     HintPadding { top, bottom }
-}
-
-fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
-    let mut rows = 0u16;
-    for &slot in &inputs.config.layout.slots {
-        rows = rows.saturating_add(inputs.configured_slot_min_height(slot));
-    }
-    if inputs.has_transient_contextual_hint() {
-        rows = rows.saturating_add(inputs.hint_height);
-    }
-    rows.saturating_add(inputs.system_status_height)
-        .saturating_add(inputs.pending_steering_rows)
 }
 
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
@@ -437,6 +434,9 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let mut below_input_inserted = false;
 
     for &slot in &config.layout.slots {
+        if slot == LayoutSlot::Hints && inputs.hint_height == 0 {
+            continue;
+        }
         if slot == LayoutSlot::Input && !above_input_inserted {
             extend_active_slots(&mut slots, &above_input);
             above_input_inserted = true;

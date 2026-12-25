@@ -8,7 +8,6 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, fit_hint_bar, hint_separator, nav_vertical_key};
 use super::primitives::{disclosure_chevron, list_item_prefix, visible_window};
-use super::{LayoutPlanInputs, reserved_rows_without_task_strip};
 use crate::app::{
     App, BackgroundTaskRecord, FinishedTaskCounts, TaskState, TaskStripItem, format_elapsed_compact,
 };
@@ -25,7 +24,7 @@ pub(super) struct TaskStripPlan {
 }
 
 impl TaskStripPlan {
-    fn height(&self) -> u16 {
+    pub(super) fn height(&self) -> u16 {
         let rows = self.range.len()
             + usize::from(self.show_top_overflow)
             + usize::from(self.show_bottom_row);
@@ -33,18 +32,11 @@ impl TaskStripPlan {
     }
 }
 
-pub(super) fn plan_task_strip_for_viewport(
+pub(super) fn plan_task_strip(
     app: &App,
-    viewport_height: u16,
-    inputs: &mut LayoutPlanInputs<'_>,
+    config: &TuiConfig,
+    max_height: u16,
 ) -> Option<TaskStripPlan> {
-    let budget = viewport_height.saturating_sub(reserved_rows_without_task_strip(inputs));
-    let plan = plan_task_strip(app, inputs.config, budget);
-    inputs.task_strip_height = plan.as_ref().map_or(0, TaskStripPlan::height);
-    plan
-}
-
-fn plan_task_strip(app: &App, config: &TuiConfig, max_height: u16) -> Option<TaskStripPlan> {
     let items = app.task_strip_items();
     let budget = usize::from(max_height);
     if items.is_empty() || budget == 0 {

@@ -25,7 +25,7 @@ use crate::render::wrapping::{
 use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
-const MAX_HINT_ROWS: u16 = 2;
+const MAX_HINT_ROWS: usize = 2;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 const ACTIVITY_NOTICE_GAP: usize = 2;
 const MIN_NOTICE_MESSAGE_COLS: usize = 12;
@@ -211,7 +211,7 @@ pub(super) fn prepare_contextual_hint(
 
     clamp_wrapped_lines(
         &mut wrapped,
-        usize::from(MAX_HINT_ROWS),
+        MAX_HINT_ROWS,
         width,
         ctx.theme.chrome.muted,
         ascii,

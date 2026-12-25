@@ -1,8 +1,8 @@
 ---
 source: crates/ox-tui/src/render/ui/tests/layout.rs
-expression: "render_snapshot_matrix([(\"fallback\", fallback), (\"with_tip\", with_tip),])"
+expression: "render_snapshot_matrix([(\"empty\", empty), (\"with_tip\", with_tip),])"
 ---
-=== fallback ===
+=== empty ===
 Type a prompt below and press Enter to begin (/help for commands).
 
 
