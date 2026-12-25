@@ -84,11 +84,7 @@ impl PermissionHandler for TuiPermissionHandler {
         {
             return decision;
         }
-        let cache_target = if request.bypass_session_cache {
-            PermissionCacheTarget::Uncacheable
-        } else {
-            classify_permission_target(request)
-        };
+        let cache_target = classify_permission_target(request);
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingPermissionRequest {
             tool_name: request.tool_name.to_owned(),
@@ -133,7 +129,6 @@ mod tests {
         );
         assert_eq!(handler.lookup_cached(&req), Some(PermissionDecision::Allow));
 
-        let bypass_req = req.with_bypass_session_cache(true);
         let check_task = tokio::spawn({
             let handler = std::sync::Arc::clone(&handler);
             async move {
@@ -148,7 +143,6 @@ mod tests {
             .await
             .expect("bypass_session_cache must prompt instead of using cache");
         assert_eq!(pending.cache_target, PermissionCacheTarget::Uncacheable);
-        assert!(bypass_req.bypass_session_cache);
         pending.respond(PermissionDecision::Deny);
         assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
     }

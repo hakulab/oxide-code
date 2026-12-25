@@ -456,7 +456,7 @@ pub struct PluginHookSubscription {
     pub on_error: HookErrorPolicy,
     /// Optional evaluation stage for [`HookEvent::PermissionRequest`] subscriptions
     /// (defaults to [`PermissionHookStage::Policy`] when omitted).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<PermissionHookStage>,
 }
 

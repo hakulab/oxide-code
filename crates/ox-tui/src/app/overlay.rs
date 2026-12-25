@@ -321,9 +321,10 @@ impl App {
         if request.is_cancelled() {
             return;
         }
-        if let Some(decision) = self
-            .permission_cache
-            .lookup(&request.as_permission_request())
+        if request.cache_target.is_cacheable()
+            && let Some(decision) = self
+                .permission_cache
+                .lookup(&request.as_permission_request())
         {
             request.respond(decision);
             return;
@@ -370,7 +371,7 @@ impl App {
         now: Instant,
     ) {
         if let Some((_, active)) = self.active_permission.take() {
-            if scope == PermissionDecisionScope::Session {
+            if scope == PermissionDecisionScope::Session && active.cache_target.is_cacheable() {
                 _ = self
                     .permission_cache
                     .record(&active.as_permission_request(), decision);
@@ -390,7 +391,9 @@ impl App {
             if next.is_cancelled() {
                 continue;
             }
-            if let Some(decision) = self.permission_cache.lookup(&next.as_permission_request()) {
+            if next.cache_target.is_cacheable()
+                && let Some(decision) = self.permission_cache.lookup(&next.as_permission_request())
+            {
                 next.respond(decision);
                 continue;
             }

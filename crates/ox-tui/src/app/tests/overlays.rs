@@ -456,6 +456,60 @@ async fn permission_overlay_session_choices_cache_and_auto_resolve_queued_reques
     );
 }
 
+#[tokio::test]
+async fn permission_bypass_session_cache_prompts_on_enqueue_and_queue_promotion() {
+    let (handler, mut perm_rx) = permission_channel();
+    let cache = handler.session_cache();
+    let edit_args = json!({ "path": "src/lib.rs" });
+    assert!(cache.record(
+        &PermissionRequest::new("edit", &edit_args),
+        PermissionDecision::Allow
+    ));
+    let mut app = test_app().with_permission_cache(cache);
+
+    // 1. Direct enqueue with bypass_session_cache: true must prompt instead of auto-approving.
+    let direct_task = {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            let args = json!({ "path": ".git/hooks/pre-commit" });
+            handler
+                .check(&PermissionRequest::new("edit", &args).with_bypass_session_cache(true))
+                .await
+        })
+    };
+    app.enqueue_permission_request(perm_rx.recv().await.expect("direct bypass prompt"));
+    assert!(
+        app.has_active_permission_overlay(),
+        "bypass_session_cache request must open overlay even when edit is cached"
+    );
+
+    // 2. Queued bypass_session_cache request promoted after first prompt must also open overlay.
+    let queued_task = {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move {
+            let args = json!({ "path": ".ox/guard.toml" });
+            handler
+                .check(&PermissionRequest::new("edit", &args).with_bypass_session_cache(true))
+                .await
+        })
+    };
+    app.enqueue_permission_request(perm_rx.recv().await.expect("queued bypass prompt"));
+
+    app.handle_key(key('n'));
+    assert_eq!(direct_task.await.expect("direct"), PermissionDecision::Deny);
+    assert!(
+        app.has_active_permission_overlay(),
+        "promoted bypass_session_cache request must open overlay instead of auto-approving"
+    );
+
+    app.handle_key(key('y'));
+    assert_eq!(
+        queued_task.await.expect("queued"),
+        PermissionDecision::Allow
+    );
+    assert!(!app.has_active_permission_overlay());
+}
+
 #[test]
 fn permission_typing_guard_allows_immediate_hotkeys_when_idle_submitted_or_stale() {
     let t0 = Instant::now();

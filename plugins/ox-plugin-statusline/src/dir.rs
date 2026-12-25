@@ -26,7 +26,6 @@ pub(crate) fn format_dir(
     }
 
     let path = Path::new(cwd);
-    let home = home.filter(|h| !h.as_os_str().is_empty());
 
     let raw = match config.style {
         DirStyle::Basename => format_basename(path, home),
@@ -49,8 +48,7 @@ enum PathPrefix {
 }
 
 fn format_basename(path: &Path, home: Option<&Path>) -> String {
-    let collapsed = ox_sys::fs::collapse_tilde(path, home);
-    if collapsed != path && collapsed == Path::new("~") {
+    if ox_sys::fs::strip_home_prefix(path, home).is_some_and(|rel| rel.as_os_str().is_empty()) {
         return "~".to_owned();
     }
     if let Some(name) = path.file_name() {
@@ -106,20 +104,14 @@ fn format_full(path: &Path, home: Option<&Path>, max_depth: Option<usize>, ascii
 }
 
 fn split_display_path(path: &Path, home: Option<&Path>) -> (PathPrefix, Vec<String>) {
-    let collapsed = ox_sys::fs::collapse_tilde(path, home);
-    if collapsed != path {
-        if collapsed == Path::new("~") {
-            return (PathPrefix::Home, Vec::new());
-        }
-        if let Ok(rel) = collapsed.strip_prefix("~") {
-            let mut segments = Vec::new();
-            for comp in rel.components() {
-                if let Component::Normal(part) = comp {
-                    segments.push(part.to_string_lossy().into_owned());
-                }
+    if let Some(rel) = ox_sys::fs::strip_home_prefix(path, home) {
+        let mut segments = Vec::new();
+        for comp in rel.components() {
+            if let Component::Normal(part) = comp {
+                segments.push(part.to_string_lossy().into_owned());
             }
-            return (PathPrefix::Home, segments);
         }
+        return (PathPrefix::Home, segments);
     }
 
     let mut has_root = false;
@@ -391,41 +383,46 @@ mod tests {
             style: DirStyle::Fish,
             max_depth: None,
         };
-
-        assert_eq!(
-            format_dir("/", Some(Path::new("/")), None, DirConfig::default(), false).as_deref(),
-            Some("/")
-        );
-        assert_eq!(
-            format_dir("/var/log", Some(Path::new("/")), None, full_cfg, false).as_deref(),
-            Some("/var/log")
-        );
-        assert_eq!(
-            format_dir("/var/log", Some(Path::new("/")), None, fish_cfg, false).as_deref(),
-            Some("/v/log")
-        );
-        assert_eq!(
-            format_dir(
+        let cases = [
+            (
+                "root home basename",
+                "/",
+                Some("/"),
+                DirConfig::default(),
+                "/",
+            ),
+            (
+                "root home full",
+                "/var/log",
+                Some("/"),
+                full_cfg,
+                "/var/log",
+            ),
+            ("root home fish", "/var/log", Some("/"), fish_cfg, "/v/log"),
+            (
+                "relative home full",
                 "rel/home/src",
-                Some(Path::new("rel/home")),
+                Some("rel/home"),
+                full_cfg,
+                "rel/home/src",
+            ),
+            ("literal tilde full", "~", None, full_cfg, "~"),
+            (
+                "literal tilde subpath full",
+                "~/sub",
                 None,
                 full_cfg,
-                false
-            )
-            .as_deref(),
-            Some("rel/home/src")
-        );
-        assert_eq!(
-            format_dir("~", None, None, full_cfg, false).as_deref(),
-            Some("~")
-        );
-        assert_eq!(
-            format_dir("~/sub", None, None, full_cfg, false).as_deref(),
-            Some("~/sub")
-        );
-        assert_eq!(
-            format_dir("~", None, None, fish_cfg, false).as_deref(),
-            Some("~")
-        );
+                "~/sub",
+            ),
+            ("literal tilde fish", "~", None, fish_cfg, "~"),
+        ];
+
+        for (label, cwd, home, cfg, expected) in cases {
+            assert_eq!(
+                format_dir(cwd, home.map(Path::new), None, cfg, false).as_deref(),
+                Some(expected),
+                "case `{label}`"
+            );
+        }
     }
 }

@@ -137,7 +137,8 @@ Response:
         "event": "PreToolUse",
         // Optional
         "matchers": ["bash"], // empty or ["*"] matches all
-        "on_error": "allow" // "allow" (default) or "block"
+        "on_error": "allow", // "allow" (default) or "block"
+        "stage": "policy" // PermissionRequest only: "policy" (default) or "classifier"
       }
     ],
     "prompt_sections": [

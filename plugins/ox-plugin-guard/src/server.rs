@@ -94,7 +94,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let mut active_config = Arc::new(compose_effective(&startup_base, &overlay_configs).compile()?);
-    let circuit_breaker = Arc::new(Mutex::new(circuit_breaker));
+    let mut circuit_breaker = Arc::new(Mutex::new(circuit_breaker));
 
     serve_ndjson_bidirectional(
         reader,
@@ -113,7 +113,7 @@ where
                     &startup_base,
                     &overlay_configs,
                     &mut active_config,
-                    &circuit_breaker,
+                    &mut circuit_breaker,
                 ) {
                     Ok(manifest) => ConcurrentAction::Reply(Response::ok_serialize(id, &manifest)),
                     Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
@@ -156,7 +156,7 @@ fn handle_initialize(
     startup_base: &GuardConfig,
     overlay_configs: &[GuardConfig],
     active_config: &mut Arc<CompiledGuardConfig>,
-    circuit_breaker: &Mutex<RuleCircuitBreaker>,
+    circuit_breaker: &mut Arc<Mutex<RuleCircuitBreaker>>,
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams<GuardConfig> = parse_optional_params("initialize", params)?;
 
@@ -170,8 +170,9 @@ fn handle_initialize(
     let compiled = compose_effective(&candidate_base, overlay_configs)
         .compile()
         .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+    let fresh_breaker = lock_unpoisoned(circuit_breaker).fresh();
     *active_config = Arc::new(compiled);
-    lock_unpoisoned(circuit_breaker).reset();
+    *circuit_breaker = Arc::new(Mutex::new(fresh_breaker));
 
     Ok(PluginManifest {
         capabilities: PluginCapabilities {
@@ -271,6 +272,7 @@ async fn handle_hook_invoke(
             }
 
             RuleOutcome::Cancelled => {
+                lock_unpoisoned(circuit_breaker).release_probe(&circuit_key);
                 return Err(RpcError::request_cancelled("hook invocation cancelled"));
             }
 

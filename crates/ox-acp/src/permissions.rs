@@ -36,7 +36,9 @@ impl PendingAcpPermission {
     }
 
     pub(crate) fn record_session_decision(&self, decision: PermissionDecision) {
-        _ = self.cache.record(&self.as_permission_request(), decision);
+        if self.cache_target.is_cacheable() {
+            _ = self.cache.record(&self.as_permission_request(), decision);
+        }
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -90,11 +92,7 @@ impl PermissionHandler for AcpPermissionHandler {
         {
             return decision;
         }
-        let cache_target = if request.bypass_session_cache {
-            PermissionCacheTarget::Uncacheable
-        } else {
-            classify_permission_target(request)
-        };
+        let cache_target = classify_permission_target(request);
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingAcpPermission {
             is_root: self.is_root,

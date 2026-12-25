@@ -138,6 +138,7 @@ type PendingCallbackMap = Arc<StdMutex<HashMap<RequestKey, oneshot::Sender<Respo
 #[derive(Debug, Clone)]
 pub struct PeerHandle {
     tx: mpsc::UnboundedSender<OutboundFrame>,
+    notifications: NotificationSender,
     pending: PendingCallbackMap,
     next_id: Arc<AtomicU64>,
     id_prefix: Arc<str>,
@@ -147,9 +148,7 @@ impl PeerHandle {
     /// Returns a [`NotificationSender`] sharing this handle's outbound writer stream.
     #[must_use]
     pub fn notifications(&self) -> NotificationSender {
-        NotificationSender {
-            tx: self.tx.clone(),
-        }
+        self.notifications.clone()
     }
 
     /// Queues a JSON-RPC 2.0 notification for delivery on the server's NDJSON writer stream.
@@ -160,14 +159,15 @@ impl PeerHandle {
         method: impl Into<String>,
         params: Option<Value>,
     ) -> io::Result<()> {
-        self.notifications().send(method, params)
+        self.notifications.send(method, params)
     }
 
     /// Sends a JSON-RPC 2.0 request to the peer and awaits the matching [`Response`].
     ///
-    /// Multiple tasks may invoke [`Self::call`] concurrently, with responses routed by request ID. When `cancel` fires or the returned future is dropped before a response arrives,
-    /// the pending entry is removed and a best-effort `$/cancelRequest` notification is queued for
-    /// the peer.
+    /// Multiple tasks may invoke [`Self::call`] concurrently, with responses routed by request ID.
+    /// When `cancel` fires or the returned future is dropped before a response arrives, the
+    /// pending entry is removed and a best-effort `$/cancelRequest` notification is queued for the
+    /// peer.
     pub async fn call<P, T>(
         &self,
         method: &str,
@@ -270,7 +270,8 @@ async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
     }
 }
 
-/// Action returned by a [`serve_ndjson_concurrent`] request dispatcher.
+/// Action returned by a [`serve_ndjson_concurrent`] or [`serve_ndjson_bidirectional`] request
+/// dispatcher.
 pub enum ConcurrentAction {
     /// Send the response immediately without spawning a background task.
     Reply(Response),
@@ -401,6 +402,16 @@ where
     .await
 }
 
+struct ServerLoopState {
+    shutdown_token: CancellationToken,
+    pending_callbacks: Option<PendingCallbackMap>,
+    in_flight: InFlightMap,
+    tasks: JoinSet<()>,
+    writer_tx: mpsc::UnboundedSender<OutboundFrame>,
+    writer_task: tokio::task::JoinHandle<io::Result<()>>,
+    drain_timeout: Duration,
+}
+
 async fn serve_ndjson_loop<R, W, F>(
     reader: R,
     writer: W,
@@ -423,25 +434,31 @@ where
     let notifications = NotificationSender {
         tx: writer_tx.clone(),
     };
-    let (pending_callbacks, peer_handle) = build_peer_handle(&writer_tx, callback_id_prefix);
-    let writer_task = spawn_writer_task(writer, writer_rx);
+    let (pending_callbacks, peer_handle) =
+        build_peer_handle(&writer_tx, &notifications, callback_id_prefix);
+    let mut state = ServerLoopState {
+        shutdown_token: CancellationToken::new(),
+        pending_callbacks,
+        in_flight: Arc::new(StdMutex::new(HashMap::new())),
+        tasks: JoinSet::new(),
+        writer_tx,
+        writer_task: spawn_writer_task(writer, writer_rx),
+        drain_timeout,
+    };
 
-    let in_flight: InFlightMap = Arc::new(StdMutex::new(HashMap::new()));
-    let shutdown_token = CancellationToken::new();
-    let mut tasks = JoinSet::new();
     let mut next_generation: u64 = 0;
     let mut pending_shutdown = None;
     let mut read_err = None;
 
     loop {
-        while tasks.try_join_next().is_some() {}
-        if writer_tx.is_closed() {
+        while state.tasks.try_join_next().is_some() {}
+        if state.writer_tx.is_closed() {
             break;
         }
 
         let line = tokio::select! {
             biased;
-            () = writer_tx.closed() => break,
+            () = state.writer_tx.closed() => break,
             res = lines.read_line() => match res {
                 Ok(Some(line)) => line,
                 Ok(None) => break,
@@ -455,29 +472,29 @@ where
         let req = match parse_incoming_frame(&line) {
             IncomingFrame::Request(req) => req,
             IncomingFrame::Response(resp) => {
-                if let Some(pending) = &pending_callbacks {
+                if let Some(pending) = &state.pending_callbacks {
                     route_callback_response(pending, resp);
                 }
                 continue;
             }
             IncomingFrame::Ignore => continue,
             IncomingFrame::Error(err_resp) => {
-                _ = writer_tx.send(OutboundFrame::Response(*err_resp));
+                _ = state.writer_tx.send(OutboundFrame::Response(*err_resp));
                 continue;
             }
         };
 
         let Some(ref id) = req.id else {
-            handle_cancel_notification(&in_flight, req);
+            handle_cancel_notification(&state.in_flight, req);
             continue;
         };
 
         let key = RequestKey::from_value(id);
-        let cancel = shutdown_token.child_token();
+        let cancel = state.shutdown_token.child_token();
 
         match handler(req, cancel.clone(), &notifications, peer_handle.as_ref()) {
             ConcurrentAction::Reply(resp) => {
-                _ = writer_tx.send(OutboundFrame::Response(resp));
+                _ = state.writer_tx.send(OutboundFrame::Response(resp));
             }
 
             ConcurrentAction::Shutdown(resp) => {
@@ -494,7 +511,13 @@ where
                 let generation = next_generation;
                 next_generation = next_generation.wrapping_add(1);
                 spawn_request_task(
-                    &mut tasks, &in_flight, &writer_tx, key, generation, cancel, fut,
+                    &mut state.tasks,
+                    &state.in_flight,
+                    &state.writer_tx,
+                    key,
+                    generation,
+                    cancel,
+                    fut,
                 );
             }
 
@@ -504,21 +527,12 @@ where
 
     drop(peer_handle);
     drop(notifications);
-    finish_shutdown(
-        shutdown_token,
-        pending_callbacks.as_ref(),
-        &mut tasks,
-        drain_timeout,
-        pending_shutdown,
-        writer_tx,
-        writer_task,
-        read_err,
-    )
-    .await
+    finish_shutdown(state, pending_shutdown, read_err).await
 }
 
 fn build_peer_handle(
     writer_tx: &mpsc::UnboundedSender<OutboundFrame>,
+    notifications: &NotificationSender,
     callback_id_prefix: Option<Arc<str>>,
 ) -> (Option<PendingCallbackMap>, Option<PeerHandle>) {
     match callback_id_prefix {
@@ -526,6 +540,7 @@ fn build_peer_handle(
             let pending: PendingCallbackMap = Arc::new(StdMutex::new(HashMap::new()));
             let handle = PeerHandle {
                 tx: writer_tx.clone(),
+                notifications: notifications.clone(),
                 pending: Arc::clone(&pending),
                 next_id: Arc::new(AtomicU64::new(1)),
                 id_prefix,
@@ -536,48 +551,26 @@ fn build_peer_handle(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "private shutdown cleanup helper collecting owned loop handles"
-)]
-async fn finish_shutdown(
-    shutdown_token: CancellationToken,
-    pending_callbacks: Option<&PendingCallbackMap>,
-    tasks: &mut JoinSet<()>,
-    drain_timeout: Duration,
-    pending_shutdown: Option<PendingShutdown>,
-    writer_tx: mpsc::UnboundedSender<OutboundFrame>,
-    writer_task: tokio::task::JoinHandle<io::Result<()>>,
-    read_err: Option<io::Error>,
-) -> io::Result<()> {
-    shutdown_token.cancel();
-    if let Some(pending) = pending_callbacks {
-        pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-    }
-    drain_tasks(tasks, drain_timeout).await;
-    match pending_shutdown {
-        Some(PendingShutdown::Sync(resp)) => {
-            _ = writer_tx.send(OutboundFrame::Response(resp));
+fn spawn_writer_task<W>(
+    mut writer: W,
+    mut writer_rx: mpsc::UnboundedReceiver<OutboundFrame>,
+) -> tokio::task::JoinHandle<io::Result<()>>
+where
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        while let Some(frame) = writer_rx.recv().await {
+            match frame {
+                OutboundFrame::Request(request) => write_message(&mut writer, &request).await?,
+                OutboundFrame::Response(response) => write_message(&mut writer, &response).await?,
+                OutboundFrame::Notification(notification) => {
+                    write_message(&mut writer, &notification).await?;
+                }
+                OutboundFrame::Close => break,
+            }
         }
-        Some(PendingShutdown::Async(fut)) => {
-            let resp = fut.await;
-            _ = writer_tx.send(OutboundFrame::Response(resp));
-        }
-        None => {}
-    }
-    _ = writer_tx.send(OutboundFrame::Close);
-    drop(writer_tx);
-    let write_res = writer_task
-        .await
-        .map_err(|err| io::Error::other(format!("writer task panicked: {err}")))?;
-
-    if let Some(err) = read_err {
-        return Err(err);
-    }
-    write_res
+        Ok(())
+    })
 }
 
 fn route_callback_response(pending: &PendingCallbackMap, resp: Response) {
@@ -635,26 +628,40 @@ fn spawn_request_task(
     });
 }
 
-fn spawn_writer_task<W>(
-    mut writer: W,
-    mut writer_rx: mpsc::UnboundedReceiver<OutboundFrame>,
-) -> tokio::task::JoinHandle<io::Result<()>>
-where
-    W: AsyncWrite + Unpin + Send + 'static,
-{
-    tokio::spawn(async move {
-        while let Some(frame) = writer_rx.recv().await {
-            match frame {
-                OutboundFrame::Request(request) => write_message(&mut writer, &request).await?,
-                OutboundFrame::Response(response) => write_message(&mut writer, &response).await?,
-                OutboundFrame::Notification(notification) => {
-                    write_message(&mut writer, &notification).await?;
-                }
-                OutboundFrame::Close => break,
-            }
+async fn finish_shutdown(
+    mut state: ServerLoopState,
+    pending_shutdown: Option<PendingShutdown>,
+    read_err: Option<io::Error>,
+) -> io::Result<()> {
+    state.shutdown_token.cancel();
+    if let Some(pending) = &state.pending_callbacks {
+        pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+    drain_tasks(&mut state.tasks, state.drain_timeout).await;
+    match pending_shutdown {
+        Some(PendingShutdown::Sync(resp)) => {
+            _ = state.writer_tx.send(OutboundFrame::Response(resp));
         }
-        Ok(())
-    })
+        Some(PendingShutdown::Async(fut)) => {
+            let resp = fut.await;
+            _ = state.writer_tx.send(OutboundFrame::Response(resp));
+        }
+        None => {}
+    }
+    _ = state.writer_tx.send(OutboundFrame::Close);
+    drop(state.writer_tx);
+    let write_res = state
+        .writer_task
+        .await
+        .map_err(|err| io::Error::other(format!("writer task panicked: {err}")))?;
+
+    if let Some(err) = read_err {
+        return Err(err);
+    }
+    write_res
 }
 
 async fn drain_tasks(tasks: &mut JoinSet<()>, timeout: Duration) {
@@ -1576,7 +1583,27 @@ mod tests {
         let (mut client_write, server_read) = tokio::io::duplex(64 * 1024);
         let (server_write, client_read) = tokio::io::duplex(64 * 1024);
         let mut client_lines = BufReader::new(client_read);
-        let server = spawn_echo_callback_server(server_read, server_write);
+        let server = tokio::spawn(serve_ndjson_bidirectional(
+            server_read,
+            server_write,
+            Duration::from_secs(2),
+            "cb",
+            |req, _cancel, peer| {
+                let id = req.id.expect("request should have id");
+                let peer = peer.clone();
+                // Call without a cancellation token so EOF must wake the caller via
+                // pending_callbacks.clear() rather than shutdown_token cancellation.
+                ConcurrentAction::Spawn(Box::pin(async move {
+                    match peer
+                        .call::<_, Value>("host/complete", &json!({ "tag": "eof" }), None)
+                        .await
+                    {
+                        Ok(reply) => Response::ok(id, reply),
+                        Err(err) => Response::err(id, err),
+                    }
+                }))
+            },
+        ));
 
         write_message(
             &mut client_write,

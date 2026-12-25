@@ -15,7 +15,8 @@ pub use ox_protocol::plugin::SessionMode;
 
 use crate::agent::PermissionHandler;
 use crate::hooks::{
-    HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision, PermissionHookStage,
+    HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision, PermissionHookOutcome,
+    PermissionHookStage,
 };
 use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
@@ -352,18 +353,15 @@ async fn evaluate_permission_inner(
     .await
 }
 
-const fn cancelled_outcome() -> PermissionCheckOutcome {
-    PermissionCheckOutcome {
-        decision: PermissionDecision::Ask,
-        reason: None,
-    }
+fn is_unsandboxed_bash(request: &PermissionRequest<'_>) -> bool {
+    request.tool_name == "bash" && request.arguments.get("sandbox") == Some(&Value::Bool(false))
 }
 
 async fn run_permission_stage(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
     stage: PermissionHookStage,
-) -> (Option<crate::hooks::PermissionHookOutcome>, bool) {
+) -> (Option<PermissionHookOutcome>, bool) {
     if !ctx.hooks.has_permission_hooks_for_stage(stage) {
         return (None, false);
     }
@@ -373,8 +371,40 @@ async fn run_permission_stage(
         .await
 }
 
+fn build_permission_hook_input(
+    ctx: &PermissionGateContext<'_>,
+    request: &PermissionRequest<'_>,
+    stage: PermissionHookStage,
+) -> HookInput {
+    let mut input = HookInput::permission_request(
+        ctx.cwd,
+        request.tool_name,
+        request.arguments.clone(),
+        request.reason.map(str::to_owned),
+    )
+    .with_trusted(ctx.trusted)
+    .with_session_id(ctx.session_id.map(str::to_owned))
+    .with_session_mode(ctx.session_mode)
+    .with_permission_stage(stage)
+    .with_tool_read_only(request.read_only);
+    if let Some(model) = ctx.model {
+        input = input.with_model(model);
+    }
+    if let Some(provider) = ctx.provider {
+        input = input.with_provider(Some(provider.to_owned()));
+    }
+    input
+}
+
+const fn cancelled_outcome() -> PermissionCheckOutcome {
+    PermissionCheckOutcome {
+        decision: PermissionDecision::Ask,
+        reason: None,
+    }
+}
+
 fn split_hook_outcome(
-    outcome: Option<crate::hooks::PermissionHookOutcome>,
+    outcome: Option<PermissionHookOutcome>,
 ) -> (Option<PermissionDecision>, Option<String>) {
     match outcome {
         Some(outcome) => (Some(outcome.decision), outcome.reason),
@@ -396,37 +426,6 @@ fn resolve_approval_reason(
         .or_else(|| hook_reason.map(str::to_owned))
         .or_else(|| request.reason.map(str::to_owned))
         .or_else(|| default_reason.map(str::to_owned))
-}
-
-async fn delegate_to_handler(
-    ctx: &PermissionGateContext<'_>,
-    request: &PermissionRequest<'_>,
-    effective_reason: Option<&str>,
-    bypass_session_cache: bool,
-) -> PermissionCheckOutcome {
-    match ctx.handler {
-        Some(handler) => {
-            let effective_request = PermissionRequest {
-                reason: effective_reason,
-                bypass_session_cache,
-                ..*request
-            };
-            let decision = handler.check(&effective_request).await;
-            PermissionCheckOutcome {
-                decision,
-                reason: None,
-            }
-        }
-
-        None => PermissionCheckOutcome {
-            decision: PermissionDecision::Ask,
-            reason: effective_reason.map(str::to_owned),
-        },
-    }
-}
-
-fn is_unsandboxed_bash(request: &PermissionRequest<'_>) -> bool {
-    request.tool_name == "bash" && request.arguments.get("sandbox") == Some(&Value::Bool(false))
 }
 
 fn format_unsandboxed_bash_reason(request: &PermissionRequest<'_>) -> String {
@@ -459,29 +458,31 @@ const fn default_approval_reason(
     }
 }
 
-fn build_permission_hook_input(
+async fn delegate_to_handler(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
-    stage: PermissionHookStage,
-) -> HookInput {
-    let mut input = HookInput::permission_request(
-        ctx.cwd,
-        request.tool_name,
-        request.arguments.clone(),
-        request.reason.map(str::to_owned),
-    )
-    .with_trusted(ctx.trusted)
-    .with_session_id(ctx.session_id.map(str::to_owned))
-    .with_session_mode(ctx.session_mode)
-    .with_permission_stage(stage)
-    .with_tool_read_only(request.read_only);
-    if let Some(model) = ctx.model {
-        input = input.with_model(model);
+    effective_reason: Option<&str>,
+    bypass_session_cache: bool,
+) -> PermissionCheckOutcome {
+    match ctx.handler {
+        Some(handler) => {
+            let effective_request = PermissionRequest {
+                reason: effective_reason,
+                bypass_session_cache,
+                ..*request
+            };
+            let decision = handler.check(&effective_request).await;
+            PermissionCheckOutcome {
+                decision,
+                reason: None,
+            }
+        }
+
+        None => PermissionCheckOutcome {
+            decision: PermissionDecision::Ask,
+            reason: effective_reason.map(str::to_owned),
+        },
     }
-    if let Some(provider) = ctx.provider {
-        input = input.with_provider(Some(provider.to_owned()));
-    }
-    input
 }
 
 #[cfg(test)]

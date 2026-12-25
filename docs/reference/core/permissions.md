@@ -45,7 +45,9 @@ flowchart TD
   Yolo -->|No| Policy("Stage 1: Policy hooks")
   Policy -->|Allow| Allow
   Policy -->|Deny| Deny(["Deny"])
-  Policy -->|Ask| ForcedPrompt["Prompt user (uncacheable)"]
+  Policy -->|Ask| ForcedInteractive("Interactive?")
+  ForcedInteractive -->|No| FailClosed
+  ForcedInteractive -->|Yes| ForcedPrompt["Prompt user (uncacheable)"]
   Policy -->|None| Cache("Session permission cache")
   Cache -->|Allow| Allow
   Cache -->|Deny| Deny
@@ -65,7 +67,7 @@ flowchart TD
 1. **`YOLO` bypass**: In `YOLO` mode, the gate allows the call immediately without running `PermissionRequest` hooks, checking the session cache, or prompting. `PreToolUse` safety hooks still run beforehand.
 2. **Stage 1 (`Policy`) `PermissionRequest` hooks**: Command hooks and plugin subscriptions in the `policy` stage (such as `ox-plugin-guard`'s deterministic `[file_edits]` policy) run first. Returning `deny` blocks immediately. Returning `allow` permits execution immediately except for unsandboxed `bash` calls (`sandbox: false`), which continue down the gate. Returning `ask` skips the session cache and Stage 2 and jumps directly to interactive confirmation as an uncacheable prompt (or fails closed in headless runs), so a broad session rule cannot bypass protected `ask_paths`.
 3. **Session permission cache**: When the fallback handler maintains an in-memory session cache (such as the interactive TUI or ACP host), a cached `allow` or `deny` from an earlier session choice short-circuits before invoking Stage 2 classifiers.
-4. **Stage 2 (`Classifier`) `PermissionRequest` hooks**: Plugin subscriptions in the `classifier` stage (such as `ox-plugin-guard`'s `PermissionRequest` `[[rules]]` and `[auto_classifier]`) run on a cache miss. Returning `deny` blocks immediately. Returning `allow` permits execution immediately, including unsandboxed `bash` calls in `Auto` mode when the classifier approves the command and its `reason` (outside `Auto` mode, unsandboxed `bash` still escalates past `allow`). Returning `ask` or no opinion falls through. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request to prevent self-deadlock.
+4. **Stage 2 (`Classifier`) `PermissionRequest` hooks**: Plugin subscriptions in the `classifier` stage (such as `ox-plugin-guard`'s `PermissionRequest` `[[rules]]` and `[auto_classifier]`) run on a cache miss. Returning `deny` blocks immediately. Returning `allow` permits execution immediately, including unsandboxed `bash` calls in `Auto` mode when the classifier approves the command and its `reason` (outside `Auto` mode, unsandboxed `bash` still escalates past `allow`). Returning `ask` or no opinion falls through. When a plugin invokes a tool or requests permission, that plugin is excluded from handling its own request in both stages to prevent self-deadlock.
 5. **Read-only pass-through, interactive prompt, or fail closed**: When no hook decides and no custom handler opts into inspecting every call, tools declared read-only (other than unsandboxed `bash`) are allowed without prompting. Mutating tools in both `Manual` and `Auto` modes (including when a classifier returns no opinion, times out, or errors) and explicit permission requests prompt the user in interactive sessions or fail closed in headless runs.
 
 ## Auto-Mode Classifier Setup
@@ -109,7 +111,7 @@ When the interactive TUI prompts for permission, it opens a confirmation overlay
 | `n` | **Deny**                  | Denies this invocation                                          |
 | `d` | **Deny in this session**  | Denies matching invocations for the rest of the current session |
 
-When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Sandboxed and unsandboxed `bash` commands use distinct session keys (`bash: <prefix>` vs `bash (unsandboxed): <prefix>`), so approving a sandboxed command never authorizes its unsandboxed equivalent. Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`), non-boolean `sandbox` values, and `exit_plan_mode` cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
+When a request is cacheable, the prompt shows the session rule it will record (the tool name for non-shell tools, or the command prefix for plain `bash` commands). Sandboxed and unsandboxed `bash` commands use distinct session keys (`bash: <prefix>` vs `bash (unsandboxed): <prefix>`), so approving a sandboxed command never authorizes its unsandboxed equivalent. Complex shell syntax (redirections, subshells, variable expansions, wrappers like `sudo` or `sh`), non-boolean `sandbox` values, `exit_plan_mode`, and prompts triggered by a Stage 1 `policy` `ask` verdict cannot be cached and show only `y` and `n`. Session decisions stay in memory only and clear when you switch sessions or exit.
 
 When a prompt opens while you are actively typing, overlay keys are briefly guarded (`keys guarded`) until typing pauses, as described in [Confirmation][keybindings-confirmation].
 

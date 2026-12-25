@@ -351,18 +351,24 @@ pub fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
+/// Strips a leading `home` directory prefix from `path`, returning the relative remainder.
+///
+/// Returns `None` if `home` is `None`, empty, relative, `/`, or not a component prefix of `path`.
+#[must_use]
+pub fn strip_home_prefix<'a>(path: &'a Path, home: Option<&Path>) -> Option<&'a Path> {
+    let home_dir = valid_home_dir(home).filter(|dir| *dir != Path::new("/"))?;
+    path.strip_prefix(home_dir).ok()
+}
+
 /// Replaces a leading `home` directory prefix on `path` with `~`.
 ///
 /// Returns `path` unchanged if `home` is `None`, empty, relative, `/`, or not a component prefix
 /// of `path`.
 pub fn collapse_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
-    let Some(home_dir) = valid_home_dir(home).filter(|dir| *dir != Path::new("/")) else {
-        return path.to_path_buf();
-    };
-    match path.strip_prefix(home_dir) {
-        Ok(rel) if rel.as_os_str().is_empty() => PathBuf::from("~"),
-        Ok(rel) => Path::new("~").join(rel),
-        Err(_) => path.to_path_buf(),
+    match strip_home_prefix(path, home) {
+        Some(rel) if rel.as_os_str().is_empty() => PathBuf::from("~"),
+        Some(rel) => Path::new("~").join(rel),
+        None => path.to_path_buf(),
     }
 }
 

@@ -321,7 +321,7 @@ impl HookRunner {
     ///
     /// Returns `None` when no matching hook renders a decision.
     pub async fn evaluate_permission(&self, input: &HookInput) -> Option<PermissionHookOutcome> {
-        self.evaluate_permission_cancellable(input, None, None)
+        self.evaluate_permission_cancellable(input, input.permission_stage, None)
             .await
             .0
     }

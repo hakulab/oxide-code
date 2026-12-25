@@ -1663,7 +1663,99 @@ async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
 }
 
 #[tokio::test]
-async fn guard_reinitializes_idempotently_and_preserves_config_on_error() {
+async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = true
+
+        [auto_classifier]
+        enabled = true
+        timeout_ms = 5000
+    "})
+    .expect("valid config");
+
+    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+
+    let mut host_in = BufReader::new(host_rx);
+    let mut host_out = host_tx;
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+
+    // Policy stage with out-of-workspace path (file_edits returns None) skips host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "policy",
+                "cwd": dir.path(),
+                "tool_name": "edit",
+                "tool_input": { "path": "/outside/workspace/file.rs" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let policy_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("policy response");
+    assert_eq!(policy_resp.id, json!(2));
+    let policy_res: PluginHookResult =
+        serde_json::from_value(policy_resp.into_result().expect("policy ok")).expect("result");
+    assert_eq!(policy_res, PluginHookResult::default());
+
+    // Classifier stage on an in-workspace edit skips file_edits and invokes host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(
+            3,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "classifier",
+                "cwd": dir.path(),
+                "tool_name": "edit",
+                "tool_input": { "path": "src/lib.rs" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("classifier host/complete");
+    assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            cb.id.expect("cb id"),
+            json!({ "content": r#"{"decision":"ask","reason":"classifier check"}"# }),
+        ),
+    )
+    .await;
+    let cls_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("classifier response");
+    assert_eq!(cls_resp.id, json!(3));
+    let cls_res: PluginHookResult =
+        serde_json::from_value(cls_resp.into_result().expect("classifier ok")).expect("result");
+    assert_eq!(
+        cls_res
+            .hook_specific_output
+            .and_then(|o| o.permission_decision),
+        Some(PermissionDecision::Ask)
+    );
+
+    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on_error() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let config = GuardConfig::from_toml_str(indoc! {"
         [file_edits]
@@ -1671,18 +1763,16 @@ async fn guard_reinitializes_idempotently_and_preserves_config_on_error() {
     "})
     .expect("valid config");
 
-    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
     let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let mut host_in = BufReader::new(host_rx);
     let server = tokio::spawn(serve_with_circuit_breaker(
         plugin_rx,
         plugin_tx,
         config,
         Vec::new(),
-        RuleCircuitBreaker::new(2, Duration::from_secs(60)),
+        RuleCircuitBreaker::new(1, Duration::from_secs(60)),
     ));
-
-    let mut host_in = BufReader::new(host_rx);
-    let mut host_out = host_tx;
 
     let inline_init = json!({
         "config": {
@@ -1694,43 +1784,15 @@ async fn guard_reinitializes_idempotently_and_preserves_config_on_error() {
             }]
         }
     });
-    send_json(
-        &mut host_out,
-        &Request::new(1, "initialize", inline_init.clone()),
-    )
-    .await;
-    let reload_first: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("first reload response");
-    let m1: PluginManifest =
-        serde_json::from_value(reload_first.into_result().expect("first reload ok"))
-            .expect("manifest1");
-    assert!(m1.hooks.iter().any(|h| h.event == HookEvent::PreToolUse));
+    for req_id in [1, 2] {
+        let m = initialize_manifest(&mut host_out, &mut host_in, req_id, inline_init.clone()).await;
+        assert!(m.hooks.iter().any(|h| h.event == HookEvent::PreToolUse));
+    }
 
-    send_json(&mut host_out, &Request::new(2, "initialize", inline_init)).await;
-    let reload_second: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("second reload response");
-    let m2: PluginManifest =
-        serde_json::from_value(reload_second.into_result().expect("second reload ok"))
-            .expect("manifest2");
-    assert_eq!(m1.hooks, m2.hooks);
-
-    send_json(
-        &mut host_out,
-        &Request::new(
-            3,
-            "initialize",
-            json!({
-                "config": {
-                    "rules": [{
-                        "name": "bad",
-                        "event": "PreToolUse",
-                        "prompt": "   ",
-                    }]
-                }
-            }),
-        ),
-    )
-    .await;
+    // Invalid initialize returns -32602 and leaves custom-pre active.
+    let bad_params =
+        json!({ "config": { "rules": [{ "name": "bad", "event": "PreToolUse", "prompt": " " }] } });
+    send_json(&mut host_out, &Request::new(3, "initialize", bad_params)).await;
     let bad_init: Response =
         serde_json::from_value(read_json(&mut host_in).await).expect("bad init response");
     assert_eq!(
@@ -1738,37 +1800,77 @@ async fn guard_reinitializes_idempotently_and_preserves_config_on_error() {
         Some(INVALID_PARAMS)
     );
 
+    // Single host/complete proves no rule duplication and custom-pre stayed active; error trips breaker.
+    let pre_invoke = json!({
+        "event": "PreToolUse",
+        "cwd": dir.path(),
+        "session_id": "s-reload",
+        "tool_name": "bash",
+        "tool_input": { "command": "ls" },
+    });
     send_json(
         &mut host_out,
-        &Request::new(
-            4,
-            "hook/invoke",
-            json!({
-                "event": "PermissionRequest",
-                "permission_stage": "policy",
-                "cwd": dir.path(),
-                "tool_name": "edit",
-                "tool_input": { "path": "src/main.rs" },
-                "session_mode": "auto",
-            }),
+        &Request::new(4, "hook/invoke", pre_invoke.clone()),
+    )
+    .await;
+    let cb1: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("single host/complete");
+    send_json(
+        &mut host_out,
+        &Response::err(cb1.id.expect("cb1 id"), RpcError::internal_error("boom")),
+    )
+    .await;
+    _ = read_json(&mut host_in).await;
+    assert_eq!(read_json(&mut host_in).await["id"], json!(4));
+
+    // Open breaker short-circuits without host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(5, "hook/invoke", pre_invoke.clone()),
+    )
+    .await;
+    _ = read_json(&mut host_in).await;
+    assert_eq!(read_json(&mut host_in).await["id"], json!(5));
+
+    // Re-initialize resets the circuit breaker so PreToolUse reaches host/complete again.
+    _ = initialize_manifest(&mut host_out, &mut host_in, 6, inline_init).await;
+    send_json(&mut host_out, &Request::new(7, "hook/invoke", pre_invoke)).await;
+    let cb2: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("host/complete after reset");
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            cb2.id.expect("cb2 id"),
+            json!({ "content": r#"{"ok":true}"# }),
         ),
     )
     .await;
-    let after_bad_resp: Response =
-        serde_json::from_value(read_json(&mut host_in).await).expect("after bad init response");
-    let after_bad_res: PluginHookResult =
-        serde_json::from_value(after_bad_resp.into_result().expect("still ok"))
-            .expect("hook result");
-    assert_eq!(
-        after_bad_res
-            .hook_specific_output
-            .and_then(|o| o.permission_decision),
-        Some(PermissionDecision::Allow)
+    assert_eq!(read_json(&mut host_in).await["id"], json!(7));
+
+    // Empty initialize drops inline PreToolUse back to startup_base.
+    let m_reset = initialize_manifest(&mut host_out, &mut host_in, 8, json!({})).await;
+    assert!(
+        !m_reset
+            .hooks
+            .iter()
+            .any(|h| h.event == HookEvent::PreToolUse)
     );
 
-    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
+    send_json(&mut host_out, &Request::new(9, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
+}
+
+async fn initialize_manifest<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    host_out: &mut W,
+    host_in: &mut R,
+    req_id: u64,
+    params: Value,
+) -> PluginManifest {
+    send_json(host_out, &Request::new(req_id, "initialize", params)).await;
+    let resp: Response =
+        serde_json::from_value(read_json(host_in).await).expect("initialize response");
+    serde_json::from_value(resp.into_result().expect("initialize ok")).expect("manifest")
 }
 
 async fn expect_permission_timeout_failure<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
