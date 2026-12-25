@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use thiserror::Error;
 
 use self::compaction::latest_compaction_conn;
-use self::schema::{has_column, migrate, store_message_blobs};
+use self::schema::{SchemaCaps, migrate, store_message_blobs};
 use self::snapshots::link_message_snapshots;
 use crate::compaction::{CompactedSubagentOutput, CompactionMetadata, render_compaction_summary};
 use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
@@ -384,8 +384,7 @@ pub struct SessionEpoch {
 pub struct SessionStore {
     conn: Connection,
     path: Option<PathBuf>,
-    has_message_display: bool,
-    has_session_cost: bool,
+    schema: SchemaCaps,
 }
 
 impl SessionStore {
@@ -410,13 +409,11 @@ impl SessionStore {
                 max_supported,
             },
         )?;
-        let has_message_display = has_column(&conn, "messages", "display")?;
-        let has_session_cost = has_column(&conn, "sessions", "cost_micros")?;
+        let schema = SchemaCaps::probe(&conn)?;
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
-            has_message_display,
-            has_session_cost,
+            schema,
         })
     }
 
@@ -544,7 +541,7 @@ impl SessionStore {
 
     /// Fetches a single session by identifier, returning `None` when it does not exist.
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
-        let cost_expr = self.cost_column_expr();
+        let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
                    created_at, updated_at, archived_at, {cost_expr}
@@ -565,7 +562,7 @@ impl SessionStore {
     ) -> Result<Vec<SessionRecord>, SessionError> {
         let cte = filter.sql_cte();
         let predicate = filter.sql_predicate(false);
-        let cost_expr = self.cost_column_expr();
+        let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
                    created_at, updated_at, archived_at, {cost_expr}
@@ -633,7 +630,7 @@ impl SessionStore {
         } else {
             ""
         };
-        let cost_expr = self.cost_column_expr();
+        let cost_expr = self.schema.cost_expr();
         let sql = formatdoc! {"
             {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
                    created_at, updated_at, archived_at, {cost_expr}
@@ -820,12 +817,17 @@ impl SessionStore {
         Ok(())
     }
 
-    /// Adds `delta_micros` to a session's cumulative estimated cost without modifying `updated_at`.
+    /// Adds `delta_micros` to a session's cumulative estimated cost without modifying `updated_at`,
+    /// saturating at `i64::MAX` so SQLite never promotes `INTEGER` to `REAL`.
     pub fn add_session_cost_micros(&self, id: &str, delta_micros: i64) -> Result<(), SessionError> {
         let affected = self.conn.execute(
             indoc! {"
                 UPDATE sessions
-                SET cost_micros = COALESCE(cost_micros, 0) + ?2
+                SET cost_micros = CASE
+                    WHEN ?2 > 0 AND COALESCE(cost_micros, 0) > 9223372036854775807 - ?2
+                        THEN 9223372036854775807
+                    ELSE COALESCE(cost_micros, 0) + ?2
+                END
                 WHERE id = ?1
             "},
             params![id, delta_micros],
@@ -860,23 +862,7 @@ impl SessionStore {
         let now = now_millis();
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let clear_archived = archived_ancestor_id_conn(&tx, session_id)?.is_none();
-        let updated = if clear_archived {
-            tx.execute(
-                "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
-                params![now, session_id],
-            )?
-        } else {
-            tx.execute(
-                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-                params![now, session_id],
-            )?
-        };
-        if updated == 0 {
-            return Err(SessionError::NotFound {
-                id: session_id.to_owned(),
-            });
-        }
+        touch_and_unarchive_if_eligible(&tx, session_id, now)?;
 
         let seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
@@ -932,7 +918,7 @@ impl SessionStore {
             });
         }
 
-        let (persisted, _) = load_active_history_conn(&tx, session_id, self.has_message_display)?;
+        let (persisted, _) = load_active_history_conn(&tx, session_id, &self.schema)?;
         let persisted_len = persisted.len();
         let prefix_conflict = (!compacted && persisted_len < persisted_prefix_len)
             || persisted_len > messages.len()
@@ -951,17 +937,7 @@ impl SessionStore {
         let new_messages = &messages[persisted_len..];
         if !new_messages.is_empty() {
             let now = now_millis();
-            if archived_ancestor_id_conn(&tx, session_id)?.is_none() {
-                tx.execute(
-                    "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
-                    params![now, session_id],
-                )?;
-            } else {
-                tx.execute(
-                    "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-                    params![now, session_id],
-                )?;
-            }
+            touch_and_unarchive_if_eligible(&tx, session_id, now)?;
 
             let start_seq: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
@@ -1042,9 +1018,10 @@ impl SessionStore {
 
     /// Loads all messages for `session_id` ordered by `seq` ascending.
     pub fn load_messages(&self, session_id: &str) -> Result<Vec<StoredMessage>, SessionError> {
-        let display_expr = self.display_column_expr();
+        let loaded_skills_expr = self.schema.loaded_skills_expr();
+        let display_expr = self.schema.display_expr();
         let sql = formatdoc! {"
-            SELECT id, session_id, seq, role, content, loaded_skills, {display_expr}, created_at
+            SELECT id, session_id, seq, role, content, {loaded_skills_expr}, {display_expr}, created_at
             FROM messages
             WHERE session_id = ?1
             ORDER BY seq ASC
@@ -1144,9 +1121,10 @@ impl SessionStore {
         let compaction = self.latest_compaction(session_id)?;
         let min_seq = compaction.as_ref().map(|record| record.up_to_seq);
 
-        let display_expr = self.display_column_expr();
+        let loaded_skills_expr = self.schema.loaded_skills_expr();
+        let display_expr = self.schema.display_expr();
         let sql = formatdoc! {"
-            SELECT role, content, loaded_skills, {display_expr}
+            SELECT role, content, {loaded_skills_expr}, {display_expr}
             FROM messages
             WHERE session_id = ?1 AND (?2 IS NULL OR seq > ?2)
             ORDER BY seq DESC
@@ -1180,25 +1158,12 @@ impl SessionStore {
         Ok(Self {
             conn,
             path,
-            has_message_display: true,
-            has_session_cost: true,
+            schema: SchemaCaps::full_v2(),
         })
     }
 
-    pub(super) const fn display_column_expr(&self) -> &'static str {
-        display_column_expr(self.has_message_display)
-    }
-
-    const fn cost_column_expr(&self) -> &'static str {
-        if self.has_session_cost {
-            "cost_micros"
-        } else {
-            "NULL"
-        }
-    }
-
     fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
-        load_active_history_conn(&self.conn, session_id, self.has_message_display)
+        load_active_history_conn(&self.conn, session_id, &self.schema)
     }
 }
 
@@ -1268,6 +1233,24 @@ pub fn derive_session_title_from_message(message: &Message) -> Option<String> {
     Some(derive_session_title(&text))
 }
 
+fn format_concurrent_write_error(
+    session_id: &str,
+    expected_prefix_len: usize,
+    actual_len: usize,
+) -> String {
+    if expected_prefix_len == actual_len {
+        format!(
+            "concurrent write conflict on session {session_id} \
+             (persisted prefix of {actual_len} messages diverged)"
+        )
+    } else {
+        format!(
+            "concurrent write conflict on session {session_id} \
+             (expected prefix of {expected_prefix_len} messages, found {actual_len} persisted)"
+        )
+    }
+}
+
 fn trim_trailing_slashes(path: &str) -> &str {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() && path.starts_with('/') {
@@ -1309,13 +1292,6 @@ fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSu
     })
 }
 
-fn role_to_str(role: Role) -> &'static str {
-    match role {
-        Role::User => "user",
-        Role::Assistant => "assistant",
-    }
-}
-
 fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(), SessionError> {
     let updated = tx.execute(
         "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
@@ -1329,12 +1305,54 @@ fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(),
     Ok(())
 }
 
-const fn display_column_expr(has_message_display: bool) -> &'static str {
-    if has_message_display {
-        "display"
+fn touch_and_unarchive_if_eligible(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    now: i64,
+) -> Result<(), SessionError> {
+    let updated = if archived_ancestor_id_conn(tx, session_id)?.is_none() {
+        tx.execute(
+            "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
+            params![now, session_id],
+        )?
     } else {
-        "NULL"
+        tx.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )?
+    };
+    if updated == 0 {
+        return Err(SessionError::NotFound {
+            id: session_id.to_owned(),
+        });
     }
+    Ok(())
+}
+
+fn archived_ancestor_id_conn(conn: &Connection, id: &str) -> Result<Option<String>, SessionError> {
+    conn.query_row(
+        indoc! {"
+            WITH RECURSIVE ancestors(id) AS (
+                SELECT parent_session_id
+                FROM sessions
+                WHERE id = ?1 AND parent_session_id IS NOT NULL
+                UNION
+                SELECT s.parent_session_id
+                FROM sessions s
+                JOIN ancestors a ON s.id = a.id
+                WHERE s.parent_session_id IS NOT NULL
+            )
+            SELECT s.id
+            FROM ancestors a
+            JOIN sessions s ON s.id = a.id
+            WHERE s.archived_at IS NOT NULL AND s.id != ?1
+            LIMIT 1
+        "},
+        params![id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(SessionError::from)
 }
 
 struct InsertedMessageRow {
@@ -1382,6 +1400,13 @@ fn insert_message_row(
     })
 }
 
+fn role_to_str(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
 fn persist_message_display(
     tx: &Transaction<'_>,
     display: Option<&MessageDisplay>,
@@ -1400,63 +1425,29 @@ fn persist_message_display(
     Ok((Some(Box::new(persisted)), Some(json)))
 }
 
-pub(super) fn decode_message_display(
-    session_id: &str,
-    raw: Option<&str>,
-) -> Option<Box<MessageDisplay>> {
-    let raw = raw?;
-    match serde_json::from_str::<MessageDisplay>(raw) {
-        Ok(display) => Some(Box::new(display)),
-        Err(error) => {
-            tracing::warn!(
-                session_id = %session_id,
-                error = %error,
-                "ignoring unrecognized persisted message display metadata"
-            );
-            None
-        }
-    }
-}
-
-fn archived_ancestor_id_conn(conn: &Connection, id: &str) -> Result<Option<String>, SessionError> {
-    conn.query_row(
-        indoc! {"
-            WITH RECURSIVE ancestors(id) AS (
-                SELECT parent_session_id
-                FROM sessions
-                WHERE id = ?1 AND parent_session_id IS NOT NULL
-                UNION
-                SELECT s.parent_session_id
-                FROM sessions s
-                JOIN ancestors a ON s.id = a.id
-                WHERE s.parent_session_id IS NOT NULL
-            )
-            SELECT s.id
-            FROM ancestors a
-            JOIN sessions s ON s.id = a.id
-            WHERE s.archived_at IS NOT NULL AND s.id != ?1
-            LIMIT 1
-        "},
-        params![id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(SessionError::from)
-}
-
 fn load_active_history_conn(
     conn: &Connection,
     session_id: &str,
-    has_message_display: bool,
+    schema: &SchemaCaps,
 ) -> Result<(Vec<Message>, bool), SessionError> {
-    let latest_compaction = latest_compaction_conn(conn, session_id)?;
+    let (active, latest) = load_active_history_with_compaction(conn, session_id, schema)?;
+    Ok((active, latest.is_some()))
+}
+
+fn load_active_history_with_compaction(
+    conn: &Connection,
+    session_id: &str,
+    schema: &SchemaCaps,
+) -> Result<(Vec<Message>, Option<CompactionRecord>), SessionError> {
+    let latest_compaction = latest_compaction_conn(conn, session_id, schema)?;
     let up_to_seq = latest_compaction
         .as_ref()
         .map_or(-1, |record| record.up_to_seq);
 
-    let display_expr = display_column_expr(has_message_display);
+    let loaded_skills_expr = schema.loaded_skills_expr();
+    let display_expr = schema.display_expr();
     let sql = formatdoc! {"
-        SELECT role, content, loaded_skills, {display_expr}
+        SELECT role, content, {loaded_skills_expr}, {display_expr}
         FROM messages
         WHERE session_id = ?1 AND seq > ?2
         ORDER BY seq ASC
@@ -1477,9 +1468,58 @@ fn load_active_history_conn(
             let mut active = Vec::with_capacity(1 + tail.len());
             active.push(record.to_summary_message());
             active.extend(tail);
-            Ok((active, true))
+            Ok((active, Some(record)))
         }
-        None => Ok((tail, false)),
+        None => Ok((tail, None)),
+    }
+}
+
+type RawMessageRow = (String, String, String, Option<String>);
+
+fn decode_message_rows(
+    session_id: &str,
+    rows: impl Iterator<Item = rusqlite::Result<RawMessageRow>>,
+) -> Result<Vec<Message>, SessionError> {
+    let mut messages = Vec::new();
+    for row in rows {
+        let (role_raw, content_raw, loaded_skills_raw, display_raw) = row?;
+        let role = role_from_str(&role_raw)?;
+        let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
+        let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
+        let display = decode_message_display(session_id, display_raw.as_deref());
+        messages.push(Message {
+            role,
+            content,
+            loaded_skills,
+            compaction: None,
+            display,
+        });
+    }
+    Ok(messages)
+}
+
+fn role_from_str(raw: &str) -> Result<Role, SessionError> {
+    match raw {
+        "user" => Ok(Role::User),
+        "assistant" => Ok(Role::Assistant),
+        other => Err(SessionError::InvalidRole {
+            role: other.to_owned(),
+        }),
+    }
+}
+
+fn decode_message_display(session_id: &str, raw: Option<&str>) -> Option<Box<MessageDisplay>> {
+    let raw = raw?;
+    match serde_json::from_str::<MessageDisplay>(raw) {
+        Ok(display) => Some(Box::new(display)),
+        Err(error) => {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %error,
+                "ignoring unrecognized persisted message display metadata"
+            );
+            None
+        }
     }
 }
 
@@ -1541,58 +1581,6 @@ fn content_blocks_match(persisted: &ContentBlock, incoming: &ContentBlock) -> bo
                     .is_ok_and(|raw| schema::sha256_hex(&raw) == *sha256)
         }
         _ => false,
-    }
-}
-
-fn format_concurrent_write_error(
-    session_id: &str,
-    expected_prefix_len: usize,
-    actual_len: usize,
-) -> String {
-    if expected_prefix_len == actual_len {
-        format!(
-            "concurrent write conflict on session {session_id} \
-             (persisted prefix of {actual_len} messages diverged)"
-        )
-    } else {
-        format!(
-            "concurrent write conflict on session {session_id} \
-             (expected prefix of {expected_prefix_len} messages, found {actual_len} persisted)"
-        )
-    }
-}
-
-type RawMessageRow = (String, String, String, Option<String>);
-
-fn decode_message_rows(
-    session_id: &str,
-    rows: impl Iterator<Item = rusqlite::Result<RawMessageRow>>,
-) -> Result<Vec<Message>, SessionError> {
-    let mut messages = Vec::new();
-    for row in rows {
-        let (role_raw, content_raw, loaded_skills_raw, display_raw) = row?;
-        let role = role_from_str(&role_raw)?;
-        let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
-        let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
-        let display = decode_message_display(session_id, display_raw.as_deref());
-        messages.push(Message {
-            role,
-            content,
-            loaded_skills,
-            compaction: None,
-            display,
-        });
-    }
-    Ok(messages)
-}
-
-fn role_from_str(raw: &str) -> Result<Role, SessionError> {
-    match raw {
-        "user" => Ok(Role::User),
-        "assistant" => Ok(Role::Assistant),
-        other => Err(SessionError::InvalidRole {
-            role: other.to_owned(),
-        }),
     }
 }
 

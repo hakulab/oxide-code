@@ -3442,3 +3442,190 @@ fn list_root_sessions_page_filters_before_limit_and_paginates_roots_only() {
     );
     assert_eq!(page2.next_cursor, None);
 }
+
+#[test]
+fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("legacy-v1.sqlite");
+    seed_legacy_v1_db_with_blob(&db_path);
+
+    let ro = SessionStore::open_readonly(&db_path).expect("open v1 readonly");
+    let session = ro
+        .get_session("s1")
+        .expect("get_session")
+        .expect("legacy v1 session exists");
+    assert_eq!(session.cost_micros, None);
+    assert_eq!(
+        ro.list_sessions(SessionArchiveFilter::All)
+            .expect("list_sessions")
+            .len(),
+        1
+    );
+
+    let loaded = ro.load_messages("s1").expect("load_messages");
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].message.loaded_skills, Vec::<String>::new());
+    assert_eq!(loaded[0].message.display, None);
+
+    let latest = ro
+        .latest_compaction("s1")
+        .expect("latest_compaction")
+        .expect("compaction exists");
+    assert_eq!(latest.up_to_seq, 0);
+    assert_eq!(latest.active_skills, Vec::<String>::new());
+    assert_eq!(latest.archived_start_seq, None);
+    assert_eq!(latest.modified_files, Vec::<String>::new());
+
+    let epochs = ro.list_session_epochs("s1").expect("list_session_epochs");
+    assert_eq!(epochs.len(), 2);
+    assert!(!epochs[0].is_current);
+    assert!(epochs[1].is_current);
+
+    let active = ro.load_active_messages("s1").expect("load_active_messages");
+    assert_eq!(active.len(), 2);
+    assert_eq!(
+        ro.load_recent_messages("s1", 5)
+            .expect("load_recent_messages")
+            .0
+            .len(),
+        2
+    );
+    assert_eq!(
+        ro.load_epoch_messages("s1", 0, 1)
+            .expect("load_epoch_messages")
+            .len(),
+        2
+    );
+    assert_eq!(
+        ro.list_file_snapshots("s1")
+            .expect("list_file_snapshots on v1"),
+        Vec::new()
+    );
+
+    let report = ro
+        .prune_sessions(&PrunePolicy {
+            keep_latest: Some(0),
+            dry_run: true,
+            ..Default::default()
+        })
+        .expect("dry-run prune on legacy v1 db with blobs");
+    assert_eq!(report.pruned_sessions.len(), 1);
+    assert_eq!(report.pruned_blobs, 2);
+}
+
+fn seed_legacy_v1_db_with_blob(db_path: &Path) {
+    let conn = rusqlite::Connection::open(db_path).expect("create v1 db");
+    conn.execute_batch(indoc! {r#"
+        CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            model TEXT NOT NULL,
+            working_dir TEXT NOT NULL,
+            parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+            forked_from_seq INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            archived_at INTEGER
+        );
+        CREATE TABLE messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            UNIQUE (session_id, seq)
+        );
+        CREATE TABLE blobs (
+            sha256 TEXT PRIMARY KEY,
+            media_type TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            data BLOB NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE compactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            up_to_seq INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            trigger TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
+        VALUES ('s1', 'Legacy v1', 'test-model', '/work', 1000, 1000);
+        INSERT INTO blobs (sha256, media_type, size_bytes, data, created_at)
+        VALUES
+            ('ref-blob', 'image/png', 4, X'89504E47', 1000),
+            ('orphan-blob', 'image/png', 3, X'010203', 1000);
+        INSERT INTO messages (session_id, seq, role, content, created_at)
+        VALUES
+            ('s1', 0, 'user', '[{"type":"text","text":"older"}]', 1000),
+            ('s1', 1, 'user', '[{"type":"attachment","media_type":"image/png","source":{"kind":"blob_ref","sha256":"ref-blob","size_bytes":4}}]', 1001);
+        INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+        VALUES ('s1', 0, 'Prior summary', 'manual', 1001);
+        PRAGMA user_version = 1;
+    "#})
+    .expect("seed v1 db");
+}
+
+#[test]
+fn add_session_cost_micros_saturates_at_i64_max() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s1", "Cost", TEST_MODEL, "/work")
+        .expect("create session");
+
+    store
+        .add_session_cost_micros("s1", i64::MAX - 5)
+        .expect("seed near max cost");
+    store
+        .add_session_cost_micros("s1", 100)
+        .expect("saturate cost instead of promoting to REAL");
+
+    let session = store
+        .get_session("s1")
+        .expect("get_session")
+        .expect("session exists");
+    assert_eq!(session.cost_micros, Some(i64::MAX));
+}
+
+#[test]
+fn persist_compaction_rejects_concurrent_write_atomically() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s1", "Atomic", TEST_MODEL, "/work")
+        .expect("create session");
+    store
+        .append_message("s1", &Message::user("first"))
+        .expect("append first");
+    store
+        .append_message("s1", &Message::assistant("concurrent reply"))
+        .expect("append concurrent reply");
+
+    let stale_history = vec![
+        Message::user("first"),
+        Message::assistant("stale reply"),
+        Message::user("new tail"),
+    ];
+    let err = store
+        .persist_compaction(
+            "s1",
+            &stale_history,
+            Some(1),
+            2,
+            &CompactionInsert {
+                summary: "Summary",
+                trigger: "manual",
+                ..Default::default()
+            },
+        )
+        .expect_err("stale prefix must fail atomically");
+    assert!(matches!(err, SessionError::ConcurrentWrite { .. }));
+
+    // Neither new tail messages nor a compaction row may be written on conflict.
+    assert_eq!(store.load_messages("s1").expect("load messages").len(), 2);
+    assert_eq!(
+        store.latest_compaction("s1").expect("latest compaction"),
+        None
+    );
+}

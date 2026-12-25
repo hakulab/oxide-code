@@ -1,5 +1,6 @@
 //! SQLite schema migrations and content-addressed blob storage for sessions.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -17,115 +18,10 @@ use crate::sqlite;
 /// Highest SQLite schema version supported by [`super::SessionStore`].
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
-pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let version =
-        sqlite::check_schema_version(&tx, CURRENT_SCHEMA_VERSION, |version, max_supported| {
-            SessionError::UnsupportedSchemaVersion {
-                version,
-                max_supported,
-            }
-        })?;
-
-    if version < 1 {
-        tx.execute_batch(indoc! {"
-            CREATE TABLE IF NOT EXISTS sessions (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                model TEXT NOT NULL,
-                working_dir TEXT NOT NULL,
-                parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-                forked_from_seq INTEGER,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                archived_at INTEGER
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
-                ON sessions (updated_at DESC, id ASC);
-
-            CREATE INDEX IF NOT EXISTS idx_sessions_parent_id
-                ON sessions (parent_session_id, updated_at DESC, id ASC);
-
-            CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
-                ON sessions (archived_at, updated_at DESC, id ASC);
-
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                seq INTEGER NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                UNIQUE (session_id, seq)
-            );
-
-            CREATE TABLE IF NOT EXISTS blobs (
-                sha256 TEXT PRIMARY KEY,
-                media_type TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                data BLOB NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS compactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                up_to_seq INTEGER NOT NULL,
-                summary TEXT NOT NULL,
-                trigger TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
-                ON compactions (session_id, up_to_seq DESC, id DESC);
-
-            PRAGMA user_version = 1;
-        "})?;
-    }
-
-    if version < 2 {
-        tx.execute_batch(indoc! {"
-            ALTER TABLE messages ADD COLUMN loaded_skills TEXT NOT NULL DEFAULT '[]';
-            ALTER TABLE compactions ADD COLUMN active_skills TEXT NOT NULL DEFAULT '[]';
-
-            CREATE TABLE IF NOT EXISTS file_snapshots (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-                turn_seq INTEGER,
-                tool_call_id TEXT NOT NULL,
-                path TEXT NOT NULL,
-                existed INTEGER NOT NULL,
-                pre_blob_sha256 TEXT REFERENCES blobs(sha256),
-                pre_size_bytes INTEGER,
-                pre_mode INTEGER,
-                oversized INTEGER NOT NULL DEFAULT 0,
-                post_sha256 TEXT NOT NULL,
-                created_at INTEGER NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_file_snapshots_session_turn
-                ON file_snapshots (session_id, turn_seq, id);
-
-            CREATE INDEX IF NOT EXISTS idx_file_snapshots_session_tool_call
-                ON file_snapshots (session_id, tool_call_id);
-
-            CREATE INDEX IF NOT EXISTS idx_file_snapshots_pre_blob
-                ON file_snapshots (pre_blob_sha256)
-                WHERE pre_blob_sha256 IS NOT NULL;
-
-            PRAGMA user_version = 2;
-        "})?;
-        unwrap_v1_compaction_summaries(&tx)?;
-    }
-
-    ensure_compaction_columns(&tx)?;
-    ensure_message_columns(&tx)?;
-    ensure_session_columns(&tx)?;
-
-    tx.commit()?;
-    Ok(())
-}
+const FULL_COMPACTION_SELECT_COLUMNS: &str = "\
+    id, session_id, up_to_seq, summary, trigger, active_skills, \
+    archived_start_seq, archived_end_seq, active_skills_block, \
+    subagent_outputs, modified_files, read_files, created_at";
 
 const COMPACTION_V2_COLUMNS: &[(&str, &str)] = &[
     ("archived_start_seq", "INTEGER"),
@@ -139,6 +35,231 @@ const COMPACTION_V2_COLUMNS: &[(&str, &str)] = &[
 const MESSAGE_V2_COLUMNS: &[(&str, &str)] = &[("display", "TEXT")];
 
 const SESSION_V2_COLUMNS: &[(&str, &str)] = &[("cost_micros", "INTEGER")];
+
+/// Probed SQLite schema capabilities allowing read-only opens of legacy `v1` or early `v2`
+/// databases to project literal defaults for missing columns and skip absent tables.
+#[derive(Debug, Clone)]
+pub(super) struct SchemaCaps {
+    pub(super) has_message_display: bool,
+    pub(super) has_file_snapshots: bool,
+    message_loaded_skills_expr: &'static str,
+    message_display_expr: &'static str,
+    session_cost_expr: &'static str,
+    compaction_select_columns: Cow<'static, str>,
+}
+
+impl SchemaCaps {
+    pub(super) const fn full_v2() -> Self {
+        Self {
+            has_message_display: true,
+            has_file_snapshots: true,
+            message_loaded_skills_expr: "loaded_skills",
+            message_display_expr: "display",
+            session_cost_expr: "cost_micros",
+            compaction_select_columns: Cow::Borrowed(FULL_COMPACTION_SELECT_COLUMNS),
+        }
+    }
+
+    pub(super) fn probe(conn: &Connection) -> Result<Self, SessionError> {
+        let message_cols = table_columns(conn, "messages")?;
+        let session_cols = table_columns(conn, "sessions")?;
+        let compaction_cols = table_columns(conn, "compactions")?;
+        let has_file_snapshots = has_table(conn, "file_snapshots")?;
+
+        let has_message_display = message_cols.contains("display");
+        let message_loaded_skills_expr = if message_cols.contains("loaded_skills") {
+            "loaded_skills"
+        } else {
+            "'[]'"
+        };
+        let message_display_expr = if has_message_display {
+            "display"
+        } else {
+            "NULL"
+        };
+        let session_cost_expr = if session_cols.contains("cost_micros") {
+            "cost_micros"
+        } else {
+            "NULL"
+        };
+
+        let optional_compaction_cols: [(&str, &str); 7] = [
+            ("active_skills", "'[]'"),
+            ("archived_start_seq", "NULL"),
+            ("archived_end_seq", "NULL"),
+            ("active_skills_block", "NULL"),
+            ("subagent_outputs", "'[]'"),
+            ("modified_files", "'[]'"),
+            ("read_files", "'[]'"),
+        ];
+        let compaction_select_columns = if optional_compaction_cols
+            .iter()
+            .all(|(col, _)| compaction_cols.contains(*col))
+        {
+            Cow::Borrowed(FULL_COMPACTION_SELECT_COLUMNS)
+        } else {
+            let mut parts = vec!["id", "session_id", "up_to_seq", "summary", "trigger"];
+            for (col, default_expr) in optional_compaction_cols {
+                parts.push(if compaction_cols.contains(col) {
+                    col
+                } else {
+                    default_expr
+                });
+            }
+            parts.push("created_at");
+            Cow::Owned(parts.join(", "))
+        };
+
+        Ok(Self {
+            has_message_display,
+            has_file_snapshots,
+            message_loaded_skills_expr,
+            message_display_expr,
+            session_cost_expr,
+            compaction_select_columns,
+        })
+    }
+
+    pub(super) const fn loaded_skills_expr(&self) -> &'static str {
+        self.message_loaded_skills_expr
+    }
+
+    pub(super) const fn display_expr(&self) -> &'static str {
+        self.message_display_expr
+    }
+
+    pub(super) const fn cost_expr(&self) -> &'static str {
+        self.session_cost_expr
+    }
+
+    pub(super) fn compaction_select_columns(&self) -> &str {
+        &self.compaction_select_columns
+    }
+}
+
+const FRESH_V2_CORE_DDL: &str = indoc! {"
+    CREATE TABLE IF NOT EXISTS sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        model TEXT NOT NULL,
+        working_dir TEXT NOT NULL,
+        parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+        forked_from_seq INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER,
+        cost_micros INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
+        ON sessions (updated_at DESC, id ASC);
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_parent_id
+        ON sessions (parent_session_id, updated_at DESC, id ASC);
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_archived_updated_at
+        ON sessions (archived_at, updated_at DESC, id ASC);
+
+    CREATE TABLE IF NOT EXISTS messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        loaded_skills TEXT NOT NULL DEFAULT '[]',
+        display TEXT,
+        created_at INTEGER NOT NULL,
+        UNIQUE (session_id, seq)
+    );
+
+    CREATE TABLE IF NOT EXISTS blobs (
+        sha256 TEXT PRIMARY KEY,
+        media_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS compactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        up_to_seq INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        trigger TEXT NOT NULL,
+        active_skills TEXT NOT NULL DEFAULT '[]',
+        archived_start_seq INTEGER,
+        archived_end_seq INTEGER,
+        active_skills_block TEXT,
+        subagent_outputs TEXT NOT NULL DEFAULT '[]',
+        modified_files TEXT NOT NULL DEFAULT '[]',
+        read_files TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_compactions_session_seq
+        ON compactions (session_id, up_to_seq DESC, id DESC);
+"};
+
+const V1_TO_V2_ALTER_DDL: &str = indoc! {"
+    ALTER TABLE messages ADD COLUMN loaded_skills TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE compactions ADD COLUMN active_skills TEXT NOT NULL DEFAULT '[]';
+"};
+
+const FILE_SNAPSHOTS_DDL: &str = indoc! {"
+    CREATE TABLE IF NOT EXISTS file_snapshots (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        turn_seq INTEGER,
+        tool_call_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        existed INTEGER NOT NULL,
+        pre_blob_sha256 TEXT REFERENCES blobs(sha256),
+        pre_size_bytes INTEGER,
+        pre_mode INTEGER,
+        oversized INTEGER NOT NULL DEFAULT 0,
+        post_sha256 TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_file_snapshots_session_turn
+        ON file_snapshots (session_id, turn_seq, id);
+
+    CREATE INDEX IF NOT EXISTS idx_file_snapshots_session_tool_call
+        ON file_snapshots (session_id, tool_call_id);
+
+    CREATE INDEX IF NOT EXISTS idx_file_snapshots_pre_blob
+        ON file_snapshots (pre_blob_sha256)
+        WHERE pre_blob_sha256 IS NOT NULL;
+
+    PRAGMA user_version = 2;
+"};
+
+pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version =
+        sqlite::check_schema_version(&tx, CURRENT_SCHEMA_VERSION, |version, max_supported| {
+            SessionError::UnsupportedSchemaVersion {
+                version,
+                max_supported,
+            }
+        })?;
+
+    if version == 0 {
+        tx.execute_batch(FRESH_V2_CORE_DDL)?;
+        tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
+    } else if version < 2 {
+        tx.execute_batch(V1_TO_V2_ALTER_DDL)?;
+        tx.execute_batch(FILE_SNAPSHOTS_DDL)?;
+        unwrap_v1_compaction_summaries(&tx)?;
+    }
+
+    ensure_compaction_columns(&tx)?;
+    ensure_message_columns(&tx)?;
+    ensure_session_columns(&tx)?;
+
+    tx.commit()?;
+    Ok(())
+}
 
 fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionError> {
     let mut select = tx.prepare("SELECT id, summary FROM compactions")?;
@@ -177,11 +298,7 @@ fn ensure_table_columns(
     table: &str,
     columns: &[(&str, &str)],
 ) -> Result<(), SessionError> {
-    let mut stmt = tx.prepare(&format!("PRAGMA table_info({table})"))?;
-    let existing: HashSet<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<_, _>>()?;
-    drop(stmt);
+    let existing = table_columns(tx, table)?;
 
     for (name, definition) in columns {
         if !existing.contains(*name) {
@@ -194,19 +311,26 @@ fn ensure_table_columns(
     Ok(())
 }
 
-pub(super) fn has_column(
-    conn: &Connection,
-    table: &str,
-    column: &str,
-) -> Result<bool, SessionError> {
+fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, SessionError> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        if row.get::<_, String>(1)? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<HashSet<_>, _>>()?;
+    Ok(columns)
+}
+
+fn has_table(conn: &Connection, table: &str) -> Result<bool, SessionError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![table],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+#[cfg(test)]
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, SessionError> {
+    Ok(table_columns(conn, table)?.contains(column))
 }
 
 pub(super) fn store_message_blobs(

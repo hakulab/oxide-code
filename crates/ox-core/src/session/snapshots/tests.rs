@@ -204,6 +204,14 @@ fn mid_turn_ingestion_links_on_append_and_restores_edited_new_binary_and_oversiz
     );
 }
 
+struct RemoveFileOnDrop(PathBuf);
+
+impl Drop for RemoveFileOnDrop {
+    fn drop(&mut self) {
+        _ = fs::remove_file(&self.0);
+    }
+}
+
 #[test]
 fn rejects_invalid_staged_snapshot_paths_without_reading_or_unlinking() {
     let dir = tempdir().expect("tempdir");
@@ -215,14 +223,32 @@ fn rejects_invalid_staged_snapshot_paths_without_reading_or_unlinking() {
     let outside = dir.path().join("ox-snap-outside");
     fs::write(&outside, b"secret").expect("write outside");
 
-    let bad_prefix = std::env::temp_dir().join("not-a-snapshot-file-ox-test");
-    fs::write(&bad_prefix, b"keep-me").expect("write bad prefix");
+    let mut bad_prefix_file = tempfile::Builder::new()
+        .prefix("not-a-snapshot-file-ox-test-")
+        .tempfile()
+        .expect("create bad prefix temp");
+    bad_prefix_file
+        .write_all(b"keep-me")
+        .expect("write bad prefix");
+    bad_prefix_file.flush().expect("flush bad prefix");
+    let bad_prefix_guard = RemoveFileOnDrop(
+        bad_prefix_file
+            .into_temp_path()
+            .keep()
+            .expect("keep bad prefix"),
+    );
+    let bad_prefix = bad_prefix_guard.0.clone();
 
     let link_target = dir.path().join("target.txt");
     fs::write(&link_target, b"target").expect("write target");
-    let symlink_path = std::env::temp_dir().join("ox-snap-symlink-ox-test");
-    _ = fs::remove_file(&symlink_path);
+    let symlink_placeholder = tempfile::Builder::new()
+        .prefix("ox-snap-symlink-")
+        .tempfile()
+        .expect("reserve unique symlink path");
+    let symlink_path = symlink_placeholder.path().to_path_buf();
+    drop(symlink_placeholder);
     symlink(&link_target, &symlink_path).expect("create symlink");
+    let _symlink_guard = RemoveFileOnDrop(symlink_path.clone());
 
     let huge_temp = tempfile::Builder::new()
         .prefix("ox-snap-")
@@ -233,6 +259,7 @@ fn rejects_invalid_staged_snapshot_paths_without_reading_or_unlinking() {
         .set_len(MAX_SNAPSHOT_BYTES + 1)
         .expect("set_len");
     let huge_path = huge_temp.into_temp_path().keep().expect("keep huge");
+    let _huge_guard = RemoveFileOnDrop(huge_path.clone());
 
     let snapshots = vec![
         FileChangeSnapshot {
@@ -286,9 +313,6 @@ fn rejects_invalid_staged_snapshot_paths_without_reading_or_unlinking() {
         "symlink must not be unlinked"
     );
     assert!(!huge_path.exists(), "valid temp file must be unlinked");
-
-    _ = fs::remove_file(&bad_prefix);
-    _ = fs::remove_file(&symlink_path);
 }
 
 #[test]

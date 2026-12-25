@@ -96,6 +96,29 @@ impl SseParser for RecordingParser {
 }
 
 #[test]
+fn usage_add_assign_saturates_on_overflow() {
+    let mut usage = super::Usage {
+        input_tokens: u64::MAX - 5,
+        output_tokens: u64::MAX - 1,
+        cache_read_tokens: u64::MAX - 2,
+        cache_write_tokens: u64::MAX - 3,
+        reasoning_tokens: u64::MAX - 4,
+    };
+    usage += super::Usage {
+        input_tokens: 100,
+        output_tokens: 100,
+        cache_read_tokens: 100,
+        cache_write_tokens: 100,
+        reasoning_tokens: 100,
+    };
+    assert_eq!(usage.input_tokens, u64::MAX);
+    assert_eq!(usage.output_tokens, u64::MAX);
+    assert_eq!(usage.cache_read_tokens, u64::MAX);
+    assert_eq!(usage.cache_write_tokens, u64::MAX);
+    assert_eq!(usage.reasoning_tokens, u64::MAX);
+}
+
+#[test]
 fn build_http_client_validates_extra_ca_certs() {
     let mut valid_file = tempfile::NamedTempFile::new().expect("create temp pem");
     valid_file
