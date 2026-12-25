@@ -10,6 +10,7 @@ use super::{
     scroll_position_indicator,
 };
 use crate::app::{App, TopScrollState};
+use crate::input::dismiss::DismissPolicy;
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
@@ -51,11 +52,12 @@ pub(super) struct InfoView<'a> {
 pub(super) fn render_info_overlay(
     view: InfoView<'_>,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let ascii = chrome.ascii;
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let lines = info_body_lines(
         view.body,
@@ -76,21 +78,25 @@ pub(super) fn render_info_overlay(
         },
         |scrollable| {
             if view.streaming {
+                let cancel = chrome.dismiss.hint_label("cancel");
                 if view.spinner.is_empty() {
-                    join_hints(&["streaming...", "Esc cancel"], ascii)
+                    join_hints(&["streaming...", &cancel], ascii)
                 } else {
                     let spinner = view.spinner;
                     let streaming_label = format!("{spinner} streaming...");
-                    join_hints(&[&streaming_label, "Esc cancel"], ascii)
+                    join_hints(&[&streaming_label, &cancel], ascii)
                 }
-            } else if view.body.is_empty() {
-                "Esc close".to_owned()
-            } else if !scrollable {
-                join_hints(&["c copy", "Esc close"], ascii)
             } else {
-                let nav = nav_vertical_key(ascii);
-                let scroll_hint = format!("{nav} scroll");
-                join_hints(&[&scroll_hint, "c copy", "Esc close"], ascii)
+                let close = chrome.dismiss.hint_label("close");
+                if view.body.is_empty() {
+                    close
+                } else if !scrollable {
+                    join_hints(&["c copy", &close], ascii)
+                } else {
+                    let nav = nav_vertical_key(ascii);
+                    let scroll_hint = format!("{nav} scroll");
+                    join_hints(&[&scroll_hint, "c copy", &close], ascii)
+                }
             }
         },
         frame,
@@ -128,12 +134,27 @@ pub(super) fn info_body_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(body, &md_opts);
-    let wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
+    let mut wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
+    trim_blank_lines(&mut wrapped);
     if wrapped.is_empty() {
         vec![Line::default()]
     } else {
         wrapped
     }
+}
+
+fn trim_blank_lines(lines: &mut Vec<Line<'static>>) {
+    while lines.last().is_some_and(is_blank_line) {
+        _ = lines.pop();
+    }
+    let leading = lines.iter().take_while(|line| is_blank_line(line)).count();
+    if leading > 0 {
+        lines.drain(..leading);
+    }
+}
+
+fn is_blank_line(line: &Line<'_>) -> bool {
+    line.spans.iter().all(|span| span.content.trim().is_empty())
 }
 
 pub(super) struct RenderedInspector {
@@ -165,7 +186,7 @@ pub(super) fn render_inspector_overlay(
         None
     };
 
-    let footer = format_inspector_footer(state, chrome.ascii);
+    let footer = format_inspector_footer(state, chrome.dismiss, chrome.ascii);
     let content_inner = render_scrollable_overlay(
         ScrollableOverlay {
             title: &state.title,
@@ -205,7 +226,7 @@ pub(super) fn render_inspector_overlay(
     }
 }
 
-fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
+fn format_inspector_footer(state: &InspectorState, dismiss: DismissPolicy, ascii: bool) -> String {
     let sep = hint_separator(ascii);
     let mut parts: Vec<String> = Vec::new();
     if state.items.len() > 1 {
@@ -233,7 +254,7 @@ fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
         }
         parts.push(format!("{} {}", action.key_label, action.label));
     }
-    parts.push("Esc close".to_owned());
+    parts.push(dismiss.hint_label("close"));
     parts.join(sep)
 }
 

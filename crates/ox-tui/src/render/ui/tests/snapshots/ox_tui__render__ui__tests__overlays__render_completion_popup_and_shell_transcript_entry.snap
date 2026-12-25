@@ -17,7 +17,6 @@ expression: "render_snapshot(&app, 90, 24)"
 
 
 
-
 ──────────────────────────────────────────────────────────────────────────────────────────
 › /help       Show available slash commands and keybindings
   /theme      Preview and switch TUI theme for this session
@@ -26,3 +25,4 @@ expression: "render_snapshot(&app, 90, 24)"
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ /he
 ──────────────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette

@@ -12,6 +12,7 @@ use super::primitives::{
     render_fullscreen_notice_footer, render_scrolled_lines, split_fullscreen_content,
 };
 use crate::app::{FullscreenNotice, PluginViewState};
+use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{HitMap, HitTarget, PluginViewFooterAction};
 use crate::render::plugin_render::PLUGIN_VIEW_BODY_PAD_X;
 use crate::render::wrapping::truncate_to_width;
@@ -456,8 +457,9 @@ fn render_footer(
                     HintItem::new("r refresh", 5),
                     Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)),
                 ));
+                let close_hint = DismissPolicy::EscOrQ.hint_label("close");
                 items.push((
-                    HintItem::new("q/Esc close", 0),
+                    HintItem::new(&close_hint, 0),
                     Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)),
                 ));
                 if let Some(custom_footer) = view.state.view.footer.as_deref() {

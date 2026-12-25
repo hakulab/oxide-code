@@ -13,10 +13,10 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === header_no_cwd ===
 ox · test-model
@@ -29,10 +29,10 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === header_cwd_and_hints ===
 ox · test-model · /home/u/src/app
@@ -48,7 +48,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
-Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === top_statusline ===
 Type a prompt below and press Enter to begin (/help for commands).
@@ -61,14 +61,14 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === empty ===
 
-
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 
 
@@ -93,17 +93,17 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === without_transcript ===
+
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
-
-
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 
 
@@ -116,7 +116,6 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 === overlay_without_input ===
 Type a prompt below and press Enter to begin (/help for commands).
-
 
 
 

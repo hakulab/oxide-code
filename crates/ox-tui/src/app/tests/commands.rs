@@ -1070,7 +1070,12 @@ fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Select { title, list, details })
+        Some(Overlay::Select {
+            title,
+            list,
+            details,
+            ..
+        })
             if title == "Session Mode (current: Plan)"
                 && list.selected == 1
                 && list.items.len() == 4

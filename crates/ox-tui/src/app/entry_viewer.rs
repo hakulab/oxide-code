@@ -8,6 +8,7 @@ use super::{
     App, AppAction, EntryViewerSource, EntryViewerState, FullscreenMode, ToolCallStatus,
     TopScrollState, TranscriptEntry, ViewerLinesCache,
 };
+use crate::input::dismiss::DismissPolicy;
 
 impl EntryViewerState {
     pub(crate) fn new(
@@ -237,6 +238,10 @@ impl App {
     }
 
     pub(super) fn handle_entry_viewer_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        if DismissPolicy::EscOrQ.matches(key) {
+            self.close_entry_viewer();
+            return None;
+        }
         match (key.code, key.modifiers) {
             (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
                 if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
@@ -288,11 +293,6 @@ impl App {
                     return None;
                 };
                 state.copy_action()
-            }
-
-            (KeyCode::Esc | KeyCode::Char('q'), KeyModifiers::NONE) => {
-                self.close_entry_viewer();
-                None
             }
 
             _ => None,

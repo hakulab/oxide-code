@@ -79,7 +79,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 
 ## Overlays and Completion
 
-Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc`. The command palette, selection list, and text input overlays also support standard readline editing chords:
+Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc` (or `q` in read-only and non-filterable overlays). The command palette, selection list, and text input overlays also support standard readline editing chords:
 
 - **Cursor movement**: `Ctrl+A`, `Ctrl+E`, `Ctrl+B`, `Ctrl+F`, `Alt+B`, `Alt+F`, `Ctrl+Left`, `Ctrl+Right`.
 - **Character and word deletion**: `Ctrl+H`, `Ctrl+D`, `Ctrl+W`, `Alt+Backspace`, `Ctrl+Backspace`, `Alt+D`, `Ctrl+Delete`.
@@ -107,15 +107,15 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 
 ### Selection List
 
-| Key              | Description                                                             |
-| ---------------- | ----------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`   | Move to the previous match                                              |
-| `Down`, `Ctrl+N` | Move to the next match                                                  |
-| `Ctrl+R`         | Cycle through matches                                                   |
-| `Tab`            | Toggle current project vs all projects in reverse prompt history search |
-| `Enter`          | Confirm the highlighted selection                                       |
-| _(typing)_       | Filter items by substring                                               |
-| `Esc`            | Dismiss the selection list                                              |
+| Key                                    | Description                                                                        |
+| -------------------------------------- | ---------------------------------------------------------------------------------- |
+| `Up`, `Ctrl+P`, `k` (non-filterable)   | Move to the previous match                                                         |
+| `Down`, `Ctrl+N`, `j` (non-filterable) | Move to the next match                                                             |
+| `Ctrl+R`                               | Cycle through matches                                                              |
+| `Tab`                                  | Toggle current project vs all projects in reverse prompt history search            |
+| `Enter`                                | Confirm the highlighted selection                                                  |
+| _(typing)_                             | Filter items by substring (filterable selection lists)                             |
+| `Esc`, `q` (non-filterable)            | Dismiss the selection list (`q` applies to non-filterable pickers such as `/mode`) |
 
 ### Confirmation
 
@@ -161,16 +161,16 @@ When a permission prompt opens while you are actively typing in the composer, si
 
 When background subagents, teammates, or plugin tasks are active, a task strip renders below the composer (configured under [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the first row.
 
-| Key     | Description                                                                                               |
-| ------- | --------------------------------------------------------------------------------------------------------- |
-| `Up`    | Move to the previous background task row (or return to composer on the first row)                         |
-| `Down`  | Move to the next background task row                                                                      |
-| `Right` | Expand the selected collapsed finished-tasks summary row                                                  |
-| `Left`  | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)      |
-| `Enter` | Open the fullscreen live preview for the selected task, or toggle the finished-tasks summary row          |
-| `k`     | Cancel the selected active background task                                                                |
-| `x`     | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row |
-| `Esc`   | Return keyboard focus to the composer                                                                     |
+| Key        | Description                                                                                               |
+| ---------- | --------------------------------------------------------------------------------------------------------- |
+| `Up`       | Move to the previous background task row (or return to composer on the first row)                         |
+| `Down`     | Move to the next background task row                                                                      |
+| `Right`    | Expand the selected collapsed finished-tasks summary row                                                  |
+| `Left`     | Collapse the expanded finished-tasks summary row (from the summary row or an expanded finished task)      |
+| `Enter`    | Open the fullscreen live preview for the selected task, or toggle the finished-tasks summary row          |
+| `k`        | Cancel the selected active background task                                                                |
+| `x`        | Dismiss the selected finished task row, or dismiss all finished tasks from the finished-tasks summary row |
+| `Esc`, `q` | Return keyboard focus to the composer                                                                     |
 
 ## Diff Side Pane
 
@@ -204,7 +204,7 @@ Opened with `/rewind [--no-prefill]` or `Esc Esc`. Both rewind and fork prefill 
 | `Down`, `j`, `Tab`     | Select the next user turn     |
 | `Enter`                | Rewind to the selected turn   |
 | `f`                    | Fork from the selected turn   |
-| `Esc`                  | Exit rewind mode              |
+| `Esc`, `q`             | Exit rewind mode              |
 
 ### Session Picker
 
@@ -309,7 +309,7 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 | [Statusline]                                   | Click `context` segment                                                  | Open the Context Breakdown overlay (`/context`)                                                             |
 | Task preview                                   | Scroll wheel or click controls                                           | Scroll the preview output, expand or collapse all entries, or trigger footer actions                        |
 | Plugin view                                    | Click tabs, filters, footer, or wheel                                    | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions            |
-| Entry viewer                                   | Scroll wheel or click footer actions                                     | Scroll the entry body, copy full raw content (`c copy`), or close the viewer (`q/Esc close`)                |
+| Entry viewer                                   | Scroll wheel or click footer actions                                     | Scroll the entry body, copy full raw content (`c copy`), or close the viewer (`Esc/q close`)                |
 
 For one-off native terminal text selection while capture is enabled, hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app). To toggle or set capture for the current session without modifying `config.toml`, run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Single-chord bindings work globally across overlays, completion popups, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
 

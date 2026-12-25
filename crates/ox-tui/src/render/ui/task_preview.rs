@@ -19,6 +19,7 @@ use super::transcript::{EntriesView, render_entries};
 use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
 };
+use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{HitMap, HitTarget, TaskPreviewFooterAction};
 use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
@@ -320,8 +321,9 @@ fn render_footer(
             Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Kill)),
         ));
     }
+    let close_hint = DismissPolicy::EscOrQ.hint_label("close");
     items.push((
-        HintItem::new("Esc close", 0),
+        HintItem::new(&close_hint, 0),
         Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Close)),
     ));
 

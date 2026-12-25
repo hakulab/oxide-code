@@ -232,6 +232,10 @@ fn fullscreen_rewind_navigates_turns_and_scrolls_viewport() {
     assert_eq!(app.handle_key(shift(KeyCode::Down)), None);
     assert_eq!(app.handle_key(shift(KeyCode::Down)), None);
     assert_eq!(rewind_selected_and_scroll(&app).1, 0);
+
+    // Pressing `q` cancels fullscreen rewind via DismissPolicy::EscOrQ.
+    assert_eq!(app.handle_key(key('q')), None);
+    assert!(app.fullscreen().is_none());
 }
 
 #[test]
@@ -595,6 +599,7 @@ fn rewind_mode_overlay_dispatches_modes_and_cancel() {
             title,
             list,
             details,
+            ..
         }) => {
             assert!(title.contains("2 files"));
             assert_eq!(list.items.len(), 3);
@@ -700,6 +705,7 @@ fn rewind_conflict_overlay_dispatches_skip_overwrite_and_cancel() {
             title,
             list,
             details,
+            ..
         }) => {
             assert!(title.contains("2 files"));
             assert!(list.items[0].contains("no files will be restored"));

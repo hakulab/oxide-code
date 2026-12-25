@@ -3,10 +3,8 @@ source: crates/ox-tui/src/render/ui/tests/narrow.rs
 expression: "render_width_matrix(&app, &NARROW_OVERLAY_WIDTHS, 16)"
 ---
 === width 20 ===
+Type a prompt below
 and press Enter to
-begin (/help for
-commands).
-
 ╭ Approve tool ex… ╮
 │ Allow bash       │
 │ to run a very    │
@@ -16,15 +14,15 @@ commands).
 │                  │
 │  [Yes]    [No]   │
 ╰──────────────────╯
+
 ──────────── MANUAL
 ❯ Ask anything...
 ────────────────────
 
+
 === width 40 ===
 Type a prompt below and press Enter to
 begin (/help for commands).
-
-
 
 
 ╭ Approve tool execution ──────────────╮
@@ -34,14 +32,14 @@ begin (/help for commands).
 │                                      │
 │  [Yes]    [No]                       │
 ╰──────────────────────────────────────╯
+
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
+
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
-
-
 
 
 
@@ -52,6 +50,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │                                                                              │
 │  [Yes]    [No]                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────╯
+
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────

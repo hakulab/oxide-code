@@ -9,10 +9,10 @@ Type a prompt below and press Enter to begin (/help for commands).
                                                                                 
                                                                                 
                                                                                 
-                                                                                
 ──────────────────────────────────────────────────────────────────────── MANUAL 
 ❯ Ask anything... (/help)                                                       
 ────────────────────────────────────────────────────────────────────────────────
+  Shift+Tab mode · ↓ manage tasks · Ctrl+O expand · /help                       
   ⣾ reviewer · Test Display Model · Found no race conditions.                 0s
   ▸ 1 completed                                                                 
 
@@ -31,7 +31,7 @@ Found no race conditions.
                                                                                 
                                                                                 
 ────────────────────────────────────────────────────────────────────────────────
-←/→ switch · ↑/↓ scroll · Ctrl+O expand · m message · k cancel · Esc close      
+←/→ switch · ↑/↓ scroll · Ctrl+O expand · m message · k cancel · Esc/q close    
 
 
 === inline message ===

@@ -8,23 +8,21 @@ and press Enter to
 begin (/help for
 commands).
 
-
-
 ╭ Select Active P… ╮
 │ ⌕  Type to filt… │
 │ ──────────────── │
 │ ›  very-long-mo… │
 │    short         │
 ╰──────────────────╯
+
 ──────────── MANUAL
 ❯ Ask anything...
 ────────────────────
 
+
 === width 40 ===
 Type a prompt below and press Enter to
 begin (/help for commands).
-
-
 
 
 
@@ -34,14 +32,14 @@ begin (/help for commands).
 │ ›  very-long-model-identifier-with-… │
 │    short                             │
 ╰──────────────────────────────────────╯
+
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
+
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
-
-
 
 
 
@@ -52,6 +50,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │ ›  very-long-model-identifier-with-version-suffix-20260101                   │
 │    short                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────╯
+
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────

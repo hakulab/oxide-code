@@ -8,8 +8,6 @@ and press Enter to
 begin (/help for
 commands).
 
-
-
 ╭ Command Palette ─╮
 │ ⌕  Type to filt… │
 │ ──────────────── │
@@ -20,15 +18,15 @@ commands).
 │    /compact      │
 │    /context      │
 ╰──────────────────╯
+
 ──────────── MANUAL
 ❯ Ask anything...
 ────────────────────
 
+
 === width 40 ===
 Type a prompt below and press Enter to
 begin (/help for commands).
-
-
 
 
 
@@ -42,14 +40,14 @@ begin (/help for commands).
 │    /compact       Compact conversat… │
 │    /context       Show current cont… │
 ╰──────────────────────────────────────╯
+
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
+
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
-
-
 
 
 
@@ -64,6 +62,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /compact       Compact conversation history ([focus])                     │
 │    /context       Show current context window token breakdown                │
 ╰──────────────────────────────────────────────────────────────────────────────╯
+
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────

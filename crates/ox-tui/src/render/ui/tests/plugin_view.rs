@@ -36,7 +36,7 @@ fn render_plugin_view_draws_chrome_ansi_lines_and_registers_hits() {
     assert!(screen.contains("↑/↓ scroll"));
     assert!(!screen.contains("j/k scroll"));
     assert!(screen.contains("c copy"));
-    assert!(screen.contains("q/Esc close"));
+    assert!(screen.contains("Esc/q close"));
 
     assert_eq!(buf[(1, 2)].fg, Color::Rgb(137, 180, 250));
 
@@ -198,13 +198,13 @@ fn render_fullscreen_notice_replaces_footer_hints_and_restores_on_clear() {
 
     let with_notice = buffer_snapshot(&render_buffer(&app, 90, 12));
     assert!(with_notice.contains("Copied 4 lines (72 bytes) to clipboard"));
-    assert!(!with_notice.contains("q/Esc close"));
+    assert!(!with_notice.contains("Esc/q close"));
 
     app.clear_fullscreen_notice();
     let restored = buffer_snapshot(&render_buffer(&app, 90, 12));
     assert!(!restored.contains("Copied 4 lines"));
     assert!(restored.contains("c copy"));
-    assert!(restored.contains("q/Esc close"));
+    assert!(restored.contains("Esc/q close"));
 
     let mut rewind_app = App::new(TEST_MODEL).with_messages(vec![Message::user("hello")]);
     type_text(&mut rewind_app, "/rewind");

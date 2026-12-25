@@ -21,23 +21,23 @@ mod welcome;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::widgets::Clear;
 
 use self::chrome::{
-    ActivityNoticeLayout, HintPadding, build_activity_parts, build_notice_bar_parts,
-    pending_steering_height, prepare_contextual_hint, prepared_hint_height,
-    render_activity_and_notice_row, render_activity_indicator, render_header, render_hints,
-    render_notice_bar, render_pending_steering, resolve_activity_notice_layout,
+    build_activity_parts, build_notice_bar_parts, pending_steering_height, render_header,
+    render_pending_steering, render_system_status_row, resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
-use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
+use self::hint_bar::{
+    HintItem, nav_vertical_key, render_focus_hint_bar, render_interactive_hint_bar,
+};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::render_fullscreen_notice_footer;
+pub(in crate::render) use self::primitives::{CHROME_LEFT_RAIL, inset_left};
 pub(crate) use self::side_pane::statusline_slot_width;
-use self::task_strip::{
-    plan_task_strip_for_viewport, planned_task_strip_height, render_background_task_strip,
-};
+use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
 use crate::app::{App, FullscreenMode, RewindState};
-use crate::input::trigger::ActiveTrigger;
+use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::selection::apply_selection_highlight;
 use crate::render::statusline::{render_statusline_with_hits, statusline_height};
@@ -49,33 +49,27 @@ const MIN_TRANSCRIPT_ROWS: u16 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
-    Overlay,
-    CompletionPopup,
-    BackgroundTaskStrip,
-    ContextualHint,
-    ActivityNoticeRow,
-    ActivityIndicator,
+    SystemStatusRow,
     PendingSteering,
-    NoticeBar,
+    FocusHintBar,
+    BackgroundTaskStrip,
+    StatuslineGap,
 }
 
 struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
-    overlay_height: Option<u16>,
-    completion: Option<&'a ActiveTrigger>,
-    task_strip_height: u16,
-    has_active_hint: bool,
-    hint_height: u16,
-    activity_notice: ActivityNoticeLayout,
-    activity_top_margin: bool,
+    system_status_height: u16,
     pending_steering_rows: u16,
     input_height: u16,
+    focus_hint_bar_height: u16,
+    task_strip_height: u16,
+    statusline_gap: bool,
     statusline_height: u16,
 }
 
 impl LayoutPlanInputs<'_> {
-    fn has_transient_contextual_hint(&self) -> bool {
-        self.has_active_hint && !self.config.layout.slots.contains(&LayoutSlot::Hints)
+    fn has_implicit_focus_hint_bar(&self) -> bool {
+        self.focus_hint_bar_height > 0 && !self.config.layout.slots.contains(&LayoutSlot::Hints)
     }
 
     fn configured_slot_min_height(&self, slot: LayoutSlot) -> u16 {
@@ -84,12 +78,14 @@ impl LayoutPlanInputs<'_> {
             LayoutSlot::Transcript => MIN_TRANSCRIPT_ROWS,
             LayoutSlot::Input => self.input_height,
             LayoutSlot::Statusline => self.statusline_height,
-            LayoutSlot::Hints => self.hint_height,
+            LayoutSlot::Hints => self.focus_hint_bar_height,
         }
     }
 
     fn reserved_rows(&self) -> u16 {
-        reserved_rows_without_task_strip(self).saturating_add(self.task_strip_height)
+        reserved_rows_without_task_strip(self)
+            .saturating_add(self.task_strip_height)
+            .saturating_add(u16::from(self.statusline_gap))
     }
 }
 
@@ -231,6 +227,7 @@ fn render_rewind_footer(
     let nav = nav_vertical_key(ascii);
     let turn_hint = format!("{nav} turn");
     let scroll_hint = format!("Shift+{nav} scroll");
+    let cancel_hint = DismissPolicy::EscOrQ.hint_label("cancel");
     let items = [
         (HintItem::new(&turn_hint, 2), None),
         (HintItem::new(&scroll_hint, 4), None),
@@ -247,7 +244,7 @@ fn render_rewind_footer(
             Some(HitTarget::RewindAction(RewindFooterAction::Fork)),
         ),
         (
-            HintItem::new("Esc cancel", 1),
+            HintItem::new(&cancel_hint, 1),
             Some(HitTarget::RewindAction(RewindFooterAction::Cancel)),
         ),
     ];
@@ -276,227 +273,85 @@ fn render_main_layout(
         expanded: app.expanded(),
     };
     let ascii = config.glyphs.is_ascii();
-    let completion = app
-        .overlay()
-        .is_none()
-        .then(|| app.active_trigger())
-        .flatten();
     let pending_steering = app.pending_steering();
     let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
         .then(|| build_activity_parts(app, config))
         .flatten();
     let notice_parts = build_notice_bar_parts(app, ctx, config, ascii);
+    let status_row_width = inset_left(root_area, CHROME_LEFT_RAIL).width;
     let activity_notice = resolve_activity_notice_layout(
         activity_parts.as_ref(),
         notice_parts.as_ref(),
-        root_area.width,
+        status_row_width,
     );
 
-    let hint = prepare_contextual_hint(app, ctx, config);
     let mut layout_inputs = LayoutPlanInputs {
         config,
-        overlay_height: None,
-        completion,
-        task_strip_height: 0,
-        has_active_hint: hint.is_some(),
-        hint_height: prepared_hint_height(hint.as_deref()),
-        activity_notice,
-        activity_top_margin: false,
+        system_status_height: activity_notice.height(),
         pending_steering_rows: pending_steering_height(&pending_steering),
         input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
+        focus_hint_bar_height: u16::from(config.chrome.hints),
+        task_strip_height: 0,
+        statusline_gap: false,
         statusline_height: statusline_height(app),
     };
-    plan_overlay_height(app, ctx, root_area.height, &mut layout_inputs);
     let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
-    let overlay_top_margin =
-        apply_optional_overlay_top_margin(root_area.height, &mut layout_inputs);
-    let hint_padding = apply_optional_hint_padding(app, root_area.height, &mut layout_inputs);
-    let activity_top_margin =
-        apply_optional_activity_top_margin(app, root_area.height, &mut layout_inputs);
+    layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
+        && layout_inputs.statusline_height > 0
+        && layout_inputs.task_strip_height > 0
+        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
     let (slots, constraints) = build_layout_plan(&layout_inputs);
     let areas = Layout::vertical(constraints).split(root_area);
+
+    let mut header_area = None;
+    let mut input_area = None;
 
     for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
         match slot {
             ResolvedSlot::Configured(LayoutSlot::Header) => {
+                header_area = Some(area);
                 render_header(app, ctx, config, show_side_badge, frame, area);
             }
-
             ResolvedSlot::Configured(LayoutSlot::Transcript) => {
                 transcript::render_transcript(app, ctx, config, frame, area, hits);
             }
-
             ResolvedSlot::Configured(LayoutSlot::Input) => {
+                input_area = Some(area);
                 input::render_input(app, ctx, config, frame, area, hits);
             }
-
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
                 render_statusline_with_hits(app, frame, area, hits);
             }
-
-            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                render_hints(hint.as_deref(), ctx, config, hint_padding, frame, area);
+            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::FocusHintBar => {
+                render_focus_hint_bar(app, ctx, config, frame, area);
             }
-
-            ResolvedSlot::Overlay => {
-                render_overlay_slot(app, ctx, config, overlay_top_margin, frame, area, hits);
+            ResolvedSlot::SystemStatusRow => {
+                render_system_status_row(activity_notice, ctx, ascii, frame, area, hits);
             }
-
-            ResolvedSlot::CompletionPopup => {
-                if let Some(trigger) = completion {
-                    render_completion_popup(trigger, ctx, config, frame, area, hits);
-                }
+            ResolvedSlot::PendingSteering => {
+                render_pending_steering(&pending_steering, ctx, ascii, frame, area);
             }
-
             ResolvedSlot::BackgroundTaskStrip => {
                 if let Some(plan) = &task_strip_plan {
                     render_background_task_strip(app, ctx, config, plan, frame, area, hits);
                 }
             }
-
-            ResolvedSlot::ActivityNoticeRow => {
-                if let (Some(activity), Some(notice)) = (&activity_parts, &notice_parts) {
-                    let area = area_after_top_margin(area, activity_top_margin);
-                    render_activity_and_notice_row(activity, notice, ctx, ascii, frame, area, hits);
-                }
-            }
-
-            ResolvedSlot::ActivityIndicator => {
-                if let Some(activity) = &activity_parts {
-                    let area = area_after_top_margin(area, activity_top_margin);
-                    render_activity_indicator(activity, ctx, ascii, frame, area);
-                }
-            }
-
-            ResolvedSlot::PendingSteering => {
-                render_pending_steering(&pending_steering, ctx, ascii, frame, area);
-            }
-
-            ResolvedSlot::NoticeBar => {
-                if let Some(notice) = &notice_parts {
-                    render_notice_bar(notice, ctx, ascii, frame, area, hits);
-                }
-            }
+            ResolvedSlot::StatuslineGap => {}
         }
     }
-}
 
-fn plan_overlay_height(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    viewport_height: u16,
-    inputs: &mut LayoutPlanInputs<'_>,
-) {
-    let Some(overlay) = app.overlay() else {
-        return;
-    };
-    let ascii = inputs.config.glyphs.is_ascii();
-    let base_reserved = inputs.reserved_rows();
-    let task_strip_reserve = if app.background_tasks().is_empty() {
-        0
-    } else {
-        let min_overlay_height = overlay::overlay_height(app, overlay, ctx, 0, ascii);
-        let task_strip_budget = viewport_height
-            .saturating_sub(base_reserved)
-            .saturating_sub(min_overlay_height);
-        planned_task_strip_height(app, inputs.config, task_strip_budget)
-    };
-    let reserve = base_reserved
-        .saturating_add(task_strip_reserve)
-        .saturating_add(u16::from(overlay_has_preceding_slot(inputs)));
-    let max_overlay_height = viewport_height.saturating_sub(reserve);
-    inputs.overlay_height = Some(overlay::overlay_height(
-        app,
-        overlay,
-        ctx,
-        max_overlay_height,
-        ascii,
-    ));
-}
-
-fn apply_optional_overlay_top_margin(
-    viewport_height: u16,
-    inputs: &mut LayoutPlanInputs<'_>,
-) -> bool {
-    let Some(overlay_h) = inputs.overlay_height else {
-        return false;
-    };
-    let fits = overlay_has_preceding_slot(inputs)
-        && inputs.reserved_rows().saturating_add(1) <= viewport_height;
-    if fits {
-        inputs.overlay_height = Some(overlay_h.saturating_add(1));
-    }
-    fits
-}
-
-fn overlay_has_preceding_slot(inputs: &LayoutPlanInputs<'_>) -> bool {
-    inputs
-        .config
-        .layout
-        .slots
-        .iter()
-        .take_while(|&&slot| slot != LayoutSlot::Input)
-        .any(|&slot| inputs.configured_slot_min_height(slot) > 0)
-}
-
-fn apply_optional_hint_padding(
-    app: &App,
-    viewport_height: u16,
-    inputs: &mut LayoutPlanInputs<'_>,
-) -> HintPadding {
-    if !inputs.has_transient_contextual_hint() {
-        return HintPadding::default();
-    }
-    let mut min_rows = inputs.reserved_rows();
-    let top = !app.entries().is_empty() && min_rows.saturating_add(1) <= viewport_height;
-    if top {
-        inputs.hint_height = inputs.hint_height.saturating_add(1);
-        min_rows = min_rows.saturating_add(1);
-    }
-    let has_lower_transient_row =
-        inputs.activity_notice != ActivityNoticeLayout::None || inputs.pending_steering_rows > 0;
-    let bottom = has_lower_transient_row && min_rows.saturating_add(1) <= viewport_height;
-    if bottom {
-        inputs.hint_height = inputs.hint_height.saturating_add(1);
-    }
-    HintPadding { top, bottom }
-}
-
-fn apply_optional_activity_top_margin(
-    app: &App,
-    viewport_height: u16,
-    inputs: &mut LayoutPlanInputs<'_>,
-) -> bool {
-    let fits = activity_preceded_by_transcript(app, inputs)
-        && inputs.reserved_rows().saturating_add(1) <= viewport_height;
-    inputs.activity_top_margin = fits;
-    fits
-}
-
-fn activity_preceded_by_transcript(app: &App, inputs: &LayoutPlanInputs<'_>) -> bool {
-    if !matches!(
-        inputs.activity_notice,
-        ActivityNoticeLayout::ActivityOnly | ActivityNoticeLayout::CoLocated
-    ) {
-        return false;
-    }
-    if app.entries().is_empty()
-        || inputs.overlay_height.is_some()
-        || inputs.completion.is_some()
-        || inputs.has_transient_contextual_hint()
-    {
-        return false;
-    }
-    inputs
-        .config
-        .layout
-        .slots
-        .iter()
-        .copied()
-        .take_while(|&slot| slot != LayoutSlot::Input)
-        .filter(|&slot| inputs.configured_slot_min_height(slot) > 0)
-        .last()
-        == Some(LayoutSlot::Transcript)
+    render_floating_pass(
+        FloatingPassCtx {
+            app,
+            ctx,
+            config,
+            root_area,
+            header_area,
+            input_area,
+        },
+        frame,
+        hits,
+    );
 }
 
 fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
@@ -504,75 +359,49 @@ fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
     for &slot in &inputs.config.layout.slots {
         rows = rows.saturating_add(inputs.configured_slot_min_height(slot));
     }
-    if inputs.has_transient_contextual_hint() {
-        rows = rows.saturating_add(inputs.hint_height);
+    if inputs.has_implicit_focus_hint_bar() {
+        rows = rows.saturating_add(inputs.focus_hint_bar_height);
     }
-    if let Some(overlay_h) = inputs.overlay_height {
-        rows = rows.saturating_add(overlay_h);
-    }
-    if let Some(trigger) = inputs.completion {
-        let completion_h = u16::try_from(trigger.candidates.len().min(MAX_COMPLETION_ROWS) + 1)
-            .unwrap_or(u16::MAX);
-        rows = rows.saturating_add(completion_h);
-    }
-    let activity_notice_h = match inputs.activity_notice {
-        ActivityNoticeLayout::None => 0,
-        ActivityNoticeLayout::NoticeOnly => 1,
-        ActivityNoticeLayout::ActivityOnly | ActivityNoticeLayout::CoLocated => {
-            1 + u16::from(inputs.activity_top_margin)
-        }
-        ActivityNoticeLayout::Stacked => 2,
-    };
-    rows.saturating_add(activity_notice_h)
+    rows.saturating_add(inputs.system_status_height)
         .saturating_add(inputs.pending_steering_rows)
 }
 
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
     let config = inputs.config;
-    let transient = [
-        (inputs.overlay_height.is_some(), ResolvedSlot::Overlay),
-        (inputs.completion.is_some(), ResolvedSlot::CompletionPopup),
-        (
-            inputs.has_transient_contextual_hint(),
-            ResolvedSlot::ContextualHint,
-        ),
-        (
-            inputs.activity_notice == ActivityNoticeLayout::CoLocated,
-            ResolvedSlot::ActivityNoticeRow,
-        ),
-        (
-            matches!(
-                inputs.activity_notice,
-                ActivityNoticeLayout::NoticeOnly | ActivityNoticeLayout::Stacked
-            ),
-            ResolvedSlot::NoticeBar,
-        ),
-        (
-            matches!(
-                inputs.activity_notice,
-                ActivityNoticeLayout::ActivityOnly | ActivityNoticeLayout::Stacked
-            ),
-            ResolvedSlot::ActivityIndicator,
-        ),
+    let above_input = [
+        (true, ResolvedSlot::SystemStatusRow),
         (
             inputs.pending_steering_rows > 0,
             ResolvedSlot::PendingSteering,
         ),
     ];
-    let below_input = [(
-        inputs.task_strip_height > 0,
-        ResolvedSlot::BackgroundTaskStrip,
-    )];
-    let extra = transient.iter().filter(|&&(active, _)| active).count()
-        + below_input.iter().filter(|&&(active, _)| active).count();
+    let below_input = [
+        (
+            inputs.has_implicit_focus_hint_bar(),
+            ResolvedSlot::FocusHintBar,
+        ),
+        (
+            inputs.task_strip_height > 0,
+            ResolvedSlot::BackgroundTaskStrip,
+        ),
+    ];
+    let extra = above_input.iter().filter(|&&(active, _)| active).count()
+        + below_input.iter().filter(|&&(active, _)| active).count()
+        + usize::from(inputs.statusline_gap);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
-    let mut transients_inserted = false;
+    let mut above_input_inserted = false;
     let mut below_input_inserted = false;
 
     for &slot in &config.layout.slots {
-        if slot == LayoutSlot::Input && !transients_inserted {
-            extend_active_slots(&mut slots, &transient);
-            transients_inserted = true;
+        if slot == LayoutSlot::Input && !above_input_inserted {
+            extend_active_slots(&mut slots, &above_input);
+            above_input_inserted = true;
+        }
+        if slot == LayoutSlot::Statusline
+            && inputs.statusline_gap
+            && slots.last() == Some(&ResolvedSlot::BackgroundTaskStrip)
+        {
+            slots.push(ResolvedSlot::StatuslineGap);
         }
         slots.push(ResolvedSlot::Configured(slot));
         if slot == LayoutSlot::Input && !below_input_inserted {
@@ -581,17 +410,13 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
         }
     }
 
-    if !transients_inserted {
-        extend_active_slots(&mut slots, &transient);
+    if !above_input_inserted {
+        extend_active_slots(&mut slots, &above_input);
     }
     if !below_input_inserted {
         extend_active_slots(&mut slots, &below_input);
     }
 
-    let overlay_h = inputs.overlay_height.unwrap_or(0);
-    let completion_h = inputs.completion.map_or(0, |t| {
-        u16::try_from(t.candidates.len().min(MAX_COMPLETION_ROWS) + 1).unwrap_or(u16::MAX)
-    });
     let constraints = slots
         .iter()
         .map(|slot| match slot {
@@ -602,19 +427,15 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
                 Constraint::Length(inputs.statusline_height)
             }
-            ResolvedSlot::Configured(LayoutSlot::Header) | ResolvedSlot::NoticeBar => {
+            ResolvedSlot::Configured(LayoutSlot::Header) | ResolvedSlot::StatuslineGap => {
                 Constraint::Length(1)
             }
-            ResolvedSlot::ActivityNoticeRow | ResolvedSlot::ActivityIndicator => {
-                Constraint::Length(1 + u16::from(inputs.activity_top_margin))
+            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::FocusHintBar => {
+                Constraint::Length(inputs.focus_hint_bar_height)
             }
-            ResolvedSlot::BackgroundTaskStrip => Constraint::Length(inputs.task_strip_height),
-            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                Constraint::Length(inputs.hint_height)
-            }
-            ResolvedSlot::Overlay => Constraint::Length(overlay_h),
-            ResolvedSlot::CompletionPopup => Constraint::Length(completion_h),
+            ResolvedSlot::SystemStatusRow => Constraint::Length(inputs.system_status_height),
             ResolvedSlot::PendingSteering => Constraint::Length(inputs.pending_steering_rows),
+            ResolvedSlot::BackgroundTaskStrip => Constraint::Length(inputs.task_strip_height),
         })
         .collect();
 
@@ -630,17 +451,53 @@ fn extend_active_slots(slots: &mut Vec<ResolvedSlot>, entries: &[(bool, Resolved
     );
 }
 
-fn render_overlay_slot(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    top_margin: bool,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
+#[derive(Clone, Copy)]
+struct FloatingPassCtx<'a> {
+    app: &'a App,
+    ctx: RenderCtx<'a>,
+    config: &'a TuiConfig,
+    root_area: Rect,
+    header_area: Option<Rect>,
+    input_area: Option<Rect>,
+}
+
+enum FloatingAnchor {
+    Above { top_y: u16, bottom_y: u16 },
+    Below { top_y: u16, bottom_y: u16 },
+}
+
+fn render_floating_pass(pass: FloatingPassCtx<'_>, frame: &mut Frame, hits: &mut HitMap) {
+    let FloatingPassCtx {
+        app,
+        ctx,
+        config,
+        root_area,
+        header_area,
+        input_area,
+    } = pass;
+    let (top_bound_y, bottom_bound_y, below_input) =
+        match floating_anchor(root_area, header_area, input_area) {
+            FloatingAnchor::Above { top_y, bottom_y } => (top_y, bottom_y, false),
+            FloatingAnchor::Below { top_y, bottom_y } => (top_y, bottom_y, true),
+        };
+    let max_float_h = bottom_bound_y.saturating_sub(top_bound_y);
+    if max_float_h == 0 || root_area.width == 0 {
+        return;
+    }
+
+    let ascii = config.glyphs.is_ascii();
     if let Some(overlay) = app.overlay() {
-        let overlay_area = area_after_top_margin(area, top_margin);
+        let h = overlay::overlay_height(app, overlay, ctx, max_float_h, ascii).min(max_float_h);
+        let gap = u16::from(max_float_h > h);
+        let y = if below_input {
+            top_bound_y.saturating_add(gap)
+        } else {
+            bottom_bound_y
+                .saturating_sub(h.saturating_add(gap))
+                .max(top_bound_y)
+        };
+        let float_rect = Rect::new(root_area.x, y, root_area.width, h);
+        frame.render_widget(Clear, float_rect);
         overlay::render_overlay(
             app,
             overlay,
@@ -648,25 +505,67 @@ fn render_overlay_slot(
             overlay::OverlayChrome {
                 search_icon: &config.glyphs.search,
                 spinner: config.glyphs.spinner_frame(app.spinner_tick()),
-                ascii: config.glyphs.is_ascii(),
+                dismiss: overlay.dismiss_policy(),
+                ascii,
             },
             frame,
-            overlay_area,
+            float_rect,
             hits,
         );
+        return;
+    }
+
+    if let Some(trigger) = app.active_trigger() {
+        let desired_h = u16::try_from(trigger.candidates.len().min(MAX_COMPLETION_ROWS) + 1)
+            .unwrap_or(u16::MAX);
+        let h = desired_h.min(max_float_h);
+        let y = if below_input {
+            top_bound_y
+        } else {
+            bottom_bound_y.saturating_sub(h).max(top_bound_y)
+        };
+        let float_rect = Rect::new(root_area.x, y, root_area.width, h);
+        frame.render_widget(Clear, float_rect);
+        render_completion_popup(trigger, ctx, config, frame, float_rect, hits);
     }
 }
 
-fn area_after_top_margin(area: Rect, top_margin: bool) -> Rect {
-    if top_margin && area.height > 1 {
-        Rect::new(
-            area.x,
-            area.y.saturating_add(1),
-            area.width,
-            area.height.saturating_sub(1),
-        )
+fn floating_anchor(
+    root_area: Rect,
+    header_area: Option<Rect>,
+    input_area: Option<Rect>,
+) -> FloatingAnchor {
+    let Some(input) = input_area else {
+        let top_y = header_area
+            .filter(|h| h.y == root_area.y && h.bottom() < root_area.bottom())
+            .map_or(root_area.y, Rect::bottom);
+        let bottom_y = header_area
+            .filter(|h| h.bottom() == root_area.bottom() && h.y > top_y)
+            .map_or(root_area.bottom(), |h| h.y);
+        return FloatingAnchor::Above { top_y, bottom_y };
+    };
+
+    let top_above = header_area
+        .filter(|h| h.bottom() <= input.y)
+        .map_or(root_area.y, Rect::bottom);
+    let avail_above = input.y.saturating_sub(top_above);
+
+    let top_below = input.bottom();
+    let bottom_below = header_area
+        .filter(|h| h.y >= top_below)
+        .map_or(root_area.bottom(), |h| h.y);
+    let avail_below = bottom_below.saturating_sub(top_below);
+
+    if avail_above < 3 && avail_below > avail_above {
+        FloatingAnchor::Below {
+            top_y: top_below,
+            bottom_y: bottom_below,
+        }
     } else {
-        area
+        FloatingAnchor::Above {
+            top_y: top_above,
+            bottom_y: input.y,
+        }
     }
 }
 

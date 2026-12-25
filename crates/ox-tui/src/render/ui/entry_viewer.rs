@@ -24,6 +24,7 @@ use crate::app::{
     App, CachedEntryViewerLines, EntryViewerCacheKey, EntryViewerState, ToolCallStatus,
     TranscriptEntry,
 };
+use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{EntryViewerFooterAction, HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{WrapOptions, wrap_owned_line};
@@ -492,6 +493,7 @@ fn render_footer(
             } else {
                 let nav = nav_vertical_key(ascii);
                 let scroll_hint = format!("{nav} scroll");
+                let close_hint = DismissPolicy::EscOrQ.hint_label("close");
                 let items = [
                     (HintItem::new(&scroll_hint, 2), None),
                     (HintItem::new("PgUp/PgDn page", 4), None),
@@ -501,7 +503,7 @@ fn render_footer(
                         Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Copy)),
                     ),
                     (
-                        HintItem::new("q/Esc close", 0),
+                        HintItem::new(&close_hint, 0),
                         Some(HitTarget::EntryViewerAction(EntryViewerFooterAction::Close)),
                     ),
                 ];

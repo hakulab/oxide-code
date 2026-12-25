@@ -1,10 +1,11 @@
-//! Non-blocking inline overlay primitives rendered between the transcript and input box.
+//! Non-blocking floating overlay primitives rendered above the input box.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
 
 use crate::app::TopScrollState;
+use crate::input::dismiss::DismissPolicy;
 #[cfg(test)]
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorStatus};
 use crate::input::inspector::{InspectorItemId, InspectorState};
@@ -66,17 +67,34 @@ impl<T> FilterableList<T> {
         key: KeyEvent,
         filtered_len: impl FnOnce(&Self) -> usize,
     ) -> Option<usize> {
+        self.handle_key_with_mode(key, true, filtered_len)
+    }
+
+    /// Returns `Some(filtered_index)` on `Enter` when the filtered list is non-empty.
+    ///
+    /// When `filterable` is `false`, `j` and `k` navigate and typing does not edit `query`.
+    pub fn handle_key_with_mode(
+        &mut self,
+        key: KeyEvent,
+        filterable: bool,
+        filtered_len: impl FnOnce(&Self) -> usize,
+    ) -> Option<usize> {
         match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                self.selected = self.selected.saturating_sub(1);
+                self.move_selection(-1, filtered_len(self));
+                None
+            }
+            (KeyCode::Char('k'), KeyModifiers::NONE) if !filterable => {
+                self.move_selection(-1, filtered_len(self));
                 None
             }
 
             (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
-                let len = filtered_len(self);
-                if len > 0 {
-                    self.selected = (self.selected + 1).min(len - 1);
-                }
+                self.move_selection(1, filtered_len(self));
+                None
+            }
+            (KeyCode::Char('j'), KeyModifiers::NONE) if !filterable => {
+                self.move_selection(1, filtered_len(self));
                 None
             }
 
@@ -85,12 +103,14 @@ impl<T> FilterableList<T> {
                 (self.selected < len).then_some(self.selected)
             }
 
-            _ => {
+            _ if filterable => {
                 if handle_text_cursor_key(&mut self.query, &mut self.cursor, key) {
                     self.selected = 0;
                 }
                 None
             }
+
+            _ => None,
         }
     }
 }
@@ -166,6 +186,7 @@ pub enum Overlay {
         list: FilterableList<String>,
         /// Read-only lines rendered below the list.
         details: Vec<String>,
+        filterable: bool,
     },
     Confirm {
         title: String,
@@ -249,6 +270,25 @@ impl Overlay {
         selected: usize,
         details: Vec<String>,
     ) -> Self {
+        Self::select_inner(title, items, selected, details, true)
+    }
+
+    pub fn select_non_filterable(
+        title: impl Into<String>,
+        items: Vec<String>,
+        selected: usize,
+        details: Vec<String>,
+    ) -> Self {
+        Self::select_inner(title, items, selected, details, false)
+    }
+
+    fn select_inner(
+        title: impl Into<String>,
+        items: Vec<String>,
+        selected: usize,
+        details: Vec<String>,
+        filterable: bool,
+    ) -> Self {
         let mut list = FilterableList::new(items);
         if !list.items.is_empty() {
             list.selected = selected.min(list.items.len() - 1);
@@ -257,6 +297,7 @@ impl Overlay {
             title: title.into(),
             list,
             details,
+            filterable,
         }
     }
 
@@ -380,16 +421,36 @@ impl Overlay {
         filter_palette_entries(&list.items, &list.query)
     }
 
+    #[must_use]
+    pub const fn dismiss_policy(&self) -> DismissPolicy {
+        match self {
+            Self::Info { .. }
+            | Self::Inspector(_)
+            | Self::Select {
+                filterable: false, ..
+            } => DismissPolicy::EscOrQ,
+            Self::Select {
+                filterable: true, ..
+            }
+            | Self::Confirm { .. }
+            | Self::Permission { .. }
+            | Self::Input { .. }
+            | Self::Palette { .. } => DismissPolicy::EscOnly,
+        }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<OverlayOutcome> {
         if key.kind != KeyEventKind::Press {
             return None;
         }
-        if key.code == KeyCode::Esc {
+        if self.dismiss_policy().matches(key) {
             return Some(OverlayOutcome::Dismissed);
         }
 
         match self {
-            Self::Select { list, .. } => handle_select_key(list, key),
+            Self::Select {
+                list, filterable, ..
+            } => handle_select_key(list, *filterable, key),
 
             Self::Confirm {
                 selected, scroll, ..
@@ -545,7 +606,11 @@ fn filter_items<'a>(items: &'a [String], filter: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn handle_select_key(list: &mut FilterableList<String>, key: KeyEvent) -> Option<OverlayOutcome> {
+fn handle_select_key(
+    list: &mut FilterableList<String>,
+    filterable: bool,
+    key: KeyEvent,
+) -> Option<OverlayOutcome> {
     if matches!(
         (key.code, key.modifiers),
         (KeyCode::Char('r'), KeyModifiers::CONTROL)
@@ -555,7 +620,13 @@ fn handle_select_key(list: &mut FilterableList<String>, key: KeyEvent) -> Option
         return None;
     }
 
-    let chosen = list.handle_key(key, |l| filter_items_indexed(&l.items, &l.query).len())?;
+    let chosen = list.handle_key_with_mode(key, filterable, |l| {
+        if filterable {
+            filter_items_indexed(&l.items, &l.query).len()
+        } else {
+            l.items.len()
+        }
+    })?;
     let filtered = filter_items_indexed(&list.items, &list.query);
     let &(index, item) = filtered.get(chosen)?;
     Some(OverlayOutcome::Selected {
@@ -859,6 +930,7 @@ mod tests {
         InspectorAction, InspectorItem, InspectorState, InspectorStatus, Overlay, OverlayOutcome,
         PaletteEntry, PaletteTarget, PermissionChoice,
     };
+    use crate::input::dismiss::DismissPolicy;
     use crate::input::keymap::CommandId;
     use crate::test_support::{alt, ctrl, key};
 
@@ -1430,6 +1502,145 @@ mod tests {
         );
         assert_eq!(
             overlay.handle_key(key(KeyCode::Esc)),
+            Some(OverlayOutcome::Dismissed)
+        );
+    }
+
+    #[test]
+    fn dismiss_policy_matrix_matches_overlay_variants_and_non_filterable_select() {
+        let mut cases = [
+            (
+                "info",
+                Overlay::info("Info", "body", false),
+                DismissPolicy::EscOrQ,
+                true,
+            ),
+            (
+                "inspector",
+                Overlay::inspector(InspectorState::new(
+                    "Doctor",
+                    "empty",
+                    Vec::new(),
+                    Vec::new(),
+                )),
+                DismissPolicy::EscOrQ,
+                true,
+            ),
+            (
+                "select_non_filterable",
+                Overlay::select_non_filterable(
+                    "Session Mode",
+                    vec!["Manual".into(), "Plan".into()],
+                    0,
+                    Vec::new(),
+                ),
+                DismissPolicy::EscOrQ,
+                true,
+            ),
+            (
+                "select_filterable",
+                Overlay::select("Model", vec!["alpha".into(), "beta".into()]),
+                DismissPolicy::EscOnly,
+                false,
+            ),
+            (
+                "palette",
+                Overlay::palette("Palette", Vec::new()),
+                DismissPolicy::EscOnly,
+                false,
+            ),
+            (
+                "input",
+                Overlay::input("Rename"),
+                DismissPolicy::EscOnly,
+                false,
+            ),
+            (
+                "confirm",
+                Overlay::confirm("Confirm", "Proceed?"),
+                DismissPolicy::EscOnly,
+                false,
+            ),
+            (
+                "permission",
+                Overlay::permission("Permission", "Allow?", false, None),
+                DismissPolicy::EscOnly,
+                false,
+            ),
+        ];
+
+        for (name, overlay, expected_policy, q_dismisses) in &mut cases {
+            assert_eq!(overlay.dismiss_policy(), *expected_policy, "case `{name}`");
+
+            let q_outcome = overlay.handle_key(key('q'));
+            if *q_dismisses {
+                assert_eq!(
+                    q_outcome,
+                    Some(OverlayOutcome::Dismissed),
+                    "case `{name}` q"
+                );
+            } else {
+                assert_ne!(
+                    q_outcome,
+                    Some(OverlayOutcome::Dismissed),
+                    "case `{name}` q"
+                );
+            }
+
+            assert_eq!(
+                overlay.handle_key(key(KeyCode::Esc)),
+                Some(OverlayOutcome::Dismissed),
+                "case `{name}` Esc"
+            );
+        }
+    }
+
+    #[test]
+    fn non_filterable_select_handles_navigation_bounds_and_empty_items() {
+        let mut mode_picker = Overlay::select_non_filterable(
+            "Session Mode",
+            vec!["Manual".into(), "Plan".into(), "Auto".into()],
+            99,
+            Vec::new(),
+        );
+        assert_eq!(mode_picker.handle_key(key('z')), None);
+        assert_eq!(mode_picker.filtered_items(), vec!["Manual", "Plan", "Auto"]);
+        // Initial out-of-bounds `selected = 99` clamps to index 2 ("Auto"), and moving down clamps.
+        assert_eq!(mode_picker.handle_key(key('j')), None);
+        assert_eq!(mode_picker.handle_key(ctrl('n')), None);
+        assert_eq!(
+            mode_picker.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 2,
+                value: "Auto".into(),
+            })
+        );
+        // Move up with `k` and `Ctrl+p` and clamp at top bound 0.
+        assert_eq!(mode_picker.handle_key(key('k')), None);
+        assert_eq!(mode_picker.handle_key(ctrl('p')), None);
+        assert_eq!(mode_picker.handle_key(key('k')), None);
+        assert_eq!(
+            mode_picker.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 0,
+                value: "Manual".into(),
+            })
+        );
+        assert_eq!(mode_picker.handle_key(key('j')), None);
+        assert_eq!(
+            mode_picker.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 1,
+                value: "Plan".into(),
+            })
+        );
+
+        let mut empty_picker = Overlay::select_non_filterable("Empty", Vec::new(), 3, Vec::new());
+        assert_eq!(empty_picker.handle_key(key('j')), None);
+        assert_eq!(empty_picker.handle_key(key('k')), None);
+        assert_eq!(empty_picker.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            empty_picker.handle_key(key('q')),
             Some(OverlayOutcome::Dismissed)
         );
     }

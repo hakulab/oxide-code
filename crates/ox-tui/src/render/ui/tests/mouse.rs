@@ -379,9 +379,18 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
         });
     }
     push_completed_tool_turn(&mut app, "tool turn", "read_file", "ok");
+    for i in 7..=10 {
+        app.submit_user_message(format!("turn {i}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(format!("reply {i}\nline b")));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+    }
 
     type_text(&mut app, "/");
-    let buf = render_buffer(&app, 90, 20);
+    let buf = render_buffer(&app, 90, 28);
     let (popup_col, popup_row) = find_text(&buf, "/diff");
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
@@ -433,7 +442,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
     assert_eq!(app.scroll(), 0);
     app.set_input(String::new());
     type_text(&mut app, "/");
-    let buf = render_buffer(&app, 90, 20);
+    let buf = render_buffer(&app, 90, 28);
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
     assert_eq!(app.click(left_click(tool_col, tool_row)), None);
@@ -879,7 +888,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     let buf = render_buffer(&app, 108, 14);
-    let (cancel_col, cancel_row) = find_text(&buf, "Esc cancel");
+    let (cancel_col, cancel_row) = find_text(&buf, "Esc/q cancel");
     assert_eq!(app.click(left_click(cancel_col, cancel_row)), None);
     assert!(app.fullscreen().is_none());
 }
@@ -1098,13 +1107,13 @@ fn clicking_statusline_context_in_narrow_fullscreen_side_pane_preserves_focus() 
 fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_focus() {
     let term_width = WIDE_SPLIT_MIN_WIDTH + 20;
     let mut app = test_app();
-    assert_eq!(statusline_slot_width(&app, term_width), term_width);
+    assert_eq!(statusline_slot_width(&app, term_width), term_width - 2);
 
     _ = app.open_diff_pane(true);
     assert!(app.is_diff_pane_focused());
     assert_eq!(
         statusline_slot_width(&app, WIDE_SPLIT_MIN_WIDTH - 1),
-        WIDE_SPLIT_MIN_WIDTH - 1
+        WIDE_SPLIT_MIN_WIDTH - 3
     );
 
     let slot_width = statusline_slot_width(&app, term_width);
@@ -1133,14 +1142,14 @@ fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_f
         .find(|&x| buf[(x, 0)].symbol() == "╭")
         .expect("diff pane border");
     assert_eq!(
-        slot_width,
+        slot_width + 2,
         split_x - 1,
-        "statusline_slot_width must match rendered main column width"
+        "statusline_slot_width plus col-2 rail must match rendered main column width"
     );
 
     let (ctx_col, ctx_row) = find_text(&buf, right);
-    assert_eq!(ctx_col, ctx_col_local);
-    assert_eq!(ctx_col + 3, slot_width);
+    assert_eq!(ctx_col, ctx_col_local + 2);
+    assert_eq!(ctx_col + 3, slot_width + 2);
 
     assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     match app.overlay() {
@@ -1331,7 +1340,7 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     }
 
     let preview_buf = render_buffer(&app, 80, 12);
-    let (close_col, close_row) = find_text(&preview_buf, "Esc close");
+    let (close_col, close_row) = find_text(&preview_buf, "Esc/q close");
     assert_eq!(app.click(left_click(close_col, close_row)), None);
     assert!(app.fullscreen().is_none());
 
@@ -2848,7 +2857,7 @@ fn entry_viewer_mouse_show_all_scroll_copy_shift_bypass_and_collapse() {
         Some(AppAction::CopyToClipboard(lines_25))
     );
 
-    let (close_col, close_row) = find_text(&back_buf, "q/Esc close");
+    let (close_col, close_row) = find_text(&back_buf, "Esc/q close");
     assert_eq!(
         app.handle_mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

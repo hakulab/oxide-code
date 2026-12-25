@@ -120,10 +120,11 @@ Persists composer prompt history per canonicalized working directory in `$XDG_ST
 
 ### `[tui.chrome]`
 
-| Field                | Type      | Default    | Description                                                                    |
-| -------------------- | --------- | ---------- | ------------------------------------------------------------------------------ |
-| `density`            | `string`  | `"normal"` | Vertical spacing between transcript entries: `"compact"` or `"normal"`         |
-| `activity_indicator` | `boolean` | `true`     | Show the live activity spinner row above the input box while a turn is running |
+| Field                | Type      | Default    | Description                                                                                  |
+| -------------------- | --------- | ---------- | -------------------------------------------------------------------------------------------- |
+| `density`            | `string`  | `"normal"` | Vertical spacing between transcript entries: `"compact"` or `"normal"`                       |
+| `activity_indicator` | `boolean` | `true`     | Show the live activity spinner row above the input box while a turn is running               |
+| `hints`              | `boolean` | `true`     | Show the 1-row focus-driven hint bar below the input box (or in the configured `hints` slot) |
 
 #### `[tui.chrome.prefixes]`
 
@@ -171,11 +172,11 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `attachment_video` | `string`             | Optional icon override for `video/*` inline attachment tokens                                                                  |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
 | `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
-| `tip`              | `string`             | Icon prefix rendered inside the active contextual tip badge                                                                    |
+| `tip`              | `string`             | Icon prefix rendered before an active contextual tip in the focus hint bar                                                     |
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`), including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
+Controls contextual, rate-limited tips shown in the focus hint bar below the input box (or the configured `hints` slot when present in `layout.slots`), including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
 
 Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, or queued submission or compaction handles it (including while the agent is busy). Built-in tips also retire automatically once you use the underlying feature. Display counts, dismissals, and demonstrated-feature retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
 
@@ -240,7 +241,7 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Notices and Startup
 
-The notice bar appears above the input box only when active, sharing a row with the activity indicator on wide terminals and stacking above it when narrow.
+A permanent 1-row system status row sits above the input box, holding the activity indicator and right-aligned notice bar on wide terminals (stacking into 2 rows when narrow) and rendering blank when idle so transcript layout never shifts.
 
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 
@@ -252,7 +253,7 @@ Interactive TUI sessions open immediately while configured plugins load in the b
 
 ## Inline Overlays
 
-Confirmations, pickers, the command palette, and the `/plugin` and `/doctor` inspectors render inline between the transcript and composer so the conversation stays visible.
+Confirmations, pickers, the command palette, completion popups, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

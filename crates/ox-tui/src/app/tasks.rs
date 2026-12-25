@@ -23,6 +23,7 @@ use super::{
     TranscriptEntry,
 };
 use crate::hints::HINT_ID_COLLAPSED_TOOLS;
+use crate::input::dismiss::DismissPolicy;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::handle_text_cursor_key;
 use crate::notices::{Notice, NoticeSeverity};
@@ -1144,6 +1145,10 @@ impl App {
             self.unfocus_task_strip();
             return None;
         }
+        if DismissPolicy::EscOrQ.matches(key) {
+            self.unfocus_task_strip();
+            return None;
+        }
         if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
             return None;
         }
@@ -1198,10 +1203,6 @@ impl App {
                 }
                 None
             }
-            KeyCode::Esc => {
-                self.unfocus_task_strip();
-                None
-            }
             KeyCode::Char('x') => {
                 if self.tasks.dismiss_selected() && self.tasks.records().is_empty() {
                     self.unfocus_task_strip();
@@ -1247,15 +1248,16 @@ impl App {
             return None;
         }
 
+        if DismissPolicy::EscOrQ.matches(key) {
+            self.close_task_preview();
+            return None;
+        }
+
         if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
             return None;
         }
 
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                self.close_task_preview();
-                None
-            }
             KeyCode::Left => {
                 self.switch_task_preview(-1);
                 None
@@ -1344,36 +1346,36 @@ impl App {
         let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() else {
             return None;
         };
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                state.message_draft = None;
-                state.message_cursor = 0;
-                None
+        if DismissPolicy::EscOnly.matches(key) {
+            state.message_draft = None;
+            state.message_cursor = 0;
+            return None;
+        }
+        if matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Enter, KeyModifiers::NONE | KeyModifiers::SHIFT)
+        ) {
+            let draft = state.message_draft.take().unwrap_or_default();
+            state.message_cursor = 0;
+            let body = draft.trim().to_owned();
+            if body.is_empty() {
+                return None;
             }
-            (KeyCode::Enter, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                let draft = state.message_draft.take().unwrap_or_default();
-                state.message_cursor = 0;
-                let body = draft.trim().to_owned();
-                if body.is_empty() {
-                    return None;
-                }
-                let TaskId::Subagent(to) = &state.task_id else {
-                    return None;
-                };
-                self.activity.clear_typing();
-                Some(AppAction::SendSubagentMessage {
-                    to: to.clone(),
-                    body,
-                })
+            let TaskId::Subagent(to) = &state.task_id else {
+                return None;
+            };
+            self.activity.clear_typing();
+            Some(AppAction::SendSubagentMessage {
+                to: to.clone(),
+                body,
+            })
+        } else {
+            if let Some(draft) = state.message_draft.as_mut()
+                && handle_text_cursor_key(draft, &mut state.message_cursor, key)
+            {
+                self.activity.record_typing(now);
             }
-            _ => {
-                if let Some(draft) = state.message_draft.as_mut()
-                    && handle_text_cursor_key(draft, &mut state.message_cursor, key)
-                {
-                    self.activity.record_typing(now);
-                }
-                None
-            }
+            None
         }
     }
 }

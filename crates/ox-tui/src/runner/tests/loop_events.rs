@@ -241,10 +241,10 @@ async fn run_loop_debounces_resize_and_refreshes_statusline_width() {
     let resize_tx = tx.clone();
     let resized = std::sync::atomic::AtomicBool::new(false);
     let backend = QuitOnRenderBackend::new(80, 12, tx, move |text| {
-        if text.contains("w=80") && !resized.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if text.contains("w=78") && !resized.swap(true, std::sync::atomic::Ordering::SeqCst) {
             _ = resize_tx.send(Ok(Event::Resize(120, 24)));
         }
-        text.contains("w=120")
+        text.contains("w=118")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
@@ -262,7 +262,7 @@ async fn run_loop_debounces_resize_and_refreshes_statusline_width() {
         .iter()
         .flat_map(|line| line.spans.iter().map(|s| s.content.as_ref()))
         .collect();
-    assert_eq!(rendered, "w=120");
+    assert_eq!(rendered, "w=118");
 }
 
 #[tokio::test]

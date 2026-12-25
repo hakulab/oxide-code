@@ -24,6 +24,7 @@ use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::plugin_render::{
     glyphs_input_from_config, parse_single_ansi_line, theme_style_from_style,
 };
+use crate::render::ui::{CHROME_LEFT_RAIL, inset_left};
 use crate::style::theme::Theme;
 
 pub const MAX_EXTERNAL_STATUSLINE_LINES: usize = 4;
@@ -223,6 +224,7 @@ pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn render_statusline_inner(app: &App, frame: &mut Frame, area: Rect, hits: Option<&mut HitMap>) {
+    let area = inset_left(area, CHROME_LEFT_RAIL);
     if area.height == 0 || area.width == 0 || !app.statusline().enabled {
         return;
     }
