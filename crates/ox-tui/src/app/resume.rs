@@ -83,11 +83,13 @@ impl ResumeState {
     /// Scopes to `cwd` when `Some`, or all projects when `None`.
     #[must_use]
     pub fn new(sessions: Vec<SessionSummary>, cwd: Option<&str>) -> Self {
+        let cwd_scope = cwd.map(|dir| (dir.to_owned(), SessionStore::normalize_working_dir(dir)));
         Self {
             sessions,
             query: String::new(),
             query_cursor: 0,
             selected: 0,
+            cwd_scope,
             all_projects: cwd.is_none(),
             archive_filter: SessionArchiveFilter::Active,
             show_preview: false,
@@ -108,7 +110,7 @@ impl ResumeState {
     /// with archived epochs under expanded sessions. Non-empty query applies multi-token
     /// case-insensitive substring search with dimmed ancestors and omits epoch rows.
     #[must_use]
-    pub fn visible_rows<'a>(&'a self, cwd: Option<&str>) -> Vec<ResumeRow<'a>> {
+    pub fn visible_rows(&self) -> Vec<ResumeRow<'_>> {
         let effectively_archived = effective_archived_flags(&self.sessions);
         let scoped_indices: Vec<usize> = self
             .sessions
@@ -116,7 +118,7 @@ impl ResumeState {
             .enumerate()
             .filter(|&(idx, session)| {
                 self.matches_archive_filter(effectively_archived[idx])
-                    && (self.all_projects || cwd.is_none_or(|dir| session.working_dir == dir))
+                    && self.matches_cwd_scope(&session.working_dir)
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -124,9 +126,9 @@ impl ResumeState {
             return Vec::new();
         }
 
-        let scoped_summaries: Vec<SessionSummary> = scoped_indices
+        let scoped_summaries: Vec<&SessionSummary> = scoped_indices
             .iter()
-            .map(|&idx| self.sessions[idx].clone())
+            .map(|&idx| &self.sessions[idx])
             .collect();
         let tree = build_session_tree(&scoped_summaries);
 
@@ -172,8 +174,8 @@ impl ResumeState {
 
     /// Visible session rows only, excluding nested epoch rows.
     #[must_use]
-    pub fn filtered_sessions<'a>(&'a self, cwd: Option<&str>) -> Vec<&'a SessionSummary> {
-        self.visible_rows(cwd)
+    pub fn filtered_sessions(&self) -> Vec<&SessionSummary> {
+        self.visible_rows()
             .into_iter()
             .filter_map(|row| match row {
                 ResumeRow::Session { summary, .. } => Some(summary),
@@ -183,8 +185,8 @@ impl ResumeState {
     }
 
     #[must_use]
-    pub fn selected_row<'a>(&'a self, cwd: Option<&str>) -> Option<ResumeRow<'a>> {
-        let rows = self.visible_rows(cwd);
+    pub fn selected_row(&self) -> Option<ResumeRow<'_>> {
+        let rows = self.visible_rows();
         if rows.is_empty() {
             None
         } else {
@@ -195,8 +197,8 @@ impl ResumeState {
 
     /// Returns `None` when the list is empty or an epoch row is selected.
     #[must_use]
-    pub fn selected_session<'a>(&'a self, cwd: Option<&str>) -> Option<&'a SessionSummary> {
-        match self.selected_row(cwd) {
+    pub fn selected_session(&self) -> Option<&SessionSummary> {
+        match self.selected_row() {
             Some(ResumeRow::Session { summary, .. }) => Some(summary),
             Some(ResumeRow::Epoch { .. }) | None => None,
         }
@@ -259,6 +261,14 @@ impl ResumeState {
             SessionArchiveFilter::Archived => is_archived,
             SessionArchiveFilter::All => true,
         }
+    }
+
+    fn matches_cwd_scope(&self, working_dir: &str) -> bool {
+        self.all_projects
+            || self
+                .cwd_scope
+                .as_ref()
+                .is_none_or(|(raw, normalized)| working_dir == raw || working_dir == normalized)
     }
 
     fn emit_tree_rows<'a>(
@@ -397,17 +407,16 @@ impl ResumeState {
     fn handle_key(
         &mut self,
         key: KeyEvent,
-        cwd: Option<&str>,
         active_session_id: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) -> (ResumeOutcome, ResumeTyping) {
         if self.renaming.is_some() {
-            let typing = self.handle_rename_key(key, cwd, store);
+            let typing = self.handle_rename_key(key, store);
             return (ResumeOutcome::Continue, typing);
         }
 
         if self.confirm_delete.is_some() {
-            self.handle_delete_key(key, cwd, store);
+            self.handle_delete_key(key, store);
             return (ResumeOutcome::Continue, ResumeTyping::None);
         }
 
@@ -416,68 +425,68 @@ impl ResumeState {
         let mut typing = ResumeTyping::None;
         let outcome = match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE) => {
-                self.move_selection(-1, cwd, store);
+                self.move_selection(-1, store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::Down, KeyModifiers::NONE) => {
-                self.move_selection(1, cwd, store);
+                self.move_selection(1, store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::Right, KeyModifiers::NONE) => {
-                self.expand_or_descend(cwd, store);
+                self.expand_or_descend(store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::Left, KeyModifiers::NONE) => {
-                self.collapse_or_ascend(cwd, store);
+                self.collapse_or_ascend(store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::PageUp, KeyModifiers::NONE) => {
                 let step = self.list_page_size.get().max(1);
-                self.move_selection(-step.cast_signed(), cwd, store);
+                self.move_selection(-step.cast_signed(), store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::PageDown, KeyModifiers::NONE) => {
                 let step = self.list_page_size.get().max(1);
-                self.move_selection(step.cast_signed(), cwd, store);
+                self.move_selection(step.cast_signed(), store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::Tab, KeyModifiers::NONE) => {
-                self.toggle_scope(cwd, store);
+                self.toggle_scope(store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::BackTab, _) => {
-                self.cycle_archive_filter(cwd, store);
+                self.cycle_archive_filter(store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::Char('e'), KeyModifiers::CONTROL) => {
-                self.toggle_preview(cwd, store);
+                self.toggle_preview(store);
                 ResumeOutcome::Continue
             }
 
-            (KeyCode::Enter, KeyModifiers::NONE) => self.confirm_selected(cwd),
+            (KeyCode::Enter, KeyModifiers::NONE) => self.confirm_selected(),
 
-            (KeyCode::Char('f'), KeyModifiers::CONTROL) => self.fork_selected(cwd),
+            (KeyCode::Char('f'), KeyModifiers::CONTROL) => self.fork_selected(),
 
             (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
-                self.start_rename(cwd);
+                self.start_rename();
                 ResumeOutcome::Continue
             }
 
             (KeyCode::Char('a'), KeyModifiers::CONTROL) => {
-                self.toggle_archive_selected(cwd, active_session_id, store);
+                self.toggle_archive_selected(active_session_id, store);
                 ResumeOutcome::Continue
             }
 
             (KeyCode::Char('d'), KeyModifiers::CONTROL) | (KeyCode::Delete, KeyModifiers::NONE) => {
-                self.request_delete(cwd, active_session_id);
+                self.request_delete(active_session_id);
                 ResumeOutcome::Continue
             }
 
@@ -488,7 +497,7 @@ impl ResumeState {
                     self.query.clear();
                     self.query_cursor = 0;
                     self.selected = 0;
-                    self.refresh_preview(cwd, store);
+                    self.refresh_preview(store);
                     ResumeOutcome::Continue
                 }
             }
@@ -496,7 +505,7 @@ impl ResumeState {
             _ => {
                 if handle_text_cursor_key(&mut self.query, &mut self.query_cursor, key) {
                     self.selected = 0;
-                    self.refresh_preview(cwd, store);
+                    self.refresh_preview(store);
                     typing = ResumeTyping::Typed;
                 }
                 ResumeOutcome::Continue
@@ -508,7 +517,6 @@ impl ResumeState {
     fn handle_rename_key(
         &mut self,
         key: KeyEvent,
-        cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) -> ResumeTyping {
         match (key.code, key.modifiers) {
@@ -539,7 +547,7 @@ impl ResumeState {
                 if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
                     session.title = title;
                 }
-                self.refresh_preview(cwd, store);
+                self.refresh_preview(store);
                 ResumeTyping::Submitted
             }
 
@@ -555,20 +563,15 @@ impl ResumeState {
         }
     }
 
-    fn handle_delete_key(
-        &mut self,
-        key: KeyEvent,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
+    fn handle_delete_key(&mut self, key: KeyEvent, store: Option<&Arc<Mutex<SessionStore>>>) {
         match (key.code, key.modifiers) {
             (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.confirm_delete(true, cwd, store);
+                self.confirm_delete(true, store);
             }
 
             (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT)
             | (KeyCode::Esc, KeyModifiers::NONE) => {
-                self.confirm_delete(false, cwd, store);
+                self.confirm_delete(false, store);
             }
 
             _ => {}
@@ -578,7 +581,6 @@ impl ResumeState {
     pub(super) fn confirm_delete(
         &mut self,
         confirmed: bool,
-        cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) {
         if !confirmed {
@@ -606,12 +608,7 @@ impl ResumeState {
         _ = self.expanded_sessions.remove(&id);
         _ = self.cached_epochs.remove(&id);
 
-        let remaining = self.visible_rows(cwd).len();
-        if remaining == 0 {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(remaining - 1);
-        }
+        let selected_target = self.clamp_selection_and_preview_target();
 
         let preview_deleted = match &self.preview_target {
             Some(ResumePreviewTarget::Session(sid)) => sid == &id,
@@ -623,38 +620,45 @@ impl ResumeState {
             self.preview_entries.clear();
             self.preview_scroll.reset();
         }
-        self.refresh_preview(cwd, store);
+        self.apply_preview_target(selected_target, store);
     }
 
     pub(super) fn move_selection(
         &mut self,
         delta: isize,
-        cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) {
-        let visible_len = self.visible_rows(cwd).len();
-        self.selected = clamp_move(self.selected, delta, visible_len);
-        self.refresh_preview(cwd, store);
+        let (next_selected, selected_target) = {
+            let rows = self.visible_rows();
+            let next = clamp_move(self.selected, delta, rows.len());
+            let target = rows.get(next).map(preview_target_for_row);
+            (next, target)
+        };
+        self.selected = next_selected;
+        self.apply_preview_target(selected_target, store);
     }
 
     pub(super) fn select_row(
         &mut self,
         idx: usize,
-        cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) -> bool {
-        if idx >= self.visible_rows(cwd).len() {
-            return false;
-        }
+        let selected_target = {
+            let rows = self.visible_rows();
+            let Some(row) = rows.get(idx) else {
+                return false;
+            };
+            Some(preview_target_for_row(row))
+        };
         self.notice = None;
         self.selected = idx;
-        self.refresh_preview(cwd, store);
+        self.apply_preview_target(selected_target, store);
         true
     }
 
-    fn expand_or_descend(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
+    fn expand_or_descend(&mut self, store: Option<&Arc<Mutex<SessionStore>>>) {
         let action = {
-            let rows = self.visible_rows(cwd);
+            let rows = self.visible_rows();
             if rows.is_empty() {
                 return;
             }
@@ -678,7 +682,10 @@ impl ResumeState {
                             None
                         }
                     } else if idx + 1 < rows.len() && rows[idx + 1].parent_row() == Some(idx) {
-                        Some(RightAction::Select(idx + 1))
+                        Some(RightAction::Select(
+                            idx + 1,
+                            preview_target_for_row(&rows[idx + 1]),
+                        ))
                     } else {
                         None
                     }
@@ -697,17 +704,17 @@ impl ResumeState {
                     self.ensure_epochs_loaded(&id, store);
                 }
             }
-            Some(RightAction::Select(next)) => {
+            Some(RightAction::Select(next, target)) => {
                 self.selected = next;
-                self.refresh_preview(cwd, store);
+                self.apply_preview_target(Some(target), store);
             }
             None => {}
         }
     }
 
-    fn collapse_or_ascend(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
+    fn collapse_or_ascend(&mut self, store: Option<&Arc<Mutex<SessionStore>>>) {
         let action = {
-            let rows = self.visible_rows(cwd);
+            let rows = self.visible_rows();
             if rows.is_empty() {
                 return;
             }
@@ -722,10 +729,15 @@ impl ResumeState {
                     if *expanded && self.query.is_empty() {
                         Some(LeftAction::Collapse(summary.id.clone()))
                     } else {
-                        parent_row.map(LeftAction::Select)
+                        parent_row.map(|parent| {
+                            LeftAction::Select(parent, preview_target_for_row(&rows[parent]))
+                        })
                     }
                 }
-                ResumeRow::Epoch { parent_row, .. } => Some(LeftAction::Select(*parent_row)),
+                ResumeRow::Epoch { parent_row, .. } => Some(LeftAction::Select(
+                    *parent_row,
+                    preview_target_for_row(&rows[*parent_row]),
+                )),
             }
         };
 
@@ -733,9 +745,9 @@ impl ResumeState {
             Some(LeftAction::Collapse(id)) => {
                 _ = self.expanded_sessions.remove(&id);
             }
-            Some(LeftAction::Select(parent_idx)) => {
+            Some(LeftAction::Select(parent_idx, target)) => {
                 self.selected = parent_idx;
-                self.refresh_preview(cwd, store);
+                self.apply_preview_target(Some(target), store);
             }
             None => {}
         }
@@ -744,11 +756,10 @@ impl ResumeState {
     pub(super) fn toggle_expand_row(
         &mut self,
         idx: usize,
-        cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) -> bool {
         let toggle = {
-            let rows = self.visible_rows(cwd);
+            let rows = self.visible_rows();
             let Some(row) = rows.get(idx) else {
                 return false;
             };
@@ -777,26 +788,18 @@ impl ResumeState {
                 }
             }
         }
-        self.refresh_preview(cwd, store);
+        self.refresh_preview(store);
         true
     }
 
-    pub(super) fn toggle_scope(
-        &mut self,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
+    pub(super) fn toggle_scope(&mut self, store: Option<&Arc<Mutex<SessionStore>>>) {
         self.all_projects = !self.all_projects;
         self.selected = 0;
         self.notice = None;
-        self.refresh_preview(cwd, store);
+        self.refresh_preview(store);
     }
 
-    pub(super) fn cycle_archive_filter(
-        &mut self,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
+    pub(super) fn cycle_archive_filter(&mut self, store: Option<&Arc<Mutex<SessionStore>>>) {
         self.archive_filter = match self.archive_filter {
             SessionArchiveFilter::Active => SessionArchiveFilter::Archived,
             SessionArchiveFilter::Archived => SessionArchiveFilter::All,
@@ -804,25 +807,21 @@ impl ResumeState {
         };
         self.selected = 0;
         self.notice = None;
-        self.refresh_preview(cwd, store);
+        self.refresh_preview(store);
     }
 
-    pub(super) fn toggle_preview(
-        &mut self,
-        cwd: Option<&str>,
-        store: Option<&Arc<Mutex<SessionStore>>>,
-    ) {
+    pub(super) fn toggle_preview(&mut self, store: Option<&Arc<Mutex<SessionStore>>>) {
         self.show_preview = !self.show_preview;
         self.notice = None;
-        self.refresh_preview(cwd, store);
+        self.refresh_preview(store);
     }
 
     pub(super) fn scroll_preview(&self, lines: u16, up: bool) {
         self.preview_scroll.scroll_by(lines, up);
     }
 
-    pub(super) fn confirm_selected(&self, cwd: Option<&str>) -> ResumeOutcome {
-        match self.selected_row(cwd) {
+    pub(super) fn confirm_selected(&self) -> ResumeOutcome {
+        match self.selected_row() {
             Some(ResumeRow::Session { summary, .. }) => {
                 ResumeOutcome::Action(AppAction::SwitchSession(summary.id.clone()))
             }
@@ -833,8 +832,8 @@ impl ResumeState {
         }
     }
 
-    pub(super) fn fork_selected(&self, cwd: Option<&str>) -> ResumeOutcome {
-        match self.selected_row(cwd) {
+    pub(super) fn fork_selected(&self) -> ResumeOutcome {
+        match self.selected_row() {
             Some(ResumeRow::Session { summary, .. }) => {
                 ResumeOutcome::Action(AppAction::ForkSession {
                     session_id: summary.id.clone(),
@@ -849,9 +848,9 @@ impl ResumeState {
         }
     }
 
-    pub(super) fn start_rename(&mut self, cwd: Option<&str>) {
+    pub(super) fn start_rename(&mut self) {
         if let Some((id, title)) = self
-            .selected_session(cwd)
+            .selected_session()
             .map(|session| (session.id.clone(), session.title.clone()))
         {
             self.notice = None;
@@ -862,12 +861,11 @@ impl ResumeState {
 
     pub(super) fn toggle_archive_selected(
         &mut self,
-        cwd: Option<&str>,
         active_session_id: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) {
         let Some((id, directly_archived)) = self
-            .selected_session(cwd)
+            .selected_session()
             .map(|session| (session.id.clone(), session.archived_at.is_some()))
         else {
             return;
@@ -925,17 +923,12 @@ impl ResumeState {
         }
         self.notice = None;
 
-        let remaining = self.visible_rows(cwd).len();
-        if remaining == 0 {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(remaining - 1);
-        }
-        self.refresh_preview(cwd, store);
+        let selected_target = self.clamp_selection_and_preview_target();
+        self.apply_preview_target(selected_target, store);
     }
 
-    pub(super) fn request_delete(&mut self, cwd: Option<&str>, active_session_id: Option<&str>) {
-        if let Some(id) = self.selected_session(cwd).map(|session| session.id.clone()) {
+    pub(super) fn request_delete(&mut self, active_session_id: Option<&str>) {
+        if let Some(id) = self.selected_session().map(|session| session.id.clone()) {
             if active_session_id == Some(id.as_str()) {
                 self.notice = Some(LocalNotice::new(
                     NoticeSeverity::Warn,
@@ -948,18 +941,31 @@ impl ResumeState {
         }
     }
 
-    fn refresh_preview(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
-        let selected_target = match self.selected_row(cwd) {
-            Some(ResumeRow::Session { summary, .. }) => {
-                Some(ResumePreviewTarget::Session(summary.id.clone()))
-            }
-            Some(ResumeRow::Epoch { session, epoch, .. }) => Some(ResumePreviewTarget::Epoch {
-                session_id: session.id.clone(),
-                epoch_index: epoch.epoch_index,
-            }),
-            None => None,
+    fn clamp_selection_and_preview_target(&mut self) -> Option<ResumePreviewTarget> {
+        let (next_selected, selected_target) = {
+            let rows = self.visible_rows();
+            let next = if rows.is_empty() {
+                0
+            } else {
+                self.selected.min(rows.len() - 1)
+            };
+            let target = rows.get(next).map(preview_target_for_row);
+            (next, target)
         };
+        self.selected = next_selected;
+        selected_target
+    }
 
+    fn refresh_preview(&mut self, store: Option<&Arc<Mutex<SessionStore>>>) {
+        let selected_target = self.selected_row().as_ref().map(preview_target_for_row);
+        self.apply_preview_target(selected_target, store);
+    }
+
+    fn apply_preview_target(
+        &mut self,
+        selected_target: Option<ResumePreviewTarget>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
         if self.preview_target == selected_target {
             return;
         }
@@ -1143,12 +1149,22 @@ fn emit_search_rows<'a>(
 
 enum RightAction {
     Expand { id: String, has_compactions: bool },
-    Select(usize),
+    Select(usize, ResumePreviewTarget),
 }
 
 enum LeftAction {
     Collapse(String),
-    Select(usize),
+    Select(usize, ResumePreviewTarget),
+}
+
+fn preview_target_for_row(row: &ResumeRow<'_>) -> ResumePreviewTarget {
+    match row {
+        ResumeRow::Session { summary, .. } => ResumePreviewTarget::Session(summary.id.clone()),
+        ResumeRow::Epoch { session, epoch, .. } => ResumePreviewTarget::Epoch {
+            session_id: session.id.clone(),
+            epoch_index: epoch.epoch_index,
+        },
+    }
 }
 
 fn fork_epoch_action(session: &SessionSummary, epoch: &SessionEpoch) -> AppAction {
@@ -1217,7 +1233,7 @@ impl App {
         if let Some(active_id) = self.session.session_id.as_deref() {
             state.expand_ancestors(active_id, store);
         }
-        state.refresh_preview(cwd, store);
+        state.refresh_preview(store);
         self.set_fullscreen(FullscreenMode::Resume(state));
     }
 
@@ -1255,7 +1271,6 @@ impl App {
         };
         let (outcome, typing) = state.handle_key(
             key,
-            self.session.cwd.as_deref(),
             self.session.session_id.as_deref(),
             self.session.session_store.as_ref(),
         );
@@ -1273,7 +1288,6 @@ impl App {
             ResumeOutcome::Close => {
                 _ = self.take_fullscreen();
                 self.last_click = None;
-                self.refresh_recent_sessions();
                 None
             }
             ResumeOutcome::Action(action) => {

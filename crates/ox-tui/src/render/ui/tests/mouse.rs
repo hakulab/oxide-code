@@ -28,7 +28,8 @@ use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{
-    HitRegionAction, RenderedStatusline, StatusLineOutput, SurfaceHitRegion, parse_ansi_lines,
+    HitRegionAction, RenderedStatusline, StatusLineConfig, StatusLineOutput, SurfaceHitRegion,
+    parse_ansi_lines,
 };
 use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, statusline_slot_width};
 use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
@@ -465,7 +466,7 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
         let store = make_resume_store();
         let mut app = open_resume_app(store);
         let (row1_id, row1_title, row2_id, row2_title) = {
-            let filtered = resume_state(&app).filtered_sessions(app.cwd());
+            let filtered = resume_state(&app).filtered_sessions();
             (
                 filtered[1].id.clone(),
                 filtered[1].title.clone(),
@@ -595,7 +596,7 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     assert_eq!(app.click(left_click(scope_col, scope_row)), None);
     let state = resume_state(&app);
     assert!(state.all_projects);
-    assert_eq!(state.filtered_sessions(app.cwd()).len(), 4);
+    assert_eq!(state.filtered_sessions().len(), 4);
 
     let buf = render_buffer(&app, 120, 18);
     let (all_col, all_row) = find_text(&buf, " All Projects ");
@@ -1098,7 +1099,7 @@ fn transcript_clicks_toggle_tool_calls_and_multiline_thinking_but_not_single_lin
 
 #[test]
 fn clicking_readonly_statusline_does_not_toggle_expanded() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     app.set_statusline_lines(parse_ansi_lines(["model  expanded"]));
     app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     assert!(app.expanded(), "starts expanded");
@@ -1115,7 +1116,7 @@ fn clicking_readonly_statusline_does_not_toggle_expanded() {
 
 #[test]
 fn clicking_statusline_context_region_opens_and_second_click_dismisses_overlay() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     let line = "model  21%  expanded";
     let ctx_start = u16::try_from(line.find("21%").expect("context label")).expect("fits u16");
     app.set_statusline_output(RenderedStatusline::from_output(&StatusLineOutput {
@@ -1158,7 +1159,7 @@ fn clicking_statusline_context_region_opens_and_second_click_dismisses_overlay()
 
 #[test]
 fn clicking_statusline_context_in_narrow_fullscreen_side_pane_preserves_focus() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     assert!(
         app.tui_config()
             .layout
@@ -1215,7 +1216,7 @@ fn clicking_statusline_context_in_narrow_fullscreen_side_pane_preserves_focus() 
 #[test]
 fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_focus() {
     let term_width = WIDE_SPLIT_MIN_WIDTH + 20;
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     assert_eq!(statusline_slot_width(&app, term_width), term_width);
 
     _ = app.open_diff_pane(true);
@@ -1297,7 +1298,7 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
     });
 
     // Clicking /model dispatches /model through the command prefix.
-    let mut model_app = test_app();
+    let mut model_app = test_app().with_statusline(StatusLineConfig::default());
     model_app.set_statusline_output(rendered.clone());
     let buf = render_buffer(&model_app, 80, 14);
     let (model_col, status_row) = find_text(&buf, "model");
@@ -1312,7 +1313,7 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
     );
 
     // Clicking /effort opens the reasoning effort selector overlay.
-    let mut effort_app = test_app();
+    let mut effort_app = test_app().with_statusline(StatusLineConfig::default());
     effort_app.set_statusline_output(rendered.clone());
     let buf = render_buffer(&effort_app, 80, 14);
     let (effort_col, _) = find_text(&buf, "high");
@@ -1327,7 +1328,7 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
     );
 
     // Clicking /diff dispatches the diff command action.
-    let mut diff_app = test_app();
+    let mut diff_app = test_app().with_statusline(StatusLineConfig::default());
     diff_app.set_statusline_output(rendered.clone());
     let buf = render_buffer(&diff_app, 80, 14);
     let (diff_col, _) = find_text(&buf, "main");
@@ -1340,7 +1341,10 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
     // Clicking /resume opens the fullscreen resume picker.
     let (mut resume_app, _store) =
         test_app_with_sessions([SessionSeed::new("s-1").working_dir("/repo/ox")]);
-    resume_app = resume_app.with_cwd("/repo/ox").with_session_id("s-1");
+    resume_app = resume_app
+        .with_statusline(StatusLineConfig::default())
+        .with_cwd("/repo/ox")
+        .with_session_id("s-1");
     resume_app.set_statusline_output(rendered);
     let buf = render_buffer(&resume_app, 80, 14);
     let (resume_col, _) = find_text(&buf, "repo");

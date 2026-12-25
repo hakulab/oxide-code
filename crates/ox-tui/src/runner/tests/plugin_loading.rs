@@ -510,7 +510,7 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
     assert_eq!(reloader.apply_count(), 1);
     assert_eq!(app.plugins().len(), 1);
     assert_eq!(app.plugins()[0].manifest().name, "alpha");
-    assert!(app.unavailable_plugins().contains("broken"));
+    assert!(app.unavailable_plugins().contains_key("broken"));
     assert!(app.notices().get("plugins.loading").is_none());
     assert!(app.notices().get("plugin.unavailable").is_some());
 }
@@ -608,7 +608,7 @@ async fn failed_single_plugin_preparation_preserves_live_plugin_state() {
 
         assert!(!app.is_reloading_plugin("alpha"));
         assert!(Arc::ptr_eq(&app.plugins()[0], &client));
-        assert_eq!(app.unavailable_plugins().contains("alpha"), unavailable);
+        assert_eq!(app.unavailable_plugins().contains_key("alpha"), unavailable);
         assert_eq!(
             app.unavailable_plugin_reason("alpha"),
             unavailable.then_some("plugin crashed")
@@ -657,7 +657,7 @@ async fn failed_single_plugin_in_place_reload_syncs_context_and_reconciles_auto_
     );
 
     assert!(!app.is_reloading_plugin("guard"));
-    assert!(app.unavailable_plugins().contains("guard"));
+    assert!(app.unavailable_plugins().contains_key("guard"));
     assert_eq!(sync_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         app.session_mode(),
@@ -717,7 +717,7 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
     };
     apply_single_plugin_task_outcome(&mut app, outcome, &mut host);
     assert!(!app.is_reloading_plugin("alpha"));
-    assert!(app.unavailable_plugins().contains("alpha"));
+    assert!(app.unavailable_plugins().contains_key("alpha"));
 
     spawn_service_restart(&mut app, &host, &bg_tx, "bridge".into(), "gh".into());
     assert!(app.has_restarting_service_for_plugin("bridge"));

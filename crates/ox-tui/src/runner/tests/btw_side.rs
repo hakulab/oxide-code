@@ -1,18 +1,21 @@
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use anyhow::bail;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::SessionStore;
-use ox_core::test_support::SessionSeed;
+use ox_core::subagent::{ModelResolution, SpawnRun};
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::run_loop;
+use super::super::{ActiveSideTurn, LoopState, handle_app_action, run_loop};
 use super::{RUN_LOOP_TEST_TIMEOUT, TestHost, fork_from_store};
 use crate::app::{App, AppAction, AppStatus, TranscriptEntry};
 use crate::input::overlay::Overlay;
@@ -605,6 +608,152 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
         e,
         TranscriptEntry::System(msg) if msg == "failed to persist side chat: disk full"
     )));
+}
+
+#[tokio::test]
+async fn failed_side_open_or_load_keeps_active_streaming_side_chat_intact() {
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let (mut app, store) = app_with_parent_session();
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let (side_tx, side_rx) = mpsc::unbounded_channel();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (eof_tx, eof_rx) = oneshot::channel();
+    let mut side_slot = Some((side_rx, started_tx, eof_tx));
+    let (failed_fork_tx, failed_fork_rx) = oneshot::channel();
+    let mut failed_fork_tx = Some(failed_fork_tx);
+    let fork_attempts = Arc::new(AtomicUsize::new(0));
+    let fork_attempts_host = Arc::clone(&fork_attempts);
+
+    let driver = tokio::spawn(async move {
+        type_command(&ev_tx, "/side initial");
+        type_command(&ev_tx, "still streaming");
+        let cancel_tok: CancellationToken = started_rx.await.expect("side turn started");
+
+        _ = side_tx.send(AgentEvent::TextDelta("part 1 ".into()));
+        // Unfocus side chat and attempt a failing /side fork while the existing side chat streams.
+        _ = ev_tx.send(Ok(Event::Key(alt('s'))));
+        type_command(&ev_tx, "/side broken-topic");
+        failed_fork_rx
+            .await
+            .expect("failing /side fork must execute before assertions");
+        assert!(
+            !cancel_tok.is_cancelled(),
+            "failing /side open must not cancel the active side chat turn"
+        );
+
+        _ = side_tx.send(AgentEvent::TextDelta("part 2".into()));
+        _ = side_tx.send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![
+                Message::user("hello"),
+                Message::assistant("world"),
+                Message::user("still streaming"),
+                Message::assistant("part 1 part 2"),
+            ],
+        });
+        drop(side_tx);
+        _ = eof_rx.await;
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    });
+
+    let mut events = unbounded_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let store_fork = Arc::clone(&store);
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            &mut signals,
+            TestHost::<TestBackend> {
+                fork_session: Box::new(move |source_id, at, title| {
+                    if fork_attempts_host.fetch_add(1, Ordering::SeqCst) == 0 {
+                        fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
+                    } else {
+                        if let Some(tx) = failed_fork_tx.take() {
+                            _ = tx.send(());
+                        }
+                        bail!("fork failed intentionally")
+                    }
+                }),
+                start_side_turn: Box::new(move |_history, _prompt, session_id, cancel| {
+                    let (rx, started, eof) = side_slot.take().expect("single side turn");
+                    _ = started.send(cancel);
+                    Ok(SpawnRun {
+                        stream: unbounded_agent_stream(rx, Some(eof)),
+                        session_id,
+                        model: TEST_MODEL.to_owned(),
+                        provider: None,
+                        pricing: None,
+                        resolution: ModelResolution::Inherited,
+                    })
+                }),
+                ..TestHost::default()
+            },
+        ),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should succeed");
+    driver.await.expect("driver should succeed");
+
+    let side = app.side_chat().expect("original side chat remains open");
+    assert_eq!(side.title, "initial");
+    assert!(!side.is_streaming());
+    assert!(
+        side.entries
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::Assistant(text) if text == "part 1 part 2")),
+        "existing side chat must receive full streamed reply after failed /side open: {:?}",
+        side.entries
+    );
+    assert!(
+        app.entries().iter().any(|e| matches!(
+            e,
+            TranscriptEntry::System(msg) if msg.contains("failed to open side chat: fork failed intentionally")
+        )),
+        "main transcript should report failed /side open"
+    );
+}
+
+#[tokio::test]
+async fn failed_persisted_side_chat_load_keeps_active_side_turn_intact() {
+    let (mut app, _store) = app_with_parent_session();
+    let cancel_probe = CancellationToken::new();
+    let active_side = ActiveSideTurn {
+        stream: Some(Box::pin(stream::pending())),
+        cancel: Some(cancel_probe.clone()),
+        session_id: Some("keep-me".into()),
+        prefix_len: 2,
+        compacted: false,
+    };
+    let mut host = TestHost::<TestBackend>::default();
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut state = LoopState::new((80, 12), &mut app, &host);
+    state.active_side = active_side;
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(
+            &mut ctx,
+            AppAction::OpenSideChat {
+                topic: None,
+                session_id: Some("nonexistent-side-id".into()),
+            },
+        )
+        .await
+        .expect("handle_app_action");
+    }
+    assert!(
+        !cancel_probe.is_cancelled(),
+        "failed persisted side-chat load must not cancel active_side"
+    );
+    assert_eq!(state.active_side.session_id.as_deref(), Some("keep-me"));
+    assert!(state.active_side.stream.is_some());
 }
 
 fn spawn_busy_btw_driver(

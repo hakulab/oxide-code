@@ -1,4 +1,5 @@
-//! Interactive tool permission bridge between [`Agent`](ox_core::agent::Agent) and [`App`](crate::App).
+//! Interactive tool permission bridge between [`Agent`](ox_core::agent::Agent) and
+//! [`App`](crate::App).
 
 use std::sync::Arc;
 

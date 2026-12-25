@@ -6,7 +6,7 @@ use std::io;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use crossterm::cursor::Show;
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
@@ -381,77 +381,8 @@ fn open_in_external_editor_with(editor_cmd: &str, initial: &str) -> Result<Strin
 }
 
 fn parse_editor_command(cmd: &str) -> Result<Vec<String>> {
-    enum Quote {
-        Single,
-        Double,
-    }
-
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut quote: Option<Quote> = None;
-    let mut chars = cmd.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some(Quote::Single) => {
-                if ch == '\'' {
-                    quote = None;
-                } else {
-                    current.push(ch);
-                }
-            }
-            Some(Quote::Double) => match ch {
-                '"' => quote = None,
-                '\\' => {
-                    if let Some(&next) = chars.peek()
-                        && matches!(next, '"' | '\\')
-                    {
-                        current.push(chars.next().expect("peeked char"));
-                    } else {
-                        current.push('\\');
-                    }
-                }
-                _ => current.push(ch),
-            },
-            None => match ch {
-                '\'' => {
-                    quote = Some(Quote::Single);
-                    in_token = true;
-                }
-                '"' => {
-                    quote = Some(Quote::Double);
-                    in_token = true;
-                }
-                '\\' => {
-                    in_token = true;
-                    if let Some(next) = chars.next() {
-                        current.push(next);
-                    } else {
-                        current.push('\\');
-                    }
-                }
-                c if c.is_whitespace() => {
-                    if in_token {
-                        tokens.push(std::mem::take(&mut current));
-                        in_token = false;
-                    }
-                }
-                _ => {
-                    current.push(ch);
-                    in_token = true;
-                }
-            },
-        }
-    }
-
-    if quote.is_some() {
-        bail!("unterminated quote in editor command");
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    Ok(tokens)
+    crate::input::split_shell_words(cmd)
+        .ok_or_else(|| anyhow!("unterminated quote in editor command"))
 }
 
 #[cfg(test)]
@@ -822,11 +753,16 @@ mod tests {
 
     #[test]
     fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
-        let edited = open_in_external_editor_with("sh tests/fixtures/mock_editor.sh lf", "draft")
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_editor.sh");
+        let lf_cmd = format!("sh '{}' lf", fixture.display());
+        let crlf_cmd = format!("sh '{}' crlf", fixture.display());
+
+        let edited = open_in_external_editor_with(&lf_cmd, "draft")
             .expect("LF editor round-trip should succeed");
         assert_eq!(edited, "draft updated");
 
-        let edited_crlf = open_in_external_editor_with("sh tests/fixtures/mock_editor.sh crlf", "")
+        let edited_crlf = open_in_external_editor_with(&crlf_cmd, "")
             .expect("CRLF editor round-trip should succeed");
         assert_eq!(edited_crlf, "hello");
 

@@ -137,7 +137,7 @@ fn render_layout_slot_combinations() {
 
 #[test]
 fn render_aligns_prompts_and_statusline_on_col_0_and_activity_on_col_2() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     app.set_statusline_lines(parse_ansi_lines(["status-left"]));
     app.submit_user_message("hello world".into(), Vec::new());
 
@@ -1405,7 +1405,7 @@ fn render_pending_steering_strip_above_input() {
 
 #[test]
 fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
     let without_hint = render_snapshot(&app, 100, 20);
     let input_y_without = find_row(&without_hint, "Ask anything...");
@@ -1571,7 +1571,9 @@ fn explicit_hints_slot_omits_padding_and_preserves_statusline_gap_when_empty() {
         LayoutSlot::Hints,
         LayoutSlot::Statusline,
     ];
-    let mut slot_app = test_app().with_tui_config(slot_cfg);
+    let mut slot_app = test_app()
+        .with_statusline(StatusLineConfig::default())
+        .with_tui_config(slot_cfg);
     slot_app.set_statusline_lines(parse_ansi_lines(["statusline-bar"]));
     slot_app.apply_team_event(spawn_subagent_event(
         "worker-1",
@@ -2748,19 +2750,21 @@ fn render_pending_steering_strip_preserves_interleaved_text_and_attachment_order
 
 #[test]
 fn system_status_row_prevents_transcript_jump_across_idle_busy_notice_and_overlay() {
-    let mut app = test_app().with_messages(vec![
-        Message::user("first question"),
-        Message::assistant(indoc! {"
-            line 1
-            line 2
-            line 3
-            line 4
-            line 5
-            line 6
-            line 7
-            line 8"
-        }),
-    ]);
+    let mut app = test_app()
+        .with_statusline(StatusLineConfig::default())
+        .with_messages(vec![
+            Message::user("first question"),
+            Message::assistant(indoc! {"
+                line 1
+                line 2
+                line 3
+                line 4
+                line 5
+                line 6
+                line 7
+                line 8"
+            }),
+        ]);
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
 
     // Idle: permanent 1-row SystemStatusRow renders blank above input.
@@ -2833,7 +2837,7 @@ fn system_status_row_prevents_transcript_jump_across_idle_busy_notice_and_overla
 
 #[test]
 fn statusline_gap_separates_task_strip_from_statusline_and_collapses_when_cramped() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
     app.apply_team_event(spawn_subagent_event(
         "worker-1",
@@ -2880,7 +2884,9 @@ fn statusline_gap_omitted_when_statusline_does_not_follow_task_strip() {
         LayoutSlot::Transcript,
         LayoutSlot::Input,
     ];
-    let mut app = test_app().with_tui_config(cfg);
+    let mut app = test_app()
+        .with_statusline(StatusLineConfig::default())
+        .with_tui_config(cfg);
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
     app.apply_team_event(spawn_subagent_event(
         "worker-1",

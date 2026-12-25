@@ -143,7 +143,10 @@ fn apply_compact_result_reports_errors() {
 
 #[tokio::test]
 async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
-    let (output, code) = run_local_shell_command("sh tests/fixtures/shell_output.sh", None).await;
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/shell_output.sh");
+    let cmd = format!("sh '{}'", fixture.display());
+    let (output, code) = run_local_shell_command(&cmd, None).await;
     assert_eq!(code, Some(7));
     assert_eq!(output, "out\nerr");
 }
@@ -2307,6 +2310,10 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
 
     fn on_rewind(&mut self, _turn_index: usize) -> std::result::Result<(), String> {
         Ok(())
+    }
+
+    fn copy_to_clipboard(&mut self, text: &str) -> std::io::Result<crate::clipboard::CopySummary> {
+        crate::clipboard::copy_to_clipboard(&mut std::io::sink(), text)
     }
 
     fn open_editor(

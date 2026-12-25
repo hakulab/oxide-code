@@ -217,10 +217,8 @@ pub(super) fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     active_side: &mut ActiveSideTurn,
     host: &mut H,
 ) {
-    active_side.cancel_and_clear();
-
     if let Some(target_id) = session_id {
-        open_persisted_side_chat(app, target_id);
+        open_persisted_side_chat(app, target_id, active_side);
         return;
     }
 
@@ -232,11 +230,13 @@ pub(super) fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
 
     match fork_result {
         Some(Ok(Some(forked))) => {
+            active_side.cancel_and_clear();
             let prefix_len = forked.messages.len();
             app.open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
         }
 
         None | Some(Ok(None)) => {
+            active_side.cancel_and_clear();
             let messages = app.messages().to_vec();
             let prefix_len = messages.len();
             app.open_side_chat(None, title, messages, prefix_len);
@@ -248,7 +248,7 @@ pub(super) fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn open_persisted_side_chat(app: &mut App, session_id: &str) {
+fn open_persisted_side_chat(app: &mut App, session_id: &str, active_side: &mut ActiveSideTurn) {
     let Some(store) = app.session_store().cloned() else {
         app.push_system_message("Session persistence is disabled, cannot load side chat.");
         return;
@@ -281,6 +281,7 @@ fn open_persisted_side_chat(app: &mut App, session_id: &str) {
 
     match loaded {
         Ok((raw_title, messages, prefix_len, has_summary)) => {
+            active_side.cancel_and_clear();
             let title = if raw_title.trim().is_empty() {
                 "Side chat".to_owned()
             } else {

@@ -11,7 +11,9 @@ use super::{
 };
 use crate::app::{App, TopScrollState};
 use crate::input::dismiss::DismissPolicy;
-use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
+use crate::input::inspector::{
+    InspectorActionKind, InspectorItem, InspectorState, InspectorStatus,
+};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::ui::hint_bar::{hint_separator, join_hints, nav_vertical_key};
@@ -249,7 +251,7 @@ fn format_inspector_footer(state: &InspectorState, dismiss: DismissPolicy, ascii
         }
     }
     for action in &state.global_actions {
-        if action.id == "copy" && state.items.is_empty() {
+        if matches!(action.kind, InspectorActionKind::CopySelected) && state.items.is_empty() {
             continue;
         }
         parts.push(format!("{} {}", action.key_label, action.label));

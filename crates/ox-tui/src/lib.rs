@@ -3,7 +3,6 @@
 mod app;
 mod clipboard;
 mod diff;
-mod doctor;
 mod hints;
 mod input;
 mod notices;
@@ -22,10 +21,10 @@ use ox_protocol::display::{strip_ansi_and_controls_with, visit_plain_chars};
 use unicode_width::UnicodeWidthStr as _;
 
 pub use app::App;
-pub use doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 pub use hints::{HintStore, sanitize_plugin_hint_text};
 pub use input::history::HistoryStore;
 pub use input::keymap::{Keymap, parse_keybindings_table};
+pub use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 pub use permissions::{PermissionRequestReceiver, permission_channel};
 pub use render::statusline::StatusLineConfig;
 pub use runner::{

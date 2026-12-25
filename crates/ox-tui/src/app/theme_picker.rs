@@ -28,8 +28,8 @@ impl App {
 
         match resolve_theme_spec(
             &spec,
-            self.themes_dir.as_deref(),
-            self.themes_dir_is_config_local,
+            self.theme_state.dir.as_deref(),
+            self.theme_state.dir_is_config_local,
         ) {
             Ok((name, theme, config_value)) => {
                 self.apply_theme_session_only(&name, theme, &config_value);
@@ -40,10 +40,14 @@ impl App {
     }
 
     fn open_theme_picker(&mut self) {
-        let entries = discover_themes(self.themes_dir.as_deref());
+        let entries = discover_themes(self.theme_state.dir.as_deref());
         let selected = entries
             .iter()
-            .position(|entry| entry.name.eq_ignore_ascii_case(&self.active_theme_name))
+            .position(|entry| {
+                entry
+                    .name
+                    .eq_ignore_ascii_case(&self.theme_state.active_name)
+            })
             .unwrap_or(0);
         let items: Vec<String> = entries
             .iter()
@@ -51,7 +55,9 @@ impl App {
             .map(|(idx, entry)| {
                 let custom_suffix = if entry.is_custom() { " (custom)" } else { "" };
                 let active_suffix = if idx == selected
-                    && entry.name.eq_ignore_ascii_case(&self.active_theme_name)
+                    && entry
+                        .name
+                        .eq_ignore_ascii_case(&self.theme_state.active_name)
                 {
                     " (active)"
                 } else {
@@ -61,8 +67,8 @@ impl App {
             })
             .collect();
         let previous = Box::new(ThemeRestore {
-            theme: self.theme.clone(),
-            theme_name: self.active_theme_name.clone(),
+            theme: self.theme_state.theme.clone(),
+            theme_name: self.theme_state.active_name.clone(),
             tui_config: (*self.tui_config).clone(),
         });
 
@@ -124,7 +130,7 @@ impl App {
             self.restore_theme(previous);
             return;
         };
-        let config_value = entry.config_value(self.themes_dir_is_config_local);
+        let config_value = entry.config_value(self.theme_state.dir_is_config_local);
         match entry.load() {
             Ok(theme) => self.apply_theme_session_only(&entry.name, theme, &config_value),
             Err(err) => {
@@ -136,14 +142,14 @@ impl App {
 
     pub(super) fn restore_theme(&mut self, mut previous: ThemeRestore) {
         previous.tui_config.input.mouse.capture = self.tui_config.input.mouse.capture;
-        self.theme = previous.theme;
-        self.active_theme_name = previous.theme_name;
+        self.theme_state.theme = previous.theme;
+        self.theme_state.active_name = previous.theme_name;
         self.apply_tui_config(previous.tui_config);
     }
 
     fn apply_theme_session_only(&mut self, name: &str, theme: Theme, config_value: &str) {
         let tui_warning = self.apply_live_theme(theme).err();
-        name.clone_into(&mut self.active_theme_name);
+        name.clone_into(&mut self.theme_state.active_name);
         let (severity, summary) = match tui_warning {
             Some(err) => (
                 NoticeSeverity::Warn,
@@ -168,7 +174,7 @@ impl App {
 
     fn apply_live_theme(&mut self, theme: Theme) -> Result<(), String> {
         let mut tui_err = None;
-        if let Some(layers) = &self.tui_layers {
+        if let Some(layers) = &self.theme_state.tui_layers {
             match resolve_tui_config(
                 theme.tui_overrides(),
                 layers.preset.as_ref(),
@@ -183,7 +189,7 @@ impl App {
                 }
             }
         }
-        self.theme = theme;
+        self.theme_state.theme = theme;
         tui_err.map_or(Ok(()), Err)
     }
 }

@@ -12,7 +12,7 @@ use ox_core::permissions::SessionMode;
 
 use super::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, DiffPaneCmd,
-    HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
+    HistoryCmd, LocalEffect, MouseCaptureCmd, PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::transcript::{
@@ -54,7 +54,9 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
     register_builtin_meta(registry, BUILTIN_COMPACT, |args, _| {
         handle_compact_command(args)
     });
-    register_builtin_meta(registry, BUILTIN_CONTEXT, |_, _| CommandEffect::OpenContext);
+    register_builtin_meta(registry, BUILTIN_CONTEXT, |_, _| {
+        CommandEffect::Local(LocalEffect::OpenContext)
+    });
     register_spec(
         registry,
         "copy",
@@ -77,7 +79,11 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "Search slash commands, skills, and keybindings",
         Some("[query]"),
         CommandExecution::Immediate,
-        |args, _| CommandEffect::OpenHelp((!args.is_empty()).then(|| args.to_owned())),
+        |args, _| {
+            CommandEffect::Local(LocalEffect::OpenHelp(
+                (!args.is_empty()).then(|| args.to_owned()),
+            ))
+        },
     );
     register_spec(
         registry,
@@ -149,7 +155,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "Unarchive the current session",
         None,
         CommandExecution::Queued,
-        |_, _| CommandEffect::UnarchiveSession,
+        |_, _| CommandEffect::Local(LocalEffect::UnarchiveSession),
     );
 }
 
@@ -177,7 +183,7 @@ fn register_ui_builtins(registry: &mut CommandRegistry) {
         "Open searchable command palette",
         None,
         CommandExecution::Immediate,
-        |_, _| CommandEffect::OpenPalette,
+        |_, _| CommandEffect::Local(LocalEffect::OpenPalette),
     );
     register_spec(
         registry,
@@ -267,7 +273,7 @@ fn register_spec<F>(
 
 fn handle_btw_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     if args.is_empty() {
-        CommandEffect::SystemMessage("usage: /btw <question>".into())
+        CommandEffect::system_message("usage: /btw <question>")
     } else {
         CommandEffect::AskSideQuestion(args.to_owned())
     }
@@ -279,7 +285,7 @@ fn handle_clear_screen_command(args: &str) -> CommandEffect {
     } else if let Ok(keep) = args.parse::<usize>() {
         CommandEffect::ClearScreen(Some(keep))
     } else {
-        CommandEffect::SystemMessage(format!("invalid turn count for /clear-screen: {args}"))
+        CommandEffect::system_message(format!("invalid turn count for /clear-screen: {args}"))
     }
 }
 
@@ -293,19 +299,19 @@ fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
     match (parts.next(), parts.next(), parts.next()) {
         (None, _, _) => match last_assistant_message(ctx.entries) {
             Some(text) => CommandEffect::CopyToClipboard(text.to_owned()),
-            None => CommandEffect::SystemMessage("Nothing to copy yet".into()),
+            None => CommandEffect::system_message("Nothing to copy yet"),
         },
 
         (Some("code"), None, _) => resolve_copy_code_block(ctx.entries, None),
 
         (Some("code"), Some(num), None) => match num.parse::<usize>() {
             Ok(index) if index >= 1 => resolve_copy_code_block(ctx.entries, Some(index)),
-            _ => CommandEffect::SystemMessage(format!(
+            _ => CommandEffect::system_message(format!(
                 "invalid code block index for /copy code: {num} (expected a positive integer)"
             )),
         },
 
-        _ => CommandEffect::SystemMessage(format!(
+        _ => CommandEffect::system_message(format!(
             "invalid arguments for /copy: {args} (usage: /copy [code [n]])"
         )),
     }
@@ -313,13 +319,13 @@ fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
 
 fn resolve_copy_code_block(entries: &[TranscriptEntry], index: Option<usize>) -> CommandEffect {
     let Some(blocks) = latest_assistant_code_blocks(entries) else {
-        return CommandEffect::SystemMessage("No code blocks found".into());
+        return CommandEffect::system_message("No code blocks found");
     };
 
     if let Some(one_based) = index {
         return match one_based.checked_sub(1).and_then(|idx| blocks.get(idx)) {
             Some(block) => CommandEffect::CopyToClipboard(block.code.clone()),
-            None => CommandEffect::SystemMessage(format!(
+            None => CommandEffect::system_message(format!(
                 "Code block #{one_based} not found (available: 1..={})",
                 blocks.len()
             )),
@@ -330,7 +336,7 @@ fn resolve_copy_code_block(entries: &[TranscriptEntry], index: Option<usize>) ->
         return CommandEffect::CopyToClipboard(blocks[0].code.clone());
     }
 
-    CommandEffect::OpenCodeBlockPicker(blocks)
+    CommandEffect::Local(LocalEffect::OpenCodeBlockPicker(blocks))
 }
 
 fn handle_diff_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
@@ -338,7 +344,7 @@ fn handle_diff_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
         "" => CommandEffect::DiffPane(DiffPaneCmd::Toggle),
         "close" => CommandEffect::DiffPane(DiffPaneCmd::Close),
         "refresh" => CommandEffect::DiffPane(DiffPaneCmd::Refresh),
-        other => CommandEffect::SystemMessage(format!(
+        other => CommandEffect::system_message(format!(
             "invalid arguments for /diff: {other} (usage: /diff [close | refresh])"
         )),
     }
@@ -348,7 +354,7 @@ fn handle_doctor_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect
     if args.trim().is_empty() {
         CommandEffect::OpenDoctor
     } else {
-        CommandEffect::SystemMessage(BUILTIN_DOCTOR.usage_error())
+        CommandEffect::system_message(BUILTIN_DOCTOR.usage_error())
     }
 }
 
@@ -358,7 +364,7 @@ fn handle_effort_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect
     }
     match ReasoningEffort::from_str(args) {
         Ok(level) => CommandEffect::Effort(Some(level)),
-        Err(err) => CommandEffect::SystemMessage(err),
+        Err(err) => CommandEffect::system_message(err),
     }
 }
 
@@ -368,7 +374,7 @@ fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
         session_id: ctx.session_id,
     };
     let Some(content) = format_transcript_markdown(ctx.entries, &meta) else {
-        return CommandEffect::SystemMessage("Nothing to export yet".into());
+        return CommandEffect::system_message("Nothing to export yet");
     };
 
     let raw_path = if args.is_empty() {
@@ -394,28 +400,28 @@ fn handle_fork_command(args: &str) -> CommandEffect {
     } else if let Ok(turn) = args.parse::<usize>() {
         CommandEffect::Fork(Some(turn))
     } else {
-        CommandEffect::SystemMessage(format!("invalid turn index for /fork: {args}"))
+        CommandEffect::system_message(format!("invalid turn index for /fork: {args}"))
     }
 }
 
 fn handle_history_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     let tokens: Vec<&str> = args.split_whitespace().collect();
     match tokens.as_slice() {
-        [] => CommandEffect::History(HistoryCmd::Search),
-        ["clear"] => CommandEffect::History(HistoryCmd::ClearProject),
-        ["clear", "--all"] => CommandEffect::History(HistoryCmd::ClearAll),
-        _ => CommandEffect::SystemMessage("usage: /history [clear [--all]]".to_owned()),
+        [] => CommandEffect::Local(LocalEffect::History(HistoryCmd::Search)),
+        ["clear"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearProject)),
+        ["clear", "--all"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearAll)),
+        _ => CommandEffect::system_message("usage: /history [clear [--all]]"),
     }
 }
 
 fn handle_mode_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     let trimmed = args.trim();
     if trimmed.is_empty() {
-        return CommandEffect::OpenModePicker;
+        return CommandEffect::Local(LocalEffect::OpenModePicker);
     }
     match trimmed.parse::<SessionMode>() {
         Ok(mode) => CommandEffect::SetSessionMode(mode),
-        Err(err) => CommandEffect::SystemMessage(err),
+        Err(err) => CommandEffect::system_message(err),
     }
 }
 
@@ -430,7 +436,7 @@ fn handle_mouse_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect 
         "" | "toggle" => CommandEffect::MouseCapture(MouseCaptureCmd::Toggle),
         "on" => CommandEffect::MouseCapture(MouseCaptureCmd::Enable),
         "off" => CommandEffect::MouseCapture(MouseCaptureCmd::Disable),
-        _ => CommandEffect::SystemMessage(format!(
+        _ => CommandEffect::system_message(format!(
             "invalid arguments for /mouse: {trimmed} (usage: /mouse [on | off | toggle])"
         )),
     }
@@ -441,7 +447,7 @@ fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect
     match (parts.next(), parts.next()) {
         (None, _) => CommandEffect::Plugin(PluginCmd::Status),
         (Some("reload"), None) => CommandEffect::Plugin(PluginCmd::Reload),
-        _ => CommandEffect::SystemMessage("usage: /plugin [reload]".into()),
+        _ => CommandEffect::system_message("usage: /plugin [reload]"),
     }
 }
 
@@ -452,9 +458,9 @@ fn handle_resume_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect
 
 fn handle_rewind_command(args: &str) -> CommandEffect {
     match args {
-        "" => CommandEffect::OpenRewind { prefill: true },
-        "--no-prefill" => CommandEffect::OpenRewind { prefill: false },
-        other => CommandEffect::SystemMessage(format!(
+        "" => CommandEffect::Local(LocalEffect::OpenRewind { prefill: true }),
+        "--no-prefill" => CommandEffect::Local(LocalEffect::OpenRewind { prefill: false }),
+        other => CommandEffect::system_message(format!(
             "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
         )),
     }

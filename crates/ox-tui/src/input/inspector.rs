@@ -28,20 +28,44 @@ pub enum InspectorStatus {
     Pending,
 }
 
+/// Semantic action triggered from an [`InspectorState`] overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectorActionKind {
+    CopySelected,
+    ReloadAllPlugins,
+    ReloadPlugin(String),
+    RestartPluginService { plugin: String, service: String },
+    RerunDoctor,
+}
+
+impl InspectorActionKind {
+    /// Returns the warning message displayed when this action requires an idle agent, or `None`
+    /// when it may run while busy.
+    #[must_use]
+    pub const fn busy_message(&self) -> Option<&'static str> {
+        match self {
+            Self::ReloadAllPlugins => Some("Cannot reload plugins while the agent is busy."),
+            Self::ReloadPlugin(_) => Some("Cannot restart plugins while the agent is busy."),
+            Self::RestartPluginService { .. } => {
+                Some("Cannot restart plugin services while the agent is busy.")
+            }
+            Self::CopySelected | Self::RerunDoctor => None,
+        }
+    }
+}
+
 /// Declarative action advertised by an individual [`InspectorItem`] or globally by
 /// [`InspectorState`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectorAction {
-    /// Action identifier returned in [`OverlayOutcome::InspectorAction`].
-    pub id: &'static str,
+    /// Typed action returned in [`OverlayOutcome::InspectorAction`].
+    pub kind: InspectorActionKind,
     /// Single-key trigger.
     pub key: KeyCode,
     /// Short key label shown in the footer bar.
     pub key_label: &'static str,
     /// Verb label shown in the footer bar.
     pub label: &'static str,
-    /// Whether this action requires an idle agent.
-    pub requires_idle: bool,
 }
 
 /// A single selectable row in an [`InspectorState`].
@@ -337,10 +361,7 @@ impl InspectorState {
             if selected.status == InspectorStatus::Pending {
                 return None;
             }
-            return Some(OverlayOutcome::InspectorAction {
-                action_id: action.id,
-                item_id: Some(selected.id.clone()),
-            });
+            return Some(OverlayOutcome::InspectorAction(action.kind.clone()));
         }
 
         if let Some(action) = self
@@ -348,10 +369,7 @@ impl InspectorState {
             .iter()
             .find(|action| action_key_matches(action.key, key))
         {
-            return Some(OverlayOutcome::InspectorAction {
-                action_id: action.id,
-                item_id: None,
-            });
+            return Some(OverlayOutcome::InspectorAction(action.kind.clone()));
         }
 
         None
@@ -389,7 +407,9 @@ fn action_key_matches(action_key: KeyCode, event: KeyEvent) -> bool {
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use super::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
+    use super::{
+        InspectorAction, InspectorActionKind, InspectorItem, InspectorState, InspectorStatus,
+    };
     use crate::input::overlay::OverlayOutcome;
     use crate::test_support::key;
 
@@ -404,11 +424,10 @@ mod tests {
                 summary: "2 tools".into(),
                 details: vec!["Tools: read, write".into()],
                 actions: vec![InspectorAction {
-                    id: "restart",
+                    kind: InspectorActionKind::ReloadPlugin("tools".into()),
                     key: KeyCode::Char('r'),
                     key_label: "r",
                     label: "restart",
-                    requires_idle: true,
                 }],
             },
             InspectorItem {
@@ -420,11 +439,10 @@ mod tests {
                 summary: "1 service failed".into(),
                 details: vec!["1 service failed".into()],
                 actions: vec![InspectorAction {
-                    id: "restart",
+                    kind: InspectorActionKind::ReloadPlugin("mcp".into()),
                     key: KeyCode::Char('r'),
                     key_label: "r",
                     label: "restart",
-                    requires_idle: true,
                 }],
             },
             InspectorItem {
@@ -436,11 +454,13 @@ mod tests {
                 summary: "auth failed".into(),
                 details: vec!["HTTP 401 Unauthorized".into(), "Check token".into()],
                 actions: vec![InspectorAction {
-                    id: "restart",
+                    kind: InspectorActionKind::RestartPluginService {
+                        plugin: "mcp".into(),
+                        service: "github".into(),
+                    },
                     key: KeyCode::Char('r'),
                     key_label: "r",
                     label: "restart",
-                    requires_idle: true,
                 }],
             },
         ]
@@ -449,18 +469,16 @@ mod tests {
     fn global_actions() -> Vec<InspectorAction> {
         vec![
             InspectorAction {
-                id: "reload_all",
+                kind: InspectorActionKind::ReloadAllPlugins,
                 key: KeyCode::Char('R'),
                 key_label: "R",
                 label: "reload all",
-                requires_idle: true,
             },
             InspectorAction {
-                id: "copy",
+                kind: InspectorActionKind::CopySelected,
                 key: KeyCode::Char('c'),
                 key_label: "c",
                 label: "copy",
-                requires_idle: false,
             },
         ]
     }
@@ -496,19 +514,17 @@ mod tests {
 
         assert_eq!(
             state.handle_key(key('r')),
-            Some(OverlayOutcome::InspectorAction {
-                action_id: "restart",
-                item_id: Some("plugin:mcp".into()),
-            })
+            Some(OverlayOutcome::InspectorAction(
+                InspectorActionKind::ReloadPlugin("mcp".into())
+            ))
         );
 
         let shift_r = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
         assert_eq!(
             state.handle_key(shift_r),
-            Some(OverlayOutcome::InspectorAction {
-                action_id: "reload_all",
-                item_id: None,
-            })
+            Some(OverlayOutcome::InspectorAction(
+                InspectorActionKind::ReloadAllPlugins
+            ))
         );
 
         state.items[1].status = InspectorStatus::Pending;

@@ -18,6 +18,7 @@ use crossterm::event::{Event, KeyCode};
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::compaction::{CompactionError, CompactionOutcome};
+use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 use ox_core::hooks::HookInput;
 use ox_core::message::Message;
 use ox_core::session::{ForkPoint, SessionRecord, SessionStore};
@@ -33,7 +34,7 @@ use super::{
     SyncOutputBackend, apply_statusline_result,
 };
 use crate::app::App;
-use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
+use crate::clipboard::{CopySummary, copy_to_clipboard};
 use crate::input::overlay::Overlay;
 use crate::render::statusline::{
     HitRegionAction, RenderedStatusline, StatusLineOutput, SurfaceHitRegion,
@@ -147,6 +148,7 @@ type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
 type BoxedSetSessionMode<'a> = Box<dyn FnMut(ox_core::permissions::SessionMode) + 'a>;
 type BoxedSetMouseCapture<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, bool) -> anyhow::Result<()> + 'a>;
+type BoxedCopyToClipboard<'a> = Box<dyn FnMut(&str) -> io::Result<CopySummary> + 'a>;
 
 struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
@@ -177,6 +179,7 @@ struct TestHost<'a, B: Backend> {
     has_permission_classifier: Box<dyn Fn() -> bool + 'a>,
     on_set_session_mode: BoxedSetSessionMode<'a>,
     on_set_mouse_capture: BoxedSetMouseCapture<'a, B>,
+    on_copy_to_clipboard: BoxedCopyToClipboard<'a>,
 }
 
 impl<B: Backend> Default for TestHost<'_, B> {
@@ -219,6 +222,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             has_permission_classifier: Box::new(|| false),
             on_set_session_mode: Box::new(|_| {}),
             on_set_mouse_capture: Box::new(|_, _| Ok(())),
+            on_copy_to_clipboard: Box::new(|text| copy_to_clipboard(&mut io::sink(), text)),
         }
     }
 }
@@ -417,6 +421,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         enabled: bool,
     ) -> anyhow::Result<()> {
         (self.on_set_mouse_capture)(terminal, enabled)
+    }
+
+    fn copy_to_clipboard(&mut self, text: &str) -> io::Result<CopySummary> {
+        (self.on_copy_to_clipboard)(text)
     }
 }
 

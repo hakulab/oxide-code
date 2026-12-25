@@ -242,7 +242,7 @@ fn parse_ansi_lines_parses_sgr_and_caps_line_count() {
 
 #[test]
 fn statusline_height_and_render_respect_enabled_flag_and_cached_lines() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     assert_eq!(statusline_height(&app), 0);
 
     app.set_statusline_lines(vec![Line::from(Span::styled(
@@ -540,7 +540,7 @@ fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
 
 #[test]
 fn render_statusline_with_hits_translates_and_clips_regions_to_area() {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     app.set_statusline_output(RenderedStatusline::from_output(&StatusLineOutput {
         lines: vec!["model  21%".to_owned()],
         regions: vec![
@@ -625,7 +625,7 @@ fn render_statusline_with_hits_translates_second_row_and_drops_off_row_regions()
         }]
     );
 
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::default());
     app.set_statusline_output(rendered);
 
     let mut hits = HitMap::default();
@@ -752,7 +752,9 @@ async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_comma
             .expect("connect scripted stats plugin"),
     );
 
-    let mut app = test_app().with_plugins(vec![plugin]);
+    let mut app = test_app()
+        .with_statusline(StatusLineConfig::default())
+        .with_plugins(vec![plugin]);
     app.set_statusline_output(rendered);
 
     let mut term = Terminal::new(TestBackend::new(40, 10)).expect("test terminal");

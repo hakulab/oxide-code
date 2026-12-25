@@ -7,33 +7,80 @@ use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 
 use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, MouseCaptureCmd, PluginCmd,
-    SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, LocalEffect, MouseCaptureCmd,
+    PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::input::overlay::Overlay;
 use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
 #[test]
-fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
+fn with_builtins_dispatches_overlay_and_session_commands() {
     let registry = CommandRegistry::with_builtins();
-
-    assert_eq!(
-        registry.dispatch_stateless("/help"),
-        Some(CommandEffect::OpenHelp(None))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/help skill"),
-        Some(CommandEffect::OpenHelp(Some("skill".into())))
-    );
-
     let cases = [
         ("hello", None),
         (
-            "/btw",
-            Some(CommandEffect::SystemMessage(
-                "usage: /btw <question>".into(),
+            "/help",
+            Some(CommandEffect::Local(LocalEffect::OpenHelp(None))),
+        ),
+        (
+            "/help skill",
+            Some(CommandEffect::Local(LocalEffect::OpenHelp(Some(
+                "skill".into(),
+            )))),
+        ),
+        (
+            "/palette",
+            Some(CommandEffect::Local(LocalEffect::OpenPalette)),
+        ),
+        (
+            "/rewind",
+            Some(CommandEffect::Local(LocalEffect::OpenRewind {
+                prefill: true,
+            })),
+        ),
+        (
+            "/rewind --no-prefill",
+            Some(CommandEffect::Local(LocalEffect::OpenRewind {
+                prefill: false,
+            })),
+        ),
+        (
+            "/rewind --bad",
+            Some(CommandEffect::system_message(
+                "unknown option for /rewind: --bad (usage: /rewind [--no-prefill])",
             )),
+        ),
+        ("/quit", Some(CommandEffect::Quit)),
+        ("/exit", Some(CommandEffect::Quit)),
+        ("/q", Some(CommandEffect::Quit)),
+        ("/archive", Some(CommandEffect::ArchiveSession)),
+        (
+            "/unarchive",
+            Some(CommandEffect::Local(LocalEffect::UnarchiveSession)),
+        ),
+        (
+            "/context",
+            Some(CommandEffect::Local(LocalEffect::OpenContext)),
+        ),
+    ];
+
+    for (input, expected) in cases {
+        assert_eq!(
+            registry.dispatch_stateless(input),
+            expected,
+            "input: {input}"
+        );
+    }
+}
+
+#[test]
+fn with_builtins_dispatches_conversation_and_error_commands() {
+    let registry = CommandRegistry::with_builtins();
+    let cases = [
+        (
+            "/btw",
+            Some(CommandEffect::system_message("usage: /btw <question>")),
         ),
         (
             "/btw   why does this borrow fail?  ",
@@ -41,30 +88,13 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
                 "why does this borrow fail?".into(),
             )),
         ),
-        ("/palette", Some(CommandEffect::OpenPalette)),
-        ("/rewind", Some(CommandEffect::OpenRewind { prefill: true })),
-        (
-            "/rewind --no-prefill",
-            Some(CommandEffect::OpenRewind { prefill: false }),
-        ),
-        (
-            "/rewind --bad",
-            Some(CommandEffect::SystemMessage(
-                "unknown option for /rewind: --bad (usage: /rewind [--no-prefill])".into(),
-            )),
-        ),
-        ("/quit", Some(CommandEffect::Quit)),
-        ("/exit", Some(CommandEffect::Quit)),
-        ("/q", Some(CommandEffect::Quit)),
-        ("/archive", Some(CommandEffect::ArchiveSession)),
-        ("/unarchive", Some(CommandEffect::UnarchiveSession)),
         ("/clear", Some(CommandEffect::ClearTranscript)),
         ("/clear-screen", Some(CommandEffect::ClearScreen(None))),
         ("/clear-screen 3", Some(CommandEffect::ClearScreen(Some(3)))),
         (
             "/clear-screen nope",
-            Some(CommandEffect::SystemMessage(
-                "invalid turn count for /clear-screen: nope".into(),
+            Some(CommandEffect::system_message(
+                "invalid turn count for /clear-screen: nope",
             )),
         ),
         ("/compact", Some(CommandEffect::Compact(None))),
@@ -75,13 +105,12 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
             ))),
         ),
         ("/recap", Some(CommandEffect::Recap)),
-        ("/context", Some(CommandEffect::OpenContext)),
         ("/fork", Some(CommandEffect::Fork(None))),
         ("/fork 1", Some(CommandEffect::Fork(Some(1)))),
         (
             "/fork nope",
-            Some(CommandEffect::SystemMessage(
-                "invalid turn index for /fork: nope".into(),
+            Some(CommandEffect::system_message(
+                "invalid turn index for /fork: nope",
             )),
         ),
         (
@@ -104,8 +133,8 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
         ),
         (
             "/nope",
-            Some(CommandEffect::SystemMessage(
-                "unknown command: /nope (try /help)".into(),
+            Some(CommandEffect::system_message(
+                "unknown command: /nope (try /help)",
             )),
         ),
     ];
@@ -153,14 +182,14 @@ fn mouse_command_parses_toggle_on_off_case_insensitively_and_rejects_invalid_arg
         ),
         (
             "/mouse bogus",
-            Some(CommandEffect::SystemMessage(
-                "invalid arguments for /mouse: bogus (usage: /mouse [on | off | toggle])".into(),
+            Some(CommandEffect::system_message(
+                "invalid arguments for /mouse: bogus (usage: /mouse [on | off | toggle])",
             )),
         ),
         (
             "/mouse on extra",
-            Some(CommandEffect::SystemMessage(
-                "invalid arguments for /mouse: on extra (usage: /mouse [on | off | toggle])".into(),
+            Some(CommandEffect::system_message(
+                "invalid arguments for /mouse: on extra (usage: /mouse [on | off | toggle])",
             )),
         ),
     ];
@@ -179,7 +208,10 @@ fn model_and_effort_commands_dispatch_optional_arguments_and_errors() {
     let registry = CommandRegistry::with_builtins();
     let cases = [
         ("/model", Some(CommandEffect::Model(None))),
-        ("/model fast", Some(CommandEffect::Model(Some("fast".into())))),
+        (
+            "/model fast",
+            Some(CommandEffect::Model(Some("fast".into()))),
+        ),
         ("/effort", Some(CommandEffect::Effort(None))),
         (
             "/effort high",
@@ -189,9 +221,8 @@ fn model_and_effort_commands_dispatch_optional_arguments_and_errors() {
         ),
         (
             "/effort invalid",
-            Some(CommandEffect::SystemMessage(
-                "invalid reasoning effort `invalid`: expected one of off, low, medium, high, xhigh, max"
-                    .into(),
+            Some(CommandEffect::system_message(
+                "invalid reasoning effort `invalid`: expected one of off, low, medium, high, xhigh, max",
             )),
         ),
     ];
@@ -209,14 +240,16 @@ fn model_and_effort_commands_dispatch_optional_arguments_and_errors() {
 fn register_allows_custom_commands_and_overlays() {
     let mut registry = CommandRegistry::with_builtins();
     registry.register("pick", "Open a selector overlay", |args| {
-        CommandEffect::OpenOverlay(Overlay::select(args, vec!["one".into(), "two".into()]))
+        CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
+            args,
+            vec!["one".into(), "two".into()],
+        )))
     });
 
     assert_eq!(
         registry.dispatch_stateless("/pick Choose"),
-        Some(CommandEffect::OpenOverlay(Overlay::select(
-            "Choose",
-            vec!["one".into(), "two".into()]
+        Some(CommandEffect::Local(LocalEffect::OpenOverlay(
+            Overlay::select("Choose", vec!["one".into(), "two".into()])
         )))
     );
     assert!(registry.specs().iter().any(|spec| spec.name == "pick"));
@@ -226,7 +259,10 @@ fn register_allows_custom_commands_and_overlays() {
 fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
     let mut registry = CommandRegistry::with_builtins();
     registry.register("pick", "Open a selector overlay", |args| {
-        CommandEffect::OpenOverlay(Overlay::select(args, vec!["one".into(), "two".into()]))
+        CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
+            args,
+            vec!["one".into(), "two".into()],
+        )))
     });
     registry.register_alias("p", "pick");
     registry.register_alias("choose", "pick");
@@ -239,26 +275,27 @@ fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
 
     assert_eq!(
         registry.dispatch_stateless("/p Choose"),
-        Some(CommandEffect::OpenOverlay(Overlay::select(
-            "Choose",
-            vec!["one".into(), "two".into()]
+        Some(CommandEffect::Local(LocalEffect::OpenOverlay(
+            Overlay::select("Choose", vec!["one".into(), "two".into()])
         )))
     );
 
     assert_eq!(
         registry.dispatch_stateless("/h"),
-        Some(CommandEffect::OpenHelp(None))
+        Some(CommandEffect::Local(LocalEffect::OpenHelp(None)))
     );
     assert_eq!(
         registry.dispatch_stateless("/h quit"),
-        Some(CommandEffect::OpenHelp(Some("quit".into())))
+        Some(CommandEffect::Local(LocalEffect::OpenHelp(Some(
+            "quit".into()
+        ))))
     );
     assert_eq!(registry.aliases_for("help"), vec!["h"]);
 
     assert_eq!(
         registry.dispatch_stateless("/dangling"),
-        Some(CommandEffect::SystemMessage(
-            "unknown command: /dangling (try /help)".into()
+        Some(CommandEffect::system_message(
+            "unknown command: /dangling (try /help)"
         ))
     );
 }
@@ -315,7 +352,9 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
 
     std::fs::remove_file(temp.path().join("review").join(SKILL_FILENAME))
         .expect("remove skill file");
-    let Some(CommandEffect::SystemMessage(err)) = registry.dispatch_stateless("/review") else {
+    let Some(CommandEffect::Local(LocalEffect::SystemMessage(err))) =
+        registry.dispatch_stateless("/review")
+    else {
         panic!("expected error system message");
     };
     assert!(err.contains("failed to load skill `review`"));
@@ -350,7 +389,7 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
     ));
     assert!(matches!(
         registry.dispatch("/copy code", '/', &ctx),
-        Some(CommandEffect::OpenCodeBlockPicker(blocks)) if blocks.len() == 2
+        Some(CommandEffect::Local(LocalEffect::OpenCodeBlockPicker(blocks))) if blocks.len() == 2
     ));
     assert_eq!(
         registry.dispatch("/copy code 2", '/', &ctx),
@@ -358,11 +397,11 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
     );
     assert!(matches!(
         registry.dispatch("/copy code 0", '/', &ctx),
-        Some(CommandEffect::SystemMessage(msg)) if msg.contains("invalid code block index")
+        Some(CommandEffect::Local(LocalEffect::SystemMessage(msg))) if msg.contains("invalid code block index")
     ));
     assert!(matches!(
         registry.dispatch("/copy invalid", '/', &ctx),
-        Some(CommandEffect::SystemMessage(msg)) if msg.contains("usage: /copy [code [n]]")
+        Some(CommandEffect::Local(LocalEffect::SystemMessage(msg))) if msg.contains("usage: /copy [code [n]]")
     ));
 }
 
@@ -378,7 +417,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
     };
     assert_eq!(
         registry.dispatch("/export", '/', &empty_ctx),
-        Some(CommandEffect::SystemMessage("Nothing to export yet".into()))
+        Some(CommandEffect::system_message("Nothing to export yet"))
     );
 
     let entries = vec![
@@ -462,11 +501,11 @@ async fn register_plugin_commands_registers_canonical_names_and_protects_builtin
 
     assert_eq!(
         registry.dispatch_stateless("/help"),
-        Some(CommandEffect::OpenHelp(None))
+        Some(CommandEffect::Local(LocalEffect::OpenHelp(None)))
     );
     assert_eq!(
         registry.dispatch_stateless("/context"),
-        Some(CommandEffect::OpenContext)
+        Some(CommandEffect::Local(LocalEffect::OpenContext))
     );
     assert_eq!(
         registry.dispatch_stateless("/exit"),
@@ -523,8 +562,8 @@ async fn dispatch_resolves_unique_plugin_suffix_and_reports_ambiguous_suffix() {
     );
     assert_eq!(
         registry.dispatch_stateless("/deploy prod"),
-        Some(CommandEffect::SystemMessage(
-            "Ambiguous command `/deploy`, matches: /alpha:deploy, /beta:deploy.".into()
+        Some(CommandEffect::system_message(
+            "Ambiguous command `/deploy`, matches: /alpha:deploy, /beta:deploy."
         ))
     );
     assert_eq!(
@@ -540,8 +579,8 @@ async fn dispatch_resolves_unique_plugin_suffix_and_reports_ambiguous_suffix() {
     assert_eq!(registry.register_plugin_commands(&[gamma]), 1);
     assert_eq!(
         registry.dispatch_stateless("/status"),
-        Some(CommandEffect::SystemMessage(
-            "Ambiguous command `/status`, matches: /alpha:status, /gamma:status.".into()
+        Some(CommandEffect::system_message(
+            "Ambiguous command `/status`, matches: /alpha:status, /gamma:status."
         ))
     );
 
@@ -549,9 +588,8 @@ async fn dispatch_resolves_unique_plugin_suffix_and_reports_ambiguous_suffix() {
     assert_eq!(registry.register_plugin_commands(&[delta]), 1);
     assert_eq!(
         registry.dispatch_stateless("/deploy"),
-        Some(CommandEffect::SystemMessage(
+        Some(CommandEffect::system_message(
             "Ambiguous command `/deploy`, matches: /alpha:deploy, /beta:deploy, /delta:deploy."
-                .into()
         ))
     );
     assert_eq!(
@@ -675,9 +713,7 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
     for invalid in ["/plugin status", "/plugin reload extra"] {
         assert_eq!(
             registry.dispatch_stateless(invalid),
-            Some(CommandEffect::SystemMessage(
-                "usage: /plugin [reload]".into()
-            )),
+            Some(CommandEffect::system_message("usage: /plugin [reload]")),
             "input: {invalid}"
         );
     }

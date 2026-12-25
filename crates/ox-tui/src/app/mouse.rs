@@ -268,11 +268,7 @@ impl App {
                     state.scroll_preview(step, up);
                 } else {
                     let delta = if up { -1 } else { 1 };
-                    state.move_selection(
-                        delta,
-                        self.session.cwd.as_deref(),
-                        self.session.session_store.as_ref(),
-                    );
+                    state.move_selection(delta, self.session.session_store.as_ref());
                 }
                 None
             }
@@ -287,7 +283,6 @@ impl App {
 
     fn handle_resume_click(&mut self, col: u16, row: u16, now: Instant) -> Option<AppAction> {
         let hit = self.hit_map().borrow().hit_test(col, row);
-        let cwd = self.session.cwd.as_deref();
         let active_session_id = self.session.session_id.as_deref();
         let store = self.session.session_store.as_ref();
 
@@ -299,7 +294,7 @@ impl App {
         }
         if state.confirm_delete.is_some() {
             if let Some(HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(yes))) = hit {
-                state.confirm_delete(yes, cwd, store);
+                state.confirm_delete(yes, store);
                 self.last_click = None;
             }
             return None;
@@ -308,20 +303,19 @@ impl App {
         let outcome = match hit {
             Some(HitTarget::ResumeChevron(idx)) => {
                 self.last_click = None;
-                _ = state.toggle_expand_row(idx, cwd, store);
+                _ = state.toggle_expand_row(idx, store);
                 return None;
             }
 
             Some(HitTarget::ResumeSessionRow(idx)) => {
-                if !state.select_row(idx, cwd, store) {
+                if !state.select_row(idx, store) {
                     return None;
                 }
                 if self.is_double_click(HitTarget::ResumeSessionRow(idx), now) {
-                    let cwd = self.session.cwd.as_deref();
                     let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
                         return None;
                     };
-                    let selected = state.confirm_selected(cwd);
+                    let selected = state.confirm_selected();
                     return self.apply_resume_outcome(selected);
                 }
                 return None;
@@ -331,7 +325,7 @@ impl App {
                 HitTarget::ResumeScopeToggle
                 | HitTarget::ResumeAction(ResumeFooterAction::ToggleScope),
             ) => {
-                state.toggle_scope(cwd, store);
+                state.toggle_scope(store);
                 self.last_click = None;
                 ResumeOutcome::Continue
             }
@@ -340,7 +334,7 @@ impl App {
                 HitTarget::ResumeArchiveToggle
                 | HitTarget::ResumeAction(ResumeFooterAction::CycleArchiveFilter),
             ) => {
-                state.cycle_archive_filter(cwd, store);
+                state.cycle_archive_filter(store);
                 self.last_click = None;
                 ResumeOutcome::Continue
             }
@@ -348,22 +342,22 @@ impl App {
             Some(HitTarget::ResumeAction(action)) => {
                 self.last_click = None;
                 match action {
-                    ResumeFooterAction::Resume => state.confirm_selected(cwd),
+                    ResumeFooterAction::Resume => state.confirm_selected(),
                     ResumeFooterAction::TogglePreview => {
-                        state.toggle_preview(cwd, store);
+                        state.toggle_preview(store);
                         ResumeOutcome::Continue
                     }
-                    ResumeFooterAction::Fork => state.fork_selected(cwd),
+                    ResumeFooterAction::Fork => state.fork_selected(),
                     ResumeFooterAction::Rename => {
-                        state.start_rename(cwd);
+                        state.start_rename();
                         ResumeOutcome::Continue
                     }
                     ResumeFooterAction::ToggleArchive => {
-                        state.toggle_archive_selected(cwd, active_session_id, store);
+                        state.toggle_archive_selected(active_session_id, store);
                         ResumeOutcome::Continue
                     }
                     ResumeFooterAction::Delete => {
-                        state.request_delete(cwd, active_session_id);
+                        state.request_delete(active_session_id);
                         ResumeOutcome::Continue
                     }
                     ResumeFooterAction::Close => ResumeOutcome::Close,
@@ -398,8 +392,10 @@ impl App {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() {
+                    state
+                        .scroll
+                        .scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
                 }
                 None
             }
@@ -543,7 +539,9 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                    state
+                        .scroll
+                        .scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
                 }
                 None
             }

@@ -1,5 +1,6 @@
 //! Overlay stack and permission request queue management for [`App`].
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::mem;
 use std::time::Instant;
@@ -173,7 +174,7 @@ impl App {
 
     #[must_use]
     pub(crate) const fn has_active_permission_overlay(&self) -> bool {
-        self.active_permission.is_some()
+        self.permissions.active.is_some()
             && matches!(
                 self.overlay,
                 Some(ActiveOverlay {
@@ -416,14 +417,15 @@ impl App {
         }
         if request.cache_target.is_cacheable()
             && let Some(decision) = self
-                .permission_cache
+                .permissions
+                .cache
                 .lookup(&request.as_permission_request())
         {
             request.respond(decision);
             return;
         }
-        if self.active_permission.is_some() || self.overlay.is_some() {
-            self.queued_permissions.push_back(request);
+        if self.permissions.active.is_some() || self.overlay.is_some() {
+            self.permissions.queued.push_back(request);
         } else {
             let now = self.task_clock_now();
             self.activate_permission_request_at(request, now);
@@ -433,16 +435,16 @@ impl App {
     /// Returns `(id, tool_name, arguments, reason)` for the active permission prompt.
     #[must_use]
     pub fn active_permission_prompt(&self) -> Option<(u64, &str, &Value, Option<&str>)> {
-        let (id, req) = self.active_permission.as_ref()?;
+        let (id, req) = self.permissions.active.as_ref()?;
         Some((*id, &req.tool_name, &req.arguments, req.reason.as_deref()))
     }
 
     /// Denies and clears all active and queued permission requests.
     pub fn cancel_pending_permissions(&mut self) {
-        if let Some((_, active)) = self.active_permission.take() {
+        if let Some((_, active)) = self.permissions.active.take() {
             active.respond(PermissionDecision::Deny);
         }
-        while let Some(queued) = self.queued_permissions.pop_front() {
+        while let Some(queued) = self.permissions.queued.pop_front() {
             queued.respond(PermissionDecision::Deny);
         }
         if matches!(
@@ -463,10 +465,11 @@ impl App {
         scope: PermissionDecisionScope,
         now: Instant,
     ) {
-        if let Some((_, active)) = self.active_permission.take() {
+        if let Some((_, active)) = self.permissions.active.take() {
             if scope == PermissionDecisionScope::Session && active.cache_target.is_cacheable() {
                 _ = self
-                    .permission_cache
+                    .permissions
+                    .cache
                     .record(&active.as_permission_request(), decision);
             }
             active.respond(decision);
@@ -480,12 +483,12 @@ impl App {
     }
 
     pub(super) fn promote_next_permission_at(&mut self, now: Instant) {
-        while let Some(next) = self.queued_permissions.pop_front() {
+        while let Some(next) = self.permissions.queued.pop_front() {
             if next.is_cancelled() {
                 continue;
             }
             if next.cache_target.is_cacheable()
-                && let Some(decision) = self.permission_cache.lookup(&next.as_permission_request())
+                && let Some(decision) = self.permissions.cache.lookup(&next.as_permission_request())
             {
                 next.respond(decision);
                 continue;
@@ -496,8 +499,8 @@ impl App {
     }
 
     fn activate_permission_request_at(&mut self, request: PendingPermissionRequest, now: Instant) {
-        let id = self.next_permission_id;
-        self.next_permission_id = self.next_permission_id.wrapping_add(1);
+        let id = self.permissions.next_id;
+        self.permissions.next_id = self.permissions.next_id.wrapping_add(1);
         let overlay = if request.tool_name == EXIT_PLAN_MODE_TOOL_NAME {
             let message = format_exit_plan_mode_prompt(&request);
             Overlay::confirm_with_labels(
@@ -521,7 +524,7 @@ impl App {
             .activity
             .take_recent_typing(now, PERMISSION_TYPING_RECENCY)
             .then_some(now + PERMISSION_GUARD_WINDOW);
-        self.active_permission = Some((id, request));
+        self.permissions.active = Some((id, request));
         self.close_fullscreen();
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm { guard_until });
     }
@@ -589,10 +592,7 @@ impl App {
         let mut active_names = Vec::new();
         for client in self.plugins() {
             let manifest = client.manifest();
-            if client.is_unavailable()
-                || self.unavailable_plugins().contains(&manifest.name)
-                || !manifest.capabilities.permission_classifier
-            {
+            if self.is_client_unavailable(client) || !manifest.capabilities.permission_classifier {
                 continue;
             }
             if let Some(service) = manifest.services.iter().find(|service| {
@@ -635,29 +635,19 @@ impl App {
             .iter()
             .find_map(|client| {
                 let manifest = client.manifest();
-                let unavailable =
-                    client.is_unavailable() || self.unavailable_plugins().contains(&manifest.name);
-                (unavailable
+                (self.is_client_unavailable(client)
                     && (manifest.capabilities.permission_classifier
                         || is_classifier_plugin_name(&manifest.name)))
                 .then(|| {
-                    let reason = self
-                        .unavailable_plugin_reason(&manifest.name)
-                        .map(str::to_owned)
-                        .or_else(|| client.unavailable_reason());
+                    let reason = self.plugin_unavailable_reason(client).map(Cow::into_owned);
                     (manifest.name.clone(), reason)
                 })
             })
             .or_else(|| {
                 self.unavailable_plugins()
                     .iter()
-                    .find(|name| is_classifier_plugin_name(name))
-                    .map(|name| {
-                        (
-                            name.clone(),
-                            self.unavailable_plugin_reason(name).map(str::to_owned),
-                        )
-                    })
+                    .find(|(name, _)| is_classifier_plugin_name(name))
+                    .map(|(name, reason)| (name.clone(), reason.clone()))
             });
 
         if let Some((plugin_name, raw_reason)) = failed {

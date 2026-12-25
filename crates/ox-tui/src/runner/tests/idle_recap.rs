@@ -13,17 +13,18 @@ use ox_core::compaction::{CompactionMetadata, CompactionOutcome, CompactionTrigg
 use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode};
 use ox_core::session::SessionStore;
+use ox_core::sqlite::now_millis;
 use ox_protocol::plugin::{HostCompleteParams, HostCompleteResult};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{Notify, mpsc};
 
 use super::super::actions::{apply_compact_outcome, apply_recap_outcome, spawn_recap};
-use super::super::recap::{RECAP_NOTICE_KEY, current_unix_ms, is_session_older_than};
+use super::super::recap::{RECAP_NOTICE_KEY, is_session_older_than};
 use super::super::{
-    ActiveBackgroundOp, ActiveTurn, BackgroundEvent, CompactOutcome, CompactPrepared, LoopState,
-    PluginCommandOutcome, RecapOutcome, TurnPersistence, handle_background_event,
-    idle_compaction_deadline, run_loop,
+    ActiveBackgroundOp, BackgroundEvent, CompactOutcome, CompactPrepared, LoopState,
+    PluginCommandOutcome, RecapOutcome, handle_background_event, idle_compaction_deadline,
+    run_loop,
 };
 use super::TestHost;
 use crate::app::TranscriptEntry;
@@ -235,12 +236,13 @@ fn rewind_picker_defers_idle_compaction_and_discards_in_flight_results() {
     assert!(idle_compaction_deadline(&app, &state, &host).is_some());
 }
 
-#[test]
-fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
+#[tokio::test]
+async fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
     let original = sample_history();
     let mut app = test_app().with_messages(original.clone());
-    let mut active = ActiveBackgroundOp::default();
-    let (generation, _cancel) = active.start();
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+    let (generation, _cancel) = state.active_idle_compact.start();
 
     // Simulate a non-keyboard history mutation (for example a shell injection or mailbox turn)
     // landing before the background idle compaction outcome is applied.
@@ -252,10 +254,6 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
     });
     let expected_messages = app.messages().to_vec();
 
-    let mut active_turn = ActiveTurn::default();
-    let mut manual_active = ActiveBackgroundOp::default();
-    let mut turn_persistence = TurnPersistence::default();
-    let mut host = TestHost::<TestBackend>::default();
     apply_compact_outcome(
         &mut app,
         CompactOutcome {
@@ -269,10 +267,7 @@ fn stale_idle_compaction_outcome_is_discarded_when_history_diverges() {
                 outcome: mock_compaction_outcome(),
             }),
         },
-        &mut turn_persistence,
-        &mut active_turn,
-        &mut manual_active,
-        &mut active,
+        &mut state,
         &mut host,
     );
 
@@ -452,7 +447,7 @@ async fn manual_and_lazy_on_return_recap_use_host_complete_without_mutating_hist
 
 #[tokio::test(start_paused = true)]
 async fn resume_of_older_session_triggers_opt_in_recap() {
-    let now_ms = current_unix_ms();
+    let now_ms = now_millis();
     assert!(is_session_older_than(
         now_ms - 600_000,
         now_ms,
@@ -977,7 +972,7 @@ fn seed_old_and_fresh_sessions() -> (Arc<Mutex<SessionStore>>, String, String) {
     let store = Arc::new(Mutex::new(
         SessionStore::open_in_memory().expect("open store"),
     ));
-    let now_ms = current_unix_ms();
+    let now_ms = now_millis();
     let (old_id, fresh_id) = {
         let guard = store.lock().unwrap();
         let old = guard

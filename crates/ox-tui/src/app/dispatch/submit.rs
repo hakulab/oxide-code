@@ -3,10 +3,11 @@
 use ox_core::agent::{SteeringMessage, SteeringMode, SteeringSender};
 use ox_core::message::{ContentBlock, MessageDisplay};
 
-use crate::app::{App, AppAction};
+use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY};
 use crate::hints::HINT_ID_SHELL_PREFIX;
-use crate::input::command::CommandEffect;
+use crate::input::command::{CommandEffect, LocalEffect};
 use crate::input::trigger::{TriggerRouter, parse_shell_prefix};
+use crate::notices::NoticeSeverity;
 
 impl App {
     pub(super) fn handle_submit(&mut self) -> Option<AppAction> {
@@ -18,6 +19,22 @@ impl App {
         let triggers = self.tui_config.input.triggers;
         if let Some(parsed) = parse_shell_prefix(self.composer.input.as_str(), triggers) {
             if parsed.body.trim().is_empty() {
+                return None;
+            }
+            if parsed.inject && self.is_busy() {
+                let prefix = triggers.shell;
+                let non_inject_hint = if triggers.shell_inject_default {
+                    format!("{prefix}{prefix}cmd")
+                } else {
+                    format!("{prefix}cmd")
+                };
+                self.push_notice(
+                    BUSY_COMMAND_NOTICE_KEY,
+                    NoticeSeverity::Warn,
+                    format!(
+                        "Cannot inject shell output while the agent is busy (use {non_inject_hint} to run without injecting)."
+                    ),
+                );
                 return None;
             }
             return Some(self.take_shell_submission(parsed.body_offset, parsed.inject));
@@ -69,7 +86,7 @@ impl App {
         self.activity.clear_typing();
         let text = self.composer.take_input();
         let effect = self.dispatch_command(&text, command_prefix);
-        if !matches!(effect, Some(CommandEffect::History(_))) {
+        if !matches!(effect, Some(CommandEffect::Local(LocalEffect::History(_)))) {
             self.record_prompt_history(&text, text.starts_with(' '));
         }
         effect.and_then(|effect| self.apply_command_effect(effect))

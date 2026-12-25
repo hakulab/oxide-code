@@ -10,7 +10,7 @@ use crate::app::TopScrollState;
 use crate::input::dismiss::DismissPolicy;
 #[cfg(test)]
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorStatus};
-use crate::input::inspector::{InspectorItemId, InspectorState};
+use crate::input::inspector::{InspectorActionKind, InspectorState};
 use crate::input::is_subsequence;
 use crate::input::keymap::CommandId;
 use crate::input::plain_char;
@@ -289,11 +289,7 @@ pub enum OverlayOutcome {
     HelpSelected(HelpAction),
     Copied(String),
     /// Non-dismissing action triggered inside [`Overlay::Inspector`].
-    InspectorAction {
-        action_id: &'static str,
-        /// Selected item ID for per-item actions, or `None` for global actions.
-        item_id: Option<InspectorItemId>,
-    },
+    InspectorAction(InspectorActionKind),
     Dismissed,
 }
 
@@ -741,29 +737,18 @@ fn handle_select_key(
     })
 }
 
-fn prompt_page_step(scroll: &TopScrollState) -> u16 {
-    let height = scroll.viewport_height();
-    if height > 0 {
-        height
-    } else {
-        scroll.page_scroll_step()
-    }
-}
-
-fn handle_top_scroll_key(
-    scroll: &TopScrollState,
-    key: KeyEvent,
-    require_scrollable_arrows: bool,
-    page_step: u16,
-) -> bool {
-    let allow_arrows = !require_scrollable_arrows || scroll.is_scrollable();
+fn handle_prompt_scroll_key(scroll: &TopScrollState, key: KeyEvent) -> bool {
+    let page_step = match scroll.viewport_height() {
+        0 => scroll.page_scroll_step(),
+        height => height,
+    };
     match (key.code, key.modifiers) {
-        (KeyCode::Up, KeyModifiers::NONE) if allow_arrows => {
+        (KeyCode::Up, KeyModifiers::NONE) if scroll.is_scrollable() => {
             scroll.scroll_by(1, true);
             true
         }
 
-        (KeyCode::Down, KeyModifiers::NONE) if allow_arrows => {
+        (KeyCode::Down, KeyModifiers::NONE) if scroll.is_scrollable() => {
             scroll.scroll_by(1, false);
             true
         }
@@ -791,7 +776,7 @@ fn handle_confirm_key(
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_top_scroll_key(scroll, key, true, prompt_page_step(scroll)) {
+    if handle_prompt_scroll_key(scroll, key) {
         return None;
     }
 
@@ -839,7 +824,7 @@ fn handle_permission_key(
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_top_scroll_key(scroll, key, true, prompt_page_step(scroll)) {
+    if handle_prompt_scroll_key(scroll, key) {
         return None;
     }
 
@@ -1041,7 +1026,7 @@ fn help_match_tier(
 }
 
 fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option<OverlayOutcome> {
-    if handle_top_scroll_key(scroll, key, false, scroll.page_scroll_step()) {
+    if scroll.handle_scroll_key(key) {
         return None;
     }
     match (key.code, key.modifiers) {
@@ -1150,8 +1135,9 @@ mod tests {
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{
-        HelpAction, HelpEntry, HelpSource, InspectorAction, InspectorItem, InspectorState,
-        InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice,
+        HelpAction, HelpEntry, HelpSource, InspectorAction, InspectorActionKind, InspectorItem,
+        InspectorState, InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget,
+        PermissionChoice,
     };
     use crate::input::dismiss::DismissPolicy;
     use crate::input::keymap::CommandId;
@@ -1696,11 +1682,10 @@ mod tests {
                 summary: "ready".into(),
                 details: vec!["line 1".into(), "line 2".into()],
                 actions: vec![InspectorAction {
-                    id: "restart",
+                    kind: InspectorActionKind::ReloadPlugin("demo".into()),
                     key: KeyCode::Char('r'),
                     key_label: "r",
                     label: "restart",
-                    requires_idle: true,
                 }],
             }],
             Vec::new(),
@@ -1714,10 +1699,9 @@ mod tests {
 
         assert_eq!(
             overlay.handle_key(key('r')),
-            Some(OverlayOutcome::InspectorAction {
-                action_id: "restart",
-                item_id: Some("plugin:demo".into()),
-            })
+            Some(OverlayOutcome::InspectorAction(
+                InspectorActionKind::ReloadPlugin("demo".into())
+            ))
         );
         assert_eq!(
             overlay.handle_key(key('q')),

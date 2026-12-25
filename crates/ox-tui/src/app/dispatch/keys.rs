@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::app::types::DETACH_CONFIRM_WINDOW;
 use crate::app::{
     App, AppAction, FocusTarget, FullscreenMode, NormalFocus, OverlayKind, PendingChord,
-    QuitConfirmKey,
+    PendingQuit, QuitConfirmKey,
 };
 use crate::hints::{HINT_ID_COLLAPSED_TOOLS, HINT_ID_LONG_INPUT};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -56,29 +56,37 @@ impl App {
             return None;
         }
 
-        if let Some(action) = self.expire_pending_chord(now) {
-            return Some(action);
+        let prior_quit = self.take_pending_quit_at(now);
+        let (_, expired_action) = self.expire_pending_chord_at(now);
+        if self.should_quit {
+            return expired_action;
         }
-        self.expire_pending_quit(now);
 
+        let key_action = self.dispatch_key_at(key, prior_quit, now);
+        self.combine_actions(expired_action, key_action)
+    }
+
+    fn dispatch_key_at(
+        &mut self,
+        key: KeyEvent,
+        prior_quit: Option<PendingQuit>,
+        now: Instant,
+    ) -> Option<AppAction> {
         match self.keymap.resolve(&key) {
             Some(CommandId::Quit) => {
                 self.clear_pending_chord_at(now);
-                _ = self.clear_pending_quit_at(now);
                 return self.request_quit();
             }
             Some(CommandId::Interrupt) => {
                 self.clear_pending_chord_at(now);
-                return self.handle_interrupt_key(now);
+                return self.handle_interrupt_key(prior_quit, now);
             }
             Some(CommandId::Suspend) => {
                 self.clear_pending_chord_at(now);
-                _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::Suspend);
             }
             Some(CommandId::ToggleMouseCapture) if !self.continues_pending_chord(&key) => {
                 self.clear_pending_chord_at(now);
-                _ = self.clear_pending_quit_at(now);
                 return Some(AppAction::SetMouseCapture(!self.mouse_capture()));
             }
             _ => {}
@@ -87,26 +95,21 @@ impl App {
         match self.focus_target() {
             FocusTarget::Fullscreen => {
                 self.clear_pending_chord_at(now);
-                _ = self.clear_pending_quit_at(now);
                 return self.handle_fullscreen_key(key, now);
             }
             FocusTarget::Overlay => {
                 self.clear_pending_chord_at(now);
-                _ = self.clear_pending_quit_at(now);
                 return self.handle_overlay_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::SideChat) => {
                 self.clear_pending_chord_at(now);
-                _ = self.clear_pending_quit_at(now);
                 return self.handle_side_chat_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::DiffPane) => {
-                _ = self.clear_pending_quit_at(now);
                 return self.handle_diff_pane_key(key, now);
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
                 self.clear_pending_chord_at(now);
-                _ = self.clear_pending_quit_at(now);
                 return self.handle_task_strip_key(key);
             }
             FocusTarget::Normal(NormalFocus::Composer) => {}
@@ -114,36 +117,62 @@ impl App {
 
         if self.composer.active_trigger.is_some() {
             self.clear_pending_chord_at(now);
-            _ = self.clear_pending_quit_at(now);
             if self.handle_trigger_key(key, now) {
                 return None;
             }
         }
 
-        if let ChordDispatch::Handled(action) = self.dispatch_chord_or_prefix(key, now) {
+        if let ChordDispatch::Handled(action) = self.dispatch_chord_or_prefix(key, prior_quit, now)
+        {
             return action;
         }
 
-        _ = self.clear_pending_quit_at(now);
         self.insert_plain_char(key, now);
         None
     }
 
-    fn expire_pending_chord(&mut self, now: Instant) -> Option<AppAction> {
+    pub(in crate::app) fn expire_pending_chord_at(
+        &mut self,
+        now: Instant,
+    ) -> (bool, Option<AppAction>) {
         let expired = self.pending_chord.as_ref().is_some_and(|pending| {
             now.saturating_duration_since(pending.started_at) >= pending.timeout
         });
         if !expired {
-            return None;
+            return (false, None);
         }
-        let pending = self.pending_chord.take()?;
+        let Some(pending) = self.pending_chord.take() else {
+            return (false, None);
+        };
         if pending.is_detach_confirm {
             _ = self.clear_pending_detach_notice_at(now);
         }
-        let fallback = pending.fallback?;
-        let action = self.execute_command_id(fallback, now);
+        let Some(fallback) = pending.fallback else {
+            return (true, None);
+        };
+        if self.focus_target() != FocusTarget::Normal(NormalFocus::Composer)
+            || self.composer.active_trigger.is_some()
+        {
+            return (true, None);
+        }
+        let action = self.execute_command_id(fallback, None, now);
         self.refresh_trigger();
-        action
+        (true, action)
+    }
+
+    fn combine_actions(
+        &mut self,
+        first: Option<AppAction>,
+        second: Option<AppAction>,
+    ) -> Option<AppAction> {
+        match (first, second) {
+            (Some(first), Some(second)) => {
+                self.pending_actions.push_back(second);
+                Some(first)
+            }
+            (Some(action), None) | (None, Some(action)) => Some(action),
+            (None, None) => None,
+        }
     }
 
     pub(super) fn request_quit(&mut self) -> Option<AppAction> {
@@ -162,10 +191,13 @@ impl App {
         None
     }
 
-    fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
+    fn handle_interrupt_key(
+        &mut self,
+        prior_quit: Option<PendingQuit>,
+        now: Instant,
+    ) -> Option<AppAction> {
         match self.focus_target() {
             FocusTarget::Fullscreen => {
-                _ = self.clear_pending_quit_at(now);
                 match self.fullscreen.as_mut() {
                     Some(
                         FullscreenMode::Rewind(_)
@@ -189,19 +221,15 @@ impl App {
                 return None;
             }
             FocusTarget::Overlay => {
-                _ = self.clear_pending_quit_at(now);
                 return self.complete_overlay(&OverlayOutcome::Dismissed, now);
             }
             FocusTarget::Normal(NormalFocus::SideChat) => {
-                _ = self.clear_pending_quit_at(now);
                 return self.handle_side_chat_interrupt();
             }
             FocusTarget::Normal(NormalFocus::DiffPane) => {
-                _ = self.clear_pending_quit_at(now);
                 return self.handle_diff_pane_interrupt();
             }
             FocusTarget::Normal(NormalFocus::TaskStrip) => {
-                _ = self.clear_pending_quit_at(now);
                 self.unfocus_task_strip();
                 return None;
             }
@@ -209,36 +237,34 @@ impl App {
         }
 
         if self.composer.active_trigger.is_some() {
-            _ = self.clear_pending_quit_at(now);
             self.composer.clear_trigger();
             return None;
         }
 
         if self.is_busy() {
-            _ = self.clear_pending_quit_at(now);
             self.interrupt_active_turn();
             return Some(AppAction::InterruptTurn);
         }
 
         if self.cancel_pending_submit() {
-            _ = self.clear_pending_quit_at(now);
             return None;
         }
 
         if !self.composer.is_empty() {
-            _ = self.clear_pending_quit_at(now);
             self.composer.clear_all();
             return None;
         }
 
-        self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, now)
+        self.confirm_or_arm_quit(QuitConfirmKey::CtrlC, prior_quit, now)
     }
 
-    fn confirm_or_arm_quit(&mut self, key: QuitConfirmKey, now: Instant) -> Option<AppAction> {
-        if let Some(pending) = self.pending_quit
-            && pending.key == key
-        {
-            _ = self.clear_pending_quit_at(now);
+    fn confirm_or_arm_quit(
+        &mut self,
+        key: QuitConfirmKey,
+        prior_quit: Option<PendingQuit>,
+        now: Instant,
+    ) -> Option<AppAction> {
+        if prior_quit.is_some_and(|pending| pending.key == key) {
             self.should_quit = true;
             return Some(AppAction::Quit);
         }
@@ -294,38 +320,36 @@ impl App {
         }
     }
 
-    fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
+    fn dispatch_chord_or_prefix(
+        &mut self,
+        key: KeyEvent,
+        prior_quit: Option<PendingQuit>,
+        now: Instant,
+    ) -> ChordDispatch {
         match self.resolve_chord_step(key, now) {
             ChordStep::Exact(command) => {
-                if !matches!(command, CommandId::Interrupt | CommandId::DeleteOrEof) {
-                    _ = self.clear_pending_quit_at(now);
-                }
-                let action = self.execute_command_id(command, now);
+                let action = self.execute_command_id(command, prior_quit, now);
                 self.refresh_trigger();
                 ChordDispatch::Handled(action)
             }
             ChordStep::ExactAndPrefix {
                 command: CommandId::DismissOverlay,
                 chords,
-            } => {
-                _ = self.clear_pending_quit_at(now);
-                match self.handle_dismiss_overlay() {
-                    DismissOutcome::Consumed(action) => ChordDispatch::Handled(action),
-                    DismissOutcome::ContinueChord => {
-                        let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
-                        self.pending_chord = Some(PendingChord {
-                            chords,
-                            started_at: now,
-                            timeout,
-                            fallback: None,
-                            is_detach_confirm: false,
-                        });
-                        ChordDispatch::Handled(None)
-                    }
+            } => match self.handle_dismiss_overlay() {
+                DismissOutcome::Consumed(action) => ChordDispatch::Handled(action),
+                DismissOutcome::ContinueChord => {
+                    let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
+                    self.pending_chord = Some(PendingChord {
+                        chords,
+                        started_at: now,
+                        timeout,
+                        fallback: None,
+                        is_detach_confirm: false,
+                    });
+                    ChordDispatch::Handled(None)
                 }
-            }
+            },
             ChordStep::ExactAndPrefix { command, chords } => {
-                _ = self.clear_pending_quit_at(now);
                 let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
                 self.pending_chord = Some(PendingChord {
                     chords,
@@ -336,23 +360,21 @@ impl App {
                 });
                 ChordDispatch::Handled(None)
             }
-            ChordStep::Prefix | ChordStep::Cancelled => {
-                _ = self.clear_pending_quit_at(now);
-                ChordDispatch::Handled(None)
-            }
+            ChordStep::Prefix | ChordStep::Cancelled => ChordDispatch::Handled(None),
             ChordStep::None {
                 had_pending: true,
                 fallback,
             } => {
-                _ = self.clear_pending_quit_at(now);
-                if let Some(command) = fallback {
-                    let action = self.execute_command_id(command, now);
+                let fallback_action = fallback.and_then(|command| {
+                    let action = self.execute_command_id(command, None, now);
                     self.refresh_trigger();
-                    if action.is_some() {
-                        return ChordDispatch::Handled(action);
-                    }
+                    action
+                });
+                if self.should_quit {
+                    return ChordDispatch::Handled(fallback_action);
                 }
-                ChordDispatch::Handled(self.handle_key_at(key, now))
+                let next_action = self.handle_key_at(key, now);
+                ChordDispatch::Handled(self.combine_actions(fallback_action, next_action))
             }
             ChordStep::None {
                 had_pending: false, ..
@@ -435,12 +457,13 @@ impl App {
     pub(super) fn execute_command_id(
         &mut self,
         command: CommandId,
+        prior_quit: Option<PendingQuit>,
         now: Instant,
     ) -> Option<AppAction> {
         match command {
             CommandId::Suspend => Some(AppAction::Suspend),
-            CommandId::Interrupt => self.handle_interrupt_key(now),
-            CommandId::DeleteOrEof => self.handle_delete_or_eof_key(now),
+            CommandId::Interrupt => self.handle_interrupt_key(prior_quit, now),
+            CommandId::DeleteOrEof => self.handle_delete_or_eof_key(prior_quit, now),
             CommandId::Quit => self.request_quit(),
             CommandId::DetachTask => self
                 .can_detach_running_task()
@@ -507,9 +530,12 @@ impl App {
         self.select_session_mode(next)
     }
 
-    fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
+    fn handle_delete_or_eof_key(
+        &mut self,
+        prior_quit: Option<PendingQuit>,
+        now: Instant,
+    ) -> Option<AppAction> {
         if !self.composer.input.is_empty() {
-            _ = self.clear_pending_quit_at(now);
             self.composer.delete_at_cursor();
             self.composer.reset_history_browsing();
             self.activity.record_typing(now);
@@ -517,11 +543,10 @@ impl App {
         }
 
         if self.is_busy() {
-            _ = self.clear_pending_quit_at(now);
             return None;
         }
 
-        self.confirm_or_arm_quit(QuitConfirmKey::CtrlD, now)
+        self.confirm_or_arm_quit(QuitConfirmKey::CtrlD, prior_quit, now)
     }
 
     fn handle_dismiss_overlay(&mut self) -> DismissOutcome {

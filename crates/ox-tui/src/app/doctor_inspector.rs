@@ -1,11 +1,14 @@
 //! `/doctor` diagnostic report projection into [`InspectorState`].
 
 use crossterm::event::KeyCode;
-use ox_core::doctor::{DOCTOR_UNAVAILABLE_MESSAGE, format_doctor_failed};
+use ox_core::doctor::{
+    DOCTOR_UNAVAILABLE_MESSAGE, DoctorCheckStatus, DoctorReport, format_doctor_failed,
+};
 
 use super::{App, AppAction, OverlayKind};
-use crate::doctor::{DoctorCheckStatus, DoctorReport};
-use crate::input::inspector::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
+use crate::input::inspector::{
+    InspectorAction, InspectorActionKind, InspectorItem, InspectorState, InspectorStatus,
+};
 use crate::input::overlay::Overlay;
 
 /// Failure state recorded for the latest `/doctor` run.
@@ -156,18 +159,16 @@ impl App {
 fn doctor_inspector_global_actions() -> Vec<InspectorAction> {
     vec![
         InspectorAction {
-            id: "rerun",
+            kind: InspectorActionKind::RerunDoctor,
             key: KeyCode::Char('R'),
             key_label: "R",
             label: "rerun",
-            requires_idle: false,
         },
         InspectorAction {
-            id: "copy",
+            kind: InspectorActionKind::CopySelected,
             key: KeyCode::Char('c'),
             key_label: "c",
             label: "copy",
-            requires_idle: false,
         },
     ]
 }

@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEven
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, PermissionHandler, SteeringMode};
 use ox_core::client::StopReason;
+use ox_core::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport};
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use ox_core::message::Message;
 use ox_core::permissions::{
@@ -21,9 +22,8 @@ use super::super::{
     App, AppAction, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY, TranscriptEntry,
 };
 use super::{alt, ctrl, key, shift, test_app, test_app_with_sessions, type_text};
-use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport};
-use crate::input::command::CommandEffect;
-use crate::input::inspector::InspectorStatus;
+use crate::input::command::{CommandEffect, LocalEffect};
+use crate::input::inspector::{InspectorActionKind, InspectorStatus};
 use crate::input::keymap::{CommandId, KeyChord, KeybindingsConfig, Keymap};
 use crate::input::overlay::{HelpSource, Overlay, OverlayOutcome, PermissionChoice};
 use crate::input::trigger::ActiveTrigger;
@@ -60,10 +60,10 @@ fn handle_key_routes_slash_commands_and_overlays() {
     assert_eq!(app.messages(), []);
 
     app.commands_mut().register("pick", "Pick an option", |_| {
-        CommandEffect::OpenOverlay(Overlay::select(
+        CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
             "Options",
             vec!["alpha".into(), "beta".into()],
-        ))
+        )))
     });
     type_text(&mut app, "/pick");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -1429,7 +1429,10 @@ fn permission_typing_guard_promotes_queued_permission_after_non_permission_overl
     cleared_app
         .commands_mut()
         .register("pick", "Pick an option", |_| {
-            CommandEffect::OpenOverlay(Overlay::select("Options", vec!["one".into()]))
+            CommandEffect::Local(LocalEffect::OpenOverlay(Overlay::select(
+                "Options",
+                vec!["one".into()],
+            )))
         });
     for ch in "/pick".chars() {
         _ = cleared_app.handle_key_at(key(ch), t0);
@@ -1596,20 +1599,18 @@ fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
     );
     assert_eq!(
         app.last_overlay_outcome(),
-        Some(&OverlayOutcome::InspectorAction {
-            action_id: "restart",
-            item_id: Some("plugin:broken".into()),
-        })
+        Some(&OverlayOutcome::InspectorAction(
+            InspectorActionKind::ReloadPlugin("broken".into())
+        ))
     );
 
     assert_eq!(app.handle_key(key('R')), Some(AppAction::ReloadPlugins));
     assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
     assert_eq!(
         app.last_overlay_outcome(),
-        Some(&OverlayOutcome::InspectorAction {
-            action_id: "reload_all",
-            item_id: None,
-        })
+        Some(&OverlayOutcome::InspectorAction(
+            InspectorActionKind::ReloadAllPlugins
+        ))
     );
 
     assert_eq!(app.handle_key(key('q')), None);

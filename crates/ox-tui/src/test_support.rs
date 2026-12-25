@@ -22,6 +22,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::App;
 use crate::permissions::PendingPermissionRequest;
+use crate::render::statusline::StatusLineConfig;
 use crate::style::config::TuiConfig;
 
 pub(crate) trait IntoKeyEvent {
@@ -85,7 +86,9 @@ pub(crate) fn test_app() -> App {
         show_welcome: false,
         ..TuiConfig::default()
     };
-    let mut app = App::new(TEST_MODEL).with_tui_config(cfg);
+    let mut app = App::new(TEST_MODEL)
+        .with_tui_config(cfg)
+        .with_statusline(StatusLineConfig::disabled());
     app.set_task_clock_override(Some(Instant::now()));
     app
 }
@@ -195,6 +198,9 @@ pub(crate) fn run_git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
         .args(args)
         .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", "Test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test")

@@ -33,7 +33,7 @@ use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::permissions::{PendingPermissionRequest, permission_channel};
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::{MarkdownOptions, render_markdown};
-use crate::render::statusline::parse_ansi_lines;
+use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
 use crate::test_support::{
@@ -1251,7 +1251,9 @@ fn overlay_top_margin_respects_preceding_slot_rules() {
         LayoutSlot::Transcript,
         LayoutSlot::Input,
     ];
-    let mut app = app_with_filled_transcript().with_tui_config(cfg);
+    let mut app = app_with_filled_transcript()
+        .with_statusline(StatusLineConfig::default())
+        .with_tui_config(cfg);
     app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
 
     // Floating overlay is bounded above by header_area.bottom() (row 1).
@@ -1274,7 +1276,9 @@ fn scrollable_overlay_budgets_against_real_chrome() {
         LayoutSlot::Statusline,
         LayoutSlot::Hints,
     ];
-    let mut app = app_with_filled_transcript().with_tui_config(cfg);
+    let mut app = app_with_filled_transcript()
+        .with_statusline(StatusLineConfig::default())
+        .with_tui_config(cfg);
     app.set_statusline_lines(parse_ansi_lines(["model | 42%"]));
     app.set_input(
         indoc! {"

@@ -51,10 +51,11 @@ pub(super) use self::shell_clipboard::{
     run_local_shell_command_with_cancel, spawn_clipboard_paste_with,
 };
 pub(super) use self::shell_clipboard::{
-    apply_clipboard_paste_outcome, spawn_diff_refresh, write_file_and_report,
+    apply_clipboard_paste_outcome, copy_to_system_clipboard, spawn_diff_refresh,
+    write_file_and_report,
 };
 use self::shell_clipboard::{
-    copy_and_report, handle_run_doctor, handle_run_shell_action, spawn_clipboard_paste,
+    handle_copy_action, handle_run_doctor, handle_run_shell_action, spawn_clipboard_paste,
 };
 use self::turns::{
     handle_cancel_task, handle_list_peers, handle_open_side_chat, handle_send_subagent_message,
@@ -63,8 +64,8 @@ use self::turns::{
 };
 pub(super) use self::turns::{persist_agent_turn_messages, start_mailbox_turn};
 use super::{
-    EditorOutcome, LoopContext, LoopControl, RunnerHost, prune_injected_peer_mail,
-    reconcile_persisted_history_after_incomplete_turn,
+    EditorOutcome, LoopContext, LoopControl, RunnerHost, flush_pending_injected_shells,
+    prune_injected_peer_mail, reconcile_persisted_history_after_incomplete_turn,
 };
 use crate::app::{AppAction, BackgroundTaskRecord, TaskId, TaskKind, with_session_store};
 use crate::notices::{Notice, NoticeSeverity};
@@ -143,8 +144,8 @@ where
         AppAction::Compact(focus) => handle_compact_action(ctx, focus),
         AppAction::RequestRecap { manual } => handle_recap_action(ctx, manual),
         AppAction::RunShell { command, inject } => handle_run_shell_action(ctx, command, inject),
-        AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text, None),
-        AppAction::CopyCodeBlock { block, text } => copy_and_report(ctx.app, &text, Some(block)),
+        AppAction::CopyToClipboard(text) => handle_copy_action(ctx, &text, None),
+        AppAction::CopyCodeBlock { block, text } => handle_copy_action(ctx, &text, Some(block)),
         AppAction::PasteClipboard => spawn_clipboard_paste(&ctx.state.background_tx),
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
         AppAction::InvokePluginCommand {
@@ -226,6 +227,7 @@ fn handle_interrupt_turn<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_,
     ctx.state.active_manual_compact.cancel_and_clear();
     ctx.app.clear_restarting_plugins();
     reconcile_persisted_history_after_incomplete_turn(ctx.app, &mut ctx.state.turn_persistence);
+    _ = flush_pending_injected_shells(ctx.app, ctx.state, ctx.host);
     ctx.host.sync_context_metadata(ctx.app);
 }
 

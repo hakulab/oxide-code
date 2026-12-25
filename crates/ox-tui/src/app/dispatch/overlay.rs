@@ -7,6 +7,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
 
 use crate::app::{App, AppAction, BUSY_COMMAND_NOTICE_KEY, OverlayKind};
+use crate::input::inspector::InspectorActionKind;
 use crate::input::overlay::{HelpAction, Overlay, OverlayOutcome, PaletteTarget};
 use crate::notices::NoticeSeverity;
 
@@ -33,58 +34,26 @@ impl App {
             }
             return Some(AppAction::CopyToClipboard(text));
         }
-        if let OverlayOutcome::InspectorAction { action_id, item_id } = outcome {
+        if let OverlayOutcome::InspectorAction(kind) = outcome {
             #[cfg(test)]
             {
-                self.last_overlay_outcome = Some(OverlayOutcome::InspectorAction {
-                    action_id,
-                    item_id: item_id.clone(),
-                });
+                self.last_overlay_outcome = Some(OverlayOutcome::InspectorAction(kind.clone()));
             }
-            return self.handle_inspector_action(action_id, item_id.as_deref());
+            return self.handle_inspector_action(kind);
         }
         self.complete_overlay(&outcome, now)
     }
 
-    fn handle_inspector_action(
-        &mut self,
-        action_id: &'static str,
-        item_id: Option<&str>,
-    ) -> Option<AppAction> {
-        let requires_idle = match self.overlay() {
-            Some(Overlay::Inspector(state)) => {
-                if let Some(id) = item_id {
-                    state
-                        .items
-                        .iter()
-                        .find(|item| item.id == id)
-                        .and_then(|item| item.actions.iter().find(|a| a.id == action_id))
-                        .is_some_and(|a| a.requires_idle)
-                } else {
-                    state
-                        .global_actions
-                        .iter()
-                        .find(|a| a.id == action_id)
-                        .is_some_and(|a| a.requires_idle)
-                }
-            }
-            _ => false,
-        };
-        if requires_idle && self.is_busy() {
-            let busy_msg = match action_id {
-                "reload_all" => "Cannot reload plugins while the agent is busy.",
-                "restart" if item_id.is_some_and(|id| id.starts_with("service:")) => {
-                    "Cannot restart plugin services while the agent is busy."
-                }
-                "restart" => "Cannot restart plugins while the agent is busy.",
-                _ => "Cannot run this action while the agent is busy.",
-            };
-            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, busy_msg);
+    fn handle_inspector_action(&mut self, kind: InspectorActionKind) -> Option<AppAction> {
+        if self.is_busy()
+            && let Some(message) = kind.busy_message()
+        {
+            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, message);
             return None;
         }
 
-        match action_id {
-            "copy" => {
+        match kind {
+            InspectorActionKind::CopySelected => {
                 let Overlay::Inspector(state) = self.overlay()? else {
                     return None;
                 };
@@ -93,27 +62,15 @@ impl App {
                     .map(AppAction::CopyToClipboard)
             }
 
-            "reload_all" => Some(AppAction::ReloadPlugins),
+            InspectorActionKind::ReloadAllPlugins => Some(AppAction::ReloadPlugins),
 
-            "rerun" => self.rerun_doctor_overlay(),
+            InspectorActionKind::ReloadPlugin(plugin) => Some(AppAction::ReloadPlugin(plugin)),
 
-            "restart" => {
-                let id = item_id?;
-                if let Some(plugin) = id.strip_prefix("plugin:") {
-                    return Some(AppAction::ReloadPlugin(plugin.to_owned()));
-                }
-                if let Some(rest) = id.strip_prefix("service:")
-                    && let Some((plugin, service)) = rest.split_once(':')
-                {
-                    return Some(AppAction::RestartPluginService {
-                        plugin: plugin.to_owned(),
-                        service: service.to_owned(),
-                    });
-                }
-                None
+            InspectorActionKind::RestartPluginService { plugin, service } => {
+                Some(AppAction::RestartPluginService { plugin, service })
             }
 
-            _ => None,
+            InspectorActionKind::RerunDoctor => self.rerun_doctor_overlay(),
         }
     }
 
@@ -138,7 +95,7 @@ impl App {
         } else {
             None
         };
-        if self.overlay.is_none() && self.active_permission.is_none() {
+        if self.overlay.is_none() && self.permissions.active.is_none() {
             self.promote_next_permission_at(now);
         }
         result
@@ -246,7 +203,7 @@ impl App {
         match target {
             PaletteTarget::SlashCommand(name) => self.dispatch_slash_command_by_name(&name),
 
-            PaletteTarget::KeyAction(action) => self.execute_command_id(action, now),
+            PaletteTarget::KeyAction(action) => self.execute_command_id(action, None, now),
         }
     }
 
