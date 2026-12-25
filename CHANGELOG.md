@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0-alpha.3] - 2026-12-25
+
+### Highlights
+
+- Interactive TUI navigation and layout expand with a searchable `/help` overlay, Focus transcript view (`Ctrl+Shift+O` / `Alt+O`) that collapses completed tool calls and thinking blocks into clickable summary rows, floating overlays above a stationary system status row, shell composer mode styling for `!` and `!!` prefixes, expandable running tool calls, a floating jump-to-bottom pill, and a unified exit safety guard.
+- Statusline and session ergonomics improve with linked Git worktree indicators and main-repo directory names, semantic Git diff counts, a composite `model + effort` pill with independent click targets, clickable statusline shortcuts, Normal-view keybinding hints, persistent SQLite session cost tracking across resumes and subagents, and inherited session archive state.
+- Core reliability and telemetry harden with universal tool output capping and private spill-to-disk in `ox-core`, OpenAI Responses SSE error handling for typeless frames, `<user_intent>` context and declarative `[auto_classifier]` policy lists in `ox-plugin-guard`, and `project_root`, `is_subagent`, and `agent_profile` attribution in `ox-plugin-stats`.
+
+### Added
+
+- _(tui)_ Add a searchable `/help [query]` overlay covering built-in commands, plugin commands, skills with activation metadata, and keybindings with tiered matching and direct action dispatch, and make the startup welcome screen interactive across wide and compact layouts ([#1995](https://github.com/hakulab/oxide-code/pull/1995))
+- _(tui,statusline)_ Add Focus transcript view (`[tui].transcript_view`, toggled via `Ctrl+Shift+O` or `Alt+O`) to collapse contiguous completed tool calls and thinking blocks into clickable summary rows while keeping running and failed tools visible, paired with `FOCUS` / `EXPANDED` statusline badges and configurable Normal-view shortcut hints (`[statusline.expanded] show_hint = true`) ([#1966](https://github.com/hakulab/oxide-code/pull/1966), [#1996](https://github.com/hakulab/oxide-code/pull/1996))
+- _(tui)_ Add shell command mode composer styling for `!` and `!!` prefixes with `SHELL` and `SHELL · LOCAL` border badges, expandable arguments on running tool calls, a clickable floating jump-to-bottom pill with unread tracking in the main transcript and Side Chat, `Ctrl+Enter` promotion of queued user steering messages to interrupt mode, and clickable session mode badges across bordered and borderless layouts ([#1982](https://github.com/hakulab/oxide-code/pull/1982), [#1986](https://github.com/hakulab/oxide-code/pull/1986), [#1996](https://github.com/hakulab/oxide-code/pull/1996))
+- _(statusline,tui)_ Add Git diff counts (`[statusline.git].show_counts`), linked worktree clarity with main repository names in `dir` and worktree badges enabled by default, a composite `model + effort` pill with independent click regions, and unified clickable statusline command dispatch for `/context`, `/stats`, `/model`, `/effort`, `/resume`, and `/diff` ([#1966](https://github.com/hakulab/oxide-code/pull/1966), [#1989](https://github.com/hakulab/oxide-code/pull/1989))
+- _(core,session)_ Persist cumulative root and cross-model subagent session costs in SQLite `sessions.db` and restore them across interactive `/resume` and CLI `--resume` / `-c` sessions, preserving totals across compaction ([#1966](https://github.com/hakulab/oxide-code/pull/1966))
+- _(protocol,core,stats)_ Capture `project_root`, `is_subagent`, and `agent_profile` attribution on `usage_events` in `ox-plugin-stats` with an idempotent in-place `stats.db` column upgrade, and expose `is_subagent` and `agent_profile` on `HookInput` and `ox-plugin-guard` templates ([#1985](https://github.com/hakulab/oxide-code/pull/1985))
+- _(core,guard)_ Cap oversized tool outputs exceeding 68 KiB or 2,500 lines in `ox-core` with private spill-to-disk under `$XDG_STATE_HOME/ox/tool-outputs/` and UTF-8-safe head / tail previews, forward the latest user-authored turn as `prompt` on `PermissionRequest` hooks, and render `<user_intent>` alongside declarative `environment`, `allow`, and `soft_deny` lists with `"$defaults"` expansion in `[auto_classifier]` ([#1963](https://github.com/hakulab/oxide-code/pull/1963))
+- _(skills)_ Add a GitHub MCP fallback to the bundled `/feedback` skill for duplicate-issue search and issue submission when `gh` is unavailable or unauthenticated ([#1981](https://github.com/hakulab/oxide-code/pull/1981))
+
+### Changed
+
+- _(tui)_ Move overlays and completion popups into a floating pass above a stationary system status row with a breathing gap above it in normal density, align status chrome and tool icons on a shared column-2 left rail while keeping the statusline flush-left at column 0, and unify list overlay chrome, scrollable completion popups, `Esc` / `q` dismissal policies, non-filterable `/mode`, and scrollable info overlay rendering for `/peers` and Markdown plugin output ([#1965](https://github.com/hakulab/oxide-code/pull/1965), [#1982](https://github.com/hakulab/oxide-code/pull/1982), [#1983](https://github.com/hakulab/oxide-code/pull/1983), [#1995](https://github.com/hakulab/oxide-code/pull/1995), [#1996](https://github.com/hakulab/oxide-code/pull/1996))
+- _(tui,protocol)_ Unify exit safety guards across `/quit` and `Ctrl+C` / `Ctrl+D` notices, center wide welcome layouts with clean model display names across welcome, `/context`, and `/stats`, and restyle danger notices with bold error styling and a warning glyph without reversed video ([#1982](https://github.com/hakulab/oxide-code/pull/1982), [#1986](https://github.com/hakulab/oxide-code/pull/1986), [#1995](https://github.com/hakulab/oxide-code/pull/1995))
+- _(session,tui)_ Propagate archive state to descendant sessions across SQLite queries and retention pruning while blocking archival of active ancestors and unarchiving of descendants with archived ancestors, page root sessions in the welcome recent list, and render right-aligned soft filter chips with grapheme-safe input slicing in `/resume` ([#1987](https://github.com/hakulab/oxide-code/pull/1987))
+- _(core,guard)_ Make global `[auto_classifier]` configuration strictly authoritative over project overlays and require explicit `background` in `invoke_subagent` when a team exists ([#1963](https://github.com/hakulab/oxide-code/pull/1963))
+
+### Fixed
+
+- _(core)_ Parse typeless OpenAI Responses SSE error envelopes and ignore unknown typeless metadata frames without masking premature EOF ([#1963](https://github.com/hakulab/oxide-code/pull/1963))
+- _(stats)_ Track priced-turn cost coverage across TUI, Markdown, and HTML outputs so mixed `$0` and unpriced turns fall back cleanly and partial pricing displays `~` with coverage details, align the wide Overview divider and full-width Highlights table, switch bar fill glyphs from `█` to `▆`, and format singular counts as `1 turn` ([#1964](https://github.com/hakulab/oxide-code/pull/1964))
+
+[0.3.0-alpha.3]: https://github.com/hakulab/oxide-code/compare/v0.3.0-alpha.2...v0.3.0-alpha.3
+
 ## [0.3.0-alpha.2] - 2026-12-25
 
 ### Highlights

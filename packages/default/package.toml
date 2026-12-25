@@ -1,5 +1,5 @@
 name = "default"
-version = "0.3.0-alpha.2"
+version = "0.3.0-alpha.3"
 description = "Official bundled resources for oxide-code"
 license = "MIT"
 authors = ["hakulab"]
