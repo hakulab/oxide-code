@@ -314,12 +314,7 @@ fn resolve_config_path(
     home: Option<&Path>,
 ) -> Option<PathBuf> {
     let expanded = expand_sandbox_path(raw, env_lookup, home)?;
-    let joined = if expanded.is_absolute() {
-        expanded
-    } else {
-        workdir.join(expanded)
-    };
-    Some(best_effort_canonicalize(&joined))
+    Some(best_effort_canonicalize(&workdir.join(expanded)))
 }
 
 type XdgHomeResolver = fn(Option<&OsStr>, Option<&OsStr>) -> Option<PathBuf>;
@@ -390,12 +385,7 @@ fn resolve_git_worktree_dirs(workdir: &Path) -> Option<GitWorktreePaths> {
         });
     };
 
-    let gitdir_path = Path::new(raw_gitdir);
-    let gitdir = best_effort_canonicalize(&if gitdir_path.is_absolute() {
-        gitdir_path.to_path_buf()
-    } else {
-        workdir.join(gitdir_path)
-    });
+    let gitdir = best_effort_canonicalize(&workdir.join(raw_gitdir));
     let canonical_dot_git = best_effort_canonicalize(&dot_git);
     let gitdir_valid = is_valid_worktree_gitdir(&gitdir, &canonical_dot_git);
     if gitdir_valid {
@@ -408,12 +398,7 @@ fn resolve_git_worktree_dirs(workdir: &Path) -> Option<GitWorktreePaths> {
     if let Ok(raw_commondir) = fs::read_to_string(&commondir_file) {
         let trimmed = raw_commondir.trim();
         if !trimmed.is_empty() {
-            let common_path = Path::new(trimmed);
-            let commondir = best_effort_canonicalize(&if common_path.is_absolute() {
-                common_path.to_path_buf()
-            } else {
-                gitdir.join(common_path)
-            });
+            let commondir = best_effort_canonicalize(&gitdir.join(trimmed));
             if gitdir_valid
                 && commondir != gitdir
                 && is_valid_worktree_commondir(&commondir, &gitdir, workdir)
@@ -442,12 +427,7 @@ fn is_valid_worktree_gitdir(gitdir: &Path, canonical_dot_git: &Path) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let back_path = Path::new(trimmed);
-    let resolved_back = best_effort_canonicalize(&if back_path.is_absolute() {
-        back_path.to_path_buf()
-    } else {
-        gitdir.join(back_path)
-    });
+    let resolved_back = best_effort_canonicalize(&gitdir.join(trimmed));
     resolved_back == canonical_dot_git
 }
 

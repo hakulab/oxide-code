@@ -10,13 +10,13 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use super::Agent;
-use crate::cancelled_or_pending;
 use crate::client::{ClientError, Request, ResponseEvent, Wire};
 use crate::message::Message;
 use crate::subagent::{
     ModelResolution, ModelResolver, ResolvedModelTarget, SpawnError, log_raw_model_fallback,
     raw_model_fallback_note,
 };
+use crate::{cancelled_or_pending, sleep_or_pending};
 
 /// Errors produced while resolving or executing a `host/complete` request.
 #[derive(Debug, Error)]
@@ -241,7 +241,7 @@ async fn execute_complete_request(
             biased;
             () = cancelled_or_pending(cancel.as_ref()) => CompleteSelectOutcome::Cancelled,
             res = &mut run => CompleteSelectOutcome::Finished(res),
-            () = &mut timeout => CompleteSelectOutcome::TimedOut,
+            _ = &mut timeout => CompleteSelectOutcome::TimedOut,
         }
     };
 
@@ -277,10 +277,9 @@ async fn execute_complete_stream(
         let base = format!(
             "completion {operation} failed: {err} (stage={stage_name}, model={model}, provider={provider})"
         );
-        // Guard truncates diagnostics, so keep routing advice ahead of provider response bodies.
         match fallback_note {
             Some(note) if step != CompleteStage::Streaming => {
-                HostCompleteError::Internal(format!("{note}\n{base}"))
+                HostCompleteError::Internal(format!("{base}\n{note}"))
             }
             _ => HostCompleteError::Internal(base),
         }
@@ -312,13 +311,6 @@ async fn execute_complete_stream(
         content,
         stop_reason,
     })
-}
-
-async fn sleep_or_pending(duration: Option<Duration>) {
-    match duration {
-        Some(delay) => tokio::time::sleep(delay).await,
-        None => std::future::pending().await,
-    }
 }
 
 #[cfg(test)]
@@ -688,7 +680,13 @@ mod tests {
         let matching_wire: Arc<dyn Wire> =
             Arc::new(ScriptedWire::new(vec![Err(ClientError::HttpStatus {
                 status: 400,
-                body: "unknown model: raw-fast-wire-id".repeat(25),
+                body: serde_json::json!({
+                    "error": {
+                        "message": "unknown model: raw-fast-wire-id",
+                        "details": "x".repeat(2000),
+                    }
+                })
+                .to_string(),
             })]));
         let matching_resolver = TestResolver {
             wire: Arc::clone(&matching_wire),

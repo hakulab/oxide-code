@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use indoc::indoc;
 use rusqlite::{Transaction, TransactionBehavior, params};
 
-use super::{SessionError, SessionStore};
-use crate::message::{AttachmentSource, ContentBlock, MessageDisplay};
+use super::{SessionError, SessionStore, decode_message_display};
+use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite::{now_millis, sqlite_file_sizes};
 
 /// Retention criteria and safety guards for [`SessionStore::prune_sessions`].
@@ -329,8 +329,9 @@ fn find_orphan_blobs(
             if pruned_session_ids.contains(session_id.as_str()) {
                 continue;
             }
-            let display: MessageDisplay = serde_json::from_str(&display_json)?;
-            if let Some(blocks) = display.as_user_prompt() {
+            if let Some(display) = decode_message_display(&session_id, Some(&display_json))
+                && let Some(blocks) = display.as_user_prompt()
+            {
                 collect_blob_refs(blocks, &mut referenced);
             }
         }

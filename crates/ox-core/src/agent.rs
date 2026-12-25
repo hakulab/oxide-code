@@ -754,6 +754,10 @@ impl Agent {
             .map(|(store, id)| (store, id.as_str()))
     }
 
+    pub(crate) fn wire_model(&self) -> &str {
+        &self.config.model
+    }
+
     pub(crate) const fn tool_ctx(&self) -> &ToolContext {
         &self.runtime.tool_ctx
     }

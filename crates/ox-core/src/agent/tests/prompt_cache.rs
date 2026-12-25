@@ -487,22 +487,25 @@ async fn cancelled_and_rejected_prompts_do_not_lock_session_start_cache() {
 #[tokio::test]
 async fn manual_compaction_prunes_active_deferred_tools_to_budget() {
     let dir = tempdir().expect("create tempdir");
-    let large_desc = "x".repeat(7_000);
+    let large_desc = "x".repeat(3_500);
     let mut tools = stub_file_tools_registry();
     tools.register(Arc::new(
         StubTool::new("mcp__oldest")
             .with_description(large_desc.clone())
-            .deferred(),
+            .deferred()
+            .read_only(),
     ));
     tools.register(Arc::new(
         StubTool::new("mcp__middle")
             .with_description(large_desc.clone())
-            .deferred(),
+            .deferred()
+            .read_only(),
     ));
     tools.register(Arc::new(
         StubTool::new("mcp__newest")
             .with_description(large_desc)
-            .deferred(),
+            .deferred()
+            .read_only(),
     ));
 
     let wire = Arc::new(ScriptedWire::from_turns([
@@ -521,6 +524,7 @@ async fn manual_compaction_prunes_active_deferred_tools_to_budget() {
             LOAD_TOOL_SCHEMAS_NAME,
             json!({ "names": ["mcp__newest"] }),
         ),
+        tool_call_turn("c4", "mcp__oldest", json!({})),
         text_turn("All loaded."),
     ]));
 
@@ -546,7 +550,21 @@ async fn manual_compaction_prunes_active_deferred_tools_to_budget() {
             .iter()
             .any(|ev| matches!(ev, AgentEvent::Done { .. }))
     );
-    assert_eq!(active_deferred_tool_names(&agent).len(), 3);
+
+    let requests = wire.recorded_requests();
+    let pre_compact_deferred: Vec<&str> = requests
+        .last()
+        .expect("recorded request")
+        .tools
+        .iter()
+        .filter(|spec| spec.deferred)
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert_eq!(
+        pre_compact_deferred,
+        vec!["mcp__oldest", "mcp__middle", "mcp__newest"],
+        "re-invoking mcp__oldest must not reorder wire tool declarations before compaction"
+    );
 
     let mut messages = vec![
         Message::user("turn 1"),
@@ -559,15 +577,149 @@ async fn manual_compaction_prunes_active_deferred_tools_to_budget() {
         .await
         .expect("manual compaction should succeed");
 
-    let kept = active_deferred_tool_names(&agent);
-    assert!(
-        kept.contains("mcp__newest"),
-        "most recently activated deferred tool should be preserved: {kept:?}"
+    let post_compact_deferred: Vec<String> = agent
+        .active_tool_specs()
+        .0
+        .into_iter()
+        .filter(|spec| spec.deferred)
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(
+        post_compact_deferred,
+        vec!["mcp__oldest", "mcp__newest"],
+        "compaction should evict least-recently-used mcp__middle and keep mcp__oldest and mcp__newest"
     );
+}
+
+#[tokio::test]
+async fn manual_compaction_invalidates_pinned_skill_cache_for_next_run() {
+    let dir = tempdir().expect("create tempdir");
+    let skill_path = dir.path().join("pinned.md");
+    write_pinned_skill(&skill_path, "PINNED_V1");
+
+    let mut skills = SkillRegistry::new();
+    skills.register(Skill {
+        name: "pinned-guide".to_owned(),
+        description: "Pinned guide".to_owned(),
+        path: skill_path.clone(),
+        activation: SkillActivation::OnDemand,
+        user_invocable: true,
+        on_files: Vec::new(),
+        on_tools: Vec::new(),
+        on_match: SkillMatchMode::Any,
+    });
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("Run 1 done."),
+        text_turn("Run 2 done."),
+    ]));
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.system = Some("Base system".to_owned());
+    cfg.pinned_skills = vec!["pinned-guide".to_owned()];
+    cfg.compaction.keep_recent_tokens = 1;
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .config(cfg)
+        .build()
+        .with_skills(Arc::new(skills))
+        .with_plugins(compactor_plugin("## Summary\nManual compaction.").await);
+
+    run_prompt_and_expect_done(&agent, "First prompt").await;
+
+    write_pinned_skill(&skill_path, "PINNED_V2");
+    let mut messages = vec![
+        Message::user("turn 1"),
+        Message::assistant("reply 1"),
+        Message::user("turn 2"),
+        Message::assistant("reply 2"),
+    ];
+    _ = agent
+        .compact(&mut messages, CompactionTrigger::Manual, None)
+        .await
+        .expect("manual compaction should succeed");
+
+    run_prompt_and_expect_done(&agent, "Post-compaction prompt").await;
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    let before_sys = requests[0].system.as_deref().expect("before system");
+    let after_sys = requests[1].system.as_deref().expect("after system");
+    assert!(before_sys.contains("PINNED_V1"));
+    assert!(after_sys.contains("PINNED_V2"), "got: {after_sys}");
+    assert!(!after_sys.contains("PINNED_V1"), "got: {after_sys}");
+}
+
+#[tokio::test]
+async fn auto_compaction_refreshes_pinned_skill_cache_for_new_epoch() {
+    let dir = tempdir().expect("create tempdir");
+    let skill_path = dir.path().join("pinned.md");
+    write_pinned_skill(&skill_path, "PINNED_V1");
+
+    let mut skills = SkillRegistry::new();
+    skills.register(Skill {
+        name: "pinned-guide".to_owned(),
+        description: "Pinned guide".to_owned(),
+        path: skill_path.clone(),
+        activation: SkillActivation::OnDemand,
+        user_invocable: true,
+        on_files: Vec::new(),
+        on_tools: Vec::new(),
+        on_match: SkillMatchMode::Any,
+    });
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.system = Some("Base system".to_owned());
+    cfg.pinned_skills = vec!["pinned-guide".to_owned()];
+    cfg.context_window = Some(10_000);
+    cfg.compaction.enabled = true;
+    cfg.compaction.auto_compact_pct = 80;
+    cfg.compaction.reserve_tokens = 1_000;
+    cfg.compaction.keep_recent_tokens = 0;
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("out.txt"),
+        text_turn("Epoch 2 done."),
+    ]));
+
+    let skill_path_for_refresh = skill_path.clone();
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(Arc::new(skills))
+        .with_plugins(compactor_plugin("## Summary\nAuto compaction.").await)
+        .with_system_refresher(Arc::new(move |_| {
+            write_pinned_skill(&skill_path_for_refresh, "PINNED_V2");
+            (Some("Refreshed base system".into()), None)
+        }));
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user("earlier turn"),
+                Message::assistant("earlier reply"),
+                Message::user("write out.txt"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
     assert!(
-        !kept.contains("mcp__oldest"),
-        "oldest deferred tool exceeding budget should be pruned: {kept:?}"
+        events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
     );
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    let epoch1_sys = requests[0].system.as_deref().expect("epoch 1 system");
+    let epoch2_sys = requests[1].system.as_deref().expect("epoch 2 system");
+    assert!(epoch1_sys.contains("PINNED_V1"));
+    assert!(epoch2_sys.contains("PINNED_V2"), "got: {epoch2_sys}");
+    assert!(!epoch2_sys.contains("PINNED_V1"), "got: {epoch2_sys}");
 }
 
 #[derive(Debug)]

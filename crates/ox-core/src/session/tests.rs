@@ -3057,3 +3057,114 @@ fn background_notifications_display_roundtrips_through_sqlite() {
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[0].display_metadata(), Some(&display));
 }
+
+#[test]
+fn legacy_subagent_notifications_and_unknown_display_degrade_safely_for_load_and_gc() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-keep", "Legacy display session", TEST_MODEL, "/work")
+        .expect("create kept session");
+    store
+        .create_session("s-prune", "Prunable session", TEST_MODEL, "/work")
+        .expect("create prunable session");
+
+    let legacy_display = indoc! {r#"
+        {
+            "kind": "subagent_notifications",
+            "notifications": [
+                {
+                    "agent_name": "worker-1",
+                    "description": "Audit attachments",
+                    "status": "completed",
+                    "summary": "Checked \"blob_ref\" handling",
+                    "detail": "Mentioned \"blob_ref\" in output."
+                }
+            ]
+        }
+    "#};
+    let unknown_display = indoc! {r#"
+        {
+            "kind": "future_widget",
+            "payload": "contains \"blob_ref\" marker"
+        }
+    "#};
+
+    store
+        .conn
+        .execute(
+            indoc! {"
+                INSERT INTO messages (session_id, seq, role, content, loaded_skills, display, created_at)
+                VALUES (?1, 0, 'user', '[{\"type\":\"text\",\"text\":\"legacy\"}]', '[]', ?2, 1000),
+                       (?1, 1, 'user', '[{\"type\":\"text\",\"text\":\"unknown\"}]', '[]', ?3, 1001)
+            "},
+            params!["s-keep", legacy_display, unknown_display],
+        )
+        .expect("seed legacy and unknown display rows");
+
+    let orphan_sha = "1111111111111111111111111111111111111111111111111111111111111111";
+    store
+        .conn
+        .execute(
+            "INSERT INTO blobs (sha256, media_type, data, size_bytes, created_at) VALUES (?1, 'text/plain', X'6869', 2, 1000)",
+            params![orphan_sha],
+        )
+        .expect("seed orphan blob");
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET updated_at = 100 WHERE id = 's-prune'",
+            [],
+        )
+        .expect("backdate prunable session");
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET updated_at = 9000 WHERE id = 's-keep'",
+            [],
+        )
+        .expect("set kept session timestamp");
+
+    let loaded_raw = store.load_messages("s-keep").expect("load raw messages");
+    let loaded_active = store
+        .load_hydrated_active_messages("s-keep")
+        .expect("load active messages");
+
+    let expected_legacy = crate::message::MessageDisplay::BackgroundNotifications {
+        notifications: vec![crate::message::BackgroundNotification::Subagent(
+            crate::message::SubagentNotification {
+                agent_name: "worker-1".into(),
+                description: "Audit attachments".into(),
+                status: crate::message::SubagentNotificationStatus::Completed,
+                summary: r#"Checked "blob_ref" handling"#.into(),
+                detail: r#"Mentioned "blob_ref" in output."#.into(),
+            },
+        )],
+    };
+    assert_eq!(loaded_raw.len(), 2);
+    assert_eq!(
+        loaded_raw[0].message.display_metadata(),
+        Some(&expected_legacy)
+    );
+    assert_eq!(loaded_raw[1].message.display_metadata(), None);
+    assert_eq!(loaded_active.len(), 2);
+    assert_eq!(loaded_active[0].display_metadata(), Some(&expected_legacy));
+    assert_eq!(loaded_active[1].display_metadata(), None);
+
+    let gc_report = store
+        .gc_orphan_blobs()
+        .expect("gc_orphan_blobs should tolerate legacy and unknown display JSON");
+    assert_eq!(gc_report.pruned_blobs, 1);
+    assert_eq!(gc_report.reclaimed_bytes, 2);
+
+    let prune_report = store
+        .prune_sessions_at(
+            &PrunePolicy {
+                older_than_ms: Some(1_000),
+                ..PrunePolicy::default()
+            },
+            10_000,
+        )
+        .expect("prune_sessions should tolerate legacy and unknown display JSON");
+    assert_eq!(prune_report.pruned_sessions.len(), 1);
+    assert_eq!(prune_report.pruned_sessions[0].id, "s-prune");
+}
