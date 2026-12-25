@@ -393,7 +393,7 @@ fn render_diff_block(
     }
 
     let hunks = parse_unified_hunks(block.content);
-    let skipped = if hunks.is_empty() {
+    let skipped = if hunks.is_empty() || hunks.iter().all(|h| h.lines.is_empty()) {
         let (selected, mut skipped) = slice_inline_head_tail(block.content.lines(), inline_bounded);
         let total_selected = selected.len();
         for (pos, (_, line)) in selected.into_iter().enumerate() {

@@ -434,7 +434,7 @@ impl App {
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm { guard_until });
     }
 
-    fn close_fullscreen(&mut self) {
+    pub(super) fn close_fullscreen(&mut self) {
         match self.fullscreen {
             Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
             Some(FullscreenMode::EntryViewer(_)) => {

@@ -2176,6 +2176,14 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
         in_focus.contains("▸  ⣾ invoke_subagent"),
         "running tool call remains visible and expandable in Focus mode:\n{in_focus}"
     );
+    let focus_row = row_of(&in_focus, "invoke_subagent");
+    click_at(&mut app, 2, focus_row);
+    let expanded_in_focus = render_to_string(&app, 100, 24);
+    assert!(
+        expanded_in_focus.contains("▾  ⣾ invoke_subagent")
+            && expanded_in_focus.contains(r#""prompt": "inspect workspace crates""#),
+        "clicking running tool call in Focus mode must reveal structured args:\n{expanded_in_focus}"
+    );
 
     app.set_transcript_view(TranscriptViewMode::Expanded);
     let in_expanded = render_to_string(&app, 100, 24);

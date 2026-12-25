@@ -2993,13 +2993,25 @@ fn unfinished_work_summary_covers_all_active_work_categories_and_list_joins() {
         "lint",
         TeammateState::Running,
     ));
-    let _rx1 = enqueue_bash_permission(&mut app, "ls");
-    let _rx2 = enqueue_bash_permission(&mut app, "pwd");
+    let rx1 = enqueue_bash_permission(&mut app, "ls");
+    let rx2 = enqueue_bash_permission(&mut app, "pwd");
     assert_eq!(
         app.unfinished_work_summary().as_deref(),
         Some(
             "an active turn, a queued compaction, 2 queued messages, 2 background tasks, and 2 pending permission prompts"
         )
+    );
+    drop(rx2);
+    assert_eq!(
+        app.unfinished_work_summary().as_deref(),
+        Some(
+            "an active turn, a queued compaction, 2 queued messages, 2 background tasks, and 1 pending permission prompt"
+        )
+    );
+    drop(rx1);
+    assert_eq!(
+        app.unfinished_work_summary().as_deref(),
+        Some("an active turn, a queued compaction, 2 queued messages, and 2 background tasks")
     );
 
     let mut compact_app = test_app();
@@ -3049,25 +3061,6 @@ fn exit_guard_protects_unfinished_work_across_quit_ctrl_c_ctrl_d_and_active_perm
     );
     assert!(busy_app.should_quit());
 
-    let mut interrupt_app = test_app();
-    interrupt_app.apply_team_event(spawn_subagent_event(
-        "worker-1",
-        "check",
-        TeammateState::Running,
-    ));
-    assert_eq!(interrupt_app.handle_key_at(ctrl('c'), now), None);
-    assert_eq!(
-        interrupt_app
-            .notices()
-            .primary()
-            .map(|n| n.message.as_str()),
-        Some("Unfinished work (1 background task). Press Ctrl+C again to cancel and exit")
-    );
-    assert_eq!(
-        interrupt_app.handle_key_at(ctrl('c'), now + Duration::from_millis(100)),
-        Some(AppAction::Quit)
-    );
-
     let mut eof_app = test_app();
     eof_app.queue_pending_submit(
         vec![ContentBlock::Text {
@@ -3077,14 +3070,39 @@ fn exit_guard_protects_unfinished_work_across_quit_ctrl_c_ctrl_d_and_active_perm
         None,
     );
     assert_eq!(eof_app.handle_key_at(ctrl('d'), now), None);
+    let eof_notice = eof_app.notices().primary().expect("urgent ctrl+d notice");
+    assert!(eof_notice.urgent);
     assert_eq!(
-        eof_app.notices().primary().map(|n| n.message.as_str()),
-        Some("Unfinished work (1 queued message). Press Ctrl+D again to cancel and exit")
+        eof_notice.message,
+        "Unfinished work (1 queued message). Press Ctrl+D again to cancel and exit"
     );
     assert_eq!(
         eof_app.handle_key_at(ctrl('d'), now + Duration::from_millis(100)),
         Some(AppAction::Quit)
     );
+
+    let mut fullscreen_app = test_app().with_messages(vec![Message::user("hello")]);
+    fullscreen_app
+        .keymap_mut()
+        .bind(KeyChord::ctrl('q'), CommandId::Quit);
+    type_text(&mut fullscreen_app, "/rewind");
+    assert_eq!(fullscreen_app.handle_key_at(key(KeyCode::Enter), now), None);
+    assert!(fullscreen_app.fullscreen().is_some());
+    fullscreen_app.apply_team_event(spawn_subagent_event(
+        "worker-1",
+        "check",
+        TeammateState::Running,
+    ));
+    assert_eq!(
+        fullscreen_app.handle_key_at(ctrl('q'), now + Duration::from_millis(50)),
+        None
+    );
+    assert!(
+        fullscreen_app.fullscreen().is_none(),
+        "quit confirmation must close fullscreen so the confirmation overlay is visible"
+    );
+    assert!(fullscreen_app.overlay().is_some());
+    assert!(!fullscreen_app.should_quit());
 
     let mut perm_app = test_app();
     perm_app

@@ -1425,3 +1425,71 @@ fn running_tool_calls_expand_structured_single_key_and_raw_args_and_suppress_emp
         assert_eq!(empty_viewer_lines, vec!["Running..."]);
     }
 }
+
+#[test]
+fn whitespace_subagent_output_and_empty_hunk_diff_stay_consistent_across_states() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let now = Instant::now();
+    let make_ctx = |expanded| ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 80,
+        ascii: false,
+        now,
+    };
+
+    let whitespace_ok = ToolCallStatus::Ok("   \n\t ".into());
+    let subagent_call = default_call("invoke_subagent", "", &whitespace_ok);
+    for is_expanded in [false, true] {
+        let mut out = Vec::new();
+        let res =
+            render_tool_call_with_action(&mut out, subagent_call, make_ctx(is_expanded), true);
+        assert!(!res.toggleable);
+        assert_eq!(out.len(), 1);
+        assert!(
+            line_text(&out[0]).starts_with("   ✓ invoke_subagent"),
+            "whitespace-only subagent output (expanded={is_expanded}) must render blank marker: `{}`",
+            line_text(&out[0])
+        );
+    }
+
+    let ok_empty = ToolCallStatus::Ok(String::new());
+    let diff_display = ToolDisplay::default().with_block(DisplayBlock::Diff {
+        path: None,
+        lang: None,
+        start_line: None,
+        additions: None,
+        deletions: None,
+        content: "@@ -1,0 +1,0 @@".into(),
+        old_text: None,
+        new_text: None,
+        truncated: false,
+        omitted_lines: None,
+    });
+    let diff_call = ToolCallView {
+        display: Some(&diff_display),
+        ..default_call("edit", "", &ok_empty)
+    };
+    let mut diff_collapsed = Vec::new();
+    let collapsed_res =
+        render_tool_call_with_action(&mut diff_collapsed, diff_call, make_ctx(false), true);
+    assert!(collapsed_res.toggleable);
+    assert!(line_text(&diff_collapsed[0]).starts_with("▸  ✓ edit"));
+
+    let mut diff_expanded = Vec::new();
+    let expanded_res =
+        render_tool_call_with_action(&mut diff_expanded, diff_call, make_ctx(true), true);
+    assert!(expanded_res.toggleable);
+    let diff_lines: Vec<String> = diff_expanded.iter().map(line_text).collect();
+    assert!(diff_lines[0].starts_with("▾  ✓ edit"));
+    assert!(
+        diff_lines.iter().any(|l| l.contains("@@ -1,0 +1,0 @@")),
+        "empty-hunk diff must fall back to raw diff lines: {diff_lines:?}"
+    );
+}

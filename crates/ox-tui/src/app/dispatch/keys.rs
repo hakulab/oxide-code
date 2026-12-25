@@ -150,6 +150,9 @@ impl App {
             self.should_quit = true;
             return Some(AppAction::Quit);
         };
+        if !self.has_active_permission_overlay() {
+            self.close_fullscreen();
+        }
         let title = format!("Unfinished work ({summary}). Cancel and exit?");
         self.open_overlay_with_kind(
             Overlay::select(title, vec!["Cancel & exit".to_owned(), "Stay".to_owned()]),

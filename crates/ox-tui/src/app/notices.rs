@@ -55,13 +55,15 @@ impl App {
     #[must_use]
     pub fn unfinished_work_summary(&self) -> Option<String> {
         let mut parts = Vec::new();
-        if self.is_busy() && !self.is_manual_compacting() {
-            parts.push("an active turn".to_owned());
-        }
         if self.is_manual_compacting() {
             parts.push("compaction in progress".to_owned());
-        } else if self.pending_compact.is_some() {
-            parts.push("a queued compaction".to_owned());
+        } else {
+            if self.is_busy() {
+                parts.push("an active turn".to_owned());
+            }
+            if self.pending_compact.is_some() {
+                parts.push("a queued compaction".to_owned());
+            }
         }
         let queued = self.pending_steering().len() + usize::from(self.pending_submit.is_some());
         if queued > 0 {
@@ -73,12 +75,20 @@ impl App {
             let noun = crate::pluralize(tasks, "task", "tasks");
             parts.push(format!("{tasks} background {noun}"));
         }
-        let perms = usize::from(self.active_permission.is_some()) + self.queued_permissions.len();
+        let perms = usize::from(
+            self.active_permission
+                .as_ref()
+                .is_some_and(|(_, req)| !req.is_cancelled()),
+        ) + self
+            .queued_permissions
+            .iter()
+            .filter(|req| !req.is_cancelled())
+            .count();
         if perms > 0 {
             let noun = crate::pluralize(perms, "prompt", "prompts");
             parts.push(format!("{perms} pending permission {noun}"));
         }
-        join_human_list(parts)
+        join_human_list(&parts)
     }
 
     pub(super) fn arm_pending_quit(&mut self, key: QuitConfirmKey, now: Instant) {
@@ -343,19 +353,14 @@ impl App {
     }
 }
 
-fn join_human_list(mut parts: Vec<String>) -> Option<String> {
-    match parts.len() {
-        0 => None,
-        1 => parts.pop(),
-        2 => {
-            let second = parts.pop().expect("two-item list has second item");
-            let first = parts.pop().expect("two-item list has first item");
-            Some(format!("{first} and {second}"))
-        }
-        _ => {
-            let last = parts.pop().expect("non-empty list has last item");
-            let head = parts.join(", ");
-            Some(format!("{head}, and {last}"))
+fn join_human_list(parts: &[String]) -> Option<String> {
+    match parts {
+        [] => None,
+        [only] => Some(only.clone()),
+        [first, second] => Some(format!("{first} and {second}")),
+        [head @ .., last] => {
+            let prefix = head.join(", ");
+            Some(format!("{prefix}, and {last}"))
         }
     }
 }
