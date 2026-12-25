@@ -300,11 +300,10 @@ async fn custom_command_prefix_propagates_to_hints_palette_model_notice_inspecto
         .with_plugins(vec![plugin])
         .with_model_resolver(empty_resolver);
 
-    let main_screen = buffer_snapshot(&render_buffer(&app, 100, 12));
-    let hint_row = main_screen.lines().last().expect("hint bar row");
+    let main_screen = buffer_snapshot(&render_buffer(&app, 100, 16));
     assert!(
-        hint_row.contains(":help") && !hint_row.contains("/help"),
-        "default hint bar must use configured command prefix:\n{main_screen}"
+        main_screen.contains(":help") && !main_screen.contains("/help commands"),
+        "welcome screen hints must use configured command prefix:\n{main_screen}"
     );
 
     app.open_palette();

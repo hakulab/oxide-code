@@ -6,12 +6,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::hint_separator;
+use super::hint_bar::{HintItem, fit_hint_bar, hint_separator, nav_vertical_key};
 use super::primitives::{disclosure_chevron, list_item_prefix, visible_window};
-use super::{LayoutPlanInputs, reserved_rows_without_task_strip};
 use crate::app::{
     App, BackgroundTaskRecord, FinishedTaskCounts, TaskState, TaskStripItem, format_elapsed_compact,
 };
+use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{truncate_spans_to_width, truncate_to_width};
 use crate::style::config::{TaskStripSegment, TuiConfig, TuiGlyphsConfig};
@@ -20,30 +20,23 @@ use crate::style::theme::RenderCtx;
 pub(super) struct TaskStripPlan {
     range: Range<usize>,
     show_top_overflow: bool,
-    show_bottom_overflow: bool,
+    show_bottom_row: bool,
 }
 
 impl TaskStripPlan {
-    fn height(&self) -> u16 {
+    pub(super) fn height(&self) -> u16 {
         let rows = self.range.len()
             + usize::from(self.show_top_overflow)
-            + usize::from(self.show_bottom_overflow);
+            + usize::from(self.show_bottom_row);
         u16::try_from(rows).unwrap_or(u16::MAX)
     }
 }
 
-pub(super) fn plan_task_strip_for_viewport(
+pub(super) fn plan_task_strip(
     app: &App,
-    viewport_height: u16,
-    inputs: &mut LayoutPlanInputs<'_>,
+    config: &TuiConfig,
+    max_height: u16,
 ) -> Option<TaskStripPlan> {
-    let budget = viewport_height.saturating_sub(reserved_rows_without_task_strip(inputs));
-    let plan = plan_task_strip(app, inputs.config, budget);
-    inputs.task_strip_height = plan.as_ref().map_or(0, TaskStripPlan::height);
-    plan
-}
-
-fn plan_task_strip(app: &App, config: &TuiConfig, max_height: u16) -> Option<TaskStripPlan> {
     let items = app.task_strip_items();
     let budget = usize::from(max_height);
     if items.is_empty() || budget == 0 {
@@ -59,25 +52,24 @@ fn plan_task_strip(app: &App, config: &TuiConfig, max_height: u16) -> Option<Tas
     for visible in (1..=max_visible).rev() {
         let range = visible_window(items.len(), anchor, visible);
         let show_top_overflow = range.start > 0;
-        let show_bottom_overflow = range.end < items.len();
-        let total =
-            range.len() + usize::from(show_top_overflow) + usize::from(show_bottom_overflow);
+        let show_bottom_row = focused || range.end < items.len();
+        let total = range.len() + usize::from(show_top_overflow) + usize::from(show_bottom_row);
         if total <= budget {
             return Some(TaskStripPlan {
                 range,
                 show_top_overflow,
-                show_bottom_overflow,
+                show_bottom_row,
             });
         }
     }
 
     let range = visible_window(items.len(), anchor, 1);
-    let show_bottom_overflow = budget >= 2 && range.end < items.len();
-    let show_top_overflow = budget >= 2 && !show_bottom_overflow && range.start > 0;
+    let show_bottom_row = budget >= 2 && (focused || range.end < items.len());
+    let show_top_overflow = budget >= 2 && !show_bottom_row && range.start > 0;
     Some(TaskStripPlan {
         range,
         show_top_overflow,
-        show_bottom_overflow,
+        show_bottom_row,
     })
 }
 
@@ -101,6 +93,7 @@ pub(super) fn render_background_task_strip(
     let running_glyph = config.glyphs.tool_running_frame(app.spinner_tick());
     let focused = app.is_task_strip_focused();
     let selected_idx = focused.then(|| app.selected_task_strip_index()).flatten();
+    let selected_item = selected_idx.and_then(|idx| items.get(idx).copied());
     let now = app.task_clock_now();
     let mut lines = Vec::with_capacity(usize::from(plan.height()));
     let mut row_y = 0usize;
@@ -164,14 +157,16 @@ pub(super) fn render_background_task_strip(
         row_y += 1;
     }
 
-    if plan.show_bottom_overflow {
+    if plan.show_bottom_row {
         let hidden_below = items.len().saturating_sub(plan.range.end);
-        let arrow = if ascii { "v" } else { "↓" };
-        let label = format!("  {arrow} {hidden_below} more");
-        lines.push(Line::from(Span::styled(
-            truncate_to_width(&label, width, ascii),
-            ctx.theme.chrome.muted,
-        )));
+        lines.push(build_task_strip_footer_line(
+            focused,
+            selected_item,
+            hidden_below,
+            ctx,
+            width,
+            ascii,
+        ));
     }
 
     frame.render_widget(Paragraph::new(lines), area);
@@ -339,4 +334,65 @@ fn build_finished_group_spans(
         push_part(format!("{cancelled} cancelled"), muted);
     }
     spans
+}
+
+fn build_task_strip_footer_line(
+    focused: bool,
+    selected_item: Option<TaskStripItem>,
+    hidden_below: usize,
+    ctx: RenderCtx<'_>,
+    width: usize,
+    ascii: bool,
+) -> Line<'static> {
+    let muted = ctx.theme.chrome.muted;
+    let down_arrow = if ascii { "v" } else { "↓" };
+
+    if !focused {
+        let prefix = format!("  {down_arrow} {hidden_below} more");
+        let focus_hint = if ascii { "Down focus" } else { "↓ focus" };
+        let items = [HintItem::new(focus_hint, 0)];
+        return fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii);
+    }
+
+    let nav = nav_vertical_key(ascii);
+    let select_hint = format!("{nav} select");
+    let back_hint = DismissPolicy::EscOrQ.hint_label("back");
+    let group_items;
+    let task_items;
+    let items: &[HintItem<'_>] =
+        if let Some(TaskStripItem::FinishedGroup { expanded, .. }) = selected_item {
+            let enter_hint = if expanded {
+                "Enter collapse"
+            } else {
+                "Enter expand"
+            };
+            group_items = [
+                HintItem::new(&select_hint, 2),
+                HintItem::new(enter_hint, 0),
+                HintItem::new("x dismiss all", 3),
+                HintItem::new(&back_hint, 1),
+            ];
+            &group_items
+        } else {
+            task_items = [
+                HintItem::new(&select_hint, 2),
+                HintItem::new("Enter open", 0),
+                HintItem::new("k cancel", 3),
+                HintItem::new("x dismiss", 4),
+                HintItem::new(&back_hint, 1),
+            ];
+            &task_items
+        };
+    if hidden_below > 0 {
+        let prefix = format!("  {down_arrow} {hidden_below} more");
+        fit_hint_bar(Some((&prefix, muted)), items, muted, width, ascii)
+    } else if width <= 2 {
+        Line::default()
+    } else {
+        let inner = fit_hint_bar(None, items, muted, width - 2, ascii);
+        let mut spans = Vec::with_capacity(inner.spans.len() + 1);
+        spans.push(Span::styled("  ", muted));
+        spans.extend(inner.spans);
+        Line::from(spans)
+    }
 }

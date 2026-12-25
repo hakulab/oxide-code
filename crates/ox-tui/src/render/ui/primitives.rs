@@ -17,7 +17,7 @@ use crate::style::config::{TuiConfig, TuiGlyphsConfig};
 use crate::style::theme::RenderCtx;
 
 pub(crate) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
-pub(in crate::render) const CHROME_LEFT_RAIL: u16 = 2;
+pub(super) const CHROME_LEFT_RAIL: u16 = 2;
 
 const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
     top_left: "+",
@@ -250,7 +250,7 @@ pub(super) fn render_footer_with_scroll(
     }
 }
 
-pub(in crate::render) fn inset_left(area: Rect, cols: u16) -> Rect {
+pub(super) fn inset_left(area: Rect, cols: u16) -> Rect {
     if area.width > cols.saturating_add(4) {
         Rect::new(
             area.x.saturating_add(cols),

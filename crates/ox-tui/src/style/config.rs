@@ -392,17 +392,11 @@ impl Serialize for TuiPrefixesConfig {
     }
 }
 
-const fn default_chrome_hints() -> bool {
-    true
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiChromeConfig {
     pub density: Density,
     pub activity_indicator: bool,
-    #[serde(default = "default_chrome_hints")]
-    pub hints: bool,
     pub prefixes: TuiPrefixesConfig,
 }
 

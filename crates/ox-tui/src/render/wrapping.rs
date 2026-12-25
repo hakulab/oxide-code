@@ -319,6 +319,44 @@ fn wrap_lines_with_options(lines: &[Line<'_>], options: &WrapOptions<'_>) -> Vec
     out
 }
 
+/// Collapses rows past `max_rows` onto the last row with an ellipsis.
+///
+/// Preserves each overflow span's style and applies `ellipsis_style` only to the ellipsis.
+pub(crate) fn clamp_wrapped_lines(
+    wrapped: &mut Vec<Line<'static>>,
+    max_rows: usize,
+    width: usize,
+    ellipsis_style: Style,
+    ascii: bool,
+) {
+    if max_rows == 0 || wrapped.len() <= max_rows {
+        return;
+    }
+    let mut overflow_spans = Vec::new();
+    let mut last_line_style = Style::default();
+    let mut last_line_alignment = None;
+    for (idx, row) in wrapped.drain(max_rows - 1..).enumerate() {
+        if idx == 0 {
+            last_line_style = row.style;
+            last_line_alignment = row.alignment;
+        } else {
+            overflow_spans.push(Span::raw(" "));
+        }
+        overflow_spans.extend(row.spans);
+    }
+    let mut line = Line::from(truncate_spans_to_width(
+        overflow_spans,
+        width,
+        ascii,
+        ellipsis_style,
+    ))
+    .style(last_line_style);
+    if let Some(alignment) = last_line_alignment {
+        line = line.alignment(alignment);
+    }
+    wrapped.push(line);
+}
+
 fn inspect_line(line: &Line<'_>, width: usize) -> (bool, bool, usize, Option<char>) {
     let mut is_empty = true;
     let mut can_fast_path = width > 0;
@@ -511,9 +549,9 @@ mod tests {
     use unicode_width::UnicodeWidthStr as _;
 
     use super::{
-        WrapOptions, list_hanging_indent_width, spans_width, truncate_spans_to_width,
-        truncate_spans_with_ellipsis, truncate_to_width, wrap_line, wrap_lines,
-        wrap_markdown_lines, wrap_owned_line, wrap_raw_line_ranges,
+        WrapOptions, clamp_wrapped_lines, list_hanging_indent_width, spans_width,
+        truncate_spans_to_width, truncate_spans_with_ellipsis, truncate_to_width, wrap_line,
+        wrap_lines, wrap_markdown_lines, wrap_owned_line, wrap_raw_line_ranges,
     };
     use crate::test_support::line_text;
 
@@ -1193,6 +1231,62 @@ mod tests {
             cjk_rows,
             vec!["•", "你", "好", "世", "界"],
             "narrow CJK list item must not drop 2-column characters"
+        );
+    }
+
+    #[test]
+    fn clamp_wrapped_lines_truncates_overflow_onto_last_row() {
+        let ellipsis_style = Style::default().fg(Color::Yellow);
+        let mut lines = vec![
+            Line::from("first"),
+            Line::from("second"),
+            Line::from("third"),
+        ];
+
+        clamp_wrapped_lines(&mut lines, 2, 10, ellipsis_style, false);
+
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert_eq!(texts, vec!["first", "second th…"]);
+        assert_eq!(
+            lines[1].spans.last(),
+            Some(&Span::styled("…", ellipsis_style))
+        );
+
+        let mut short = vec![Line::from("only")];
+
+        clamp_wrapped_lines(&mut short, 2, 10, ellipsis_style, true);
+
+        assert_eq!(short.len(), 1);
+    }
+
+    #[test]
+    fn clamp_wrapped_lines_preserves_multi_span_styles_and_styles_only_ellipsis() {
+        let body_style = Style::default().fg(Color::White);
+        let sep_style = Style::default().fg(Color::DarkGray);
+        let dismiss_style = Style::default().fg(Color::Cyan);
+        let ellipsis_style = Style::default().fg(Color::Yellow);
+        let mut lines = vec![
+            Line::from(Span::styled("first row", body_style)),
+            Line::from(vec![
+                Span::styled("second", body_style),
+                Span::styled(" ·", sep_style),
+            ]),
+            Line::from(Span::styled("Esc to dismiss", dismiss_style)),
+        ];
+
+        clamp_wrapped_lines(&mut lines, 2, 14, ellipsis_style, false);
+
+        assert_eq!(lines.len(), 2);
+        assert_eq!(line_text(&lines[1]), "second · Esc …");
+        assert_eq!(
+            lines[1].spans,
+            vec![
+                Span::styled("second", body_style),
+                Span::styled(" ·", sep_style),
+                Span::raw(" "),
+                Span::styled("Esc ", dismiss_style),
+                Span::styled("…", ellipsis_style),
+            ]
         );
     }
 }

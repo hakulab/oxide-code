@@ -7,12 +7,12 @@ expression: "render_snapshot_matrix([(\"narrow_collapsed_36\", narrow_collapsed)
 
 
 
-
+ ✦ Tip  Press Ctrl+O to expand or
+collapse tool output · Esc dismiss
 
 ──────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────
-  ✦ Press Ctrl+O to e… · Esc dismiss
 
 === narrow_expanded_36 ===
 ▾  ✓ patch crates/ox-tui/src…  +4 -2
@@ -29,7 +29,7 @@ expression: "render_snapshot_matrix([(\"narrow_collapsed_36\", narrow_collapsed)
 
 
 
+
 ──────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────
-  /help · Shift+Tab mode

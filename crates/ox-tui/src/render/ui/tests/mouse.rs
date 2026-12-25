@@ -391,7 +391,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
     }
 
     type_text(&mut app, "/");
-    let buf = render_buffer(&app, 90, 28);
+    let buf = render_buffer(&app, 90, 30);
     let (popup_col, popup_row) = find_text(&buf, "/diff");
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
@@ -443,7 +443,7 @@ fn completion_popup_clicks_candidate_scrolls_and_dismisses_without_click_through
     assert_eq!(app.scroll(), 0);
     app.set_input(String::new());
     type_text(&mut app, "/");
-    let buf = render_buffer(&app, 90, 28);
+    let buf = render_buffer(&app, 90, 30);
     let (tool_col, tool_row) = find_text(&buf, "read_file");
 
     assert_eq!(app.click(left_click(tool_col, tool_row)), None);
@@ -1108,13 +1108,13 @@ fn clicking_statusline_context_in_narrow_fullscreen_side_pane_preserves_focus() 
 fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_focus() {
     let term_width = WIDE_SPLIT_MIN_WIDTH + 20;
     let mut app = test_app();
-    assert_eq!(statusline_slot_width(&app, term_width), term_width - 2);
+    assert_eq!(statusline_slot_width(&app, term_width), term_width);
 
     _ = app.open_diff_pane(true);
     assert!(app.is_diff_pane_focused());
     assert_eq!(
         statusline_slot_width(&app, WIDE_SPLIT_MIN_WIDTH - 1),
-        WIDE_SPLIT_MIN_WIDTH - 3
+        WIDE_SPLIT_MIN_WIDTH - 1
     );
 
     let slot_width = statusline_slot_width(&app, term_width);
@@ -1143,14 +1143,14 @@ fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_f
         .find(|&x| buf[(x, 0)].symbol() == "╭")
         .expect("diff pane border");
     assert_eq!(
-        slot_width + 2,
+        slot_width,
         split_x - 1,
-        "statusline_slot_width plus col-2 rail must match rendered main column width"
+        "statusline_slot_width must match rendered main column width"
     );
 
     let (ctx_col, ctx_row) = find_text(&buf, right);
-    assert_eq!(ctx_col, ctx_col_local + 2);
-    assert_eq!(ctx_col + 3, slot_width + 2);
+    assert_eq!(ctx_col, ctx_col_local);
+    assert_eq!(ctx_col + 3, slot_width);
 
     assert_eq!(app.click(left_click(ctx_col, ctx_row)), None);
     match app.overlay() {

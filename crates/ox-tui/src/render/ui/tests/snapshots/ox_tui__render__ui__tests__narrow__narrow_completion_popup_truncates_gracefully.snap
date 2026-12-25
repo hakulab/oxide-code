@@ -13,16 +13,17 @@ commands).
 
 
 
+
 ────────────────────
 › @cr…  Built-in an…
 ──────────── MANUAL
 ❯ Ask anything...
 ────────────────────
-  /help
 
 === width 40 ===
 Type a prompt below and press Enter to
 begin (/help for commands).
+
 
 
 
@@ -36,10 +37,10 @@ begin (/help for commands).
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand
 
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 
@@ -54,4 +55,3 @@ Type a prompt below and press Enter to begin (/help for commands).
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
