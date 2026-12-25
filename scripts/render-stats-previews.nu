@@ -77,6 +77,12 @@ def encode-webp [
 
 # Regenerate deterministic light and dark WebP previews for `/stats report`.
 def main []: nothing -> nothing {
+  if $nu.os-info.name != "linux" {
+    error make {
+      msg: $"render-stats-previews.nu requires Linux for Fontconfig-pinned Chromium rendering \(current OS: ($nu.os-info.name)\)."
+    }
+  }
+
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
