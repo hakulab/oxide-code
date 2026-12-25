@@ -494,18 +494,20 @@ impl App {
                 None
             }
             CommandId::CycleEffort => self.cycle_reasoning_effort(),
-            CommandId::CycleSessionMode => {
-                let next = self
-                    .session
-                    .session_mode
-                    .next_for_classifier(self.session.has_permission_classifier);
-                Some(self.select_session_mode(next))
-            }
+            CommandId::CycleSessionMode => Some(self.cycle_session_mode()),
             other => {
                 self.execute_input_command_at(other, now);
                 None
             }
         }
+    }
+
+    pub(in crate::app) fn cycle_session_mode(&mut self) -> AppAction {
+        let next = self
+            .session
+            .session_mode
+            .next_for_classifier(self.session.has_permission_classifier);
+        self.select_session_mode(next)
     }
 
     fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {

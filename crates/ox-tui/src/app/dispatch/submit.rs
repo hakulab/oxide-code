@@ -1,6 +1,6 @@
 //! Composer prompt, shell, slash-command, and steer-interrupt submission for [`App`].
 
-use ox_core::agent::{SteeringMessage, SteeringMode};
+use ox_core::agent::{SteeringMessage, SteeringMode, SteeringSender};
 use ox_core::message::{ContentBlock, MessageDisplay};
 
 use crate::app::{App, AppAction};
@@ -92,10 +92,17 @@ impl App {
     }
 
     pub(super) fn handle_steer_interrupt(&mut self) -> Option<AppAction> {
-        if !self.is_busy()
-            || self.is_manual_compacting()
-            || self.composer.input.as_str().trim().is_empty()
-        {
+        if !self.is_busy() || self.is_manual_compacting() {
+            return None;
+        }
+        if self.composer.input.as_str().trim().is_empty() {
+            if self
+                .activity
+                .active_steering()
+                .is_some_and(SteeringSender::promote_user_interrupt)
+            {
+                self.activity.clear_typing();
+            }
             return None;
         }
         let submission = self.take_composer_submission();

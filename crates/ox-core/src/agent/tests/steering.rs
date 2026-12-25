@@ -720,6 +720,42 @@ fn pop_last_user_skips_peer_mail_and_preserves_fifo_order() {
 }
 
 #[test]
+fn promote_user_interrupt_upgrades_user_entries_in_fifo_order_and_skips_peer_mail() {
+    let (tx, mut rx) = steering_channel();
+    assert!(!tx.promote_user_interrupt());
+    assert!(!rx.active_token().is_cancelled());
+
+    tx.send(SteeringMessage::peer_mail("peer-only"), SteeringMode::Queue)
+        .expect("queue peer-only");
+    assert!(!tx.promote_user_interrupt());
+    assert!(!rx.active_token().is_cancelled());
+
+    tx.send(SteeringMessage::text("user-1"), SteeringMode::Queue)
+        .expect("queue user-1");
+    tx.send(SteeringMessage::peer_mail("peer-2"), SteeringMode::Queue)
+        .expect("queue peer-2");
+    tx.send(SteeringMessage::text("user-2"), SteeringMode::Queue)
+        .expect("queue user-2");
+
+    assert!(tx.promote_user_interrupt());
+    assert!(rx.active_token().is_cancelled());
+
+    let drained = rx.drain_and_reset();
+    assert_eq!(
+        drained,
+        vec![
+            (SteeringMessage::peer_mail("peer-only"), SteeringMode::Queue),
+            (SteeringMessage::text("user-1"), SteeringMode::Interrupt),
+            (SteeringMessage::peer_mail("peer-2"), SteeringMode::Queue),
+            (SteeringMessage::text("user-2"), SteeringMode::Interrupt),
+        ]
+    );
+
+    drop(rx);
+    assert!(!tx.promote_user_interrupt());
+}
+
+#[test]
 fn steering_message_preserves_display_metadata_into_message() {
     let raw = vec![ContentBlock::Text {
         text: "run $review".into(),

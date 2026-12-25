@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 
 use ox_core::message::ContentBlock;
@@ -14,6 +15,8 @@ use crate::input::command::CommandRegistry;
 use crate::input::is_subsequence;
 use crate::style::config::TuiTriggerConfig;
 
+pub(crate) const MAX_COMPLETION_ROWS: usize = 8;
+const COMPLETION_SCROLLOFF: usize = 1;
 const MAX_FILE_WALK_ENTRIES: usize = 5_000;
 const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
@@ -64,6 +67,7 @@ pub struct ActiveTrigger {
     pub query: String,
     pub candidates: Vec<TriggerCandidate>,
     pub selected: usize,
+    pub scroll_offset: usize,
 }
 
 impl ActiveTrigger {
@@ -71,15 +75,18 @@ impl ActiveTrigger {
     pub const fn select_next(&mut self) {
         if self.candidates.is_empty() {
             self.selected = 0;
+            self.scroll_offset = 0;
             return;
         }
         self.selected = (self.selected + 1) % self.candidates.len();
+        self.sync_scroll(MAX_COMPLETION_ROWS, COMPLETION_SCROLLOFF);
     }
 
     /// Wraps around.
     pub const fn select_prev(&mut self) {
         if self.candidates.is_empty() {
             self.selected = 0;
+            self.scroll_offset = 0;
             return;
         }
         self.selected = if self.selected == 0 {
@@ -87,6 +94,63 @@ impl ActiveTrigger {
         } else {
             self.selected - 1
         };
+        self.sync_scroll(MAX_COMPLETION_ROWS, COMPLETION_SCROLLOFF);
+    }
+
+    /// Adjusts `scroll_offset` to keep `selected` visible with `scrolloff` context rows while
+    /// preserving clear start and end boundaries on wrap-around.
+    pub const fn sync_scroll(&mut self, max_visible: usize, scrolloff: usize) {
+        let len = self.candidates.len();
+        let window = if len < max_visible { len } else { max_visible };
+        if window == 0 {
+            self.scroll_offset = 0;
+            return;
+        }
+        let max_offset = len - window;
+        if self.selected == 0 {
+            self.scroll_offset = 0;
+            return;
+        }
+        if self.selected + 1 >= len {
+            self.scroll_offset = max_offset;
+            return;
+        }
+        let half = (window - 1) / 2;
+        let eff_off = if scrolloff < half { scrolloff } else { half };
+        if self.selected < self.scroll_offset + eff_off {
+            self.scroll_offset = self.selected.saturating_sub(eff_off);
+        } else if self.selected + eff_off >= self.scroll_offset + window {
+            self.scroll_offset = self.selected + eff_off + 1 - window;
+        }
+        if self.scroll_offset > max_offset {
+            self.scroll_offset = max_offset;
+        }
+    }
+
+    #[must_use]
+    pub const fn visible_range(&self, max_visible: usize) -> Range<usize> {
+        let len = self.candidates.len();
+        let window = if len < max_visible { len } else { max_visible };
+        if window == 0 {
+            return 0..0;
+        }
+        let max_offset = len - window;
+        let clamped_sel = if self.selected < len {
+            self.selected
+        } else {
+            len - 1
+        };
+        let mut start = if self.scroll_offset < max_offset {
+            self.scroll_offset
+        } else {
+            max_offset
+        };
+        if clamped_sel < start {
+            start = clamped_sel;
+        } else if clamped_sel >= start + window {
+            start = clamped_sel + 1 - window;
+        }
+        start..(start + window)
     }
 
     #[must_use]
@@ -168,6 +232,7 @@ impl TriggerRouter {
             query: query.to_owned(),
             candidates,
             selected: 0,
+            scroll_offset: 0,
         })
     }
 
@@ -1273,5 +1338,64 @@ mod tests {
             "},
         );
         SkillRegistry::discover(&[root.to_path_buf()])
+    }
+
+    #[test]
+    fn active_trigger_stateful_scroll_and_wrap_around() {
+        let candidates: Vec<super::TriggerCandidate> = (0..12)
+            .map(|idx| super::TriggerCandidate {
+                label: format!("cmd-{idx}"),
+                insert_text: format!("/cmd-{idx}"),
+                description: format!("Desc {idx}"),
+                source_tag: "[cmd]",
+            })
+            .collect();
+        let mut trigger = super::ActiveTrigger {
+            prefix: '/',
+            start_byte: 0,
+            end_byte: 1,
+            query: String::new(),
+            candidates,
+            selected: 0,
+            scroll_offset: 0,
+        };
+
+        assert_eq!(trigger.visible_range(8), 0..8);
+
+        for _ in 0..6 {
+            trigger.select_next();
+        }
+        assert_eq!(trigger.selected, 6);
+        assert_eq!(trigger.scroll_offset, 0);
+        assert_eq!(trigger.visible_range(8), 0..8);
+
+        trigger.select_next();
+        assert_eq!(trigger.selected, 7);
+        assert_eq!(trigger.scroll_offset, 1);
+        assert_eq!(trigger.visible_range(8), 1..9);
+
+        for _ in 0..4 {
+            trigger.select_next();
+        }
+        assert_eq!(trigger.selected, 11);
+        assert_eq!(trigger.scroll_offset, 4);
+        assert_eq!(trigger.visible_range(8), 4..12);
+
+        trigger.select_next();
+        assert_eq!(trigger.selected, 0);
+        assert_eq!(trigger.scroll_offset, 0);
+        assert_eq!(trigger.visible_range(8), 0..8);
+
+        trigger.select_prev();
+        assert_eq!(trigger.selected, 11);
+        assert_eq!(trigger.scroll_offset, 4);
+        assert_eq!(trigger.visible_range(8), 4..12);
+
+        for _ in 0..7 {
+            trigger.select_prev();
+        }
+        assert_eq!(trigger.selected, 4);
+        assert_eq!(trigger.scroll_offset, 3);
+        assert_eq!(trigger.visible_range(8), 3..11);
     }
 }

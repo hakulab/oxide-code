@@ -1011,6 +1011,7 @@ fn build_trigger_completion_svg() -> String {
             },
         ],
         selected: 1,
+        scroll_offset: 0,
     }));
 
     render_app_svg(

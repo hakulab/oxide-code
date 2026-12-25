@@ -116,7 +116,7 @@ pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
 const SESSION_SWITCH_NOTICE_TTL: Duration = Duration::from_secs(8);
 const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
 pub(crate) const SESSION_ARCHIVE_NOTICE_KEY: &str = "session.archive";
-pub(crate) const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
+const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 pub(crate) const BUSY_COMMAND_NOTICE_KEY: &str = "command.busy";
 const COMPACT_QUEUED_NOTICE_KEY: &str = "compact.queued";
 const MAX_RECENT_SESSIONS: usize = 3;
@@ -542,7 +542,7 @@ impl App {
             self.remove_notice(SESSION_MODE_NOTICE_KEY);
             self.notify_session_only_switch(
                 YOLO_MODE_NOTICE_KEY,
-                NoticeSeverity::Warn,
+                NoticeSeverity::Danger,
                 "YOLO mode active, all permission checks bypassed",
                 None,
                 Some(&hint),

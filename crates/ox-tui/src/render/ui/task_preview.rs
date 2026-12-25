@@ -216,6 +216,7 @@ fn render_body(
             surface: crate::app::CodeBlockSurface::TaskPreview,
             copied_block: view.app.copied_code_block(),
             pane_target: None,
+            jump_pill_target: None,
             pause_auto_follow: view.app.is_selecting_text(),
             now: view.app.task_clock_now(),
         },

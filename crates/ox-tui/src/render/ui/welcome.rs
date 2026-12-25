@@ -21,7 +21,7 @@ const COMPACT_MIN_WIDTH: u16 = 52;
 const COMPACT_MIN_HEIGHT: u16 = 4;
 const WIDE_MIN_WIDTH: u16 = 76;
 const WIDE_MIN_HEIGHT: u16 = 10;
-const TOP_MARGIN_MIN_HEIGHT: u16 = 12;
+const CONTAINER_MAX_WIDTH: u16 = 80;
 const COMPACT_LEFT_INSET: usize = 1;
 const WIDE_LEFT_INSET: usize = 2;
 const RECENT_ROW_CAP: u16 = 76;
@@ -58,73 +58,93 @@ pub(super) fn render_welcome(
     }
 
     let is_wide = area.width >= WIDE_MIN_WIDTH && area.height >= WIDE_MIN_HEIGHT;
-    let inset = if is_wide {
-        WIDE_LEFT_INSET
-    } else {
-        COMPACT_LEFT_INSET
-    };
-
-    let mut lines = Vec::new();
-    if is_wide && area.height >= TOP_MARGIN_MIN_HEIGHT {
-        lines.push(Line::default());
-    }
-
-    lines.push(fit_indented_line(
-        build_identity_spans(app, ctx, config),
-        inset,
-        max_width,
-        ascii,
-        muted,
-    ));
-    lines.push(fit_indented_line(
-        build_workspace_spans(app, ctx, config),
-        inset,
-        max_width,
-        ascii,
-        muted,
-    ));
-
     if !is_wide {
+        let lines = vec![
+            fit_indented_line(
+                build_identity_spans(app, ctx, config),
+                COMPACT_LEFT_INSET,
+                max_width,
+                ascii,
+                muted,
+            ),
+            fit_indented_line(
+                build_workspace_spans(app, ctx, config),
+                COMPACT_LEFT_INSET,
+                max_width,
+                ascii,
+                muted,
+            ),
+        ];
         frame.render_widget(Paragraph::new(lines), area);
         return;
     }
 
+    let min_side = u16::try_from(WIDE_LEFT_INSET).unwrap_or(2);
+    let container_w = area
+        .width
+        .saturating_sub(min_side * 2)
+        .min(CONTAINER_MAX_WIDTH);
+    let left_pad = area.width.saturating_sub(container_w) / 2;
+    let container_width = usize::from(container_w);
+
+    let mut lines = vec![
+        Line::from(truncate_spans_to_width(
+            build_identity_spans(app, ctx, config),
+            container_width,
+            ascii,
+            muted,
+        )),
+        Line::from(truncate_spans_to_width(
+            build_workspace_spans(app, ctx, config),
+            container_width,
+            ascii,
+            muted,
+        )),
+    ];
+
     let recent = app.recent_sessions();
+    let mut recent_hits = Vec::with_capacity(recent.len());
     if !recent.is_empty() {
-        let indent = " ".repeat(WIDE_LEFT_INSET);
-        let inset_u16 = u16::try_from(WIDE_LEFT_INSET).unwrap_or(u16::MAX);
         lines.push(Line::default());
-        lines.push(Line::from(vec![
-            Span::raw(indent.clone()),
-            Span::styled("Recent", muted),
-        ]));
-        let row_cap = usize::from(area.width.saturating_sub(inset_u16).min(RECENT_ROW_CAP));
+        lines.push(Line::from(Span::styled("Recent", muted)));
+        let row_cap = usize::from(container_w.min(RECENT_ROW_CAP));
         let now_ms = app.wall_clock_now_ms();
         for (idx, session) in recent.iter().enumerate() {
             let row_offset = lines.len();
             let (line, row_width) =
-                build_recent_session_line(session, &indent, now_ms, row_cap, ascii, ctx);
+                build_recent_session_line(session, "", now_ms, row_cap, ascii, ctx);
             lines.push(line);
-            hits.push_row_span(
-                area,
-                row_offset,
-                WIDE_LEFT_INSET,
-                row_width,
-                HitTarget::WelcomeSession(idx),
-            );
+            recent_hits.push((row_offset, row_width, idx));
         }
     }
 
     lines.push(Line::default());
-    lines.push(fit_indented_line(
+    lines.push(Line::from(truncate_spans_to_width(
         build_entry_points_spans(app, ctx, config),
-        WIDE_LEFT_INSET,
-        max_width,
+        container_width,
         ascii,
         muted,
-    ));
+    )));
 
-    frame.render_widget(Paragraph::new(lines), area);
+    let content_h = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let top_pad = area.height.saturating_sub(content_h) / 3;
+    let container_rect = Rect::new(
+        area.x.saturating_add(left_pad),
+        area.y.saturating_add(top_pad),
+        container_w,
+        area.height.saturating_sub(top_pad),
+    );
+    for (row_offset, row_width, idx) in recent_hits {
+        hits.push_row_span(
+            container_rect,
+            row_offset,
+            0,
+            row_width,
+            HitTarget::WelcomeSession(idx),
+        );
+    }
+
+    frame.render_widget(Paragraph::new(lines), container_rect);
 }
 
 fn fit_indented_line(
@@ -171,11 +191,7 @@ fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Ve
 
     let model_style = theme.statusline.model.unwrap_or(theme.message.user_body);
     let model_name = crate::sanitize_single_line_text(app.model_display_name()).unwrap_or_default();
-    let model_text = match app.provider().and_then(crate::sanitize_single_line_text) {
-        Some(provider) => format!("{provider}/{model_name}"),
-        None => model_name,
-    };
-    spans.push(Span::styled(model_text, model_style));
+    spans.push(Span::styled(model_name, model_style));
 
     if let Some(effort) = app.reasoning_effort() {
         spans.push(Span::styled(format!(" ({effort})"), muted));
@@ -276,13 +292,17 @@ fn build_recent_session_line(
         .max(RECENT_AGE_GAP);
     let row_width = prefix_w + fitted_w + pad + age_w;
 
-    let line = Line::from(vec![
-        Span::raw(indent.to_owned()),
+    let mut spans = Vec::with_capacity(5);
+    if !indent.is_empty() {
+        spans.push(Span::raw(indent.to_owned()));
+    }
+    spans.extend([
         Span::styled(prefix, muted),
         Span::styled(fitted_title, ctx.theme.overlay.item),
         Span::raw(" ".repeat(pad)),
         Span::styled(age, muted),
     ]);
+    let line = Line::from(spans);
     (line, row_width)
 }
 

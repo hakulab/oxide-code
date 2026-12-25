@@ -36,7 +36,7 @@ use crate::render::statusline::parse_ansi_lines;
 use crate::style::config::{LayoutSlot, TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
 use crate::test_support::{
-    enqueue_permission, find_text, is_blank_boxed_row, line_text, spawn_subagent_event,
+    buffer_text, enqueue_permission, find_text, is_blank_boxed_row, line_text, spawn_subagent_event,
 };
 
 #[test]
@@ -381,6 +381,7 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
             query: String::new(),
             candidates: case.candidates,
             selected: 0,
+            scroll_offset: 0,
         }));
 
         (case.name, render_snapshot(&app, 100, 24))
@@ -402,6 +403,7 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
             candidate("/review", "/review", "Code review skill", "[skill]"),
         ],
         selected: 0,
+        scroll_offset: 0,
     }));
 
     let buf = render_buffer(&app, 100, 24);
@@ -689,6 +691,7 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
             "[cmd]",
         )],
         selected: 0,
+        scroll_offset: 0,
     }));
     let completion = render_to_string(&app, 100, 14);
     assert!(
@@ -1454,4 +1457,64 @@ fn app_with_filled_transcript() -> App {
         });
     }
     app
+}
+
+#[test]
+fn completion_popup_renders_scroll_indicator_and_keeps_columns_stable() {
+    let candidates = (0..10)
+        .map(|idx| {
+            let text = if idx == 9 {
+                "/very-long-command-name".to_owned()
+            } else {
+                format!("/c{idx}")
+            };
+            candidate(&text[1..], &text, &format!("Description {idx}"), "[cmd]")
+        })
+        .collect();
+    let mut trigger = ActiveTrigger {
+        prefix: '/',
+        start_byte: 0,
+        end_byte: 1,
+        query: String::new(),
+        candidates,
+        selected: 0,
+        scroll_offset: 0,
+    };
+
+    let mut app = test_app();
+    app.set_active_trigger(Some(trigger.clone()));
+    let top_buf = render_buffer(&app, 80, 18);
+    let top_screen = buffer_text(&top_buf);
+    assert!(
+        top_screen.contains("1/10↓"),
+        "expected top-boundary indicator in:\n{top_screen}"
+    );
+    let (desc0_x, _) = find_text(&top_buf, "Description 0");
+
+    for _ in 0..7 {
+        trigger.select_next();
+    }
+    app.set_active_trigger(Some(trigger.clone()));
+    let mid_buf = render_buffer(&app, 80, 18);
+    let mid_screen = buffer_text(&mid_buf);
+    assert!(
+        mid_screen.contains("↑8/10↓"),
+        "expected middle indicator in:\n{mid_screen}"
+    );
+    let (desc7_x, _) = find_text(&mid_buf, "Description 7");
+    assert_eq!(
+        desc0_x, desc7_x,
+        "description column must stay stable across scroll positions"
+    );
+
+    trigger.select_next();
+    trigger.select_next();
+    app.set_active_trigger(Some(trigger));
+    let end_buf = render_buffer(&app, 80, 18);
+    let end_screen = buffer_text(&end_buf);
+    assert!(
+        end_screen.contains("↑10/10"),
+        "expected end-boundary indicator in:\n{end_screen}"
+    );
+    assert!(!end_screen.contains("↑10/10↓"));
 }

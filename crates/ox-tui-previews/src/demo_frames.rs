@@ -58,6 +58,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         query: "crates/ox-core/".to_owned(),
         candidates: file_trigger_candidates(),
         selected: 0,
+        scroll_offset: 0,
     }));
     recorder.capture(app, 1_100);
 
@@ -68,6 +69,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         query: "crates/ox-core/".to_owned(),
         candidates: file_trigger_candidates(),
         selected: 1,
+        scroll_offset: 0,
     }));
     recorder.capture(app, 950);
 
@@ -344,6 +346,7 @@ fn record_scene_4_summary_and_command(
         query: "s".to_owned(),
         candidates: command_trigger_candidates(),
         selected: 0,
+        scroll_offset: 0,
     }));
     recorder.capture(app, 950);
 
@@ -354,6 +357,7 @@ fn record_scene_4_summary_and_command(
         query: "s".to_owned(),
         candidates: command_trigger_candidates(),
         selected: 1,
+        scroll_offset: 0,
     }));
     recorder.capture(app, 1_100);
 

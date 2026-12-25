@@ -227,6 +227,7 @@ fn narrow_completion_popup_truncates_gracefully() {
             source_tag: "[file]",
         }],
         selected: 0,
+        scroll_offset: 0,
     }));
 
     assert_snapshot!(render_width_matrix(&app, &NARROW_OVERLAY_WIDTHS, 16));
