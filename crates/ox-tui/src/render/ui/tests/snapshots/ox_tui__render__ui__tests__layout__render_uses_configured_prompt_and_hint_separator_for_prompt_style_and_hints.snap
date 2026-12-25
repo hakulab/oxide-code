@@ -10,11 +10,11 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"ascii\",
 
 
 
+
   ⣾ Thinking...
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 >> Working...
 ──────────────────────────────────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === ascii ===
 Type a prompt below and press Enter to begin (/help for commands).
@@ -25,7 +25,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
+
 ---------------------------------------------------------------------------------- MANUAL
 > Ask anything... (/help)
 ------------------------------------------------------------------------------------------
-  /help | Shift+Tab mode | Ctrl+O expand | Ctrl+Shift+P palette

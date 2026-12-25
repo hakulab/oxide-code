@@ -8,6 +8,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
+
 ╭ Model (Enter select · Esc cancel) ─────────────────────────────────────────────────────╮
 │ ⌕  Type to filter...                                                                   │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
@@ -19,9 +20,9 @@ Type a prompt below and press Enter to begin (/help for commands).
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
 
-
 === select_filtered ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 
@@ -37,9 +38,9 @@ Type a prompt below and press Enter to begin (/help for commands).
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
 
-
 === confirm ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 
@@ -55,9 +56,9 @@ Type a prompt below and press Enter to begin (/help for commands).
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
 
-
 === input ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 

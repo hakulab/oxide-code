@@ -184,8 +184,8 @@ fn render_aligns_prompts_on_col_0_and_bottom_chrome_on_col_2() {
 
     let status_row = rows.last().expect("statusline row");
     assert!(
-        status_row.starts_with("  status-left"),
-        "expected cached statusline aligned on col 2 on bottom row, got: {status_row:?}"
+        status_row.starts_with("status-left"),
+        "expected cached statusline aligned flush-left on col 0 on bottom row, got: {status_row:?}"
     );
 }
 
@@ -270,9 +270,9 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
 #[test]
 fn render_input_border_styles_and_cursor_positioning() {
     let cases = [
-        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 2, 11),
-        ("rounded", InputBorderStyle::Rounded, "» ", 4, 11),
-        ("none", InputBorderStyle::None, "$ ", 2, 12),
+        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 2, 12),
+        ("rounded", InputBorderStyle::Rounded, "» ", 4, 12),
+        ("none", InputBorderStyle::None, "$ ", 2, 13),
     ];
 
     let sections = cases
@@ -463,13 +463,13 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
     assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
 
     let (_, cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(cursor, Position::new(9, 9));
+    assert_eq!(cursor, Position::new(9, 10));
 
     for _ in 0..7 {
         app.handle_key(key(KeyCode::Left));
     }
     let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(mid_cursor, Position::new(2, 9));
+    assert_eq!(mid_cursor, Position::new(2, 10));
 }
 
 #[test]
@@ -1001,12 +1001,8 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     assert!(!unfocused.contains("worker-3"), "{unfocused}");
     assert!(!unfocused.contains("↑ "), "{unfocused}");
     assert!(
-        unfocused.contains("↓ manage tasks"),
-        "expected manage tasks focus hint in:\n{unfocused}"
-    );
-    assert!(
-        unfocused.contains("  ↓ 2 more"),
-        "expected unfocused overflow row in:\n{unfocused}"
+        unfocused.contains("  ↓ 2 more · ↓ focus"),
+        "expected unfocused overflow row with focus hint in:\n{unfocused}"
     );
     let unfocused_input_y = find_row(&unfocused, "Ask anything...");
 
@@ -1015,19 +1011,16 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     assert_eq!(
         find_row(&focused_top, "Ask anything..."),
         unfocused_input_y,
-        "focusing task strip must cause zero row shift:\n{focused_top}"
+        "focusing task strip with overflow must cause zero row shift:\n{focused_top}"
     );
     assert!(
         focused_top.contains("› ⣾ worker-1 · step 1"),
         "expected selected first row in:\n{focused_top}"
     );
     assert!(
-        focused_top.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
-        "expected focused task strip hints in focus hint bar:\n{focused_top}"
-    );
-    assert!(
-        focused_top.contains("  ↓ 2 more"),
-        "expected bottom overflow row in:\n{focused_top}"
+        focused_top
+            .contains("  ↓ 2 more · ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
+        "expected focused task strip footer hints:\n{focused_top}"
     );
 
     app.handle_key(key(KeyCode::Down));
@@ -1091,8 +1084,7 @@ fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals(
     ));
 
     let unfocused = render_to_string(&app, 60, 12);
-    assert!(unfocused.contains("  v 1 more"), "{unfocused}");
-    assert!(unfocused.contains("Down manage tasks"), "{unfocused}");
+    assert!(unfocused.contains("  v 1 more | Down focus"), "{unfocused}");
 
     assert!(app.focus_task_strip());
     app.handle_key(key(KeyCode::Down));
@@ -1144,15 +1136,14 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
     assert!(medium.contains("› ⣾ worker-9 · job 9"), "{medium}");
     assert!(medium.contains("  ↓ 3 more"), "{medium}");
 
-    // Minimum reserved rows without task strip: transcript(3) + system_status(1) + input(3) +
-    // focus_hint_bar(1) = 8.
-    let short = render_to_string(&app, 80, 12);
+    // Minimum reserved rows without task strip: transcript(3) + system_status(1) + input(3) = 7.
+    let short = render_to_string(&app, 80, 11);
     assert!(short.contains("keep transcript visible"), "{short}");
     assert!(short.contains("  ↑ 7 more"), "{short}");
     assert!(short.contains("› ⣾ worker-9 · job 9"), "{short}");
     assert!(short.contains("  ↓ 3 more"), "{short}");
 
-    let two_row_budget = render_to_string(&app, 80, 10);
+    let two_row_budget = render_to_string(&app, 80, 9);
     assert!(
         two_row_budget.contains("keep transcript visible"),
         "{two_row_budget}"
@@ -1163,7 +1154,7 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
     );
     assert!(two_row_budget.contains("  ↓ 3 more"), "{two_row_budget}");
 
-    let one_row_budget = render_to_string(&app, 80, 9);
+    let one_row_budget = render_to_string(&app, 80, 8);
     assert!(
         one_row_budget.contains("keep transcript visible"),
         "{one_row_budget}"
@@ -1174,7 +1165,7 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
     );
     assert!(!one_row_budget.contains("  ↓ "), "{one_row_budget}");
 
-    let zero_budget = render_to_string(&app, 80, 8);
+    let zero_budget = render_to_string(&app, 80, 7);
     assert!(
         zero_budget.contains("keep transcript visible"),
         "{zero_budget}"
@@ -1409,13 +1400,13 @@ fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
 
     let with_tip = render_snapshot(&app, 100, 20);
     assert_snapshot!(with_tip);
-    let hint_y = find_row(&with_tip, "  ✦ Try /stats for token usage · Esc dismiss");
+    let hint_y = find_row(&with_tip, "✦ Tip  Try /stats for token usage · Esc dismiss");
     let input_y_with = find_row(&with_tip, "Ask anything...");
     let status_y_with = find_row(&with_tip, TEST_MODEL);
 
     assert_eq!(input_y_with, input_y_without);
     assert_eq!(status_y_with, status_y_without);
-    assert!(hint_y > input_y_with);
+    assert!(hint_y < input_y_with);
 
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_hint().is_none());
@@ -1563,19 +1554,19 @@ fn assert_quit_notice_case(case: &QuitHintCase) {
         "{}: quit notice should render in NoticeBar above input in:\n{after}",
         case.name
     );
-    if case.include_hints_slot {
-        assert!(
-            after.contains("Shift+Tab mode") && find_row(&after, "Shift+Tab mode") > input_y,
-            "{}: hints slot should stay intact below input in:\n{after}",
-            case.name
-        );
-    }
     if let Some(tip) = case.contextual_tip {
         assert!(
             after.contains(tip),
             "{}: quit notice should not hijack contextual hint in:\n{after}",
             case.name
         );
+        if case.include_hints_slot {
+            assert!(
+                find_row(&after, tip) > input_y,
+                "{}: hints slot tip should stay below input in:\n{after}",
+                case.name
+            );
+        }
     }
 }
 
@@ -2245,116 +2236,6 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
     );
 }
 
-#[test]
-fn focus_hint_bar_precedence_custom_keymap_and_chrome_hints_flag() {
-    let mut app = test_app();
-    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-
-    // Level 6: Composer focused idle.
-    let idle = render_to_string(&app, 100, 14);
-    assert!(
-        idle.contains("  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette"),
-        "expected level 6 idle hints:\n{idle}"
-    );
-
-    // Custom keymap reflects rebound chords, and unbinding omits the item without stray separators.
-    let mut custom_app = test_app();
-    custom_app
-        .keymap_mut()
-        .unbind_command(crate::input::keymap::CommandId::OpenPalette);
-    custom_app.keymap_mut().bind(
-        crate::input::keymap::KeyChord::ctrl('k'),
-        crate::input::keymap::CommandId::OpenPalette,
-    );
-    custom_app
-        .keymap_mut()
-        .unbind_command(crate::input::keymap::CommandId::ToggleExpand);
-    let custom_idle = render_to_string(&custom_app, 100, 14);
-    assert!(
-        custom_idle.contains("  /help · Shift+Tab mode · Ctrl+K palette"),
-        "expected rebound OpenPalette and omitted unbound ToggleExpand without stray separators:\n{custom_idle}"
-    );
-    assert!(!custom_idle.contains("· ·"));
-
-    // Level 5: Composer focused + background tasks present.
-    app.apply_team_event(spawn_subagent_event(
-        "worker-1",
-        "step 1",
-        TeammateState::Running,
-    ));
-    let with_tasks = render_to_string(&app, 100, 14);
-    assert!(
-        with_tasks.contains("  Shift+Tab mode · ↓ manage tasks · Ctrl+O expand · /help"),
-        "expected level 5 task hints:\n{with_tasks}"
-    );
-
-    // Level 4: Composer focused + active_hint() overrides level 5 in the same 1-row slot.
-    activate_dynamic_hint(&mut app, "test.hint", "Try /diff to inspect changes");
-    let with_hint = render_to_string(&app, 100, 14);
-    assert!(
-        with_hint.contains("  ✦ Try /diff to inspect changes · Esc dismiss"),
-        "expected level 4 active hint with tip glyph prefix:\n{with_hint}"
-    );
-    assert!(!with_hint.contains("↓ manage tasks"));
-
-    // FocusTarget::Overlay leaves the focus hint bar blank.
-    app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
-    let with_overlay = render_to_string(&app, 100, 14);
-    let overlay_hint_row = with_overlay
-        .lines()
-        .nth(find_row(&with_overlay, "worker-1") - 1)
-        .expect("focus hint bar row above task strip");
-    assert!(
-        overlay_hint_row.trim().is_empty(),
-        "FocusTarget::Overlay must leave the focus hint bar blank:\n{with_overlay}"
-    );
-    _ = app.handle_key(key(KeyCode::Esc));
-
-    // Level 3: Composer focused + detachable foreground task overrides level 4.
-    let detach = DetachHandle::new();
-    let _guard = detach.arm_for_test(CancellationToken::new());
-    app.set_active_detach(Some(detach));
-    app.submit_user_message("run build".into(), Vec::new());
-    let detachable = render_to_string(&app, 100, 14);
-    assert!(
-        detachable.contains("  Ctrl+B Ctrl+B background · Ctrl+C stop · Shift+Tab mode"),
-        "expected level 3 detachable task hints:\n{detachable}"
-    );
-
-    // Level 2: Composer focused + busy + queued user steering overrides level 3.
-    let (tx, _rx) = steering_channel();
-    tx.send(
-        SteeringMessage::new("queued follow-up", Vec::new()),
-        SteeringMode::Queue,
-    )
-    .expect("queue steering");
-    app.set_active_steering(Some(tx));
-    let steering = render_to_string(&app, 100, 14);
-    assert!(
-        steering.contains("  Up edit · Ctrl+Enter send now · Ctrl+C stop"),
-        "expected level 2 queued steering hints:\n{steering}"
-    );
-
-    // Level 1: TaskStrip focused overrides everything.
-    assert!(app.focus_task_strip());
-    let task_focused = render_to_string(&app, 100, 14);
-    assert!(
-        task_focused.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
-        "expected level 1 task strip hints:\n{task_focused}"
-    );
-
-    // chrome.hints = false hides the focus hint bar completely.
-    let mut hidden_cfg = TuiConfig::default();
-    hidden_cfg.chrome.hints = false;
-    let hidden_app = test_app().with_tui_config(hidden_cfg);
-    let hidden = render_to_string(&hidden_app, 100, 14);
-    let bottom_row = hidden.lines().last().expect("bottom row");
-    assert!(
-        bottom_row.starts_with("────"),
-        "chrome.hints = false must omit focus hint bar below input:\n{hidden}"
-    );
-}
-
 fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {
     assert_eq!(
         cell.fg,
@@ -2763,9 +2644,9 @@ fn statusline_gap_separates_task_strip_from_statusline_and_collapses_when_crampe
         "StatuslineGap row must be blank:\n{roomy}"
     );
 
-    // Cramped viewport (height 10: transcript(3) + system_status(1) + input(3) + hint(1) +
-    // task(1) + statusline(1) = 10 -> no spare row for StatuslineGap).
-    let cramped = render_to_string(&app, 80, 10);
+    // Cramped viewport (height 9: transcript(3) + system_status(1) + input(3) + task(1) +
+    // statusline(1) = 9 -> no spare row for StatuslineGap).
+    let cramped = render_to_string(&app, 80, 9);
     let cramped_task_y = find_row(&cramped, "worker-1");
     let cramped_status_y = find_row(&cramped, TEST_MODEL);
     assert_eq!(

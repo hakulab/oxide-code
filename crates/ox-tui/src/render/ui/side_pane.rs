@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::chrome::{build_notice_bar_parts, render_notice_bar};
 use super::diff_pane::{DiffPaneRenderCtx, render_diff_pane};
-use super::primitives::{CHROME_LEFT_RAIL, WIDE_SPLIT_MIN_WIDTH, bordered_block, inset_left};
+use super::primitives::{WIDE_SPLIT_MIN_WIDTH, bordered_block};
 use super::render_main_layout;
 use super::side_chat::{SideChatRenderCtx, render_side_chat};
 use crate::app::{App, FocusTarget, NormalFocus, SidePane};
@@ -132,15 +132,14 @@ pub(super) fn push_right_aligned_span(
 
 #[must_use]
 pub fn statusline_slot_width(app: &App, terminal_width: u16) -> u16 {
-    let slot_width = if terminal_width >= WIDE_SPLIT_MIN_WIDTH
+    if terminal_width >= WIDE_SPLIT_MIN_WIDTH
         && let Some(pane) = app.active_side_pane()
     {
         let [main_area, _] = split_wide(pane, Rect::new(0, 0, terminal_width, 1));
         main_area.width
     } else {
         terminal_width
-    };
-    inset_left(Rect::new(0, 0, slot_width, 1), CHROME_LEFT_RAIL).width
+    }
 }
 
 #[must_use]

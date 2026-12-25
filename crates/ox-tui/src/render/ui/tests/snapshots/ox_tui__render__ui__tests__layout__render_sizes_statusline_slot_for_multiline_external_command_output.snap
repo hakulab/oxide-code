@@ -9,12 +9,12 @@ commands).
 
 
 
+
 ──────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand
-  ext-row-1
-  ext-row-2
+ext-row-1
+ext-row-2
 
 === capped_four_rows ===
 Type a prompt below and press Enter to begin (/help for
@@ -23,11 +23,11 @@ commands).
 
 
 
+
 ──────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────
-  /help · Shift+Tab mode · Ctrl+O expand
-  line-1
-  line-2
-  line-3
-  line-4
+line-1
+line-2
+line-3
+line-4

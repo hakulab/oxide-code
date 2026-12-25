@@ -5,6 +5,7 @@ expression: "render_width_matrix(&app, &NARROW_OVERLAY_WIDTHS, 16)"
 === width 20 ===
 Type a prompt below
 and press Enter to
+begin (/help for
 ╭ Approve tool ex… ╮
 │ Allow bash       │
 │ to run a very    │
@@ -19,10 +20,10 @@ and press Enter to
 ❯ Ask anything...
 ────────────────────
 
-
 === width 40 ===
 Type a prompt below and press Enter to
 begin (/help for commands).
+
 
 
 ╭ Approve tool execution ──────────────╮
@@ -37,9 +38,9 @@ begin (/help for commands).
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
-
 === width 80 ===
 Type a prompt below and press Enter to begin (/help for commands).
+
 
 
 

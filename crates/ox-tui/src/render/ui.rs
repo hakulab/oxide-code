@@ -24,16 +24,15 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Clear;
 
 use self::chrome::{
-    build_activity_parts, build_notice_bar_parts, pending_steering_height, render_header,
-    render_pending_steering, render_system_status_row, resolve_activity_notice_layout,
+    ActivityNoticeLayout, HintPadding, build_activity_parts, build_notice_bar_parts,
+    pending_steering_height, prepare_contextual_hint, prepared_hint_height, render_header,
+    render_hints, render_pending_steering, render_system_status_row,
+    resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
-use self::hint_bar::{
-    HintItem, nav_vertical_key, render_focus_hint_bar, render_interactive_hint_bar,
-};
+use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
-use self::primitives::render_fullscreen_notice_footer;
-pub(in crate::render) use self::primitives::{CHROME_LEFT_RAIL, inset_left};
+use self::primitives::{CHROME_LEFT_RAIL, inset_left, render_fullscreen_notice_footer};
 pub use self::side_pane::statusline_slot_width;
 use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
 pub(crate) use self::transcript::is_focus_collapsible;
@@ -51,27 +50,28 @@ const MIN_TRANSCRIPT_ROWS: u16 = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
+    ContextualHint,
     SystemStatusRow,
     PendingSteering,
-    FocusHintBar,
     BackgroundTaskStrip,
     StatuslineGap,
 }
 
 struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
+    has_active_hint: bool,
+    hint_height: u16,
     system_status_height: u16,
     pending_steering_rows: u16,
     input_height: u16,
-    focus_hint_bar_height: u16,
     task_strip_height: u16,
     statusline_gap: bool,
     statusline_height: u16,
 }
 
 impl LayoutPlanInputs<'_> {
-    fn has_implicit_focus_hint_bar(&self) -> bool {
-        self.focus_hint_bar_height > 0 && !self.config.layout.slots.contains(&LayoutSlot::Hints)
+    fn has_transient_contextual_hint(&self) -> bool {
+        self.has_active_hint && !self.config.layout.slots.contains(&LayoutSlot::Hints)
     }
 
     fn configured_slot_min_height(&self, slot: LayoutSlot) -> u16 {
@@ -80,7 +80,7 @@ impl LayoutPlanInputs<'_> {
             LayoutSlot::Transcript => MIN_TRANSCRIPT_ROWS,
             LayoutSlot::Input => self.input_height,
             LayoutSlot::Statusline => self.statusline_height,
-            LayoutSlot::Hints => self.focus_hint_bar_height,
+            LayoutSlot::Hints => self.hint_height,
         }
     }
 
@@ -287,17 +287,25 @@ fn render_main_layout(
         status_row_width,
     );
 
+    let hint = prepare_contextual_hint(app, ctx, config);
     let mut layout_inputs = LayoutPlanInputs {
         config,
+        has_active_hint: hint.is_some(),
+        hint_height: prepared_hint_height(hint.as_deref()),
         system_status_height: activity_notice.height(),
         pending_steering_rows: pending_steering_height(&pending_steering),
         input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
-        focus_hint_bar_height: u16::from(config.chrome.hints),
         task_strip_height: 0,
         statusline_gap: false,
         statusline_height: statusline_height(app),
     };
     let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
+    let hint_padding = apply_optional_hint_padding(
+        app,
+        root_area.height,
+        !matches!(activity_notice, ActivityNoticeLayout::None),
+        &mut layout_inputs,
+    );
     layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
         && layout_inputs.statusline_height > 0
         && layout_inputs.task_strip_height > 0
@@ -324,8 +332,8 @@ fn render_main_layout(
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
                 render_statusline_with_hits(app, frame, area, hits);
             }
-            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::FocusHintBar => {
-                render_focus_hint_bar(app, ctx, config, frame, area);
+            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
+                render_hints(hint.as_deref(), hint_padding, frame, area);
             }
             ResolvedSlot::SystemStatusRow => {
                 render_system_status_row(activity_notice, ctx, ascii, frame, area, hits);
@@ -369,13 +377,36 @@ fn render_main_layout(
     );
 }
 
+fn apply_optional_hint_padding(
+    app: &App,
+    viewport_height: u16,
+    has_active_status: bool,
+    inputs: &mut LayoutPlanInputs<'_>,
+) -> HintPadding {
+    if !inputs.has_transient_contextual_hint() {
+        return HintPadding::default();
+    }
+    let mut min_rows = inputs.reserved_rows();
+    let top = !app.entries().is_empty() && min_rows.saturating_add(1) <= viewport_height;
+    if top {
+        inputs.hint_height = inputs.hint_height.saturating_add(1);
+        min_rows = min_rows.saturating_add(1);
+    }
+    let has_lower_transient_row = has_active_status || inputs.pending_steering_rows > 0;
+    let bottom = has_lower_transient_row && min_rows.saturating_add(1) <= viewport_height;
+    if bottom {
+        inputs.hint_height = inputs.hint_height.saturating_add(1);
+    }
+    HintPadding { top, bottom }
+}
+
 fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
     let mut rows = 0u16;
     for &slot in &inputs.config.layout.slots {
         rows = rows.saturating_add(inputs.configured_slot_min_height(slot));
     }
-    if inputs.has_implicit_focus_hint_bar() {
-        rows = rows.saturating_add(inputs.focus_hint_bar_height);
+    if inputs.has_transient_contextual_hint() {
+        rows = rows.saturating_add(inputs.hint_height);
     }
     rows.saturating_add(inputs.system_status_height)
         .saturating_add(inputs.pending_steering_rows)
@@ -384,22 +415,20 @@ fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
     let config = inputs.config;
     let above_input = [
+        (
+            inputs.has_transient_contextual_hint(),
+            ResolvedSlot::ContextualHint,
+        ),
         (true, ResolvedSlot::SystemStatusRow),
         (
             inputs.pending_steering_rows > 0,
             ResolvedSlot::PendingSteering,
         ),
     ];
-    let below_input = [
-        (
-            inputs.has_implicit_focus_hint_bar(),
-            ResolvedSlot::FocusHintBar,
-        ),
-        (
-            inputs.task_strip_height > 0,
-            ResolvedSlot::BackgroundTaskStrip,
-        ),
-    ];
+    let below_input = [(
+        inputs.task_strip_height > 0,
+        ResolvedSlot::BackgroundTaskStrip,
+    )];
     let extra = above_input.iter().filter(|&&(active, _)| active).count()
         + below_input.iter().filter(|&&(active, _)| active).count()
         + usize::from(inputs.statusline_gap);
@@ -445,8 +474,8 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             ResolvedSlot::Configured(LayoutSlot::Header) | ResolvedSlot::StatuslineGap => {
                 Constraint::Length(1)
             }
-            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::FocusHintBar => {
-                Constraint::Length(inputs.focus_hint_bar_height)
+            ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
+                Constraint::Length(inputs.hint_height)
             }
             ResolvedSlot::SystemStatusRow => Constraint::Length(inputs.system_status_height),
             ResolvedSlot::PendingSteering => Constraint::Length(inputs.pending_steering_rows),

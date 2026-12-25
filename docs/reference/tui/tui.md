@@ -123,11 +123,10 @@ Persists composer prompt history per canonicalized working directory in `$XDG_ST
 
 ### `[tui.chrome]`
 
-| Field                | Type      | Default    | Description                                                                                  |
-| -------------------- | --------- | ---------- | -------------------------------------------------------------------------------------------- |
-| `density`            | `string`  | `"normal"` | Vertical spacing between transcript entries: `"compact"` or `"normal"`                       |
-| `activity_indicator` | `boolean` | `true`     | Show the live activity spinner row above the input box while a turn is running               |
-| `hints`              | `boolean` | `true`     | Show the 1-row focus-driven hint bar below the input box (or in the configured `hints` slot) |
+| Field                | Type      | Default    | Description                                                                    |
+| -------------------- | --------- | ---------- | ------------------------------------------------------------------------------ |
+| `density`            | `string`  | `"normal"` | Vertical spacing between transcript entries: `"compact"` or `"normal"`         |
+| `activity_indicator` | `boolean` | `true`     | Show the live activity spinner row above the input box while a turn is running |
 
 #### `[tui.chrome.prefixes]`
 
@@ -175,11 +174,11 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `attachment_video` | `string`             | Optional icon override for `video/*` inline attachment tokens                                                                  |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
 | `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
-| `tip`              | `string`             | Icon prefix rendered before an active contextual tip in the focus hint bar                                                     |
+| `tip`              | `string`             | Icon prefix rendered inside the active contextual tip badge                                                                    |
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips shown in the focus hint bar below the input box (or the configured `hints` slot when present in `layout.slots`), including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
+Controls contextual, rate-limited tips shown in the `hints` slot (taking 0 rows when no tip is active) or a transient row above the input box when `hints` is omitted from `layout.slots`, including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
 
 Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, or queued submission or compaction handles it (including while the agent is busy). Built-in tips also retire automatically once you use the underlying feature. Display counts, dismissals, and demonstrated-feature retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
 
