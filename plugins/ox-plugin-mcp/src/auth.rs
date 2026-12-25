@@ -854,6 +854,7 @@ mod tests {
         assert!(matches!(err, StreamableHttpError::AuthRequired(_)));
 
         // OAuth provider: persistent 401 after refresh maps to StreamableHttpError::AuthRequired.
+        let base_uri = server.uri();
         let key = token_store_key(&uri, None);
         store
             .save(
@@ -865,7 +866,7 @@ mod tests {
                     ttl_secs: None,
                     client_id: Some("oauth-client".to_owned()),
                     client_secret: None,
-                    token_endpoint: Some(format!("{}/token", server.uri())),
+                    token_endpoint: Some(format!("{base_uri}/token")),
                     scopes: None,
                 },
             )
@@ -888,7 +889,7 @@ mod tests {
             .await;
         let err = oauth_client
             .delete_session(
-                Arc::from(format!("{}/mcp-oauth-401", server.uri())),
+                Arc::from(format!("{base_uri}/mcp-oauth-401")),
                 Arc::from("session-1"),
                 None,
                 HashMap::new(),

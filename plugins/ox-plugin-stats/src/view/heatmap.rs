@@ -202,3 +202,61 @@ fn heatmap_level_style(level: usize, theme: StatsTheme) -> Style {
         _ => fg_only(theme.ok).add_modifier(Modifier::BOLD),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_heatmap_weeks_groups_iso_week_year_boundary_and_falls_back_on_invalid_date() {
+        let days = [
+            "2025-12-29",
+            "2025-12-30",
+            "2025-12-31",
+            "2026-01-01",
+            "2026-01-02",
+            "2026-01-03",
+            "2026-01-04",
+            "2026-01-05",
+            "not-a-date",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(idx, date)| DailyActivity {
+            date: date.to_owned(),
+            value: u64::try_from(idx + 1).expect("small index fits u64"),
+            level: 1,
+        })
+        .collect::<Vec<_>>();
+
+        let weeks = build_heatmap_weeks(&days);
+        assert_eq!(weeks.len(), 3);
+
+        assert_eq!(weeks[0].month, Some(12));
+        let week0_dates = weeks[0].slots.map(|slot| slot.map(|day| day.date.as_str()));
+        assert_eq!(
+            week0_dates,
+            [
+                Some("2025-12-29"),
+                Some("2025-12-30"),
+                Some("2025-12-31"),
+                Some("2026-01-01"),
+                Some("2026-01-02"),
+                Some("2026-01-03"),
+                Some("2026-01-04"),
+            ]
+        );
+
+        assert_eq!(weeks[1].month, Some(1));
+        assert_eq!(
+            weeks[1].slots.map(|slot| slot.map(|day| day.date.as_str())),
+            [Some("2026-01-05"), None, None, None, None, None, None]
+        );
+
+        assert_eq!(weeks[2].month, None);
+        assert_eq!(
+            weeks[2].slots.map(|slot| slot.map(|day| day.date.as_str())),
+            [None, Some("not-a-date"), None, None, None, None, None]
+        );
+    }
+}

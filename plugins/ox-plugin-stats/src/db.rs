@@ -455,8 +455,7 @@ pub struct UsageSummary {
     pub output_tps: Option<f64>,
     /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
     pub cache_hit_pct: Option<f64>,
-    /// Per-model breakdown sorted by total tokens descending, turns descending, and model
-    /// ascending.
+    /// Per-model breakdown ordered by total tokens descending, turns descending, and model ascending.
     pub by_model: Vec<ModelUsageSummary>,
 }
 

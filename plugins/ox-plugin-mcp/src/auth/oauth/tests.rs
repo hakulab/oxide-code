@@ -54,8 +54,14 @@ fn validate_oauth_endpoint_url_enforces_https_and_loopback_policy() {
         .expect_err("non-http scheme must be rejected");
     assert!(matches!(err, OAuthError::InvalidUrl { .. }));
 
-    assert!(!allows_loopback_http("https://mcp.example.com/rpc", &OAuthConfig::default()).unwrap());
-    assert!(allows_loopback_http("http://127.0.0.1:8080/rpc", &OAuthConfig::default()).unwrap());
+    assert!(
+        !allows_loopback_http("https://mcp.example.com/rpc", &OAuthConfig::default())
+            .expect("https server url")
+    );
+    assert!(
+        allows_loopback_http("http://127.0.0.1:8080/rpc", &OAuthConfig::default())
+            .expect("loopback http server url")
+    );
     assert!(
         allows_loopback_http(
             "https://mcp.example.com/rpc",
@@ -64,8 +70,33 @@ fn validate_oauth_endpoint_url_enforces_https_and_loopback_policy() {
                 ..OAuthConfig::default()
             }
         )
-        .unwrap()
+        .expect("explicit loopback authorization_server")
     );
+    assert!(
+        !allows_loopback_http(
+            "http://127.0.0.1:8080/rpc",
+            &OAuthConfig {
+                authorization_server: Some("https://auth.example.com".to_owned()),
+                ..OAuthConfig::default()
+            }
+        )
+        .expect("explicit https authorization_server overrides local server")
+    );
+    let err = allows_loopback_http(
+        "http://127.0.0.1:8080/rpc",
+        &OAuthConfig {
+            authorization_server: Some("http://auth.example.com".to_owned()),
+            ..OAuthConfig::default()
+        },
+    )
+    .expect_err("non-loopback http authorization_server must be rejected");
+    assert!(matches!(
+        err,
+        OAuthError::InvalidUrl {
+            label: "authorization_server",
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -130,17 +161,30 @@ fn remote_https_server_rejects_loopback_oauth_redirects_and_validates_issuer() {
 
     let mismatched_issuer = AuthorizationServerMetadata {
         issuer: Some("https://evil.example.com/tenant".to_owned()),
-        ..valid_https
+        ..valid_https.clone()
     };
     let err = validate_authorization_server_metadata(&mismatched_issuer, &expected_issuer, false)
         .expect_err("mismatched issuer must fail");
     assert!(
         matches!(err, OAuthError::Discovery(msg) if msg.contains("does not match expected issuer"))
     );
+
+    for (label, issuer) in [("missing_issuer", None), ("blank_issuer", Some("   "))] {
+        let missing = AuthorizationServerMetadata {
+            issuer: issuer.map(str::to_owned),
+            ..valid_https.clone()
+        };
+        let err = validate_authorization_server_metadata(&missing, &expected_issuer, false)
+            .expect_err(label);
+        assert!(
+            matches!(err, OAuthError::Discovery(msg) if msg.contains("missing required `issuer`")),
+            "case `{label}`"
+        );
+    }
 }
 
 #[tokio::test]
-async fn discovery_rejects_mismatched_metadata_issuer_and_accepts_loopback_server() {
+async fn discovery_rejects_mismatched_or_missing_issuer_and_accepts_loopback_server() {
     let server = MockServer::start().await;
     let uri = server.uri();
     Mock::given(method("GET"))
@@ -160,10 +204,32 @@ async fn discovery_rejects_mismatched_metadata_issuer_and_accepts_loopback_serve
         &CancellationToken::new(),
     )
     .await
-    .expect_err("mismatched issuer must fail discovery");
+    .err()
+    .expect("mismatched issuer must fail discovery");
     assert!(
         matches!(err, OAuthError::Discovery(msg) if msg.contains("does not match expected issuer"))
     );
+
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "authorization_endpoint": format!("{uri}/authorize"),
+            "token_endpoint": format!("{uri}/token")
+        })))
+        .mount(&server)
+        .await;
+
+    let err = discover_endpoints(
+        &reqwest::Client::new(),
+        &format!("{uri}/mcp"),
+        &OAuthConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .err()
+    .expect("missing issuer must fail discovery");
+    assert!(matches!(err, OAuthError::Discovery(msg) if msg.contains("missing required `issuer`")));
 
     server.reset().await;
     Mock::given(method("GET"))
@@ -176,7 +242,7 @@ async fn discovery_rejects_mismatched_metadata_issuer_and_accepts_loopback_serve
         .mount(&server)
         .await;
 
-    let meta = discover_endpoints(
+    let discovered = discover_endpoints(
         &reqwest::Client::new(),
         &format!("{uri}/mcp"),
         &OAuthConfig::default(),
@@ -184,12 +250,70 @@ async fn discovery_rejects_mismatched_metadata_issuer_and_accepts_loopback_serve
     )
     .await
     .expect("loopback http server with matching issuer and loopback endpoints succeeds");
-    assert_eq!(meta.token_endpoint, format!("{uri}/token"));
+    assert!(discovered.allow_loopback_http);
+    assert_eq!(discovered.metadata.token_endpoint, format!("{uri}/token"));
+}
+
+#[tokio::test]
+async fn silent_refresh_rejects_loopback_token_endpoint_for_remote_https_server() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "should-never-be-called",
+            "expires_in": 3600
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new().expect("tempdir");
+    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let mcp_url = "https://mcp.example.com/mcp";
+    let key = token_store_key(mcp_url, Some("cid"));
+    store
+        .save(
+            &key,
+            StoredToken {
+                access_token: "expired-access".to_owned(),
+                refresh_token: Some("refresh-tok".to_owned()),
+                expires_at: Some(1),
+                ttl_secs: Some(3600),
+                client_id: Some("cid".to_owned()),
+                client_secret: None,
+                token_endpoint: Some(format!("{uri}/token")),
+                scopes: None,
+            },
+        )
+        .await
+        .expect("seed expired token");
+
+    let provider = OAuthTokenProvider::new(
+        "remote",
+        mcp_url,
+        OAuthConfig {
+            client_id: Some("cid".to_owned()),
+            ..OAuthConfig::default()
+        },
+        reqwest::Client::new(),
+        store,
+    );
+
+    let err = provider
+        .get_token(&CancellationToken::new())
+        .await
+        .expect_err("remote https server must reject loopback http token_endpoint on refresh");
+    assert!(
+        matches!(err, McpError::AuthCommand { ref reason } if reason.contains("loopback http://")),
+        "expected loopback policy AuthCommand error, got: {err:?}"
+    );
 }
 
 #[tokio::test]
 async fn token_exchange_treats_zero_expires_in_as_immediately_expired() {
     let server = MockServer::start().await;
+    let uri = server.uri();
     Mock::given(method("POST"))
         .and(path("/token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -203,7 +327,7 @@ async fn token_exchange_treats_zero_expires_in_as_immediately_expired() {
     let parsed = exchange_authorization_code(
         &reqwest::Client::new(),
         &AuthCodeExchange {
-            token_endpoint: &format!("{}/token", server.uri()),
+            token_endpoint: &format!("{uri}/token"),
             code: "code-1",
             redirect_uri: "http://127.0.0.1:9999/callback",
             client_id: "cid",

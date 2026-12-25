@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use indoc::indoc;
 use ox_jsonrpc::{
     Notification, REQUEST_CANCELLED, Request, Response, RpcError, read_line, write_message,
@@ -558,8 +560,9 @@ async fn shutdown_plugin(
 async fn read_json<T: serde::de::DeserializeOwned>(
     reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
 ) -> T {
-    let line = read_line(reader)
+    let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader))
         .await
+        .expect("read line should not time out")
         .expect("read line should succeed")
         .expect("line should be present");
     serde_json::from_str(&line).expect("payload should deserialize")

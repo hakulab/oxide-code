@@ -230,16 +230,18 @@ async fn refresh_under_store_lock(
         .await
         .map_err(OAuthRefreshOutcome::Other)?;
 
-    let allow_loopback_http =
-        allows_loopback_http(server_url, oauth_config).map_err(OAuthRefreshOutcome::Other)?;
-    let token_endpoint = match current.token_endpoint.clone() {
-        Some(ep) => ep,
-        None => {
-            discover_endpoints(http_client, server_url, oauth_config, cancel)
-                .await
-                .map_err(OAuthRefreshOutcome::Other)?
-                .token_endpoint
-        }
+    let (token_endpoint, allow_loopback_http) = if let Some(ep) = current.token_endpoint.clone() {
+        let allow =
+            allows_loopback_http(server_url, oauth_config).map_err(OAuthRefreshOutcome::Other)?;
+        (ep, allow)
+    } else {
+        let discovered = discover_endpoints(http_client, server_url, oauth_config, cancel)
+            .await
+            .map_err(OAuthRefreshOutcome::Other)?;
+        (
+            discovered.metadata.token_endpoint,
+            discovered.allow_loopback_http,
+        )
     };
 
     match refresh_access_token(

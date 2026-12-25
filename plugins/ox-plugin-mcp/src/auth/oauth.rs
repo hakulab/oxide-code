@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use self::callback::wait_for_callback;
 use self::discovery::{
-    allows_loopback_http, discover_endpoints, register_client, validate_oauth_endpoint_url,
+    DiscoveredEndpoints, discover_endpoints, register_client, validate_oauth_endpoint_url,
 };
 pub(crate) use self::provider::OAuthTokenProvider;
 use self::token::{AuthCodeExchange, exchange_authorization_code};
@@ -131,8 +131,10 @@ where
         return Err(OAuthError::Cancelled);
     }
 
-    let allow_loopback_http = allows_loopback_http(server_url, oauth_config)?;
-    let metadata = discover_endpoints(http_client, server_url, oauth_config, cancel).await?;
+    let DiscoveredEndpoints {
+        metadata,
+        allow_loopback_http,
+    } = discover_endpoints(http_client, server_url, oauth_config, cancel).await?;
 
     if let Some(methods) = &metadata.code_challenge_methods_supported
         && !methods.iter().any(|m| m == "S256")

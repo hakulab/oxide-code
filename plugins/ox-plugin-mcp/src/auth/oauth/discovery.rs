@@ -41,6 +41,12 @@ pub(super) struct DynamicClientRegistrationResponse {
     pub(super) client_secret: Option<String>,
 }
 
+/// Discovered authorization server metadata paired with the resolved loopback-HTTP policy.
+pub(super) struct DiscoveredEndpoints {
+    pub(super) metadata: AuthorizationServerMetadata,
+    pub(super) allow_loopback_http: bool,
+}
+
 /// Validates that `raw` is a syntactically valid `https://` URL, or a loopback `http://` URL
 /// (`localhost`, `127.0.0.1`, `[::1]`) when `allow_loopback_http` is `true`.
 pub(super) fn validate_oauth_endpoint_url(
@@ -75,19 +81,19 @@ pub(super) fn validate_oauth_endpoint_url(
 
 /// Returns whether loopback `http://` OAuth endpoints are permitted for the configured server and
 /// optional explicit authorization server override.
+///
+/// Always validates `server_url`. When `oauth_config.authorization_server` is configured, it is
+/// validated and solely determines whether loopback `http://` endpoints are allowed.
 pub(super) fn allows_loopback_http(
     server_url: &str,
     oauth_config: &OAuthConfig,
 ) -> Result<bool, OAuthError> {
     let server = validate_oauth_endpoint_url(server_url, "server", true)?;
-    if is_loopback_http_url(&server) {
-        return Ok(true);
-    }
     if let Some(explicit) = &oauth_config.authorization_server {
         let auth_server = validate_oauth_endpoint_url(explicit, "authorization_server", true)?;
         return Ok(is_loopback_http_url(&auth_server));
     }
-    Ok(false)
+    Ok(is_loopback_http_url(&server))
 }
 
 fn is_loopback_http_url(url: &reqwest::Url) -> bool {
@@ -117,52 +123,37 @@ pub(super) async fn discover_endpoints(
     server_url: &str,
     oauth_config: &OAuthConfig,
     cancel: &CancellationToken,
-) -> Result<AuthorizationServerMetadata, OAuthError> {
+) -> Result<DiscoveredEndpoints, OAuthError> {
     let parsed_server = validate_oauth_endpoint_url(server_url, "server", true)?;
     let server_is_loopback_http = is_loopback_http_url(&parsed_server);
     let mut prm_scopes = None;
 
-    let (issuer, allow_loopback_http) = if let Some(explicit) = &oauth_config.authorization_server {
-        let parsed = validate_oauth_endpoint_url(explicit, "authorization_server", true)?;
-        (explicit.clone(), is_loopback_http_url(&parsed))
+    let issuer_url = if let Some(explicit) = &oauth_config.authorization_server {
+        validate_oauth_endpoint_url(explicit, "authorization_server", true)?
     } else if let Some(prm) =
         discover_protected_resource(http_client, &parsed_server, cancel).await?
     {
         prm_scopes = prm.scopes_supported;
-        let issuer = resolve_protected_resource_issuer(
+        resolve_protected_resource_issuer(
             &parsed_server,
             prm.authorization_servers,
             server_is_loopback_http,
-        )?;
-        let parsed =
-            validate_oauth_endpoint_url(&issuer, "authorization_server", server_is_loopback_http)?;
-        (issuer, is_loopback_http_url(&parsed))
+        )?
     } else {
-        (
-            parsed_server.origin().ascii_serialization(),
-            server_is_loopback_http,
-        )
+        origin_url(&parsed_server)?
     };
 
+    let allow_loopback_http = is_loopback_http_url(&issuer_url);
     let mut metadata =
-        discover_authorization_server(http_client, &issuer, allow_loopback_http, cancel).await?;
+        discover_authorization_server(http_client, &issuer_url, allow_loopback_http, cancel)
+            .await?;
     if metadata.scopes_supported.is_none() {
         metadata.scopes_supported = prm_scopes;
     }
-    Ok(metadata)
-}
-
-pub(super) fn resolve_protected_resource_issuer(
-    parsed_server: &reqwest::Url,
-    authorization_servers: Vec<String>,
-    allow_loopback_http: bool,
-) -> Result<String, OAuthError> {
-    if let Some(first_as) = authorization_servers.into_iter().next() {
-        validate_oauth_endpoint_url(&first_as, "authorization_server", allow_loopback_http)?;
-        Ok(first_as)
-    } else {
-        Ok(parsed_server.origin().ascii_serialization())
-    }
+    Ok(DiscoveredEndpoints {
+        metadata,
+        allow_loopback_http,
+    })
 }
 
 async fn discover_protected_resource(
@@ -190,15 +181,34 @@ async fn discover_protected_resource(
     Ok(None)
 }
 
+pub(super) fn resolve_protected_resource_issuer(
+    parsed_server: &reqwest::Url,
+    authorization_servers: Vec<String>,
+    allow_loopback_http: bool,
+) -> Result<reqwest::Url, OAuthError> {
+    if let Some(first_as) = authorization_servers.into_iter().next() {
+        validate_oauth_endpoint_url(&first_as, "authorization_server", allow_loopback_http)
+    } else {
+        origin_url(parsed_server)
+    }
+}
+
+fn origin_url(parsed_server: &reqwest::Url) -> Result<reqwest::Url, OAuthError> {
+    let origin = parsed_server.origin().ascii_serialization();
+    reqwest::Url::parse(&origin).map_err(|err| OAuthError::InvalidUrl {
+        label: "server",
+        reason: err.to_string(),
+    })
+}
+
 async fn discover_authorization_server(
     http_client: &reqwest::Client,
-    issuer: &str,
+    issuer: &reqwest::Url,
     allow_loopback_http: bool,
     cancel: &CancellationToken,
 ) -> Result<AuthorizationServerMetadata, OAuthError> {
-    let parsed = validate_oauth_endpoint_url(issuer, "authorization_server", allow_loopback_http)?;
-    let origin = parsed.origin().ascii_serialization();
-    let trimmed_path = parsed.path().trim_end_matches('/');
+    let origin = issuer.origin().ascii_serialization();
+    let trimmed_path = issuer.path().trim_end_matches('/');
 
     let mut candidates = Vec::new();
     if !trimmed_path.is_empty() && trimmed_path != "/" {
@@ -220,7 +230,7 @@ async fn discover_authorization_server(
         if let Some(meta) =
             fetch_json_optional::<AuthorizationServerMetadata>(http_client, url, cancel).await?
         {
-            validate_authorization_server_metadata(&meta, &parsed, allow_loopback_http)?;
+            validate_authorization_server_metadata(&meta, issuer, allow_loopback_http)?;
             return Ok(meta);
         }
     }
@@ -236,19 +246,27 @@ pub(super) fn validate_authorization_server_metadata(
     expected_issuer: &reqwest::Url,
     allow_loopback_http: bool,
 ) -> Result<(), OAuthError> {
-    if let Some(returned) = &meta.issuer {
-        let returned_url = reqwest::Url::parse(returned.trim()).map_err(|err| {
-            OAuthError::Discovery(format!(
-                "invalid authorization server metadata issuer `{returned}`: {err}"
-            ))
+    let returned = meta
+        .issuer
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            OAuthError::Discovery(
+                "authorization server metadata missing required `issuer` field".to_owned(),
+            )
         })?;
-        let actual = normalize_issuer_url(&returned_url);
-        let expected = normalize_issuer_url(expected_issuer);
-        if actual != expected {
-            return Err(OAuthError::Discovery(format!(
-                "authorization server metadata issuer `{returned}` does not match expected issuer `{expected}`"
-            )));
-        }
+    let returned_url = reqwest::Url::parse(returned).map_err(|err| {
+        OAuthError::Discovery(format!(
+            "invalid authorization server metadata issuer `{returned}`: {err}"
+        ))
+    })?;
+    let actual = normalize_issuer_url(&returned_url);
+    let expected = normalize_issuer_url(expected_issuer);
+    if actual != expected {
+        return Err(OAuthError::Discovery(format!(
+            "authorization server metadata issuer `{returned}` does not match expected issuer `{expected}`"
+        )));
     }
 
     validate_oauth_endpoint_url(

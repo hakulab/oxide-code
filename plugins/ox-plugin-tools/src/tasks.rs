@@ -397,23 +397,13 @@ impl BackgroundTaskStore {
         }
     }
 
-    /// Cancels a running background task matching `filter` and waits for its process group to
-    /// terminate.
+    /// Cancels a running background task matching `filter` and awaits process-group termination.
     pub(crate) async fn cancel_task(
         &self,
         task_id: &str,
         filter: TaskSessionFilter<'_>,
     ) -> CancelTaskOutcome {
-        let entry = {
-            let inner = lock_unpoisoned(&self.inner);
-            inner
-                .tasks
-                .get(task_id)
-                .filter(|entry| entry.matches_session(filter))
-                .cloned()
-        };
-
-        let Some(entry) = entry else {
+        let Some(entry) = self.get_entry(task_id, filter) else {
             return CancelTaskOutcome::NotFound;
         };
 
@@ -516,23 +506,13 @@ impl BackgroundTaskStore {
         }
     }
 
-    fn get_entry_for_session(
-        &self,
-        task_id: &str,
-        session_id: Option<&str>,
-    ) -> Option<Arc<TaskEntry>> {
+    fn get_entry(&self, task_id: &str, filter: TaskSessionFilter<'_>) -> Option<Arc<TaskEntry>> {
         let inner = lock_unpoisoned(&self.inner);
         inner
             .tasks
             .get(task_id)
-            .filter(|entry| entry.matches_session(TaskSessionFilter::Exact(session_id)))
+            .filter(|entry| entry.matches_session(filter))
             .cloned()
-    }
-
-    #[cfg(test)]
-    fn get_entry(&self, task_id: &str) -> Option<Arc<TaskEntry>> {
-        let inner = lock_unpoisoned(&self.inner);
-        inner.tasks.get(task_id).cloned()
     }
 }
 

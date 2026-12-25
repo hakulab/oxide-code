@@ -12,7 +12,7 @@ use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 
 /// Default per-request timeout for MCP server calls (30 seconds).
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-/// Default per-server startup timeout for connecting and discovering tools and prompts (30s).
+/// Default per-server startup timeout for connecting and discovery (30 seconds).
 const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 30_000;
 /// Default maximum number of paginated `tools/list` or `prompts/list` pages fetched per call.
 const DEFAULT_MAX_LIST_PAGES: usize = 64;
@@ -145,8 +145,7 @@ pub struct StdioServerConfig {
     /// Additional arguments appended after `command`.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Extra environment variables passed to the server process (values redacted in
-    /// [`fmt::Debug`]).
+    /// Extra environment variables passed to the server process (redacted in [`fmt::Debug`]).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Environment variables loaded from secret files whose trimmed UTF-8 contents provide values.
@@ -521,7 +520,8 @@ impl McpConfig {
         let detail = if configured.is_empty() {
             "no MCP servers are configured".to_owned()
         } else {
-            format!("configured servers: {}", configured.join(", "))
+            let names = configured.join(", ");
+            format!("configured servers: {names}")
         };
         format!("unknown MCP server `{server}` ({detail})")
     }

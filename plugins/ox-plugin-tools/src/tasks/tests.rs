@@ -99,7 +99,7 @@ async fn spawn_with_cancelled_request_starts_no_process() {
         .expect_err("reject cancelled spawn");
 
     assert!(matches!(err, ToolError::Cancelled));
-    assert!(store.get_entry("bash-1").is_none());
+    assert!(store.get_entry("bash-1", TaskSessionFilter::Any).is_none());
 }
 
 #[tokio::test]
@@ -376,7 +376,10 @@ async fn cancelling_spawn_context_cancels_background_bash_task() {
         output.content
     );
 
-    if let Some(entry) = inspect_ctx.tasks.get_entry(&task_id) {
+    if let Some(entry) = inspect_ctx
+        .tasks
+        .get_entry(&task_id, TaskSessionFilter::Any)
+    {
         _ = fs::remove_file(&entry.output_path);
     }
 }

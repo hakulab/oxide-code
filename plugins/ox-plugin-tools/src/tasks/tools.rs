@@ -116,7 +116,7 @@ pub(crate) async fn execute_output(
 
     let Some(entry) = ctx
         .tasks
-        .get_entry_for_session(task_id, ctx.session_id.as_deref())
+        .get_entry(task_id, TaskSessionFilter::Exact(ctx.session_id.as_deref()))
     else {
         return Err(ToolError::PreconditionFailed(format!(
             "unknown background task: {task_id}"

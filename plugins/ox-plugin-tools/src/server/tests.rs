@@ -683,9 +683,10 @@ async fn task_cancel_and_background_tools_enforce_session_isolation() {
         serde_json::from_value(cross_out_resp.into_result().expect("bash_output ok"))
             .expect("parse bash_output");
     assert!(cross_out.is_error);
+    let task_id = &task_a.task_id;
     assert_eq!(
         cross_out.content,
-        format!("unknown background task: {}", task_a.task_id)
+        format!("unknown background task: {task_id}")
     );
 
     send_rpc(

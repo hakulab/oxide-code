@@ -132,8 +132,7 @@ async fn http_connect_fails_fast_on_tls_error_with_extra_ca_certs_hint() {
     let accept_task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             accepts_hook.fetch_add(1, Ordering::SeqCst);
-            // Write plain HTTP bytes to a TLS client to trigger an immediate rustls handshake
-            // failure.
+            // Write plain HTTP bytes to trigger an immediate rustls handshake failure.
             _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
             drop(stream);
         }

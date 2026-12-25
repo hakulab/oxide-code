@@ -53,7 +53,7 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-- **`initialize`**: Reads `config.max_tokens` and returns a plugin manifest advertising `"compaction": true`, `capabilities.cancellation = true`, and protocol version `1`.
+- **`initialize`**: Reads `config.max_tokens` and returns a plugin manifest advertising `"compaction": true`, `capabilities.cancellation`, and protocol version `1`.
 - **`compaction/compact`**: Runs concurrently over bidirectional NDJSON-RPC 2.0, rejects empty `messages` without a `previous_summary`, resolves the system prompt, formats the transcript with fair tool-payload budgets plus optional focus and hook guidance, calls `host/complete` with cancellation forwarding, strips echoed wrappers, extracts file lists, and returns `{ summary, modified_files, read_files }` with plain Markdown prose and structured file arrays.
 - **`$/cancelRequest`**: Cancels an in-flight `compaction/compact` request, forwards `$/cancelRequest` to its pending `host/complete` call, and replies with JSON-RPC error `-32800` while keeping the server healthy for subsequent requests.
 - **`shutdown`**: Replies `{}` and exits cleanly.

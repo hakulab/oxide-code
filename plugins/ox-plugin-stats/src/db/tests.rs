@@ -40,36 +40,6 @@ fn resolve_db_path_prefers_config_path_and_ignores_empty() {
 }
 
 #[test]
-fn stats_store_rejects_future_schema_version() {
-    let dir = TempDir::new().expect("tempdir should be created");
-    let db_path = dir.path().join("future.db");
-    let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
-    conn.pragma_update(None, "user_version", 99)
-        .expect("set future user_version");
-    drop(conn);
-
-    let err = StatsStore::open(&db_path).expect_err("future schema version should fail");
-    assert!(matches!(
-        err,
-        StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
-    ));
-
-    let query_err = query_stats_report(&db_path, StatsRange::All, 0)
-        .expect_err("query_stats_report should reject future schema version");
-    assert!(matches!(
-        query_err,
-        StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
-    ));
-
-    let uninit_path = dir.path().join("uninitialized.db");
-    let conn = rusqlite::Connection::open(&uninit_path).expect("open empty sqlite");
-    drop(conn);
-    let empty = query_stats_report(&uninit_path, StatsRange::All, 0)
-        .expect("uninitialized db should return default report");
-    assert_eq!(empty, StatsReport::default());
-}
-
-#[test]
 fn stats_store_fresh_open_initializes_v2_schema() {
     let dir = TempDir::new().expect("tempdir should be created");
     let db_path = dir.path().join("fresh-v2.db");
@@ -206,6 +176,36 @@ fn stats_store_upgrades_partial_alpha_v1_schema_idempotently() {
             agent_profile: None,
         }]
     );
+}
+
+#[test]
+fn stats_store_rejects_future_schema_version() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("future.db");
+    let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+    conn.pragma_update(None, "user_version", 99)
+        .expect("set future user_version");
+    drop(conn);
+
+    let err = StatsStore::open(&db_path).expect_err("future schema version should fail");
+    assert!(matches!(
+        err,
+        StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
+    ));
+
+    let query_err = query_stats_report(&db_path, StatsRange::All, 0)
+        .expect_err("query_stats_report should reject future schema version");
+    assert!(matches!(
+        query_err,
+        StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
+    ));
+
+    let uninit_path = dir.path().join("uninitialized.db");
+    let conn = rusqlite::Connection::open(&uninit_path).expect("open empty sqlite");
+    drop(conn);
+    let empty = query_stats_report(&uninit_path, StatsRange::All, 0)
+        .expect("uninitialized db should return default report");
+    assert_eq!(empty, StatsReport::default());
 }
 
 #[test]

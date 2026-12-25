@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use tokio::process::Command;
-use tokio::sync::{RwLock, watch};
+use tokio::sync::RwLock;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::single_flight::SingleFlight;
+use crate::single_flight::{FlightWaiter, SingleFlight};
 
 /// Default cache time-to-live for command segment outputs.
 pub const DEFAULT_COMMAND_CACHE_TTL: Duration = Duration::from_secs(2);
@@ -113,14 +113,9 @@ impl CommandCache {
 
         let mut tasks = JoinSet::new();
         for cmd in pending {
-            let rx = self.start_or_join_refresh(cwd, &cmd).await;
+            let mut waiter = self.start_or_join_refresh(cwd, &cmd);
             tasks.spawn(async move {
-                let mut rx = rx;
-                let output = rx
-                    .wait_for(Option::is_some)
-                    .await
-                    .ok()
-                    .and_then(|val| val.clone().flatten());
+                let output = waiter.wait().await.flatten();
                 (cmd, output)
             });
         }
@@ -134,19 +129,13 @@ impl CommandCache {
         results
     }
 
-    async fn start_or_join_refresh(
-        &self,
-        cwd: &str,
-        cmd: &[String],
-    ) -> watch::Receiver<Option<Option<String>>> {
+    fn start_or_join_refresh(&self, cwd: &str, cmd: &[String]) -> FlightWaiter<Option<String>> {
         let key = (cwd.to_owned(), cmd.to_vec());
-        let entries = Arc::clone(&self.entries);
-        let ttl = self.ttl;
-        let timeout = self.timeout;
-        let task_key = key.clone();
-
-        self.in_flight
-            .start_or_join(key, async move {
+        self.in_flight.start_or_join(key, |task_key| {
+            let entries = Arc::clone(&self.entries);
+            let ttl = self.ttl;
+            let timeout = self.timeout;
+            async move {
                 let (work_dir, argv) = task_key;
                 let output = run_command(&work_dir, &argv, timeout).await;
                 let fetched_at = Instant::now();
@@ -161,8 +150,8 @@ impl CommandCache {
                     },
                 );
                 output
-            })
-            .await
+            }
+        })
     }
 }
 

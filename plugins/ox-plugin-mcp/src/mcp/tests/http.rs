@@ -592,7 +592,8 @@ async fn http_connect_enforces_startup_timeout_on_oauth_refresh() {
 
     let dir = TempDir::new().expect("tempdir");
     let store = TokenStore::new(dir.path().join("tokens.json"));
-    let mcp_url = format!("{}/mcp", server.uri());
+    let base_uri = server.uri();
+    let mcp_url = format!("{base_uri}/mcp");
     let key = token_store_key(&mcp_url, Some("cid"));
     store
         .save(
@@ -604,7 +605,7 @@ async fn http_connect_enforces_startup_timeout_on_oauth_refresh() {
                 ttl_secs: Some(3600),
                 client_id: Some("cid".to_owned()),
                 client_secret: None,
-                token_endpoint: Some(format!("{}/token", server.uri())),
+                token_endpoint: Some(format!("{base_uri}/token")),
                 scopes: None,
             },
         )

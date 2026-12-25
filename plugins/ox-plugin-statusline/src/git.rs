@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ox_sys::fs::normalize_lexical_path;
-use tokio::sync::{RwLock, watch};
+use tokio::sync::RwLock;
 use tokio::time::Instant;
 
 use crate::commands::run_bounded_command;
-use crate::single_flight::SingleFlight;
+use crate::single_flight::{FlightWaiter, SingleFlight};
 
 /// Freshness window during which cached Git status is returned without background refresh.
 const DEFAULT_GIT_FRESH_TTL: Duration = Duration::from_secs(2);
@@ -168,7 +168,7 @@ impl GitCache {
                 return entry.info;
             }
             if mtime_matches && age < self.max_stale {
-                _ = self.start_or_join_refresh(loc, show_untracked).await;
+                _ = self.start_or_join_refresh(loc, show_untracked);
                 return entry.info;
             }
             (age < self.max_stale).then_some(entry.info).flatten()
@@ -176,27 +176,25 @@ impl GitCache {
             None
         };
 
-        let mut rx = self.start_or_join_refresh(loc, show_untracked).await;
-        match tokio::time::timeout(cold_wait, rx.wait_for(Option::is_some)).await {
-            Ok(Ok(val)) => val.clone().flatten(),
+        let mut waiter = self.start_or_join_refresh(loc, show_untracked);
+        match tokio::time::timeout(cold_wait, waiter.wait()).await {
+            Ok(Some(info)) => info,
             _ => stale_fallback,
         }
     }
 
-    async fn start_or_join_refresh(
+    fn start_or_join_refresh(
         &self,
         loc: &GitRepoLocation,
         show_untracked: bool,
-    ) -> watch::Receiver<Option<Option<GitInfo>>> {
+    ) -> FlightWaiter<Option<GitInfo>> {
         let key = (loc.repo_root.clone(), show_untracked);
-        let entries = Arc::clone(&self.entries);
-        let max_stale = self.max_stale;
-        let cmd_timeout = self.cmd_timeout;
-        let loc = loc.clone();
-        let task_key = key.clone();
-
-        self.in_flight
-            .start_or_join(key, async move {
+        self.in_flight.start_or_join(key, |task_key| {
+            let entries = Arc::clone(&self.entries);
+            let max_stale = self.max_stale;
+            let cmd_timeout = self.cmd_timeout;
+            let loc = loc.clone();
+            async move {
                 let mtime = probe_git_mtime(&loc.git_dir);
                 let info = query_git_status(&loc, show_untracked, cmd_timeout).await;
                 let fetched_at = Instant::now();
@@ -212,8 +210,8 @@ impl GitCache {
                     },
                 );
                 info
-            })
-            .await
+            }
+        })
     }
 
     #[cfg(test)]

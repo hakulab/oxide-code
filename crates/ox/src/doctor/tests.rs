@@ -983,29 +983,6 @@ fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
     assert_eq!(empty_cmd.status, CheckStatus::Fail);
 }
 
-fn sample_guard_probe() -> PluginProbeResult {
-    PluginProbeResult {
-        config_name: "guard".to_owned(),
-        manifest_name: Some("ox-plugin-guard".to_owned()),
-        permission_classifier: true,
-        hooks: vec![
-            PluginHookSubscription {
-                event: HookEvent::PreToolUse,
-                matchers: vec!["bash".into()],
-                on_error: HookErrorPolicy::Block,
-                stage: None,
-            },
-            PluginHookSubscription {
-                event: HookEvent::PermissionRequest,
-                matchers: Vec::new(),
-                on_error: HookErrorPolicy::Allow,
-                stage: None,
-            },
-        ],
-        status: PluginProbeStatus::Ready,
-    }
-}
-
 #[test]
 fn check_hooks_deduplicates_subscriptions_and_reports_source_on_error_and_classifier() {
     let dir = TempDir::new().expect("tempdir");
@@ -1792,6 +1769,14 @@ fn resolve_stats_db_path_matches_plugin_precedence() {
 }
 
 #[test]
+fn stats_doctor_schema_version_matches_plugin_schema_version() {
+    assert_eq!(
+        EXPECTED_STATS_SCHEMA_VERSION,
+        ox_plugin_stats::CURRENT_SCHEMA_VERSION
+    );
+}
+
+#[test]
 fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema() {
     let missing = SqliteInspection {
         path: PathBuf::from("/tmp/missing.db"),
@@ -1999,19 +1984,34 @@ fn check_sandbox_with_probe_reports_each_backend_and_disabled_state() {
     assert!(disabled.summary.contains("disabled"));
 }
 
-#[test]
-fn stats_doctor_schema_version_matches_plugin_schema_version() {
-    assert_eq!(
-        EXPECTED_STATS_SCHEMA_VERSION,
-        ox_plugin_stats::CURRENT_SCHEMA_VERSION
-    );
-}
-
 fn check_config(
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
 ) -> (DiagnosticCheck, Option<LoadedConfig>) {
     check_config_with_bundled(config_path, default_config_path, &[], |_| None)
+}
+
+fn sample_guard_probe() -> PluginProbeResult {
+    PluginProbeResult {
+        config_name: "guard".to_owned(),
+        manifest_name: Some("ox-plugin-guard".to_owned()),
+        permission_classifier: true,
+        hooks: vec![
+            PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Block,
+                stage: None,
+            },
+            PluginHookSubscription {
+                event: HookEvent::PermissionRequest,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            },
+        ],
+        status: PluginProbeStatus::Ready,
+    }
 }
 
 fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {

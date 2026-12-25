@@ -412,18 +412,39 @@ mod tests {
         let runtime =
             SandboxRuntime::new(sample_spec(dir.path()), None).with_case_insensitive(true);
 
-        assert!(matches!(
-            runtime.check_write(&work.join(".GIT/hooks/pre-commit"), ".GIT/hooks/pre-commit"),
-            Err(ToolError::PreconditionFailed(_))
-        ));
-        assert!(matches!(
-            runtime.check_write(&work.join(".OX/config.toml"), ".OX/config.toml"),
-            Err(ToolError::PreconditionFailed(_))
-        ));
-        assert!(matches!(
-            runtime.check_read(&dir.path().join("SECRETS/id_ed25519"), "SECRETS/id_ed25519"),
-            Err(ToolError::PreconditionFailed(_))
-        ));
+        let git_err = runtime
+            .check_write(&work.join(".GIT/hooks/pre-commit"), ".GIT/hooks/pre-commit")
+            .expect_err("case-mismatched .git/hooks write must fail");
+        assert!(
+            matches!(git_err, ToolError::PreconditionFailed(ref msg) if msg.contains("read_only_subpaths")),
+            "expected read_only_subpaths error, got {git_err:?}"
+        );
+
+        let ox_err = runtime
+            .check_write(&work.join(".OX/config.toml"), ".OX/config.toml")
+            .expect_err("case-mismatched missing .ox write must fail");
+        assert!(
+            matches!(ox_err, ToolError::PreconditionFailed(ref msg) if msg.contains("read_only_subpaths")),
+            "expected read_only_subpaths error, got {ox_err:?}"
+        );
+
+        let secret_err = runtime
+            .check_read(&dir.path().join("SECRETS/id_ed25519"), "SECRETS/id_ed25519")
+            .expect_err("case-mismatched deny_read_paths read must fail");
+        assert!(
+            matches!(secret_err, ToolError::PreconditionFailed(ref msg) if msg.contains("deny_read_paths")),
+            "expected deny_read_paths error, got {secret_err:?}"
+        );
+
+        runtime
+            .check_write(&dir.path().join("WORK/src.rs"), "WORK/src.rs")
+            .expect("case-mismatched writable_roots write must be allowed");
+
+        let case_sensitive =
+            SandboxRuntime::new(sample_spec(dir.path()), None).with_case_insensitive(false);
+        case_sensitive
+            .check_write(&work.join(".OX/config.toml"), ".OX/config.toml")
+            .expect("case-sensitive runtime must permit missing case-mismatched subpath");
     }
 
     #[test]
