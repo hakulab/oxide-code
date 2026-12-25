@@ -223,9 +223,8 @@ fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Resu
 /// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW` and returns the open file
 /// only if it refers to a regular file.
 ///
-/// Rejects symlinks (mapping `ELOOP` to [`ErrorKind::InvalidInput`]) and non-regular files such as
-/// directories, FIFOs, or device nodes (returning [`ErrorKind::InvalidInput`]) without blocking on
-/// `open`.
+/// Rejects symlinks (mapping `ELOOP`) and non-regular files such as directories, FIFOs, or device
+/// nodes with [`ErrorKind::InvalidInput`] without blocking on `open`.
 pub fn open_regular_nofollow_nonblocking(path: &Path) -> io::Result<File> {
     open_regular_readonly(
         path,

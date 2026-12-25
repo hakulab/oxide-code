@@ -402,7 +402,6 @@ where
 {
     let initial_err = match connect(socket_path).await {
         Ok(stream) => return Some(unix_transport(stream)),
-
         Err(err) => err,
     };
 

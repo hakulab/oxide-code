@@ -1,5 +1,5 @@
 #!/bin/sh
-# Exercise process output capture with echo, closed stdin, or large stdout/stderr streams.
+# Exercise process output capture with echo, closed stdin, or large stdout / stderr streams.
 
 set -eu
 
