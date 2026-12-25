@@ -100,6 +100,7 @@ struct AnthropicSseParser {
     cache_write_tokens: u64,
     stop_reason: Option<StopReason>,
     active_tool_use: Option<ActiveToolUse>,
+    active_thinking_signature: Option<String>,
     saw_terminal: bool,
 }
 
@@ -164,6 +165,7 @@ impl AnthropicSseParser {
         content_block: AnthropicStartBlock,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
+        self.flush_active_thinking_signature(pending);
         self.active_tool_use = None;
         match content_block {
             AnthropicStartBlock::Text { text } => {
@@ -179,8 +181,19 @@ impl AnthropicSseParser {
                 signature,
             } => {
                 let text = thinking.unwrap_or_default();
-                if !text.is_empty() || signature.is_some() {
-                    pending.push_back(Ok(ResponseEvent::ReasoningDelta { text, signature }));
+                if let Some(sig) = signature.filter(|s| !s.is_empty()) {
+                    pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                        text,
+                        signature: Some(sig),
+                    }));
+                } else {
+                    self.active_thinking_signature = Some(String::new());
+                    if !text.is_empty() {
+                        pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                            text,
+                            signature: None,
+                        }));
+                    }
                 }
             }
 
@@ -225,10 +238,9 @@ impl AnthropicSseParser {
             }
 
             AnthropicDelta::SignatureDelta { signature } => {
-                pending.push_back(Ok(ResponseEvent::ReasoningDelta {
-                    text: String::new(),
-                    signature: Some(signature),
-                }));
+                self.active_thinking_signature
+                    .get_or_insert_with(String::new)
+                    .push_str(&signature);
             }
 
             AnthropicDelta::InputJsonDelta { partial_json } => {
@@ -245,6 +257,7 @@ impl AnthropicSseParser {
         &mut self,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
+        self.flush_active_thinking_signature(pending);
         if let Some(ActiveToolUse {
             id,
             name,
@@ -273,6 +286,20 @@ impl AnthropicSseParser {
                 }
                 Err(err) => pending.push_back(Err(err)),
             }
+        }
+    }
+
+    fn flush_active_thinking_signature(
+        &mut self,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        if let Some(signature) = self.active_thinking_signature.take()
+            && !signature.is_empty()
+        {
+            pending.push_back(Ok(ResponseEvent::ReasoningDelta {
+                text: String::new(),
+                signature: Some(signature),
+            }));
         }
     }
 

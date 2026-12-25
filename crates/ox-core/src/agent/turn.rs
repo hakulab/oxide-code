@@ -151,6 +151,9 @@ impl TurnAccumulator {
                     self.record_first_token();
                 }
                 self.flush_text();
+                if self.reasoning_sig.is_some() {
+                    self.flush_reasoning();
+                }
                 self.reasoning_buf.push_str(&text);
                 if signature.is_some() {
                     self.reasoning_sig = signature;

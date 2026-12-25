@@ -803,3 +803,61 @@ fn skips_unsigned_reasoning_and_omits_empty_messages() {
         ])
     );
 }
+
+#[tokio::test]
+async fn concatenates_split_signature_deltas_and_separates_consecutive_thinking_blocks() {
+    let chunk = indoc! {r#"
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"first thought"}}
+
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1-"}}
+
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"part-b"}}
+
+        data: {"type":"content_block_stop","index":0}
+
+        data: {"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+        data: {"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"second thought"}}
+
+        data: {"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"sig-2"}}
+
+        data: {"type":"content_block_stop","index":1}
+
+        data: {"type":"message_stop"}
+
+    "#};
+
+    let events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        AnthropicSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+
+    assert_eq!(
+        events,
+        vec![
+            ResponseEvent::ReasoningDelta {
+                text: "first thought".into(),
+                signature: None,
+            },
+            ResponseEvent::ReasoningDelta {
+                text: String::new(),
+                signature: Some("sig-1-part-b".into()),
+            },
+            ResponseEvent::ReasoningDelta {
+                text: "second thought".into(),
+                signature: None,
+            },
+            ResponseEvent::ReasoningDelta {
+                text: String::new(),
+                signature: Some("sig-2".into()),
+            },
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    );
+}
