@@ -1,5 +1,7 @@
 //! Pill-style statusline renderer.
 
+use unicode_width::UnicodeWidthStr as _;
+
 use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
     format_cost_label, format_dir_label, format_git_parts, format_mode_label, has_explicit_color,
@@ -10,13 +12,21 @@ use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{
     ContextThresholds, StatusLineConfig, StatusLineRow, StatusSegment, StatusSegmentKind,
 };
-use crate::protocol::{ResolvedTheme, SessionMode, TranscriptViewMode};
+use crate::protocol::{HitRegionAction, ResolvedTheme, SessionMode, TranscriptViewMode};
+
+struct PillSecondaryPart {
+    label: String,
+    pill_bg: Option<Color>,
+    body_style: Style,
+    action: Option<HitRegionAction>,
+}
 
 struct PillPayload {
     pill_bg: Option<Color>,
     body_style: Style,
     ansi_spans: Vec<StyledSpan>,
     override_style: Option<Style>,
+    secondary: Option<PillSecondaryPart>,
 }
 
 pub(super) fn render_pill_bar(
@@ -39,6 +49,14 @@ pub(super) fn render_pill_bar(
         ctx,
         layout,
         |segment| collect_pill_slot(segment, config, ctx, theme),
+        |slot| {
+            if slot.payload.secondary.take().is_some() {
+                slot.overhead = single_pill_overhead(ctx.ascii, slot.payload.pill_bg.is_some());
+                true
+            } else {
+                false
+            }
+        },
         |slots, _side| build_pill_side(slots, ctx, theme),
     )
 }
@@ -50,16 +68,30 @@ fn collect_pill_slot(
     theme: &ResolvedTheme,
 ) -> Option<CollectedSlot<PillPayload>> {
     let (label, payload) = render_pill_segment(segment, config, ctx, theme)?;
-    let overhead = if ctx.ascii || payload.pill_bg.is_some() {
-        2
-    } else {
-        0
-    };
+    let overhead = pill_slot_overhead(ctx.ascii, &payload);
     Some(CollectedSlot {
         label,
         overhead,
         payload,
     })
+}
+
+const fn single_pill_overhead(ascii: bool, has_bg: bool) -> usize {
+    if ascii || has_bg { 2 } else { 0 }
+}
+
+fn pill_slot_overhead(ascii: bool, payload: &PillPayload) -> usize {
+    let Some(secondary) = &payload.secondary else {
+        return single_pill_overhead(ascii, payload.pill_bg.is_some());
+    };
+    let extra = if ascii {
+        3
+    } else if payload.pill_bg.is_some() && secondary.pill_bg.is_some() {
+        4
+    } else {
+        1
+    };
+    extra + secondary.label.width()
 }
 
 fn render_pill_segment(
@@ -146,6 +178,8 @@ fn render_pill_segment(
         None => (default_bg, default_style),
     };
 
+    let secondary = render_pill_secondary(&segment.kind, ctx, theme);
+
     Some((
         label,
         PillPayload {
@@ -153,8 +187,37 @@ fn render_pill_segment(
             body_style,
             ansi_spans,
             override_style,
+            secondary,
         },
     ))
+}
+
+fn render_pill_secondary(
+    kind: &StatusSegmentKind,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) -> Option<PillSecondaryPart> {
+    match kind {
+        StatusSegmentKind::Model => ctx.reasoning_effort.map(|effort| {
+            let (sec_bg, sec_style) = neutral_pill_style(theme);
+            PillSecondaryPart {
+                label: effort.to_owned(),
+                pill_bg: sec_bg,
+                body_style: sec_style,
+                action: Some(HitRegionAction::SlashCommand {
+                    command: "/effort".to_owned(),
+                }),
+            }
+        }),
+        StatusSegmentKind::Mode
+        | StatusSegmentKind::Dir
+        | StatusSegmentKind::Git
+        | StatusSegmentKind::Context
+        | StatusSegmentKind::Cost
+        | StatusSegmentKind::Expanded
+        | StatusSegmentKind::Status
+        | StatusSegmentKind::Command(_) => None,
+    }
 }
 
 fn render_pill_context(
@@ -293,31 +356,118 @@ fn build_pill_side(
             payload.body_style,
             payload.override_style,
         );
-        bar.push_region(slot.action.as_ref(), |bar| {
-            if ctx.ascii {
-                let cap_style = bar_style.patch(theme.muted);
-                bar.push_span(StyledSpan::styled("[", cap_style));
-                bar.extend_spans(body_spans);
-                bar.push_span(StyledSpan::styled("]", cap_style));
-            } else if let Some(bg) = payload.pill_bg {
-                if ctx.nerd {
-                    let cap_style = bar_style.fg(bg);
-                    bar.push_span(StyledSpan::styled("\u{e0b6}", cap_style));
-                    bar.extend_spans(body_spans);
-                    bar.push_span(StyledSpan::styled("\u{e0b4}", cap_style));
-                } else {
-                    let pad_style = Style::default().bg(bg);
-                    bar.push_span(StyledSpan::styled(" ", pad_style));
-                    bar.extend_spans(body_spans);
-                    bar.push_span(StyledSpan::styled(" ", pad_style));
-                }
-            } else {
-                bar.extend_spans(body_spans);
-            }
-        });
+        if let Some(secondary) = &payload.secondary {
+            push_composite_pill(&mut bar, slot, body_spans, secondary, bar_style, ctx, theme);
+        } else {
+            push_single_pill(&mut bar, slot, body_spans, bar_style, ctx, theme);
+        }
     }
 
     bar
+}
+
+fn push_composite_pill(
+    bar: &mut RenderedBar,
+    slot: &SegmentSlot<PillPayload>,
+    body_spans: Vec<StyledSpan>,
+    secondary: &PillSecondaryPart,
+    bar_style: Style,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) {
+    if ctx.ascii {
+        let cap_style = bar_style.patch(theme.muted);
+        bar.push_region(slot.action.as_ref(), |bar| {
+            bar.push_span(StyledSpan::styled("[", cap_style));
+            bar.extend_spans(body_spans);
+        });
+        bar.push_span(StyledSpan::styled("|", cap_style));
+        bar.push_region(secondary.action.as_ref(), |bar| {
+            bar.push_span(StyledSpan::styled(
+                secondary.label.clone(),
+                secondary.body_style,
+            ));
+            bar.push_span(StyledSpan::styled("]", cap_style));
+        });
+    } else if let (Some(primary_bg), Some(secondary_bg)) = (slot.payload.pill_bg, secondary.pill_bg)
+    {
+        let primary_pad = Style::default().bg(primary_bg);
+        let secondary_pad = Style::default().bg(secondary_bg);
+        if ctx.nerd {
+            let left_cap = bar_style.fg(primary_bg);
+            let right_cap = bar_style.fg(secondary_bg);
+            bar.push_region(slot.action.as_ref(), |bar| {
+                bar.push_span(StyledSpan::styled("\u{e0b6}", left_cap));
+                bar.extend_spans(body_spans);
+                bar.push_span(StyledSpan::styled(" ", primary_pad));
+            });
+            bar.push_region(secondary.action.as_ref(), |bar| {
+                bar.push_span(StyledSpan::styled(" ", secondary_pad));
+                bar.push_span(StyledSpan::styled(
+                    secondary.label.clone(),
+                    secondary.body_style,
+                ));
+                bar.push_span(StyledSpan::styled("\u{e0b4}", right_cap));
+            });
+        } else {
+            bar.push_region(slot.action.as_ref(), |bar| {
+                bar.push_span(StyledSpan::styled(" ", primary_pad));
+                bar.extend_spans(body_spans);
+                bar.push_span(StyledSpan::styled(" ", primary_pad));
+            });
+            bar.push_region(secondary.action.as_ref(), |bar| {
+                bar.push_span(StyledSpan::styled(" ", secondary_pad));
+                bar.push_span(StyledSpan::styled(
+                    secondary.label.clone(),
+                    secondary.body_style,
+                ));
+                bar.push_span(StyledSpan::styled(" ", secondary_pad));
+            });
+        }
+    } else {
+        bar.push_region(slot.action.as_ref(), |bar| {
+            bar.extend_spans(body_spans);
+        });
+        bar.push_span(StyledSpan::styled(" ", bar_style));
+        bar.push_region(secondary.action.as_ref(), |bar| {
+            bar.push_span(StyledSpan::styled(
+                secondary.label.clone(),
+                secondary.body_style,
+            ));
+        });
+    }
+}
+
+fn push_single_pill(
+    bar: &mut RenderedBar,
+    slot: &SegmentSlot<PillPayload>,
+    body_spans: Vec<StyledSpan>,
+    bar_style: Style,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) {
+    bar.push_region(slot.action.as_ref(), |bar| {
+        if ctx.ascii {
+            let cap_style = bar_style.patch(theme.muted);
+            bar.push_span(StyledSpan::styled("[", cap_style));
+            bar.extend_spans(body_spans);
+            bar.push_span(StyledSpan::styled("]", cap_style));
+        } else if let Some(bg) = slot.payload.pill_bg {
+            if ctx.nerd {
+                let cap_style = bar_style.fg(bg);
+                bar.push_span(StyledSpan::styled("\u{e0b6}", cap_style));
+                bar.extend_spans(body_spans);
+                bar.push_span(StyledSpan::styled("\u{e0b4}", cap_style));
+            } else {
+                let pad_style = Style::default().bg(bg);
+                bar.push_span(StyledSpan::styled(" ", pad_style));
+                bar.extend_spans(body_spans);
+                bar.push_span(StyledSpan::styled(" ", pad_style));
+            }
+        } else {
+            bar.extend_spans(body_spans);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -328,11 +478,11 @@ mod tests {
     use insta::assert_snapshot;
     use unicode_width::UnicodeWidthStr as _;
 
-    use super::super::render_statusline_line;
-    use super::super::tests::{assert_no_pua_chrome, sample_input, strip_ansi};
+    use super::super::tests::{assert_no_pua_chrome, sample_input, slice_display_cols, strip_ansi};
+    use super::super::{render_statusline_line, render_statusline_output};
     use crate::color::{Effects, parse_ansi_spans, rgb};
     use crate::config::{StatusLineConfig, StatusSegment};
-    use crate::protocol::ThemeStyle;
+    use crate::protocol::{HitRegionAction, ThemeStyle};
 
     #[test]
     fn pill_mode_snapshots_unicode_nerd_and_ascii() {
@@ -488,5 +638,131 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn composite_model_effort_pill_renders_across_modes_and_drops_effort_when_narrow() {
+        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]);
+
+        // Missing or blank reasoning_effort emits only the single /model pill.
+        for effort in [None, Some("   ")] {
+            let mut input = sample_input();
+            input.reasoning_effort = effort.map(str::to_owned);
+            let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+            assert_eq!(strip_ansi(&out.lines[0]), " Test Model ");
+            assert_eq!(out.regions.len(), 1);
+            assert_eq!(
+                out.regions[0].action,
+                HitRegionAction::SlashCommand {
+                    command: "/model".to_owned(),
+                }
+            );
+        }
+
+        // Composite rendering across unicode, nerd, ascii, and no-bg modes.
+        let cases = [
+            (
+                "unicode",
+                false,
+                false,
+                false,
+                " Test Model  high ",
+                " Test Model ",
+                " high ",
+            ),
+            (
+                "nerd",
+                true,
+                false,
+                false,
+                "\u{e0b6}Test Model  high\u{e0b4}",
+                "\u{e0b6}Test Model ",
+                " high\u{e0b4}",
+            ),
+            (
+                "ascii",
+                false,
+                true,
+                false,
+                "[Test Model|high]",
+                "[Test Model",
+                "high]",
+            ),
+            (
+                "no-bg",
+                false,
+                false,
+                true,
+                "Test Model high",
+                "Test Model",
+                "high",
+            ),
+        ];
+
+        for (label, nerd, ascii, no_bg, expected_plain, expected_model, expected_effort) in cases {
+            let mut input = sample_input();
+            input.glyphs.nerd = nerd;
+            input.glyphs.ascii = ascii;
+            input.reasoning_effort = Some("high".to_owned());
+            if no_bg {
+                input.theme.selected = Some(ThemeStyle::default());
+                input.theme.border = Some(ThemeStyle::default());
+            }
+
+            let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+            let plain = strip_ansi(&out.lines[0]);
+            assert_eq!(plain, expected_plain, "case `{label}`");
+            if !nerd || ascii {
+                assert_no_pua_chrome(&plain);
+            }
+            assert_eq!(out.regions.len(), 2, "case `{label}`");
+            assert_eq!(
+                out.regions[0].action,
+                HitRegionAction::SlashCommand {
+                    command: "/model".to_owned(),
+                },
+                "case `{label}`"
+            );
+            assert_eq!(
+                slice_display_cols(&plain, out.regions[0].col, out.regions[0].width),
+                expected_model,
+                "case `{label}`"
+            );
+            assert_eq!(
+                out.regions[1].action,
+                HitRegionAction::SlashCommand {
+                    command: "/effort".to_owned(),
+                },
+                "case `{label}`"
+            );
+            assert_eq!(
+                slice_display_cols(&plain, out.regions[1].col, out.regions[1].width),
+                expected_effort,
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn composite_model_effort_pill_drops_effort_before_truncating_model() {
+        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]);
+
+        let mut narrow = sample_input();
+        narrow.reasoning_effort = Some("high".to_owned());
+        narrow.width = 14;
+        let out_narrow = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        assert_eq!(strip_ansi(&out_narrow.lines[0]), " Test Model ");
+        assert_eq!(out_narrow.regions.len(), 1);
+        assert_eq!(
+            out_narrow.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/model".to_owned(),
+            }
+        );
+
+        narrow.width = 8;
+        let out_truncated = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        assert_eq!(strip_ansi(&out_truncated.lines[0]), " Test … ");
+        assert_eq!(out_truncated.regions.len(), 1);
     }
 }

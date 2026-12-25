@@ -40,6 +40,7 @@ pub(super) fn render_powerline_bar(
                 payload,
             })
         },
+        |_| false,
         |slots, side| {
             let (chevron, thin_chevron) = match side {
                 Side::Left => left_chevrons,

@@ -18,6 +18,7 @@ pub(crate) fn format_dir(
     cwd: &str,
     home: Option<&Path>,
     git_root: Option<&Path>,
+    main_repo_root: Option<&Path>,
     config: DirConfig,
     ascii: bool,
 ) -> Option<String> {
@@ -28,11 +29,16 @@ pub(crate) fn format_dir(
     let path = Path::new(cwd);
 
     let raw = match config.style {
-        DirStyle::Basename => format_basename(path, home),
+        DirStyle::Basename => format_basename(path, home, git_root, main_repo_root),
         DirStyle::Fish => format_fish(path, home, config.max_depth, ascii),
-        DirStyle::RelativeToGit => {
-            format_relative_to_git(path, home, git_root, config.max_depth, ascii)
-        }
+        DirStyle::RelativeToGit => format_relative_to_git(
+            path,
+            home,
+            git_root,
+            main_repo_root,
+            config.max_depth,
+            ascii,
+        ),
         DirStyle::Full => format_full(path, home, config.max_depth, ascii),
     };
 
@@ -47,7 +53,23 @@ enum PathPrefix {
     Root,
 }
 
-fn format_basename(path: &Path, home: Option<&Path>) -> String {
+fn format_basename(
+    path: &Path,
+    home: Option<&Path>,
+    git_root: Option<&Path>,
+    main_repo_root: Option<&Path>,
+) -> String {
+    if let (Some(wt_root), Some(main_root)) = (git_root, main_repo_root)
+        && path
+            .strip_prefix(wt_root)
+            .is_ok_and(|rel| rel.as_os_str().is_empty())
+    {
+        return format_basename_plain(main_root, home);
+    }
+    format_basename_plain(path, home)
+}
+
+fn format_basename_plain(path: &Path, home: Option<&Path>) -> String {
     if ox_sys::fs::strip_home_prefix(path, home).is_some_and(|rel| rel.as_os_str().is_empty()) {
         return "~".to_owned();
     }
@@ -75,18 +97,20 @@ fn format_relative_to_git(
     path: &Path,
     home: Option<&Path>,
     git_root: Option<&Path>,
+    main_repo_root: Option<&Path>,
     max_depth: Option<usize>,
     ascii: bool,
 ) -> String {
     let Some(root) = git_root else {
-        return format_basename(path, home);
+        return format_basename_plain(path, home);
     };
     let Ok(rel) = path.strip_prefix(root) else {
-        return format_basename(path, home);
+        return format_basename_plain(path, home);
     };
 
-    let repo_name = root.file_name().map_or_else(
-        || root.to_string_lossy().into_owned(),
+    let display_root = main_repo_root.unwrap_or(root);
+    let repo_name = display_root.file_name().map_or_else(
+        || display_root.to_string_lossy().into_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
     let mut segments = vec![repo_name];
@@ -222,11 +246,73 @@ mod tests {
 
         for (cwd, expected) in cases {
             assert_eq!(
-                format_dir(cwd, home, None, cfg, false).as_deref(),
+                format_dir(cwd, home, None, None, cfg, false).as_deref(),
                 expected,
                 "cwd={cwd:?}"
             );
         }
+    }
+
+    #[test]
+    fn basename_and_relative_to_git_use_main_repo_root_for_linked_worktrees() {
+        let home = Some(Path::new("/home/user"));
+        let wt_root = Some(Path::new("/home/user/worktrees/feat-alpha"));
+        let main_root = Some(Path::new("/home/user/src/oxide-code"));
+
+        let basename_cfg = DirConfig::default();
+        assert_eq!(
+            format_dir(
+                "/home/user/worktrees/feat-alpha",
+                home,
+                wt_root,
+                main_root,
+                basename_cfg,
+                false
+            )
+            .as_deref(),
+            Some("oxide-code")
+        );
+        assert_eq!(
+            format_dir(
+                "/home/user/worktrees/feat-alpha/crates/ox-tui",
+                home,
+                wt_root,
+                main_root,
+                basename_cfg,
+                false
+            )
+            .as_deref(),
+            Some("ox-tui")
+        );
+
+        let rel_cfg = DirConfig {
+            style: DirStyle::RelativeToGit,
+            max_depth: None,
+        };
+        assert_eq!(
+            format_dir(
+                "/home/user/worktrees/feat-alpha",
+                home,
+                wt_root,
+                main_root,
+                rel_cfg,
+                false
+            )
+            .as_deref(),
+            Some("oxide-code")
+        );
+        assert_eq!(
+            format_dir(
+                "/home/user/worktrees/feat-alpha/crates/ox-tui",
+                home,
+                wt_root,
+                main_root,
+                rel_cfg,
+                false
+            )
+            .as_deref(),
+            Some("oxide-code/crates/ox-tui")
+        );
     }
 
     #[test]
@@ -247,7 +333,7 @@ mod tests {
 
         for (cwd, expected) in cases {
             assert_eq!(
-                format_dir(cwd, home, None, cfg, false).as_deref(),
+                format_dir(cwd, home, None, None, cfg, false).as_deref(),
                 Some(expected),
                 "cwd={cwd:?}"
             );
@@ -262,6 +348,7 @@ mod tests {
                 "/home/user/GitHub/org/oxide-code",
                 home,
                 None,
+                None,
                 depth_cfg,
                 false
             )
@@ -272,6 +359,7 @@ mod tests {
             format_dir(
                 "/home/user/GitHub/org/oxide-code",
                 home,
+                None,
                 None,
                 depth_cfg,
                 true
@@ -291,7 +379,15 @@ mod tests {
         };
 
         assert_eq!(
-            format_dir("/home/user/src/oxide-code", home, git_root, cfg, false).as_deref(),
+            format_dir(
+                "/home/user/src/oxide-code",
+                home,
+                git_root,
+                None,
+                cfg,
+                false
+            )
+            .as_deref(),
             Some("oxide-code")
         );
         assert_eq!(
@@ -299,6 +395,7 @@ mod tests {
                 "/home/user/src/oxide-code/crates/ox-tui",
                 home,
                 git_root,
+                None,
                 cfg,
                 false
             )
@@ -306,11 +403,11 @@ mod tests {
             Some("oxide-code/crates/ox-tui")
         );
         assert_eq!(
-            format_dir("/home/user/notes", home, None, cfg, false).as_deref(),
+            format_dir("/home/user/notes", home, None, None, cfg, false).as_deref(),
             Some("notes")
         );
         assert_eq!(
-            format_dir("/home/user", home, None, cfg, false).as_deref(),
+            format_dir("/home/user", home, None, None, cfg, false).as_deref(),
             Some("~")
         );
 
@@ -323,6 +420,7 @@ mod tests {
                 "/home/user/src/oxide-code/crates/ox-tui/src",
                 home,
                 git_root,
+                None,
                 depth_cfg,
                 false
             )
@@ -339,11 +437,11 @@ mod tests {
             max_depth: None,
         };
         assert_eq!(
-            format_dir("/home/user/src/app", home, None, cfg, false).as_deref(),
+            format_dir("/home/user/src/app", home, None, None, cfg, false).as_deref(),
             Some("~/src/app")
         );
         assert_eq!(
-            format_dir("/var/lib/app", home, None, cfg, false).as_deref(),
+            format_dir("/var/lib/app", home, None, None, cfg, false).as_deref(),
             Some("/var/lib/app")
         );
 
@@ -352,17 +450,18 @@ mod tests {
             max_depth: Some(3),
         };
         assert_eq!(
-            format_dir("/home/user/a/b/c", home, None, depth_cfg, false).as_deref(),
+            format_dir("/home/user/a/b/c", home, None, None, depth_cfg, false).as_deref(),
             Some("…/a/b/c")
         );
         assert_eq!(
-            format_dir("/home/user/a/b/c", home, None, depth_cfg, true).as_deref(),
+            format_dir("/home/user/a/b/c", home, None, None, depth_cfg, true).as_deref(),
             Some(".../a/b/c")
         );
 
         assert_eq!(
             format_dir(
                 concat!("/tmp/\x1b[31m", "app\tdir\n"),
+                None,
                 None,
                 None,
                 DirConfig::default(),
@@ -419,7 +518,7 @@ mod tests {
 
         for (label, cwd, home, cfg, expected) in cases {
             assert_eq!(
-                format_dir(cwd, home.map(Path::new), None, cfg, false).as_deref(),
+                format_dir(cwd, home.map(Path::new), None, None, cfg, false).as_deref(),
                 Some(expected),
                 "case `{label}`"
             );

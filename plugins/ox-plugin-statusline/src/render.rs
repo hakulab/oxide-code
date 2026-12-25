@@ -18,8 +18,8 @@ use crate::color::{
 };
 use crate::commands::CommandCache;
 use crate::config::{
-    ContextThresholds, DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow,
-    StatusLineStyle, StatusSegment, StatusSegmentKind,
+    ContextThresholds, DirConfig, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle,
+    StatusSegment, StatusSegmentKind,
 };
 use crate::dir::{current_home_dir, format_dir};
 use crate::git::{DEFAULT_GIT_COLD_WAIT, GitCache, GitInfo, ONCE_GIT_COLD_WAIT, find_git_repo};
@@ -31,6 +31,7 @@ use crate::protocol::{
 const YOLO_MODE_PRIORITY: i32 = 110;
 const DIR_NERD_ICON: &str = "\u{f024b}";
 const GIT_NERD_ICON: &str = "\u{e0a0}";
+const GIT_WORKTREE_NERD_ICON: &str = "\u{f062c}";
 
 /// Stateful statusline engine owning the shared [`CommandCache`] and Git status cache.
 #[derive(Debug, Clone)]
@@ -100,9 +101,7 @@ impl StatuslineEngine {
                 | StatusSegmentKind::Status => {}
             }
         }
-        let needs_git_root = needs_dir && config.dir.style == DirStyle::RelativeToGit;
-
-        let repo_loc = (needs_git || needs_git_root)
+        let repo_loc = (needs_git || needs_dir)
             .then(|| find_git_repo(Path::new(&input.cwd)))
             .flatten();
         let (command_outputs, git_info) =
@@ -116,8 +115,15 @@ impl StatuslineEngine {
                 }
             });
 
-        let git_root = needs_git_root
+        let git_root = needs_dir
             .then(|| repo_loc.as_ref().map(|loc| loc.repo_root.as_path()))
+            .flatten();
+        let main_repo_root = needs_dir
+            .then(|| {
+                repo_loc
+                    .as_ref()
+                    .and_then(|loc| loc.main_repo_root.as_deref())
+            })
             .flatten();
         let home = current_home_dir();
 
@@ -129,6 +135,7 @@ impl StatuslineEngine {
             git_info.as_ref(),
             home.as_deref(),
             git_root,
+            main_repo_root,
         ))
     }
 }
@@ -170,6 +177,7 @@ pub fn render_statusline_output_with_git(
         git_info,
         home.as_deref(),
         None,
+        None,
     )
 }
 
@@ -180,6 +188,7 @@ pub(crate) fn render_statusline_output_with_env(
     git_info: Option<&GitInfo>,
     home: Option<&Path>,
     git_root: Option<&Path>,
+    main_repo_root: Option<&Path>,
 ) -> StatusLineOutput {
     let rows = config.resolved_rows();
     render_rows_with_env(
@@ -190,9 +199,14 @@ pub(crate) fn render_statusline_output_with_env(
         git_info,
         home,
         git_root,
+        main_repo_root,
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper bundles pre-resolved environment and Git paths without extra allocation"
+)]
 fn render_rows_with_env(
     config: &StatusLineConfig,
     rows: &[StatusLineRow],
@@ -201,9 +215,15 @@ fn render_rows_with_env(
     git_info: Option<&GitInfo>,
     home: Option<&Path>,
     git_root: Option<&Path>,
+    main_repo_root: Option<&Path>,
 ) -> StatusLineOutput {
     let theme = crate::protocol::resolve_theme(&input.theme);
     let model_display = sanitize_plain_text(input.model_display());
+    let raw_effort = input.reasoning_effort.as_deref().map(sanitize_plain_text);
+    let reasoning_effort = raw_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty());
     let raw_status = sanitize_plain_text(&input.status);
     let status = ParsedStatus::parse(&raw_status);
     let separator = sanitize_plain_text(&input.glyphs.status_separator);
@@ -216,8 +236,10 @@ fn render_rows_with_env(
         cwd: &input.cwd,
         home,
         git_root,
+        main_repo_root,
         git_info,
         model_display: &model_display,
+        reasoning_effort,
         session_mode: input.session_mode,
         used_tokens: input.context.used_tokens,
         context_window: input.context.window_size,
@@ -279,8 +301,10 @@ struct RenderContext<'a> {
     cwd: &'a str,
     home: Option<&'a Path>,
     git_root: Option<&'a Path>,
+    main_repo_root: Option<&'a Path>,
     git_info: Option<&'a GitInfo>,
     model_display: &'a str,
+    reasoning_effort: Option<&'a str>,
     session_mode: Option<SessionMode>,
     used_tokens: u64,
     context_window: Option<u64>,
@@ -418,6 +442,7 @@ fn render_bar<T>(
     ctx: &RenderContext<'_>,
     layout: BarLayout,
     collect: impl Fn(&StatusSegment) -> Option<CollectedSlot<T>>,
+    shrink_slot: impl Fn(&mut SegmentSlot<T>) -> bool,
     build: impl Fn(&[SegmentSlot<T>], Side) -> RenderedBar,
 ) -> RenderedBar {
     let collect_slot = |segment: &StatusSegment| {
@@ -441,6 +466,7 @@ fn render_bar<T>(
             min_gap: layout.min_gap,
             ascii: ctx.ascii,
         },
+        shrink_slot,
     );
 
     let left = build(&left_slots, Side::Left);
@@ -489,27 +515,27 @@ fn effective_slot_priority(segment: &StatusSegment, ctx: &RenderContext<'_>) -> 
 }
 
 fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
-    match kind {
-        StatusSegmentKind::Context => Some(HitRegionAction::SlashCommand {
-            command: "/context".to_owned(),
-        }),
-        StatusSegmentKind::Cost => Some(HitRegionAction::SlashCommand {
-            command: "/stats".to_owned(),
-        }),
-        StatusSegmentKind::Model
-        | StatusSegmentKind::Mode
-        | StatusSegmentKind::Dir
-        | StatusSegmentKind::Git
+    let command = match kind {
+        StatusSegmentKind::Context => "/context",
+        StatusSegmentKind::Cost => "/stats",
+        StatusSegmentKind::Model => "/model",
+        StatusSegmentKind::Dir => "/resume",
+        StatusSegmentKind::Git => "/diff",
+        StatusSegmentKind::Mode
         | StatusSegmentKind::Expanded
         | StatusSegmentKind::Status
-        | StatusSegmentKind::Command(_) => None,
-    }
+        | StatusSegmentKind::Command(_) => return None,
+    };
+    Some(HitRegionAction::SlashCommand {
+        command: command.to_owned(),
+    })
 }
 
 fn fit_status_segments<T>(
     left: &mut Vec<SegmentSlot<T>>,
     right: &mut Vec<SegmentSlot<T>>,
     budget: FitBudget,
+    shrink_slot: impl Fn(&mut SegmentSlot<T>) -> bool,
 ) {
     if budget.available == 0 {
         left.clear();
@@ -543,11 +569,14 @@ fn fit_status_segments<T>(
 
     let last = if left.is_empty() { right } else { left };
     if last.len() == 1 && group_width(last, budget.sep_width) > budget.available {
-        if last[0].overhead >= budget.available {
-            last.clear();
-        } else {
-            let max_label = budget.available - last[0].overhead;
-            last[0].label = truncate_to_width(&last[0].label, max_label, budget.ascii);
+        while group_width(last, budget.sep_width) > budget.available && shrink_slot(&mut last[0]) {}
+        if group_width(last, budget.sep_width) > budget.available {
+            if last[0].overhead >= budget.available {
+                last.clear();
+            } else {
+                let max_label = budget.available - last[0].overhead;
+                last[0].label = truncate_to_width(&last[0].label, max_label, budget.ascii);
+            }
         }
     }
 }
@@ -789,7 +818,14 @@ const fn mode_accent_style(mode: SessionMode, theme: &ResolvedTheme) -> Option<S
 }
 
 fn format_dir_label(ctx: &RenderContext<'_>, config: DirConfig) -> Option<String> {
-    let path = format_dir(ctx.cwd, ctx.home, ctx.git_root, config, ctx.ascii)?;
+    let path = format_dir(
+        ctx.cwd,
+        ctx.home,
+        ctx.git_root,
+        ctx.main_repo_root,
+        config,
+        ctx.ascii,
+    )?;
     if !ctx.ascii && ctx.nerd {
         Some(format!("{DIR_NERD_ICON} {path}"))
     } else {
@@ -855,22 +891,7 @@ fn format_git_parts(
     config: GitConfig,
     ctx: &RenderContext<'_>,
 ) -> Option<FormattedGit> {
-    let mut branch = sanitize_plain_text(&info.branch).into_owned();
-    if branch.is_empty() {
-        return None;
-    }
-    if let Some(max_len) = config.max_branch_len {
-        branch = truncate_to_width(&branch, max_len.max(1), ctx.ascii);
-    }
-
-    let mut branch_part = if !ctx.ascii && ctx.nerd {
-        format!("{GIT_NERD_ICON} {branch}")
-    } else {
-        branch
-    };
-    if config.show_worktree && info.is_worktree {
-        branch_part.push_str(" [wt]");
-    }
+    let branch_part = format_git_branch_part(info, config, ctx)?;
 
     let mut parts = vec![GitPart {
         text: branch_part,
@@ -954,6 +975,52 @@ fn format_git_parts(
     }
 
     Some(FormattedGit { parts })
+}
+
+fn format_git_branch_part(
+    info: &GitInfo,
+    config: GitConfig,
+    ctx: &RenderContext<'_>,
+) -> Option<String> {
+    let raw_branch = sanitize_plain_text(&info.branch);
+    if raw_branch.is_empty() {
+        return None;
+    }
+    let show_wt = config.show_worktree && info.is_worktree;
+    let wt_name = show_wt
+        .then(|| {
+            info.worktree_name
+                .as_deref()
+                .map(sanitize_plain_text)
+                .map(|s| s.trim().to_owned())
+                .filter(|wt| {
+                    !wt.is_empty()
+                        && wt != raw_branch.as_ref()
+                        && raw_branch.rsplit('/').next() != Some(wt.as_str())
+                })
+        })
+        .flatten();
+
+    let branch = match config.max_branch_len {
+        Some(max_len) => truncate_to_width(&raw_branch, max_len.max(1), ctx.ascii),
+        None => raw_branch.into_owned(),
+    };
+    let body = match wt_name {
+        Some(wt) if ctx.ascii => format!("{wt} | {branch}"),
+        Some(wt) => format!("{wt} · {branch}"),
+        None => branch,
+    };
+    Some(if show_wt {
+        if !ctx.ascii && ctx.nerd {
+            format!("{GIT_WORKTREE_NERD_ICON} {body}")
+        } else {
+            format!("wt:{body}")
+        }
+    } else if !ctx.ascii && ctx.nerd {
+        format!("{GIT_NERD_ICON} {body}")
+    } else {
+        body
+    })
 }
 
 fn resolve_context_usage(

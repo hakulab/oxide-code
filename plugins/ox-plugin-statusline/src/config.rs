@@ -57,7 +57,7 @@ pub struct GitConfig {
     #[serde(default = "default_true")]
     pub show_untracked: bool,
     /// Show a linked worktree indicator when inside a secondary Git worktree.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default = "default_true")]
     pub show_worktree: bool,
     /// Optional maximum branch display width before truncation.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,7 +71,7 @@ impl Default for GitConfig {
             show_counts: true,
             show_ahead_behind: true,
             show_untracked: true,
-            show_worktree: false,
+            show_worktree: true,
             max_branch_len: None,
         }
     }
@@ -814,6 +814,22 @@ mod tests {
                 vec![StatusSegment::status()],
             )]
         );
+    }
+
+    #[test]
+    fn git_config_defaults_show_worktree_to_true() {
+        let default_git = GitConfig::default();
+        assert!(default_git.show_worktree);
+
+        let parsed: StatusLineConfig =
+            serde_json::from_value(json!({})).expect("parse empty statusline config");
+        assert!(parsed.git.show_worktree);
+
+        let disabled: StatusLineConfig = serde_json::from_value(json!({
+            "git": { "show_worktree": false }
+        }))
+        .expect("parse show_worktree=false");
+        assert!(!disabled.git.show_worktree);
     }
 
     #[test]

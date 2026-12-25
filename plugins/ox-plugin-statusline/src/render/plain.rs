@@ -38,6 +38,7 @@ pub(super) fn render_plain_bar(
                 payload,
             })
         },
+        |_| false,
         |slots, _side| build_plain_side(slots, ctx, theme),
     )
 }

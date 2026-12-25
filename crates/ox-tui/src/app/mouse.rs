@@ -14,7 +14,7 @@ use crate::hints::HINT_ID_COLLAPSED_TOOLS;
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{
     EntryViewerFooterAction, HitTarget, PluginViewFooterAction, ResumeFooterAction,
-    RewindFooterAction, TaskPreviewFooterAction,
+    RewindFooterAction, StatuslineSlashCommand, TaskPreviewFooterAction,
 };
 use crate::render::selection::{SelectionRange, clamp_to_rect, extract_selected_text};
 
@@ -769,12 +769,8 @@ impl App {
                 _ => None,
             };
         }
-        if matches!(hit, Some(HitTarget::StatuslineContext)) {
-            self.open_context_overlay();
-            return None;
-        }
-        if matches!(hit, Some(HitTarget::StatuslineStats)) {
-            return self.dispatch_statusline_stats();
+        if let Some(HitTarget::StatuslineCommand(cmd)) = hit {
+            return self.dispatch_statusline_command(cmd);
         }
         if matches!(hit, Some(HitTarget::TaskFinishedToggle)) {
             _ = self.toggle_finished_tasks_group();
@@ -857,10 +853,10 @@ impl App {
         }
     }
 
-    fn dispatch_statusline_stats(&mut self) -> Option<AppAction> {
+    fn dispatch_statusline_command(&mut self, cmd: StatuslineSlashCommand) -> Option<AppAction> {
         let prefix = self.command_prefix();
-        let command = format!("{prefix}stats");
-        let effect = self.dispatch_command(&command, prefix)?;
+        let input = format!("{prefix}{}", cmd.command_name());
+        let effect = self.dispatch_command(&input, prefix)?;
         self.apply_command_effect(effect)
     }
 

@@ -51,6 +51,41 @@ pub(crate) enum EntryViewerFooterAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatuslineSlashCommand {
+    Context,
+    Stats,
+    Model,
+    Effort,
+    Resume,
+    Diff,
+}
+
+impl StatuslineSlashCommand {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "/context" => Some(Self::Context),
+            "/stats" => Some(Self::Stats),
+            "/model" => Some(Self::Model),
+            "/effort" => Some(Self::Effort),
+            "/resume" => Some(Self::Resume),
+            "/diff" => Some(Self::Diff),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn command_name(self) -> &'static str {
+        match self {
+            Self::Context => "context",
+            Self::Stats => "stats",
+            Self::Model => "model",
+            Self::Effort => "effort",
+            Self::Resume => "resume",
+            Self::Diff => "diff",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitTarget {
     OverlaySurface,
     ConfirmButton(bool),
@@ -87,8 +122,7 @@ pub(crate) enum HitTarget {
     TaskFinishedToggle,
     NoticeBar,
     SessionModeBadge,
-    StatuslineContext,
-    StatuslineStats,
+    StatuslineCommand(StatuslineSlashCommand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

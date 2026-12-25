@@ -1,7 +1,8 @@
 //! Non-blocking Git status inspection and stale-while-revalidate cache for the `git` segment.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -50,6 +51,8 @@ pub struct GitInfo {
     pub conflicts: u32,
     /// Whether the checkout is a linked secondary worktree.
     pub is_worktree: bool,
+    /// Directory name of the linked secondary worktree, when inside one.
+    pub worktree_name: Option<String>,
 }
 
 /// Resolved repository paths discovered by walking ancestors for `.git`.
@@ -61,6 +64,8 @@ pub(crate) struct GitRepoLocation {
     pub(crate) git_dir: PathBuf,
     /// `true` when this checkout is a linked secondary worktree.
     pub(crate) is_worktree: bool,
+    /// Main repository working tree root for a linked secondary worktree, when non-bare.
+    pub(crate) main_repo_root: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +251,7 @@ pub(crate) fn find_git_repo(cwd: &Path) -> Option<GitRepoLocation> {
                 repo_root: ancestor.to_path_buf(),
                 git_dir: dot_git,
                 is_worktree: false,
+                main_repo_root: None,
             });
         }
 
@@ -269,17 +275,73 @@ pub(crate) fn find_git_repo(cwd: &Path) -> Option<GitRepoLocation> {
             } else {
                 ancestor.join(git_dir_path)
             };
-            let is_worktree = git_dir.join("commondir").is_file();
+            let commondir_path = git_dir.join("commondir");
+            let is_worktree = commondir_path.is_file();
+            let main_repo_root = if is_worktree {
+                resolve_main_repo_root(&git_dir, &commondir_path)
+            } else {
+                None
+            };
 
             return Some(GitRepoLocation {
                 repo_root: ancestor.to_path_buf(),
                 git_dir,
                 is_worktree,
+                main_repo_root,
             });
         }
     }
 
     None
+}
+
+fn resolve_main_repo_root(git_dir: &Path, commondir_path: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(commondir_path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_DOT_GIT_FILE_BYTES {
+        return None;
+    }
+    let content = std::fs::read_to_string(commondir_path).ok()?;
+    let raw = content.lines().next()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let common_path = Path::new(raw);
+    let joined = if common_path.is_absolute() {
+        common_path.to_path_buf()
+    } else {
+        git_dir.join(common_path)
+    };
+    let common_dir = normalize_lexical_path(&joined);
+    if common_dir.file_name() == Some(OsStr::new(".git")) {
+        common_dir
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+    } else {
+        None
+    }
+}
+
+fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut parts: Vec<Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => match parts.last() {
+                Some(Component::Normal(_)) => {
+                    _ = parts.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => parts.push(comp),
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => parts.push(comp),
+        }
+    }
+    let mut out = PathBuf::new();
+    for comp in parts {
+        out.push(comp.as_os_str());
+    }
+    out
 }
 
 fn probe_git_mtime(git_dir: &Path) -> GitMtimeStamp {
@@ -316,11 +378,23 @@ async fn query_git_status(
 
     let stdout = run_bounded_command(None, &argv, timeout, MAX_GIT_STDOUT_BYTES).await?;
     let text = String::from_utf8_lossy(&stdout);
-    parse_porcelain_v2(&text, loc.is_worktree)
+    let worktree_name = loc
+        .is_worktree
+        .then(|| {
+            loc.repo_root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .flatten();
+    parse_porcelain_v2(&text, loc.is_worktree, worktree_name)
 }
 
 /// Parses `git status --porcelain=v2 --branch` stdout into a [`GitInfo`] summary.
-pub(crate) fn parse_porcelain_v2(stdout: &str, is_worktree: bool) -> Option<GitInfo> {
+pub(crate) fn parse_porcelain_v2(
+    stdout: &str,
+    is_worktree: bool,
+    worktree_name: Option<String>,
+) -> Option<GitInfo> {
     let mut branch_oid: Option<&str> = None;
     let mut branch_head: Option<&str> = None;
     let mut ahead = 0_u32;
@@ -386,6 +460,7 @@ pub(crate) fn parse_porcelain_v2(stdout: &str, is_worktree: bool) -> Option<GitI
         untracked,
         conflicts,
         is_worktree,
+        worktree_name: if is_worktree { worktree_name } else { None },
     })
 }
 
@@ -416,7 +491,8 @@ pub(crate) mod tests {
             ! ignored.log
         "};
 
-        let info = parse_porcelain_v2(output, true).expect("parsed git info");
+        let info =
+            parse_porcelain_v2(output, true, Some("wt-feat".to_owned())).expect("parsed git info");
         assert_eq!(
             info,
             GitInfo {
@@ -428,8 +504,13 @@ pub(crate) mod tests {
                 untracked: 1,
                 conflicts: 1,
                 is_worktree: true,
+                worktree_name: Some("wt-feat".to_owned()),
             }
         );
+
+        let non_wt =
+            parse_porcelain_v2(output, false, Some("ignored".to_owned())).expect("parsed non-wt");
+        assert_eq!(non_wt.worktree_name, None);
     }
 
     #[test]
@@ -438,17 +519,17 @@ pub(crate) mod tests {
             # branch.oid abcdef1234567890
             # branch.head (detached)
         "};
-        let detached_info = parse_porcelain_v2(detached, false).expect("detached info");
+        let detached_info = parse_porcelain_v2(detached, false, None).expect("detached info");
         assert_eq!(detached_info.branch, "@abcdef1");
 
         let unborn = indoc! {"
             # branch.oid (initial)
             # branch.head main
         "};
-        let unborn_info = parse_porcelain_v2(unborn, false).expect("unborn info");
+        let unborn_info = parse_porcelain_v2(unborn, false, None).expect("unborn info");
         assert_eq!(unborn_info.branch, "(initial)");
 
-        assert_eq!(parse_porcelain_v2("", false), None);
+        assert_eq!(parse_porcelain_v2("", false, None), None);
     }
 
     #[test]
@@ -468,6 +549,7 @@ pub(crate) mod tests {
         assert_eq!(loc.repo_root, repo);
         assert_eq!(loc.git_dir, repo.join(".git"));
         assert!(!loc.is_worktree);
+        assert_eq!(loc.main_repo_root, None);
 
         let wt_git_dir = repo.join(".git/worktrees/feat");
         std::fs::create_dir_all(&wt_git_dir).expect("create worktree gitdir");
@@ -484,6 +566,7 @@ pub(crate) mod tests {
         assert_eq!(wt_loc.repo_root, worktree);
         assert_eq!(wt_loc.git_dir, worktree.join("../repo/.git/worktrees/feat"));
         assert!(wt_loc.is_worktree);
+        assert_eq!(wt_loc.main_repo_root.as_deref(), Some(repo.as_path()));
 
         let abs_worktree = root.path().join("wt-abs");
         std::fs::create_dir_all(&abs_worktree).expect("create abs worktree dir");
@@ -494,6 +577,24 @@ pub(crate) mod tests {
         assert_eq!(abs_loc.repo_root, abs_worktree);
         assert_eq!(abs_loc.git_dir, wt_git_dir);
         assert!(abs_loc.is_worktree);
+        assert_eq!(abs_loc.main_repo_root.as_deref(), Some(repo.as_path()));
+
+        let bare_repo = root.path().join("bare.git");
+        let bare_wt_git_dir = bare_repo.join("worktrees/feat");
+        std::fs::create_dir_all(&bare_wt_git_dir).expect("create bare worktree gitdir");
+        std::fs::write(bare_wt_git_dir.join("commondir"), "../..\n").expect("write bare commondir");
+        let bare_worktree = root.path().join("wt-bare");
+        std::fs::create_dir_all(&bare_worktree).expect("create bare worktree dir");
+        let bare_gitdir = bare_wt_git_dir.display();
+        std::fs::write(
+            bare_worktree.join(".git"),
+            format!("gitdir: {bare_gitdir}\n"),
+        )
+        .expect("write bare worktree .git file");
+        let bare_loc = find_git_repo(&bare_worktree).expect("find bare-repo worktree");
+        assert_eq!(bare_loc.repo_root, bare_worktree);
+        assert!(bare_loc.is_worktree);
+        assert_eq!(bare_loc.main_repo_root, None);
 
         let sub_git_dir = repo.join(".git/modules/sub");
         std::fs::create_dir_all(&sub_git_dir).expect("create submodule gitdir");
@@ -504,6 +605,7 @@ pub(crate) mod tests {
 
         let sub_loc = find_git_repo(&submodule).expect("find submodule");
         assert!(!sub_loc.is_worktree);
+        assert_eq!(sub_loc.main_repo_root, None);
 
         let malformed_child = repo.join("bad-child");
         std::fs::create_dir_all(&malformed_child).expect("create malformed child");
