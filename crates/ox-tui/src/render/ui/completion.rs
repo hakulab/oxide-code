@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::primitives::{bordered_block, list_item_prefix, visible_window};
+use super::primitives::{bordered_block, list_item_prefix};
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
@@ -15,9 +15,12 @@ use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
 pub(super) const MAX_COMPLETION_ROWS: usize = 8;
+const COMPLETION_SCROLLOFF: usize = 1;
+const MIN_DESC_COL_WIDTH: usize = 12;
 
 struct CompletionRowLayout {
     tag_col_width: usize,
+    prefix_width: usize,
     text_col_width: usize,
     inner_width: usize,
     show_source_tag: bool,
@@ -35,15 +38,35 @@ pub(super) fn render_completion_popup(
 ) {
     hits.push(area, HitTarget::CompletionPopup);
     let ascii = config.glyphs.is_ascii();
-    let block = bordered_block(Borders::TOP, false, ctx.theme.chrome.border, ascii, 0);
+    let visible_rows = usize::from(area.height.saturating_sub(1)).min(MAX_COMPLETION_ROWS);
+    let range = trigger.resolve_visible_range(visible_rows, COMPLETION_SCROLLOFF);
+
+    let mut block = bordered_block(Borders::TOP, false, ctx.theme.chrome.border, ascii, 0);
+    if trigger.candidates.len() > range.len() {
+        let up = if range.start > 0 {
+            if ascii { "^" } else { "↑" }
+        } else {
+            ""
+        };
+        let down = if range.end < trigger.candidates.len() {
+            if ascii { "v" } else { "↓" }
+        } else {
+            ""
+        };
+        let clamped_sel = trigger
+            .selected
+            .min(trigger.candidates.len().saturating_sub(1));
+        let pos = clamped_sel + 1;
+        let total = trigger.candidates.len();
+        let indicator = format!(" {up}{pos}/{total}{down} ");
+        block = block
+            .title_top(Line::from(Span::styled(indicator, ctx.theme.chrome.muted)).right_aligned());
+    }
+
     let inner = block.inner(area);
     hits.push_selectable(inner);
     frame.render_widget(block, area);
-    let range = visible_window(
-        trigger.candidates.len(),
-        trigger.selected,
-        MAX_COMPLETION_ROWS,
-    );
+
     let start = range.start;
     let visible = &trigger.candidates[range];
     let show_source_tag = trigger.candidates.first().is_some_and(|first| {
@@ -53,22 +76,43 @@ pub(super) fn render_completion_popup(
             .any(|candidate| candidate.source_tag != first.source_tag)
     });
     let nerd = config.glyphs.is_nerd();
-    let layout = CompletionRowLayout {
-        tag_col_width: if show_source_tag {
-            visible
-                .iter()
-                .map(|candidate| format_source_tag(candidate.source_tag, nerd).width())
-                .max()
-                .unwrap_or(0)
-        } else {
-            0
-        },
-        text_col_width: visible
+    let tag_col_width = if show_source_tag {
+        trigger
+            .candidates
             .iter()
-            .map(|candidate| crate::sanitize_body_line(&candidate.insert_text).width())
+            .map(|candidate| format_source_tag(candidate.source_tag, nerd).width())
             .max()
-            .unwrap_or(0),
-        inner_width: usize::from(inner.width),
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let raw_text_col_width = trigger
+        .candidates
+        .iter()
+        .map(|candidate| crate::sanitize_body_line(&candidate.insert_text).width())
+        .max()
+        .unwrap_or(0);
+    let inner_width = usize::from(inner.width);
+    let prefix_width = if show_source_tag {
+        2 + tag_col_width + 1
+    } else {
+        2
+    };
+    let remaining = inner_width.saturating_sub(prefix_width);
+    let has_any_description = trigger
+        .candidates
+        .iter()
+        .any(|candidate| !candidate.description.is_empty());
+    let text_col_width = if has_any_description && remaining > MIN_DESC_COL_WIDTH + 2 {
+        raw_text_col_width.min(remaining - MIN_DESC_COL_WIDTH - 2)
+    } else {
+        raw_text_col_width
+    };
+    let layout = CompletionRowLayout {
+        tag_col_width,
+        prefix_width,
+        text_col_width,
+        inner_width,
         show_source_tag,
         nerd,
         ascii,
@@ -111,12 +155,7 @@ fn fit_completion_row(
     let display_tag = layout
         .show_source_tag
         .then(|| format_source_tag(candidate.source_tag, layout.nerd));
-    let prefix_width = if layout.show_source_tag {
-        2 + layout.tag_col_width + 1
-    } else {
-        2
-    };
-    if prefix_width >= layout.inner_width {
+    if layout.prefix_width >= layout.inner_width {
         let raw = if let Some(tag) = display_tag {
             format!("{marker}{tag}")
         } else {
@@ -126,7 +165,7 @@ fn fit_completion_row(
         return Line::from(Span::styled(compact, row_style));
     }
 
-    let remaining = layout.inner_width - prefix_width;
+    let remaining = layout.inner_width - layout.prefix_width;
     let mut spans = vec![Span::styled(marker, row_style)];
     if let Some(tag) = display_tag {
         let tag_pad = " ".repeat(layout.tag_col_width.saturating_sub(tag.width()));
@@ -138,8 +177,9 @@ fn fit_completion_row(
         let fitted_text = truncate_to_width(&insert_text, remaining, layout.ascii);
         spans.push(Span::styled(fitted_text, row_style));
     } else {
-        let text_pad = " ".repeat(layout.text_col_width.saturating_sub(insert_text.width()));
-        spans.push(Span::styled(insert_text.into_owned(), row_style));
+        let fitted_text = truncate_to_width(&insert_text, layout.text_col_width, layout.ascii);
+        let text_pad = " ".repeat(layout.text_col_width.saturating_sub(fitted_text.width()));
+        spans.push(Span::styled(fitted_text, row_style));
         let desc_budget = remaining - layout.text_col_width - 2;
         let fitted_desc = truncate_to_width(&description, desc_budget, layout.ascii);
         spans.push(Span::styled(

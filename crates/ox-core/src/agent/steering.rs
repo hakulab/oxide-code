@@ -206,6 +206,27 @@ impl SteeringSender {
         state.queue.remove(idx)
     }
 
+    /// Upgrades all queued non-empty user steering messages in place to
+    /// [`SteeringMode::Interrupt`] and cancels the active turn token when at least one message was
+    /// promoted, preserving FIFO order and leaving peer mail untouched.
+    pub fn promote_user_interrupt(&self) -> bool {
+        let mut state = lock_unpoisoned(&self.state);
+        if state.closed {
+            return false;
+        }
+        let mut promoted = false;
+        for (msg, mode) in &mut state.queue {
+            if msg.origin == SteeringOrigin::User && !msg.is_empty() {
+                *mode = SteeringMode::Interrupt;
+                promoted = true;
+            }
+        }
+        if promoted {
+            state.cancel.cancel();
+        }
+        promoted
+    }
+
     /// Returns a FIFO snapshot of currently queued steering messages.
     pub fn snapshot(&self) -> Vec<SteeringMessage> {
         lock_unpoisoned(&self.state)

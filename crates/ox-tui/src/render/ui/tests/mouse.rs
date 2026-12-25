@@ -7,6 +7,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::compaction::{SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG};
 use ox_core::message::{ContentBlock, Message};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginTaskEvent, TaskStartedParams};
 use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::subagent::TeamEvent;
@@ -30,7 +31,7 @@ use crate::render::statusline::{
     HitRegionAction, RenderedStatusline, StatusLineOutput, SurfaceHitRegion, parse_ansi_lines,
 };
 use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, statusline_slot_width};
-use crate::style::config::LayoutSlot;
+use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
 use crate::test_support::{
     buffer_text, enqueue_bash_permission, find_text, spawn_subagent_event, try_find_text,
 };
@@ -3208,6 +3209,92 @@ fn drag_to_select_pauses_transcript_auto_follow_while_streaming() {
         copied,
         Some(AppAction::CopyToClipboard("initial-line-12".into()))
     );
+}
+
+#[test]
+fn jump_to_bottom_pill_tracks_unread_and_clicks_back_to_bottom_in_main_and_side_chat() {
+    let mut app = test_app();
+    for idx in 0..12 {
+        app.submit_user_message(format!("turn {idx}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(format!("reply {idx}")));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: Vec::new(),
+        });
+    }
+
+    app.handle_key(key(KeyCode::PageUp));
+    assert!(app.scroll() > 0);
+    let idle_buf = render_buffer(&app, 80, 16);
+    assert!(buffer_text(&idle_buf).contains("↓ Back to bottom"));
+
+    app.apply_agent_event(AgentEvent::TextDelta("streaming more".into()));
+    let stream_buf = render_buffer(&app, 80, 16);
+    assert!(buffer_text(&stream_buf).contains("↓ New output"));
+
+    app.apply_agent_event(AgentEvent::Error("boom".into()));
+    let unread_buf = render_buffer(&app, 80, 16);
+    let (pill_col, pill_row) = find_text(&unread_buf, "↓ 1 new message");
+
+    app.open_overlay(Overlay::info("Help", "Hidden pill", false));
+    let overlay_buf = render_buffer(&app, 80, 16);
+    assert!(!buffer_text(&overlay_buf).contains("↓ 1 new message"));
+    app.handle_key(key(KeyCode::Esc));
+
+    _ = render_buffer(&app, 80, 16);
+    assert_eq!(app.click(left_click(pill_col, pill_row)), None);
+    assert_eq!(app.scroll(), 0);
+    assert!(!app.scroll_state().has_unread());
+
+    app.open_side_chat(None, "Side".into(), Vec::new(), 0);
+    for idx in 0..10 {
+        app.push_side_system_message(format!("side line {idx}"));
+    }
+    app.handle_key(key(KeyCode::PageUp));
+    app.apply_side_chat_event(AgentEvent::TextDelta("side stream".into()));
+    let side_buf = render_buffer(&app, 120, 16);
+    let (side_col, side_row) = find_text(&side_buf, "↓ 1 new message");
+    assert_eq!(app.click(left_click(side_col, side_row)), None);
+    let side = app.side_chat().expect("side chat");
+    assert_eq!(side.scroll.offset(), 0);
+    assert!(!side.scroll.has_unread());
+}
+
+#[test]
+fn clicking_session_mode_badge_cycles_mode_across_border_styles_and_header() {
+    for border in [InputBorderStyle::TopBottom, InputBorderStyle::Rounded] {
+        let mut cfg = TuiConfig::default();
+        cfg.input.border = border;
+        let mut app = test_app().with_tui_config(cfg);
+        assert_eq!(app.session_mode(), SessionMode::Manual);
+
+        let buf = render_buffer(&app, 80, 14);
+        let (badge_col, badge_row) = find_text(&buf, " MANUAL ");
+        if border == InputBorderStyle::Rounded {
+            let corner_col = buf.area.width - 1;
+            assert_eq!(app.click(left_click(corner_col, badge_row)), None);
+            assert_eq!(app.session_mode(), SessionMode::Manual);
+        }
+
+        assert_eq!(
+            app.click(left_click(badge_col + 1, badge_row)),
+            Some(AppAction::SetSessionMode(SessionMode::Plan))
+        );
+        assert_eq!(app.session_mode(), SessionMode::Plan);
+    }
+
+    let mut header_cfg = TuiConfig::default();
+    header_cfg.input.border = InputBorderStyle::None;
+    header_cfg.layout.slots.insert(0, LayoutSlot::Header);
+    let mut header_app = test_app().with_tui_config(header_cfg);
+    let header_buf = render_buffer(&header_app, 80, 14);
+    let (badge_col, badge_row) = find_text(&header_buf, " MANUAL ");
+    assert_eq!(
+        header_app.click(left_click(badge_col + 1, badge_row)),
+        Some(AppAction::SetSessionMode(SessionMode::Plan))
+    );
+    assert_eq!(header_app.session_mode(), SessionMode::Plan);
 }
 
 fn left_down(col: u16, row: u16) -> MouseEvent {

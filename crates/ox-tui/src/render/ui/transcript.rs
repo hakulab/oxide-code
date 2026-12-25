@@ -14,9 +14,9 @@ use ox_core::plugin::TaskFinalState;
 use ox_protocol::tui::TranscriptViewMode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::disclosure::{
@@ -36,7 +36,9 @@ use crate::render::transcript_cache::{
     CachedActionHit, CachedCodeBlockHit, RenderedCachedEntry, TranscriptCacheSync,
     TranscriptRenderCache, TranscriptStyleView,
 };
-use crate::render::wrapping::{WrapOptions, truncate_spans_to_width, wrap_line, wrap_owned_line};
+use crate::render::wrapping::{
+    WrapOptions, truncate_spans_to_width, truncate_to_width, wrap_line, wrap_owned_line,
+};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::{RenderCtx, Theme};
 
@@ -83,6 +85,7 @@ pub(super) struct EntriesView<'a> {
     pub(super) surface: CodeBlockSurface,
     pub(super) copied_block: Option<CodeBlockId>,
     pub(super) pane_target: Option<HitTarget>,
+    pub(super) jump_pill_target: Option<HitTarget>,
     pub(super) pause_auto_follow: bool,
     pub(super) now: Instant,
 }
@@ -155,6 +158,70 @@ pub(super) fn render_entries(
 
     let visible = render_cache.collect_viewport(start, inner_height, area, hits);
     frame.render_widget(Paragraph::new(visible), area);
+
+    if let Some(pill_target) = view.jump_pill_target
+        && clamped_scroll > 0
+        && area.height >= 2
+        && area.width >= 8
+    {
+        render_jump_to_bottom_pill(view.scroll, pill_target, ctx, config, frame, area, hits);
+    }
+}
+
+fn render_jump_to_bottom_pill(
+    scroll: &ScrollState,
+    target: HitTarget,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let ascii = config.glyphs.is_ascii();
+    let arrow = if ascii { 'v' } else { '↓' };
+    let unread_entries = scroll.unread_entries();
+    let (label, style) = if unread_entries > 0 {
+        let noun = crate::pluralize(unread_entries, "message", "messages");
+        (
+            format!(" {arrow} {unread_entries} new {noun} "),
+            ctx.theme
+                .overlay
+                .title
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        )
+    } else if scroll.has_unread_stream() {
+        (
+            format!(" {arrow} New output "),
+            ctx.theme
+                .overlay
+                .title
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        )
+    } else {
+        (
+            format!(" {arrow} Back to bottom "),
+            ctx.theme.chrome.muted.add_modifier(Modifier::REVERSED),
+        )
+    };
+
+    let max_pill_w = usize::from(area.width.saturating_sub(1)).max(1);
+    let fitted = truncate_to_width(&label, max_pill_w, ascii);
+    let pill_w = u16::try_from(fitted.width())
+        .unwrap_or(area.width)
+        .min(area.width);
+    let right_pad = u16::from(area.width > pill_w);
+    let pill_x = area
+        .x
+        .saturating_add(area.width.saturating_sub(pill_w + right_pad));
+    let pill_y = area.y.saturating_add(area.height.saturating_sub(1));
+    let pill_rect = Rect::new(pill_x, pill_y, pill_w, 1);
+
+    frame.render_widget(Clear, pill_rect);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(fitted, style))),
+        pill_rect,
+    );
+    hits.push(pill_rect, target);
 }
 
 pub(super) fn render_transcript(
@@ -173,6 +240,8 @@ pub(super) fn render_transcript(
         .entries()
         .len()
         .saturating_sub(app.visible_entries().len());
+    let show_jump_pill =
+        !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
     render_entries(
         EntriesView {
             tracked: app.tracked_entries(),
@@ -188,6 +257,7 @@ pub(super) fn render_transcript(
             surface: CodeBlockSurface::Transcript,
             copied_block: app.copied_code_block(),
             pane_target: Some(HitTarget::TranscriptPane),
+            jump_pill_target: show_jump_pill.then_some(HitTarget::JumpToBottom),
             pause_auto_follow: app.is_selecting_text(),
             now: app.task_clock_now(),
         },

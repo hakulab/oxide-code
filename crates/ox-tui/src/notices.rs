@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 pub(crate) const DEFAULT_TOAST_DURATION: Duration = Duration::from_secs(5);
 
-/// Ordered from lowest to highest priority (`Error > Warn > Info`).
+/// Ordered from lowest to highest priority (`Error > Danger > Warn > Info`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoticeSeverity {
     Info,
     Warn,
+    Danger,
     Error,
 }
 
@@ -592,5 +593,30 @@ mod tests {
         assert!(center.prune_expired(base + Duration::from_secs(4)));
         assert!(center.is_empty());
         assert_eq!(center.next_expiry(), None);
+    }
+
+    #[test]
+    fn notice_severity_orders_danger_between_warn_and_error() {
+        assert!(NoticeSeverity::Info < NoticeSeverity::Warn);
+        assert!(NoticeSeverity::Warn < NoticeSeverity::Danger);
+        assert!(NoticeSeverity::Danger < NoticeSeverity::Error);
+
+        let base = Instant::now();
+        let mut center = NoticeCenter::new();
+        center.upsert_at(
+            Notice::new("warn", NoticeSeverity::Warn, "warn").with_urgent(true),
+            base,
+        );
+        center.upsert_at(
+            Notice::new("danger", NoticeSeverity::Danger, "danger").with_urgent(true),
+            base,
+        );
+        assert_eq!(center.primary().map(|n| n.key.as_str()), Some("danger"));
+
+        center.upsert_at(
+            Notice::new("error", NoticeSeverity::Error, "error").with_urgent(true),
+            base,
+        );
+        assert_eq!(center.primary().map(|n| n.key.as_str()), Some("error"));
     }
 }

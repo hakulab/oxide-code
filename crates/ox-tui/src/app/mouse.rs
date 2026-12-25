@@ -756,27 +756,7 @@ impl App {
             )
         };
         if inside_side {
-            _ = self.focus_side_chat();
-            if let Some(HitTarget::CodeBlockCopy(idx)) = hit {
-                return self.copy_code_block_hit(idx);
-            }
-            if let Some(HitTarget::TranscriptShowAll(idx)) = hit {
-                _ = self.open_entry_viewer(EntryViewerSource::SideChat, idx);
-                return None;
-            }
-            if let Some(HitTarget::TranscriptToggleEntry(idx)) = hit
-                && let Some(side) = self.side_chat.as_mut()
-            {
-                let is_tool_call = matches!(
-                    side.entries.get(idx),
-                    Some(TranscriptEntry::ToolCall { .. })
-                );
-                side.toggle_entry_expanded(idx);
-                if is_tool_call {
-                    self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
-                }
-            }
-            return None;
+            return self.handle_side_chat_click(hit);
         }
         if inside_diff {
             _ = self.focus_diff_pane();
@@ -802,6 +782,12 @@ impl App {
         }
         self.focus_composer();
         match hit {
+            Some(HitTarget::JumpToBottom) => {
+                self.transcript.scroll.scroll_to_bottom();
+            }
+            Some(HitTarget::SessionModeBadge) => {
+                return Some(self.cycle_session_mode());
+            }
             Some(HitTarget::WelcomeSession(idx))
                 if self.transcript.entries.is_empty()
                     && self.transcript.hidden_turns() == 0
@@ -838,6 +824,37 @@ impl App {
             _ => {}
         }
         None
+    }
+
+    fn handle_side_chat_click(&mut self, hit: Option<HitTarget>) -> Option<AppAction> {
+        _ = self.focus_side_chat();
+        match hit {
+            Some(HitTarget::SideChatJumpToBottom) => {
+                if let Some(side) = self.side_chat.as_mut() {
+                    side.scroll.scroll_to_bottom();
+                }
+                None
+            }
+            Some(HitTarget::CodeBlockCopy(idx)) => self.copy_code_block_hit(idx),
+            Some(HitTarget::TranscriptShowAll(idx)) => {
+                _ = self.open_entry_viewer(EntryViewerSource::SideChat, idx);
+                None
+            }
+            Some(HitTarget::TranscriptToggleEntry(idx)) => {
+                if let Some(side) = self.side_chat.as_mut() {
+                    let is_tool_call = matches!(
+                        side.entries.get(idx),
+                        Some(TranscriptEntry::ToolCall { .. })
+                    );
+                    side.toggle_entry_expanded(idx);
+                    if is_tool_call {
+                        self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn dispatch_statusline_stats(&mut self) -> Option<AppAction> {

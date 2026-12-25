@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::primitives::{bordered_block, format_session_mode_badge};
 use crate::app::{App, FocusTarget, NormalFocus};
 use crate::input::tokens::InlineTokenSpan;
-use crate::render::hit_map::HitMap;
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
 use crate::style::theme::RenderCtx;
@@ -176,8 +176,15 @@ pub(super) fn render_input(
     let mode_badge = app
         .visible_session_mode()
         .map(|mode| format_session_mode_badge(mode, ctx, ascii));
-    let content_area =
-        render_input_border(cfg.border, border_style, mode_badge, ascii, frame, area);
+    let content_area = render_input_border(
+        cfg.border,
+        border_style,
+        mode_badge,
+        ascii,
+        frame,
+        area,
+        hits,
+    );
     hits.push_selectable(content_area);
     let prompt_style = if active_chrome {
         ctx.theme.message.user_prefix
@@ -206,20 +213,34 @@ fn render_input_border(
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) -> Rect {
-    let mut block = match border {
-        InputBorderStyle::TopBottom => bordered_block(
-            Borders::TOP | Borders::BOTTOM,
-            false,
-            border_style,
-            ascii,
-            0,
+    let (mut block, left_inset, avail) = match border {
+        InputBorderStyle::TopBottom => (
+            bordered_block(
+                Borders::TOP | Borders::BOTTOM,
+                false,
+                border_style,
+                ascii,
+                0,
+            ),
+            0usize,
+            usize::from(area.width),
         ),
-        InputBorderStyle::Rounded => bordered_block(Borders::ALL, true, border_style, ascii, 1),
+        InputBorderStyle::Rounded => (
+            bordered_block(Borders::ALL, true, border_style, ascii, 1),
+            1usize,
+            usize::from(area.width.saturating_sub(2)),
+        ),
         InputBorderStyle::None => return area,
     };
     if let Some((label, style)) = mode_badge {
         block = block.title_top(Line::from(Span::styled(label, style)).right_aligned());
+        if area.height > 0 && avail > 0 {
+            let pill_w = label.width().min(avail);
+            let col_offset = left_inset + avail.saturating_sub(pill_w);
+            hits.push_row_span(area, 0, col_offset, pill_w, HitTarget::SessionModeBadge);
+        }
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);

@@ -50,6 +50,8 @@ pub struct ScrollState {
     scroll: Cell<u16>,
     viewport_height: Cell<u16>,
     last_max_scroll: Cell<Option<u16>>,
+    unread_entries: Cell<usize>,
+    has_unread_stream: Cell<bool>,
 }
 
 impl ScrollState {
@@ -59,6 +61,8 @@ impl ScrollState {
             scroll: Cell::new(0),
             viewport_height: Cell::new(0),
             last_max_scroll: Cell::new(None),
+            unread_entries: Cell::new(0),
+            has_unread_stream: Cell::new(false),
         }
     }
 
@@ -67,8 +71,58 @@ impl ScrollState {
         self.scroll.get()
     }
 
+    #[must_use]
+    pub fn is_scrolled_up(&self) -> bool {
+        self.scroll.get() > 0
+    }
+
     pub fn set_offset(&self, offset: u16) {
         self.scroll.set(offset);
+        if offset == 0 {
+            self.clear_unread();
+        }
+    }
+
+    pub fn scroll_to_bottom(&self) {
+        self.set_offset(0);
+    }
+
+    #[must_use]
+    pub fn unread_entries(&self) -> usize {
+        self.unread_entries.get()
+    }
+
+    #[must_use]
+    pub fn has_unread_stream(&self) -> bool {
+        self.has_unread_stream.get()
+    }
+
+    #[must_use]
+    pub fn has_unread(&self) -> bool {
+        self.unread_entries.get() > 0 || self.has_unread_stream.get()
+    }
+
+    pub fn clear_unread(&self) {
+        self.unread_entries.set(0);
+        self.has_unread_stream.set(false);
+    }
+
+    pub fn record_unread_delta(
+        &self,
+        prev_len: usize,
+        new_len: usize,
+        prev_rev: u64,
+        new_rev: u64,
+    ) {
+        if !self.is_scrolled_up() {
+            return;
+        }
+        if new_len > prev_len {
+            self.unread_entries
+                .set(self.unread_entries.get().saturating_add(new_len - prev_len));
+        } else if new_rev != prev_rev {
+            self.has_unread_stream.set(true);
+        }
     }
 
     /// Last rendered viewport inner height in lines, or `0` before the first frame.
@@ -88,12 +142,12 @@ impl ScrollState {
         } else {
             current.saturating_sub(lines)
         };
-        self.scroll.set(next);
+        self.set_offset(next);
     }
 
     pub fn clamp(&self, max_scroll: u16) -> u16 {
         let clamped = self.scroll.get().min(max_scroll);
-        self.scroll.set(clamped);
+        self.set_offset(clamped);
         clamped
     }
 
@@ -112,7 +166,7 @@ impl ScrollState {
     }
 
     pub fn reset(&self) {
-        self.scroll.set(0);
+        self.set_offset(0);
         self.last_max_scroll.set(None);
     }
 
@@ -1496,7 +1550,43 @@ impl ActivityState {
 
 #[cfg(test)]
 mod tests {
-    use super::{ExpandState, TopScrollState};
+    use super::{ExpandState, ScrollState, TopScrollState};
+
+    #[test]
+    fn scroll_state_unread_tracking_and_clearing() {
+        let scroll = ScrollState::new();
+        assert!(!scroll.is_scrolled_up());
+        assert!(!scroll.has_unread());
+
+        scroll.record_unread_delta(1, 3, 1, 3);
+        assert!(!scroll.has_unread());
+
+        scroll.scroll_by(4, true);
+        assert!(scroll.is_scrolled_up());
+
+        scroll.record_unread_delta(3, 3, 3, 4);
+        assert!(scroll.has_unread_stream());
+        assert_eq!(scroll.unread_entries(), 0);
+        assert!(scroll.has_unread());
+
+        scroll.record_unread_delta(3, 5, 4, 6);
+        assert_eq!(scroll.unread_entries(), 2);
+
+        scroll.scroll_to_bottom();
+        assert!(!scroll.is_scrolled_up());
+        assert!(!scroll.has_unread());
+
+        scroll.set_offset(3);
+        scroll.record_unread_delta(5, 6, 6, 7);
+        assert_eq!(scroll.unread_entries(), 1);
+        assert_eq!(scroll.clamp(0), 0);
+        assert!(!scroll.has_unread());
+
+        scroll.set_offset(2);
+        scroll.record_unread_delta(6, 7, 7, 8);
+        scroll.scroll_by(2, false);
+        assert!(!scroll.has_unread());
+    }
 
     #[test]
     fn top_scroll_reset_clears_stale_viewport_and_max_scroll() {

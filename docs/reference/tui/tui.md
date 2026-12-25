@@ -53,7 +53,7 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 
 In `"focus"` mode, contiguous completed tool calls and thinking blocks collapse into clickable summary rows while running tools, failed tools, and prose remain visible. Toggle focus mode interactively with `Ctrl+Shift+O` or `Alt+O` (`toggle-focus`).
 
-When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane. It adapts to narrow or short terminals, lets you click recent sessions in the current directory to resume them, disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
+When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane. Wide terminals center a bounded-width container optically while keeping rows left-aligned, and narrow or short terminals switch to a compact top-left view. You can click recent sessions in the current directory to resume them. The welcome screen disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
 
 ![Ephemeral startup welcome screen](../../assets/tui/welcome.webp)
 

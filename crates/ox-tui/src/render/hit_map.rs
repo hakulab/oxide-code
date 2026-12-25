@@ -72,8 +72,10 @@ pub(crate) enum HitTarget {
     TaskPreviewAction(TaskPreviewFooterAction),
     EntryViewerAction(EntryViewerFooterAction),
     TranscriptPane,
+    JumpToBottom,
     WelcomeSession(usize),
     SideChatPane,
+    SideChatJumpToBottom,
     DiffPane,
     DiffFileRow(usize),
     DiffScopeToggle,
@@ -84,6 +86,7 @@ pub(crate) enum HitTarget {
     TaskChip(usize),
     TaskFinishedToggle,
     NoticeBar,
+    SessionModeBadge,
     StatuslineContext,
     StatuslineStats,
 }

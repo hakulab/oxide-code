@@ -75,6 +75,8 @@ impl App {
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         let now = self.task_clock_now();
+        let prev_len = self.transcript.entries.len();
+        let prev_rev = self.transcript.entries.collection_rev();
         match apply_stream_event_to_entries(&mut self.transcript.entries, event, now) {
             Ok(StreamEntryUpdate::Streaming) => self.activity.set_busy(AppStatus::Streaming),
             Ok(StreamEntryUpdate::Thinking) => self.activity.set_busy(AppStatus::Thinking),
@@ -139,6 +141,12 @@ impl App {
                 | AgentEvent::ToolResult { .. },
             ) => unreachable!("streaming events handled above"),
         }
+        self.transcript.scroll.record_unread_delta(
+            prev_len,
+            self.transcript.entries.len(),
+            prev_rev,
+            self.transcript.entries.collection_rev(),
+        );
     }
 
     fn apply_steering_injected(&mut self, message: Message) {

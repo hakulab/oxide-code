@@ -1,7 +1,9 @@
 //! Unified configurable trigger router for slash commands, skills, and workspace files.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::Path;
 
 use ox_core::message::ContentBlock;
@@ -64,22 +66,25 @@ pub struct ActiveTrigger {
     pub query: String,
     pub candidates: Vec<TriggerCandidate>,
     pub selected: usize,
+    pub scroll_offset: Cell<usize>,
 }
 
 impl ActiveTrigger {
     /// Wraps around.
-    pub const fn select_next(&mut self) {
+    pub fn select_next(&mut self) {
         if self.candidates.is_empty() {
             self.selected = 0;
+            self.scroll_offset.set(0);
             return;
         }
         self.selected = (self.selected + 1) % self.candidates.len();
     }
 
     /// Wraps around.
-    pub const fn select_prev(&mut self) {
+    pub fn select_prev(&mut self) {
         if self.candidates.is_empty() {
             self.selected = 0;
+            self.scroll_offset.set(0);
             return;
         }
         self.selected = if self.selected == 0 {
@@ -87,6 +92,41 @@ impl ActiveTrigger {
         } else {
             self.selected - 1
         };
+    }
+
+    /// Updates `scroll_offset` to keep `selected` visible within `max_visible` rows with
+    /// `scrolloff` context rows and clear wrap-around boundaries, returning the visible range.
+    #[must_use]
+    pub(crate) fn resolve_visible_range(
+        &self,
+        max_visible: usize,
+        scrolloff: usize,
+    ) -> Range<usize> {
+        let len = self.candidates.len();
+        let window = len.min(max_visible);
+        if window == 0 {
+            self.scroll_offset.set(0);
+            return 0..0;
+        }
+        let max_offset = len - window;
+        let selected = self.selected.min(len - 1);
+        let mut offset = self.scroll_offset.get().min(max_offset);
+        if selected == 0 {
+            offset = 0;
+        } else if selected + 1 >= len {
+            offset = max_offset;
+        } else {
+            let eff_off = scrolloff.min((window - 1) / 2);
+            if selected < offset + eff_off {
+                offset = selected.saturating_sub(eff_off);
+            } else if selected + eff_off >= offset + window {
+                offset = (selected + eff_off + 1)
+                    .saturating_sub(window)
+                    .min(max_offset);
+            }
+        }
+        self.scroll_offset.set(offset);
+        offset..(offset + window)
     }
 
     #[must_use]
@@ -168,6 +208,7 @@ impl TriggerRouter {
             query: query.to_owned(),
             candidates,
             selected: 0,
+            scroll_offset: Cell::new(0),
         })
     }
 
@@ -523,11 +564,15 @@ fn is_wide_or_unicode_punctuation(ch: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use indoc::{formatdoc, indoc};
     use ox_core::skills::SkillRegistry;
     use tempfile::TempDir;
 
-    use super::{TriggerContext, TriggerRouter, collect_inline_skill_blocks};
+    use super::{
+        ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, collect_inline_skill_blocks,
+    };
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
     use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
@@ -1200,6 +1245,74 @@ mod tests {
         let files = super::collect_workspace_files(&symlink_root);
 
         assert_eq!(files, vec!["src/main.rs"]);
+    }
+
+    #[test]
+    fn active_trigger_stateful_scroll_and_wrap_around() {
+        let candidates: Vec<TriggerCandidate> = (0..12)
+            .map(|idx| TriggerCandidate {
+                label: format!("cmd-{idx}"),
+                insert_text: format!("/cmd-{idx}"),
+                description: format!("Desc {idx}"),
+                source_tag: "[cmd]",
+            })
+            .collect();
+        let mut trigger = ActiveTrigger {
+            prefix: '/',
+            start_byte: 0,
+            end_byte: 1,
+            query: String::new(),
+            candidates,
+            selected: 0,
+            scroll_offset: Cell::new(0),
+        };
+
+        assert_eq!(trigger.resolve_visible_range(8, 1), 0..8);
+
+        for _ in 0..6 {
+            trigger.select_next();
+            _ = trigger.resolve_visible_range(8, 1);
+        }
+        assert_eq!(trigger.selected, 6);
+        assert_eq!(trigger.scroll_offset.get(), 0);
+        assert_eq!(trigger.resolve_visible_range(8, 1), 0..8);
+
+        trigger.select_next();
+        assert_eq!(trigger.resolve_visible_range(8, 1), 1..9);
+        assert_eq!(trigger.selected, 7);
+        assert_eq!(trigger.scroll_offset.get(), 1);
+
+        for _ in 0..4 {
+            trigger.select_next();
+            _ = trigger.resolve_visible_range(8, 1);
+        }
+        assert_eq!(trigger.selected, 11);
+        assert_eq!(trigger.scroll_offset.get(), 4);
+        assert_eq!(trigger.resolve_visible_range(8, 1), 4..12);
+
+        trigger.select_next();
+        assert_eq!(trigger.resolve_visible_range(8, 1), 0..8);
+        assert_eq!(trigger.selected, 0);
+        assert_eq!(trigger.scroll_offset.get(), 0);
+
+        trigger.select_prev();
+        assert_eq!(trigger.resolve_visible_range(8, 1), 4..12);
+        assert_eq!(trigger.selected, 11);
+        assert_eq!(trigger.scroll_offset.get(), 4);
+
+        for _ in 0..7 {
+            trigger.select_prev();
+            _ = trigger.resolve_visible_range(8, 1);
+        }
+        assert_eq!(trigger.selected, 4);
+        assert_eq!(trigger.scroll_offset.get(), 3);
+        assert_eq!(trigger.resolve_visible_range(8, 1), 3..11);
+
+        // Out-of-range selected and scroll_offset clamp safely without overflow.
+        trigger.selected = usize::MAX;
+        trigger.scroll_offset.set(usize::MAX);
+        assert_eq!(trigger.resolve_visible_range(8, 1), 4..12);
+        assert_eq!(trigger.scroll_offset.get(), 4);
     }
 
     struct TestWorkspace {

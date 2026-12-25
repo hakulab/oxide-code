@@ -75,7 +75,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 | `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in persistent history, or focus the background task strip when on the last line with tasks present |
 | `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over persistent prompt history (`Tab` toggles current project / all projects)                                                        |
 | `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                            |
-| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering]                                                                                       |
+| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as [steering][Steering], or promote queued user messages immediately when the composer is empty               |
 | `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                         |
 
 ## Overlays and Completion
@@ -87,6 +87,8 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 - **Line kill**: `Ctrl+U`, `Ctrl+K`.
 
 ### Completion Popup
+
+Overflowing completion lists scroll with a top-border position indicator.
 
 | Key     | Description                                                                |
 | ------- | -------------------------------------------------------------------------- |
@@ -300,6 +302,8 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 | Transcript                                     | Click a session recap card                                               | Toggle the recap body (`Ctrl+O` resets the card to expanded)                                                |
 | Transcript, Side Chat, `/rewind`, Task preview | Click `[Show all N lines]` action                                        | Open the fullscreen entry viewer for that entry                                                             |
 | Transcript, Side Chat, Task preview            | Click code block header `copy` button                                    | Copy the fenced code block's raw text to the clipboard                                                      |
+| Transcript, Side Chat                          | Click jump-to-bottom pill                                                | Scroll immediately to the bottom of the pane and clear unread indicators when scrolled up                   |
+| Input border or header                         | Click session mode badge                                                 | Cycle the active [session mode][Permissions] (equivalent to `Shift+Tab`)                                    |
 | Welcome screen                                 | Click recent session row                                                 | Switch to and resume the clicked session in the current directory                                           |
 | `/rewind`, `/resume`                           | Double-click turn, session, or epoch                                     | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)           |
 | `/resume`                                      | Click fold chevron                                                       | Expand or collapse a session's child branches and archived epochs                                           |

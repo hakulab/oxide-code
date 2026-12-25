@@ -145,7 +145,7 @@ fn welcome_screen_click_recent_session_emits_switch_session_and_guards_stale_hit
 }
 
 #[test]
-fn welcome_screen_sanitizes_provider_and_model_display_name() {
+fn welcome_screen_sanitizes_model_display_name_and_omits_provider_prefix() {
     let app = App::new(concat!("\x1b[31m", "model\nname\t1", "\x1b[0m"))
         .with_provider(concat!("\x1b[32m", "provider\r\nname", "\x1b[0m"))
         .with_cwd("/repo/ox");
@@ -153,8 +153,12 @@ fn welcome_screen_sanitizes_provider_and_model_display_name() {
     let rendered = render_to_string(&app, 100, 18);
 
     assert!(
-        rendered.contains("provider name/model name 1"),
-        "welcome identity must sanitize provider and model:\n{rendered}"
+        rendered.contains("model name 1"),
+        "welcome identity must sanitize model display name:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("provider name/"),
+        "welcome identity must omit raw wire provider prefix:\n{rendered}"
     );
     assert!(
         !rendered.contains('\x1b'),
@@ -331,6 +335,27 @@ async fn welcome_screen_reflects_loaded_plugins() {
         rendered.contains("2 plugins · 0 skills"),
         "rendered:\n{rendered}"
     );
+}
+
+#[test]
+fn welcome_screen_centers_wide_container_and_anchors_compact_top_left() {
+    let app = welcome_app();
+
+    let wide_buf = render_buffer(&app, 120, 24);
+    let (wide_x, wide_y) = find_text(&wide_buf, "oxide-code v0.3.0");
+    assert_eq!(
+        wide_x, 20,
+        "120-col viewport should center 80-col container"
+    );
+    assert!(
+        wide_y > 0,
+        "wide tall viewport should apply optical top pad"
+    );
+
+    let compact_buf = render_buffer(&app, 64, 12);
+    let (compact_x, compact_y) = find_text(&compact_buf, "oxide-code v0.3.0");
+    assert_eq!(compact_x, 1);
+    assert_eq!(compact_y, 0);
 }
 
 #[test]

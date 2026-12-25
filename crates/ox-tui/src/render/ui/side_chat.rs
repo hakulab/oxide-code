@@ -229,6 +229,8 @@ fn render_side_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let show_jump_pill =
+        !app.is_selecting_text() && app.overlay().is_none() && app.active_trigger().is_none();
     render_entries(
         EntriesView {
             tracked: &side.entries,
@@ -248,6 +250,7 @@ fn render_side_transcript(
             surface: crate::app::CodeBlockSurface::SideChat,
             copied_block: app.copied_code_block(),
             pane_target: Some(HitTarget::SideChatPane),
+            jump_pill_target: show_jump_pill.then_some(HitTarget::SideChatJumpToBottom),
             pause_auto_follow: app.is_selecting_text(),
             now: app.task_clock_now(),
         },

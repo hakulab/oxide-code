@@ -144,6 +144,8 @@ impl SideChatState {
     }
 
     fn apply_agent_event_at(&mut self, event: AgentEvent, now: Instant) {
+        let prev_len = self.entries.len();
+        let prev_rev = self.entries.collection_rev();
         match apply_stream_event_to_entries(&mut self.entries, event, now) {
             Err(AgentEvent::Done {
                 reason,
@@ -211,6 +213,12 @@ impl SideChatState {
                 | AgentEvent::ToolResult { .. },
             ) => unreachable!("streaming events handled above"),
         }
+        self.scroll.record_unread_delta(
+            prev_len,
+            self.entries.len(),
+            prev_rev,
+            self.entries.collection_rev(),
+        );
     }
 
     pub fn interrupt(&mut self) {

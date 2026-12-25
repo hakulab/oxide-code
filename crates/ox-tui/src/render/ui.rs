@@ -39,6 +39,7 @@ use self::task_strip::{plan_task_strip_for_viewport, render_background_task_stri
 pub(crate) use self::transcript::is_focus_collapsible;
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::dismiss::DismissPolicy;
+use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::selection::apply_selection_highlight;
 use crate::render::statusline::{render_statusline_with_hits, statusline_height};
@@ -311,7 +312,7 @@ fn render_main_layout(
         match slot {
             ResolvedSlot::Configured(LayoutSlot::Header) => {
                 header_area = Some(area);
-                render_header(app, ctx, config, show_side_badge, frame, area);
+                render_header(app, ctx, config, show_side_badge, frame, area, hits);
             }
             ResolvedSlot::Configured(LayoutSlot::Transcript) => {
                 transcript::render_transcript(app, ctx, config, frame, area, hits);
@@ -330,7 +331,20 @@ fn render_main_layout(
                 render_system_status_row(activity_notice, ctx, ascii, frame, area, hits);
             }
             ResolvedSlot::PendingSteering => {
-                render_pending_steering(&pending_steering, ctx, ascii, frame, area);
+                let steer_hint = app
+                    .keymap()
+                    .sequences_for(CommandId::SteerInterrupt)
+                    .into_iter()
+                    .next()
+                    .map(|seq| format!("{seq} send now"));
+                render_pending_steering(
+                    &pending_steering,
+                    steer_hint.as_deref(),
+                    ctx,
+                    ascii,
+                    frame,
+                    area,
+                );
             }
             ResolvedSlot::BackgroundTaskStrip => {
                 if let Some(plan) = &task_strip_plan {

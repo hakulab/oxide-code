@@ -12,8 +12,8 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::primitives::{CHROME_LEFT_RAIL, format_session_mode_badge, inset_left};
 use crate::app::{
-    App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, YOLO_MODE_NOTICE_KEY,
-    format_attachment_label, format_elapsed_compact,
+    App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, format_attachment_label,
+    format_elapsed_compact,
 };
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
@@ -58,6 +58,7 @@ pub(super) fn render_header(
     show_side_badge: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let width = usize::from(area.width);
     if width == 0 {
@@ -146,7 +147,10 @@ pub(super) fn render_header(
     }
     if reserve_mode && let Some((text, style)) = mode_badge {
         spans.push(Span::raw(" "));
+        let col_offset: usize = spans.iter().map(Span::width).sum();
+        let pill_w = text.width();
         spans.push(Span::styled(text, style));
+        hits.push_row_span(area, 0, col_offset, pill_w, HitTarget::SessionModeBadge);
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -431,6 +435,7 @@ pub(super) fn pending_steering_height(queued: &[SteeringMessage]) -> u16 {
 
 pub(super) fn render_pending_steering(
     queued: &[SteeringMessage],
+    steer_hint: Option<&str>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
@@ -450,10 +455,24 @@ pub(super) fn render_pending_steering(
     };
 
     let mut lines = Vec::with_capacity(queued.len().min(MAX_PENDING_STEERING_ROWS));
-    for item in &queued[..visible_items] {
+    for (idx, item) in queued[..visible_items].iter().enumerate() {
         let row = format_pending_steering_row(item, ascii);
-        let fitted = truncate_to_width(&row, width, ascii);
-        lines.push(Line::from(Span::styled(fitted, style)));
+        let row_w = row.width();
+        if idx == 0
+            && let Some(hint) = steer_hint
+            && !hint.is_empty()
+            && row_w + 2 + hint.width() <= width
+        {
+            let gap = width - row_w - hint.width();
+            lines.push(Line::from(vec![
+                Span::styled(row, style),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(hint.to_owned(), style),
+            ]));
+        } else {
+            let fitted = truncate_to_width(&row, width, ascii);
+            lines.push(Line::from(Span::styled(fitted, style)));
+        }
     }
 
     if queued.len() > MAX_PENDING_STEERING_ROWS {
@@ -620,17 +639,16 @@ fn notice_indicator_and_styles<'a>(
 ) -> (&'a str, Style, Style) {
     let message_style = match notice.severity {
         NoticeSeverity::Error => ctx.theme.tool.error,
-        NoticeSeverity::Warn if notice.key == YOLO_MODE_NOTICE_KEY => ctx
-            .theme
-            .tool
-            .error
-            .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        NoticeSeverity::Danger => ctx.theme.tool.error.add_modifier(Modifier::BOLD),
         NoticeSeverity::Warn => ctx.theme.tool.running,
         NoticeSeverity::Info if notice.spinner => ctx.theme.overlay.title,
         NoticeSeverity::Info => ctx.theme.chrome.muted,
     };
     if notice.spinner {
-        let indicator_style = if notice.severity == NoticeSeverity::Error {
+        let indicator_style = if matches!(
+            notice.severity,
+            NoticeSeverity::Error | NoticeSeverity::Danger
+        ) {
             ctx.theme.tool.error
         } else {
             ctx.theme.tool.running
@@ -643,8 +661,8 @@ fn notice_indicator_and_styles<'a>(
     }
     let glyph = match notice.severity {
         NoticeSeverity::Error => config.glyphs.tool_error.as_str(),
-        NoticeSeverity::Warn if ascii => "!",
-        NoticeSeverity::Warn => "⚠",
+        NoticeSeverity::Danger | NoticeSeverity::Warn if ascii => "!",
+        NoticeSeverity::Danger | NoticeSeverity::Warn => "⚠",
         NoticeSeverity::Info if ascii => "*",
         NoticeSeverity::Info => "·",
     };

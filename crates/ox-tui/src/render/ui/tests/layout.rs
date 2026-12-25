@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{
@@ -2048,7 +2048,7 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
     assert_solid_badge(&app, " ⚠ YOLO ");
     assert_eq!(
         app.notices().primary().map(|notice| notice.severity),
-        Some(NoticeSeverity::Warn)
+        Some(NoticeSeverity::Danger)
     );
     let buf = render_buffer(&app, 100, 16);
     let yolo_screen = buffer_text(&buf);
@@ -2064,7 +2064,8 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
     for offset in [0, 2] {
         let cell = &buf[(x + offset, y)];
         assert_eq!(cell.style().fg, app.theme().tool.error.fg);
-        assert!(cell.modifier.contains(Modifier::BOLD | Modifier::REVERSED));
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        assert!(!cell.modifier.contains(Modifier::REVERSED));
     }
     assert!(yolo_screen.contains("Shift+Tab or /mode"));
 
@@ -2836,4 +2837,54 @@ fn floating_overlays_and_completion_adapt_to_custom_layout_slot_orders() {
         find_row(&popup_text, "/archive") >= 4,
         "completion popup must render below top input:\n{popup_text}"
     );
+}
+
+#[test]
+fn pending_steering_right_aligns_interrupt_hint_and_empty_ctrl_enter_promotes_queue() {
+    let mut app = test_app();
+    app.submit_user_message("initial".into(), Vec::new());
+    app.set_turn_started_at(None);
+    let (tx, mut rx) = steering_channel();
+    tx.send(SteeringMessage::text("follow up"), SteeringMode::Queue)
+        .expect("queue steering");
+    app.set_active_steering(Some(tx));
+
+    let buf = render_buffer(&app, 80, 14);
+    let (_, row_y) = find_text(&buf, "↳ Queued: follow up");
+    let queued_row = row_text(&buf, row_y);
+    assert!(
+        queued_row.ends_with("Ctrl+Enter send now"),
+        "expected right-aligned hint at end of queued row: {queued_row:?}"
+    );
+    assert_eq!(
+        queued_row.width(),
+        usize::from(buf.area.width),
+        "hint must end at the right edge of the viewport: {queued_row:?}"
+    );
+
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL)),
+        None
+    );
+    assert_eq!(
+        rx.try_recv(),
+        Some((SteeringMessage::text("follow up"), SteeringMode::Interrupt))
+    );
+}
+
+#[test]
+fn danger_notice_renders_bold_error_fg_without_reversed_or_special_key() {
+    let mut app = test_app();
+    app.notices_mut().upsert(Notice::new(
+        "custom.danger",
+        NoticeSeverity::Danger,
+        "destructive action armed",
+    ));
+
+    let buf = render_buffer(&app, 100, 14);
+    let (x, y) = find_text(&buf, "⚠ destructive action armed");
+    let cell = &buf[(x, y)];
+    assert_eq!(cell.style().fg, app.theme().tool.error.fg);
+    assert!(cell.modifier.contains(Modifier::BOLD));
+    assert!(!cell.modifier.contains(Modifier::REVERSED));
 }
