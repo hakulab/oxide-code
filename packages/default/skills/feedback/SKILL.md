@@ -34,16 +34,20 @@ File a bug report or feature request on `hakulab/oxide-code` with safe, redacted
 
 4. **Check for duplicate open issues.**
 
-   When `gh` is available and authenticated, search open issues with keywords from the report:
+   - When `gh` is available and authenticated, search open issues with keywords from the report:
 
-   ```bash
-   gh issue list \
-     --repo hakulab/oxide-code \
-     --state open \
-     --search "<keywords>" \
-     --limit 5 \
-     --json number,title,url
-   ```
+     ```bash
+     gh issue list \
+       --repo hakulab/oxide-code \
+       --state open \
+       --search "<keywords>" \
+       --limit 5 \
+       --json number,title,url
+     ```
+
+   - When `gh` is unavailable or unauthenticated, check for a configured GitHub MCP server with an issue search or listing tool (such as `search_issues` or `list_issues`), load its schema with `load_tool_schemas` if deferred, and search open issues on `hakulab/oxide-code`.
+
+   - If neither is available, skip duplicate search and continue to step 5.
 
    If a matching issue exists, show its number, title, and URL, and offer to comment on it.
 
@@ -82,4 +86,6 @@ File a bug report or feature request on `hakulab/oxide-code` with safe, redacted
        --body-file -
      ```
 
-   - When `gh` is unavailable or unauthenticated, print the Markdown body and a prefilled GitHub new-issue URL using the matching `template` and URL-encoded `title` and field IDs from step 5. Omit `logs` from the URL if it would exceed ~4000 characters, and ask the user to paste the redacted log excerpt from the printed body.
+   - When `gh` is unavailable or unauthenticated and a configured GitHub MCP server provides an issue-creation tool (such as `issue_write` or `create_issue`), load its schema with `load_tool_schemas` if deferred, and submit the approved title, label, and Markdown body to `hakulab/oxide-code`.
+
+   - When neither `gh` nor a GitHub MCP issue-creation tool is available, print the Markdown body and a prefilled GitHub new-issue URL using the matching `template` and URL-encoded `title` and field IDs from step 5. Omit `logs` from the URL if it would exceed ~4000 characters, and ask the user to paste the redacted log excerpt from the printed body.
