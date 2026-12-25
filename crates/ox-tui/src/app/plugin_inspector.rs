@@ -434,6 +434,7 @@ mod tests {
                 event: HookEvent::PreToolUse,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
             prompt_sections: vec![PromptSection::new("guide", "rules")],
             attachment_converters: vec!["application/pdf".into()],

@@ -26,7 +26,6 @@ pub(crate) fn format_dir(
     }
 
     let path = Path::new(cwd);
-    let home = home.filter(|h| !h.as_os_str().is_empty());
 
     let raw = match config.style {
         DirStyle::Basename => format_basename(path, home),
@@ -49,7 +48,7 @@ enum PathPrefix {
 }
 
 fn format_basename(path: &Path, home: Option<&Path>) -> String {
-    if home.is_some_and(|h| path == h) {
+    if ox_sys::fs::strip_home_prefix(path, home).is_some_and(|rel| rel.as_os_str().is_empty()) {
         return "~".to_owned();
     }
     if let Some(name) = path.file_name() {
@@ -105,9 +104,7 @@ fn format_full(path: &Path, home: Option<&Path>, max_depth: Option<usize>, ascii
 }
 
 fn split_display_path(path: &Path, home: Option<&Path>) -> (PathPrefix, Vec<String>) {
-    if let Some(home_path) = home
-        && let Ok(rel) = path.strip_prefix(home_path)
-    {
+    if let Some(rel) = ox_sys::fs::strip_home_prefix(path, home) {
         let mut segments = Vec::new();
         for comp in rel.components() {
             if let Component::Normal(part) = comp {
@@ -374,5 +371,58 @@ mod tests {
             .as_deref(),
             Some("app dir")
         );
+    }
+
+    #[test]
+    fn ignores_root_and_relative_home_while_keeping_literal_tilde_unprefixed() {
+        let full_cfg = DirConfig {
+            style: DirStyle::Full,
+            max_depth: None,
+        };
+        let fish_cfg = DirConfig {
+            style: DirStyle::Fish,
+            max_depth: None,
+        };
+        let cases = [
+            (
+                "root home basename",
+                "/",
+                Some("/"),
+                DirConfig::default(),
+                "/",
+            ),
+            (
+                "root home full",
+                "/var/log",
+                Some("/"),
+                full_cfg,
+                "/var/log",
+            ),
+            ("root home fish", "/var/log", Some("/"), fish_cfg, "/v/log"),
+            (
+                "relative home full",
+                "rel/home/src",
+                Some("rel/home"),
+                full_cfg,
+                "rel/home/src",
+            ),
+            ("literal tilde full", "~", None, full_cfg, "~"),
+            (
+                "literal tilde subpath full",
+                "~/sub",
+                None,
+                full_cfg,
+                "~/sub",
+            ),
+            ("literal tilde fish", "~", None, fish_cfg, "~"),
+        ];
+
+        for (label, cwd, home, cfg, expected) in cases {
+            assert_eq!(
+                format_dir(cwd, home.map(Path::new), None, cfg, false).as_deref(),
+                Some(expected),
+                "case `{label}`"
+            );
+        }
     }
 }

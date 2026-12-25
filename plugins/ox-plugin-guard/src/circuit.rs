@@ -64,6 +64,8 @@ enum CircuitState {
     },
     HalfOpen {
         failures: u32,
+        last_reason: String,
+        probe_in_flight: bool,
     },
 }
 
@@ -93,9 +95,25 @@ impl RuleCircuitBreaker {
         }
     }
 
+    /// Creates an empty circuit breaker with the same threshold and cooldown settings.
+    pub(crate) fn fresh(&self) -> Self {
+        Self::new(self.failure_threshold, self.cooldown)
+    }
+
     /// Clears all circuit state, typically after a configuration reload.
+    #[cfg(test)]
     pub(crate) fn reset(&mut self) {
         self.entries.clear();
+    }
+
+    /// Releases an in-flight half-open probe when the probing evaluation was cancelled.
+    pub(crate) fn release_probe(&mut self, key: &CircuitKey) {
+        if let Some(CircuitState::HalfOpen {
+            probe_in_flight, ..
+        }) = self.entries.get_mut(key)
+        {
+            *probe_in_flight = false;
+        }
     }
 
     /// Checks whether evaluation for `key` should proceed at `now`.
@@ -105,7 +123,23 @@ impl RuleCircuitBreaker {
         };
 
         match state {
-            CircuitState::Closed { .. } | CircuitState::HalfOpen { .. } => CircuitCheck::Allow,
+            CircuitState::Closed { .. } => CircuitCheck::Allow,
+            CircuitState::HalfOpen {
+                failures,
+                last_reason,
+                probe_in_flight,
+            } => {
+                if *probe_in_flight {
+                    CircuitCheck::Open {
+                        remaining: Duration::ZERO,
+                        failures: *failures,
+                        last_reason: last_reason.clone(),
+                    }
+                } else {
+                    *probe_in_flight = true;
+                    CircuitCheck::Allow
+                }
+            }
             CircuitState::Open {
                 opened_at,
                 failures,
@@ -114,8 +148,11 @@ impl RuleCircuitBreaker {
                 let elapsed = now.saturating_duration_since(*opened_at);
                 if elapsed >= self.cooldown {
                     let probe_failures = *failures;
+                    let probe_reason = last_reason.clone();
                     *state = CircuitState::HalfOpen {
                         failures: probe_failures,
+                        last_reason: probe_reason,
+                        probe_in_flight: true,
                     };
                     CircuitCheck::Allow
                 } else {
@@ -147,7 +184,7 @@ impl RuleCircuitBreaker {
             Some(CircuitState::Closed {
                 consecutive_failures,
             }) => (consecutive_failures.saturating_add(1), false),
-            Some(CircuitState::HalfOpen { failures } | CircuitState::Open { failures, .. }) => {
+            Some(CircuitState::HalfOpen { failures, .. } | CircuitState::Open { failures, .. }) => {
                 (failures.saturating_add(1), true)
             }
         };
@@ -272,5 +309,28 @@ mod tests {
 
         breaker.reset();
         assert_eq!(breaker.check(&key, now), CircuitCheck::Allow);
+    }
+
+    #[test]
+    fn half_open_allows_only_one_concurrent_probe_and_releases_on_cancel() {
+        let mut breaker = RuleCircuitBreaker::new(1, Duration::from_secs(60));
+        let key = CircuitKey::new(0, Some("s1"));
+        let t0 = Instant::now();
+
+        _ = breaker.record_failure(&key, "boom".into(), t0);
+        let t_probe = t0 + Duration::from_secs(60);
+
+        assert_eq!(breaker.check(&key, t_probe), CircuitCheck::Allow);
+        assert_eq!(
+            breaker.check(&key, t_probe),
+            CircuitCheck::Open {
+                remaining: Duration::ZERO,
+                failures: 1,
+                last_reason: "boom".into(),
+            }
+        );
+
+        breaker.release_probe(&key);
+        assert_eq!(breaker.check(&key, t_probe), CircuitCheck::Allow);
     }
 }

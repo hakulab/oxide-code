@@ -393,6 +393,7 @@ async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permis
                 event: HookEvent::PermissionRequest,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
             ..PluginManifest::new("ox-plugin-caller", "0.1.0")
         })
@@ -463,6 +464,7 @@ async fn workspace_host_callback_invoke_tool_runs_pre_tool_use_hooks_and_exclude
                 event: HookEvent::PreToolUse,
                 matchers: vec!["ok_tool".into()],
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
             ..PluginManifest::new("ox-plugin-caller", "0.1.0")
         })
@@ -570,6 +572,7 @@ async fn workspace_host_callback_invoke_subagent_strips_calling_plugin_and_disab
                 event: HookEvent::Stop,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
             ..PluginManifest::new("ox-plugin-guard", "0.1.0")
         })
@@ -1170,6 +1173,7 @@ async fn invoke_with_mid_hook_tool_swap(
                 event: HookEvent::PreToolUse,
                 matchers: vec![tool_name.into()],
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
             ..PluginManifest::new("ox-plugin-refresher", "0.1.0")
         })

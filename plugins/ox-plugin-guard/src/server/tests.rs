@@ -2,12 +2,12 @@ use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, Notification, REQUEST_CANCELLED, Request, Response, RpcError, read_line,
-    write_message,
+    CANCEL_REQUEST_METHOD, INVALID_PARAMS, Notification, REQUEST_CANCELLED, Request, Response,
+    RpcError, read_line, write_message,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
-    PluginHookResult, PluginManifest,
+    PermissionDecision, PermissionHookStage, PluginHookResult, PluginManifest,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
@@ -974,25 +974,31 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
     )
     .await;
 
-    let wait_resp: Response = serde_json::from_value(
-        tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
-            .await
-            .expect("PromptWait response should arrive"),
-    )
-    .expect("PromptWait response");
-    assert_eq!(wait_resp.id, json!(2));
+    let mut wait_resp = None;
+    let mut perm_resp = None;
+    for _ in 0..2 {
+        let resp: Response = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
+                .await
+                .expect("interleaved response should arrive"),
+        )
+        .expect("parse response");
+        if resp.id == json!(2) {
+            wait_resp = Some(resp);
+        } else if resp.id == json!(3) {
+            perm_resp = Some(resp);
+        } else {
+            panic!("unexpected response id: {}", resp.id);
+        }
+    }
+
+    let wait_resp = wait_resp.expect("PromptWait response");
     let wait_hook: PluginHookResult =
         serde_json::from_value(wait_resp.into_result().expect("PromptWait ok"))
             .expect("PromptWait hook result");
     assert!(!wait_hook.block);
 
-    let perm_resp: Response = serde_json::from_value(
-        tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
-            .await
-            .expect("interleaved PermissionRequest response should arrive"),
-    )
-    .expect("PermissionRequest response");
-    assert_eq!(perm_resp.id, json!(3));
+    let perm_resp = perm_resp.expect("PermissionRequest response");
     let perm_hook: PluginHookResult =
         serde_json::from_value(perm_resp.into_result().expect("PermissionRequest ok"))
             .expect("PermissionRequest hook result");
@@ -1549,6 +1555,323 @@ async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() 
     send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = true
+
+        [auto_classifier]
+        enabled = true
+        timeout_ms = 5000
+    "})
+    .expect("valid config");
+
+    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+
+    let mut host_in = BufReader::new(host_rx);
+    let mut host_out = host_tx;
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    let init_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
+    assert!(manifest.capabilities.cancellation);
+    assert!(manifest.capabilities.permission_classifier);
+    assert_eq!(manifest.hooks.len(), 2);
+    assert_eq!(manifest.hooks[0].stage, Some(PermissionHookStage::Policy));
+    assert_eq!(manifest.hooks[0].matchers, vec!["edit", "write"]);
+    assert_eq!(
+        manifest.hooks[1].stage,
+        Some(PermissionHookStage::Classifier)
+    );
+    assert_eq!(manifest.hooks[1].matchers, Vec::<String>::new());
+
+    // Fast policy check completes while slow classifier request is awaiting host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "classifier",
+                "cwd": dir.path(),
+                "session_id": "s1",
+                "tool_name": "bash",
+                "tool_input": { "command": "cargo test" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let slow_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("slow host/complete");
+    let slow_cb_id = slow_cb.id.expect("slow cb id");
+    assert_eq!(slow_cb.method, HOST_METHOD_COMPLETE);
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            3,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "policy",
+                "cwd": dir.path(),
+                "session_id": "s1",
+                "tool_name": "edit",
+                "tool_input": { "path": "src/lib.rs" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let fast_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("fast policy response");
+    assert_eq!(fast_resp.id, json!(3));
+    let fast_result: PluginHookResult =
+        serde_json::from_value(fast_resp.into_result().expect("fast ok")).expect("hook result");
+    assert_eq!(
+        fast_result
+            .hook_specific_output
+            .and_then(|o| o.permission_decision),
+        Some(PermissionDecision::Allow)
+    );
+
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            slow_cb_id,
+            json!({ "content": r#"{"decision":"allow","reason":"safe test"}"# }),
+        ),
+    )
+    .await;
+    let slow_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("slow classifier response");
+    assert_eq!(slow_resp.id, json!(2));
+
+    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn permission_stage_isolates_policy_from_classifier_in_both_directions() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = true
+
+        [auto_classifier]
+        enabled = true
+        timeout_ms = 5000
+    "})
+    .expect("valid config");
+
+    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+
+    let mut host_in = BufReader::new(host_rx);
+    let mut host_out = host_tx;
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+
+    // Policy stage with out-of-workspace path (file_edits returns None) skips host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "policy",
+                "cwd": dir.path(),
+                "tool_name": "edit",
+                "tool_input": { "path": "/outside/workspace/file.rs" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let policy_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("policy response");
+    assert_eq!(policy_resp.id, json!(2));
+    let policy_res: PluginHookResult =
+        serde_json::from_value(policy_resp.into_result().expect("policy ok")).expect("result");
+    assert_eq!(policy_res, PluginHookResult::default());
+
+    // Classifier stage on an in-workspace edit skips file_edits and invokes host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(
+            3,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "classifier",
+                "cwd": dir.path(),
+                "tool_name": "edit",
+                "tool_input": { "path": "src/lib.rs" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("classifier host/complete");
+    assert_eq!(cb.method, HOST_METHOD_COMPLETE);
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            cb.id.expect("cb id"),
+            json!({ "content": r#"{"decision":"ask","reason":"classifier check"}"# }),
+        ),
+    )
+    .await;
+    let cls_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("classifier response");
+    assert_eq!(cls_resp.id, json!(3));
+    let cls_res: PluginHookResult =
+        serde_json::from_value(cls_resp.into_result().expect("classifier ok")).expect("result");
+    assert_eq!(
+        cls_res
+            .hook_specific_output
+            .and_then(|o| o.permission_decision),
+        Some(PermissionDecision::Ask)
+    );
+
+    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on_error() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = true
+    "})
+    .expect("valid config");
+
+    let (mut host_out, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let mut host_in = BufReader::new(host_rx);
+    let server = tokio::spawn(serve_with_circuit_breaker(
+        plugin_rx,
+        plugin_tx,
+        config,
+        Vec::new(),
+        RuleCircuitBreaker::new(1, Duration::from_secs(60)),
+    ));
+
+    let inline_init = json!({
+        "config": {
+            "rules": [{
+                "name": "custom-pre",
+                "event": "PreToolUse",
+                "matchers": ["bash"],
+                "prompt": "Check {{tool_input}}",
+            }]
+        }
+    });
+    for req_id in [1, 2] {
+        let m = initialize_manifest(&mut host_out, &mut host_in, req_id, inline_init.clone()).await;
+        assert!(m.hooks.iter().any(|h| h.event == HookEvent::PreToolUse));
+    }
+
+    // Invalid initialize returns -32602 and leaves custom-pre active.
+    let bad_params =
+        json!({ "config": { "rules": [{ "name": "bad", "event": "PreToolUse", "prompt": " " }] } });
+    send_json(&mut host_out, &Request::new(3, "initialize", bad_params)).await;
+    let bad_init: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("bad init response");
+    assert_eq!(
+        bad_init.error.as_ref().map(|e| e.code),
+        Some(INVALID_PARAMS)
+    );
+
+    // Single host/complete proves no rule duplication and custom-pre stayed active, while the error
+    // trips the breaker.
+    let pre_invoke = json!({
+        "event": "PreToolUse",
+        "cwd": dir.path(),
+        "session_id": "s-reload",
+        "tool_name": "bash",
+        "tool_input": { "command": "ls" },
+    });
+    send_json(
+        &mut host_out,
+        &Request::new(4, "hook/invoke", pre_invoke.clone()),
+    )
+    .await;
+    let cb1: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("single host/complete");
+    send_json(
+        &mut host_out,
+        &Response::err(cb1.id.expect("cb1 id"), RpcError::internal_error("boom")),
+    )
+    .await;
+    _ = read_json(&mut host_in).await;
+    assert_eq!(read_json(&mut host_in).await["id"], json!(4));
+
+    // Open breaker short-circuits without host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(5, "hook/invoke", pre_invoke.clone()),
+    )
+    .await;
+    _ = read_json(&mut host_in).await;
+    assert_eq!(read_json(&mut host_in).await["id"], json!(5));
+
+    // Re-initialize resets the circuit breaker so PreToolUse reaches host/complete again.
+    _ = initialize_manifest(&mut host_out, &mut host_in, 6, inline_init).await;
+    send_json(&mut host_out, &Request::new(7, "hook/invoke", pre_invoke)).await;
+    let cb2: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("host/complete after reset");
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            cb2.id.expect("cb2 id"),
+            json!({ "content": r#"{"ok":true}"# }),
+        ),
+    )
+    .await;
+    assert_eq!(read_json(&mut host_in).await["id"], json!(7));
+
+    // Empty initialize drops inline PreToolUse back to startup_base.
+    let m_reset = initialize_manifest(&mut host_out, &mut host_in, 8, json!({})).await;
+    assert!(
+        !m_reset
+            .hooks
+            .iter()
+            .any(|h| h.event == HookEvent::PreToolUse)
+    );
+
+    send_json(&mut host_out, &Request::new(9, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+async fn initialize_manifest<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    host_out: &mut W,
+    host_in: &mut R,
+    req_id: u64,
+    params: Value,
+) -> PluginManifest {
+    send_json(host_out, &Request::new(req_id, "initialize", params)).await;
+    let resp: Response =
+        serde_json::from_value(read_json(host_in).await).expect("initialize response");
+    serde_json::from_value(resp.into_result().expect("initialize ok")).expect("manifest")
 }
 
 async fn expect_permission_timeout_failure<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(

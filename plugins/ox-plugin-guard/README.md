@@ -178,12 +178,12 @@ Any explicit `PermissionRequest` rule covering `auto` mode (`session_modes` empt
 
 `prompt` and `system` support single-pass `{{field}}` expansion from the hook payload (see [Stdin Payload] for full field semantics). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
 
-| Category    | Placeholders                                                                           |
-| ----------- | -------------------------------------------------------------------------------------- |
-| Session     | `event`, `cwd`, `trusted`, `session_id`, `session_mode`, `prompt`, `wait_kind`         |
-| Tool        | `tool_name`, `tool_input`, `tool_read_only`, `tool_output`, `tool_is_error`, `reason`  |
-| Turn / Stop | `turn`, `last_assistant_message`, `stop_block_count`, `trigger`, `custom_instructions` |
-| Metrics     | `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, `is_error`                     |
+| Category    | Placeholders                                                                                              |
+| ----------- | --------------------------------------------------------------------------------------------------------- |
+| Session     | `event`, `cwd`, `trusted`, `session_id`, `session_mode`, `prompt`, `wait_kind`                            |
+| Tool        | `tool_name`, `tool_input`, `tool_read_only`, `tool_output`, `tool_is_error`, `reason`, `permission_stage` |
+| Turn / Stop | `turn`, `last_assistant_message`, `stop_block_count`, `trigger`, `custom_instructions`                    |
+| Metrics     | `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, `is_error`                                        |
 
 ### Prompt Rule Example
 
@@ -236,13 +236,13 @@ Final response:
 
 - **`initialize`**:
 
-  - **Config loading**: Starts from built-in `default.toml` (Layer 0), merges `--config <path>` files and inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, then applies `--overlay <path>` files as Layer 2 non-weakening overlays and validates the result.
-  - **Auto-mode capability**: Advertises `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covers `auto` mode.
-  - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with at most one aggregated hook subscription per lifecycle event.
+  - **Config loading**: Rebuilds idempotently from the startup Layer 0/1 base (`default.toml` plus `--config <path>` files), merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, applies `--overlay <path>` files as Layer 2 non-weakening overlays, validates the result, and resets the circuit breaker. Invalid payloads return `-32602` without altering the active configuration.
+  - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covers `auto` mode.
+  - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with a `policy`-stage `PermissionRequest` subscription (`["edit", "write"]`) when `[file_edits]` is enabled, a separate `classifier`-stage `PermissionRequest` subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`, and at most one aggregated subscription per other lifecycle event.
 
-- **`hook/invoke`**: Evaluates `[file_edits]` first on `PermissionRequest` hooks for `edit` and `write`, then matching `[[rules]]` and `[auto_classifier]` in declaration order, short-circuiting on the first block or permission decision (`allow` / `deny` / `ask`). Delegates `prompt` rules to `host/complete`, `agent` rules to `host/invoke_tool` (`invoke_subagent`), and error warnings to `host/log`, returning a [hook result][Plugin Methods].
+- **`hook/invoke`**: Dispatches concurrently over bidirectional NDJSON multiplexing with per-request `$/cancelRequest` cancellation (returning `-32800` without tripping the circuit breaker). On `PermissionRequest` events, `permission_stage = "policy"` evaluates only `[file_edits]`, `permission_stage = "classifier"` evaluates only `[[rules]]` and `[auto_classifier]`, and an omitted stage evaluates both in order. It short-circuits on the first block or permission decision (`allow` / `deny` / `ask`), delegating `prompt` rules to `host/complete`, `agent` rules to `host/invoke_tool` (`invoke_subagent`), and error warnings to `host/log`, returning a [hook result][Plugin Methods].
 
-- **`shutdown`**: Replies `{}` and exits cleanly.
+- **`shutdown`**: Cancels and drains in-flight `hook/invoke` tasks, replies `{}`, and exits cleanly.
 
 [circuit]: src/circuit.rs
 [Command Hooks]: ../../docs/reference/extensions/hooks.md

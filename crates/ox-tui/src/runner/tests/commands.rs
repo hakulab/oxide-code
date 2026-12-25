@@ -2242,6 +2242,7 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
         _steering: ox_core::agent::SteeringReceiver,
         _cancel: ox_core::agent::CancellationToken,
         _detach: ox_core::agent::DetachHandle,
+        _prompt_origin: ox_core::agent::SteeringOrigin,
     ) -> ox_core::agent::AgentEventStream {
         Box::pin(futures_util::stream::empty())
     }

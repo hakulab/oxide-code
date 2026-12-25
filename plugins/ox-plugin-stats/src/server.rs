@@ -122,11 +122,13 @@ fn plugin_manifest() -> PluginManifest {
                 event: HookEvent::TurnEnd,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             },
             PluginHookSubscription {
                 event: HookEvent::PostToolUse,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             },
         ],
         hints: vec![PluginHint {

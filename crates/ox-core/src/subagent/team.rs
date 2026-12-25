@@ -17,7 +17,9 @@ use super::progress::{SubagentProgressTracker, next_event_with_progress};
 use super::{
     AgentSpawner, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult, SpawnRun, SpawnSpec,
 };
-use crate::agent::{Agent, AgentEvent, AgentStopReason, RunOptions, steering_channel};
+use crate::agent::{
+    Agent, AgentEvent, AgentStopReason, RunOptions, SteeringOrigin, steering_channel,
+};
 use crate::client::Usage;
 use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
@@ -1373,6 +1375,7 @@ async fn next_persistent_run(
     let options = RunOptions::default()
         .with_steering(steering_rx)
         .with_cancel(ctx.cancel.clone())
+        .with_prompt_origin(SteeringOrigin::PeerMail)
         .with_cancelled_messages_sink(Arc::clone(&cancelled_messages));
     let run = SpawnRun::start(agent, target, messages, prompt, options);
     Ok(Some((run, prefix_len, cancelled_messages)))

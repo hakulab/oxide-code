@@ -1325,6 +1325,7 @@ async fn mode_picker_ignores_permission_request_plugin_without_classifier_capabi
                 event: ox_core::hooks::HookEvent::PermissionRequest,
                 matchers: vec!["bash".to_owned()],
                 on_error: ox_core::hooks::HookErrorPolicy::Allow,
+                stage: None,
             }],
             ..PluginManifest::new("rule-hook-plugin", "0.3.0")
         })

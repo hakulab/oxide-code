@@ -125,6 +125,9 @@ impl PermissionCacheTarget {
 /// Classifies `request` into cacheable [`PermissionRuleKey`]s or [`PermissionCacheTarget::Uncacheable`].
 #[must_use]
 pub fn classify_permission_target(request: &PermissionRequest<'_>) -> PermissionCacheTarget {
+    if request.bypass_session_cache {
+        return PermissionCacheTarget::Uncacheable;
+    }
     let tool_name = request.tool_name.trim();
     if tool_name.is_empty() || tool_name == EXIT_PLAN_MODE_TOOL_NAME {
         return PermissionCacheTarget::Uncacheable;

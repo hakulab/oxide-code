@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use ox_core::agent::{
     Agent, AgentEventStream, CancellationToken, DetachHandle, PreparedCompaction, RunOptions,
-    SteeringReceiver,
+    SteeringOrigin, SteeringReceiver,
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
@@ -182,6 +182,7 @@ pub(super) trait RunnerHost<B: Backend> {
         steering: SteeringReceiver,
         cancel: CancellationToken,
         detach: DetachHandle,
+        prompt_origin: SteeringOrigin,
     ) -> AgentEventStream;
 
     fn start_ephemeral_fork(
@@ -367,13 +368,15 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         steering: SteeringReceiver,
         cancel: CancellationToken,
         detach: DetachHandle,
+        prompt_origin: SteeringOrigin,
     ) -> AgentEventStream {
         self.agent.run(
             messages,
             RunOptions::default()
                 .with_steering(steering)
                 .with_cancel(cancel)
-                .with_detach(detach),
+                .with_detach(detach)
+                .with_prompt_origin(prompt_origin),
         )
     }
 

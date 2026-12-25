@@ -1477,6 +1477,7 @@ mod tests {
                     summary: Some("bash"),
                     reason: Some("test"),
                     read_only: Some(false),
+                    bypass_session_cache: false,
                 })
                 .await
         });

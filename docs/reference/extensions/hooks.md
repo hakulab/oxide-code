@@ -104,6 +104,7 @@ Optional and event-specific fields are omitted when absent:
 - **`tool_read_only`**: Whether the invoked tool is declared read-only (`true` or `false`) on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
 - **`reason`**: Optional reason string on `PermissionRequest` and `PromptWait` (`"permission_confirm"`).
+- **`permission_stage`**: Active evaluation stage (`"policy"` or `"classifier"`) on `PermissionRequest`.
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
 - **`turn`**: 1-based turn counter on `TurnEnd`.
 - **`model`** and **`provider`**: Active wire model identifier and optional provider name on `TurnEnd`.
@@ -143,7 +144,7 @@ Optional and event-specific fields are omitted when absent:
 - **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`:
 
   - Trimmed stderr (falling back to stdout) is returned as the block reason.
-  - On `UserPromptSubmit`, blocking an initial prompt emits `PromptRejected` and ends the run without retaining or persisting the prompt. Blocking a user-originated mid-turn steering message emits a non-terminal `SteeringRejected` event without injecting or persisting that steering message, and peer-mail steering bypasses `UserPromptSubmit`.
+  - On `UserPromptSubmit`, blocking an initial prompt emits `PromptRejected` and ends the run without retaining or persisting the prompt. Blocking a user-originated mid-turn steering message emits a non-terminal `SteeringRejected` event without injecting or persisting that steering message. Peer-mail turns (mid-turn steering and idle wake-ups) and background-notification wake-ups bypass `UserPromptSubmit`.
   - On `Stop`, when `stop_block_count < max_stop_blocks` (see [Configuration]) and turns remain under `max_turns` (when set), `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
 
 - **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.

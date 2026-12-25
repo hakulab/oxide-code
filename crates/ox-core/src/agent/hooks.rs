@@ -5,10 +5,10 @@ use std::sync::atomic::Ordering;
 use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentEvent, AgentRuntime, RunContext};
+use super::{AgentEvent, AgentRuntime, RunContext, SteeringOrigin};
 use crate::cancelled_or_pending;
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
-use crate::message::{ContentBlock, Message, Role};
+use crate::message::{ContentBlock, Message, MessageDisplay, Role};
 
 pub(super) struct TurnEndTelemetry<'a> {
     pub(super) turn: usize,
@@ -33,6 +33,7 @@ pub(super) struct SessionStartOutcome {
 pub(super) async fn run_session_start_hooks(
     ctx: &RunContext,
     messages: &mut [Message],
+    prompt_origin: SteeringOrigin,
     external_cancel: Option<&CancellationToken>,
 ) -> SessionStartOutcome {
     let cached_context = {
@@ -69,11 +70,16 @@ pub(super) async fn run_session_start_hooks(
         }
     }
 
-    if ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit)
+    if prompt_origin == SteeringOrigin::User
+        && ctx.runtime.hooks.has_hooks_for(HookEvent::UserPromptSubmit)
         && let Some(user_msg) = messages
             .iter_mut()
             .rev()
             .find(|m| crate::session::is_user_turn(m))
+        && !matches!(
+            user_msg.display_metadata(),
+            Some(MessageDisplay::BackgroundNotifications { .. })
+        )
     {
         let outcome = tokio::select! {
             biased;
