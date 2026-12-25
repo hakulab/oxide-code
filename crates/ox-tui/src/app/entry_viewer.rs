@@ -133,7 +133,6 @@ pub(crate) fn entry_viewer_copy_text(entry: &TranscriptEntry) -> Option<String> 
         TranscriptEntry::User(text)
         | TranscriptEntry::Assistant(text)
         | TranscriptEntry::System(text)
-        | TranscriptEntry::Markdown(text)
         | TranscriptEntry::Recap { content: text } => (!text.is_empty()).then(|| text.clone()),
     }
 }

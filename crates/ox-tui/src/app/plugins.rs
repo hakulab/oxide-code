@@ -548,6 +548,7 @@ impl App {
     pub fn session_context_snapshot(&self) -> SessionContextSnapshot {
         let mut snapshot = SessionContextSnapshot {
             model: self.session.model.clone(),
+            model_display_name: self.session.model_display_name.clone(),
             provider: self.session.provider.clone(),
             session_id: self.session.session_id.clone(),
             context_window: self.usage.context_window,

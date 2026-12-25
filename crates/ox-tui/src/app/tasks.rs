@@ -1418,7 +1418,6 @@ fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
         | TranscriptEntry::Thinking(s)
         | TranscriptEntry::Assistant(s)
         | TranscriptEntry::System(s)
-        | TranscriptEntry::Markdown(s)
         | TranscriptEntry::Recap { content: s } => s.len(),
         TranscriptEntry::ToolCall {
             id,
@@ -1479,7 +1478,6 @@ fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
         | TranscriptEntry::Thinking(s)
         | TranscriptEntry::Assistant(s)
         | TranscriptEntry::System(s)
-        | TranscriptEntry::Markdown(s)
         | TranscriptEntry::Recap { content: s } => truncate_tail_utf8(s, max_bytes),
         TranscriptEntry::ToolCall {
             id,

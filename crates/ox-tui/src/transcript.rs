@@ -138,7 +138,6 @@ fn format_entry(entry: &TranscriptEntry) -> Option<String> {
 
         TranscriptEntry::Thinking(_)
         | TranscriptEntry::System(_)
-        | TranscriptEntry::Markdown(_)
         | TranscriptEntry::Recap { .. } => None,
     }
 }
@@ -439,7 +438,6 @@ mod tests {
         let entries = vec![
             TranscriptEntry::Thinking("hmm".into()),
             TranscriptEntry::System("info".into()),
-            TranscriptEntry::Markdown("# help".into()),
         ];
         let meta = ExportMetadata {
             model: TEST_MODEL,
@@ -472,7 +470,6 @@ mod tests {
                 injected: true,
             },
             TranscriptEntry::System("ignored".into()),
-            TranscriptEntry::Markdown("## ignored".into()),
         ];
         let meta = ExportMetadata {
             model: TEST_MODEL,

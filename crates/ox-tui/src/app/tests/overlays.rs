@@ -49,10 +49,9 @@ fn handle_key_routes_slash_commands_and_overlays() {
 
     type_text(&mut app, "/help");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::Markdown(msg)) if msg.contains("`/clear`")
-    ));
+    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
 
     type_text(&mut app, "/clear");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Clear));
@@ -108,11 +107,14 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
 
     type_text(&mut app, "/help");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.overlay().is_none());
     assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::Markdown(md)) if md.contains("| `quit` | `Ctrl+Q` | Quit |")
+        app.overlay(),
+        Some(Overlay::Help { list, .. }) if list.items.iter().any(|entry| {
+            entry.name == "quit" && entry.shortcut.as_deref() == Some("Ctrl+Q")
+        })
     ));
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
 
     type_text(&mut app, "/palette");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -1362,9 +1364,13 @@ fn permission_typing_guard_arms_on_trigger_completion_and_clears_on_slash_enter(
         None
     );
     assert!(matches!(
-        slash_enter_app.entries().last(),
-        Some(TranscriptEntry::Markdown(msg)) if msg.contains("`/clear`")
+        slash_enter_app.overlay(),
+        Some(Overlay::Help { .. })
     ));
+    assert_eq!(
+        slash_enter_app.handle_key_at(key(KeyCode::Esc), t_submit),
+        None
+    );
 
     let t_after_submit = t_submit + Duration::from_millis(50);
     slash_enter_app.set_task_clock_override(Some(t_after_submit));
@@ -2060,6 +2066,80 @@ fn context_overlay_refreshes_live_on_turn_usage() {
         body.contains("30.0K / 100.0K (30.0%)"),
         "expected live-refreshed context body, got: {body}"
     );
+}
+
+#[test]
+fn help_overlay_filters_deterministically_and_dispatches_actions() {
+    let temp = TempDir::new().expect("create tempdir");
+    write_test_skill(
+        temp.path(),
+        "review",
+        indoc! {"
+            ---
+            name: review
+            description: Review code changes
+            user-invocable: true
+            ---
+            Review carefully.
+        "},
+    );
+    write_test_skill(
+        temp.path(),
+        "rust-rules",
+        indoc! {"
+            ---
+            name: rust-rules
+            description: Rust editing conventions
+            activation: always
+            user-invocable: false
+            ---
+            Follow Rust rules.
+        "},
+    );
+    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+    let mut app = test_app().with_skills(&skills);
+
+    // `/help skill` opens pre-populated and ranks Skill entries ahead of description mentions.
+    type_text(&mut app, "/help skill");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let Some(overlay) = app.overlay() else {
+        panic!("expected help overlay");
+    };
+    let filtered = overlay.filtered_help_entries();
+    assert!(filtered.len() >= 2);
+    assert_eq!(filtered[0].source, "skill");
+    assert!(
+        filtered
+            .iter()
+            .any(|e| e.name == "/review" && e.action.is_some())
+    );
+    assert!(
+        filtered
+            .iter()
+            .any(|e| e.name == "rust-rules" && e.action.is_none() && !e.meta.is_empty())
+    );
+
+    // Selecting a user-invocable skill prefills `/<skill> `.
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "/review ");
+
+    // Selecting an immediate no-arg command (`/palette`) runs it directly.
+    app.open_help_overlay(Some("palette"));
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
+    app.handle_key(key(KeyCode::Esc));
+
+    // Selecting a queued no-arg command (`/clear`) prefills without executing immediately.
+    app.open_help_overlay(Some("clear"));
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "/clear");
+
+    // Selecting `/help` itself or a keybinding is a no-op and keeps the overlay open.
+    app.open_help_overlay(Some("/help"));
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
 }
 
 fn review_skill_registry() -> (TempDir, Arc<SkillRegistry>) {

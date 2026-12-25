@@ -13,10 +13,12 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::lists::fit_palette_row;
 use super::scrollable::{StatusRow, fit_status_row};
-use super::{OverlayChrome, overlay_height, render_overlay};
+use super::{OverlayChrome, list_position_indicator, overlay_height, render_overlay};
 use crate::app::{App, PluginLoadKind};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
-use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget, PermissionChoice};
+use crate::input::overlay::{
+    HelpAction, HelpEntry, HelpEntryKind, Overlay, PaletteEntry, PaletteTarget, PermissionChoice,
+};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::parse_ansi_lines;
 use crate::style::theme::{RenderCtx, Theme};
@@ -612,8 +614,12 @@ fn non_filterable_select_overlay_omits_search_bar_and_uses_esc_or_q_hint() {
     let h = overlay_height(&app, overlay, ctx, 20, false);
     let text = draw_overlay_text(&app, overlay, ctx, 72, h);
     assert!(
-        text.contains("Enter select · Esc/q cancel"),
+        text.contains("↑/↓ select · Enter confirm · Esc/q cancel"),
         "non-filterable select must advertise Esc/q cancel:\n{text}"
+    );
+    assert!(
+        text.contains("1/3"),
+        "non-filterable select must show position counter:\n{text}"
     );
     assert!(
         !text.contains("Type to filter..."),
@@ -622,6 +628,130 @@ fn non_filterable_select_overlay_omits_search_bar_and_uses_esc_or_q_hint() {
     assert!(
         !text.contains('⌕'),
         "non-filterable select must omit search icon:\n{text}"
+    );
+}
+
+#[test]
+fn list_position_indicator_handles_empty_fit_and_overflow_bounds() {
+    assert_eq!(list_position_indicator(0, 0..0, 0, false), None);
+    assert_eq!(
+        list_position_indicator(1, 0..3, 3, false).as_deref(),
+        Some(" 2/3 ")
+    );
+    assert_eq!(
+        list_position_indicator(0, 0..6, 10, false).as_deref(),
+        Some(" ↓ 1/10 ")
+    );
+    assert_eq!(
+        list_position_indicator(4, 2..8, 10, false).as_deref(),
+        Some(" ↑↓ 5/10 ")
+    );
+    assert_eq!(
+        list_position_indicator(9, 4..10, 10, false).as_deref(),
+        Some(" ↑ 10/10 ")
+    );
+    assert_eq!(
+        list_position_indicator(0, 0..6, 10, true).as_deref(),
+        Some(" v 1/10 ")
+    );
+    assert_eq!(
+        list_position_indicator(4, 2..8, 10, true).as_deref(),
+        Some(" ^v 5/10 ")
+    );
+    assert_eq!(
+        list_position_indicator(9, 4..10, 10, true).as_deref(),
+        Some(" ^ 10/10 ")
+    );
+}
+
+#[test]
+fn single_item_select_omits_vertical_nav_hint() {
+    let app = App::new(TEST_MODEL);
+    let overlay = Overlay::select("Single", vec!["only-choice".into()]);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+
+    let h = overlay_height(&app, &overlay, ctx, 16, false);
+    let text = draw_overlay_text(&app, &overlay, ctx, 60, h);
+    assert!(
+        text.contains("Enter confirm · Esc cancel"),
+        "single-item select should keep confirm and cancel hints:\n{text}"
+    );
+    assert!(
+        !text.contains("↑/↓ select"),
+        "single-item select should omit vertical nav hint:\n{text}"
+    );
+    assert!(
+        text.contains("1/1"),
+        "single-item select should show 1/1:\n{text}"
+    );
+}
+
+#[test]
+fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
+    let app = App::new(TEST_MODEL);
+    let entries = vec![
+        HelpEntry {
+            name: "/model".into(),
+            source: "built-in".into(),
+            kind: HelpEntryKind::BuiltIn,
+            description:
+                "Switch the active model or open the searchable model picker for this session."
+                    .into(),
+            usage: Some("[name]".into()),
+            aliases: vec!["/m".into()],
+            shortcut: None,
+            meta: Vec::new(),
+            action: Some(HelpAction::Prefill("/model ".into())),
+        },
+        HelpEntry {
+            name: "quit".into(),
+            source: "keybinding".into(),
+            kind: HelpEntryKind::Keybinding,
+            description: "Exit the TUI".into(),
+            usage: None,
+            aliases: Vec::new(),
+            shortcut: Some("(unbound)".into()),
+            meta: Vec::new(),
+            action: None,
+        },
+    ];
+    let overlay = Overlay::help("Help", entries, None);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 64,
+        theme: &theme,
+        expanded: false,
+    };
+
+    let h = overlay_height(&app, &overlay, ctx, 20, false);
+    let text = draw_overlay_text(&app, &overlay, ctx, 64, h);
+    assert!(text.contains("Help"), "missing title:\n{text}");
+    assert!(
+        text.contains("Usage: /model [name]"),
+        "missing usage detail:\n{text}"
+    );
+    assert!(
+        text.contains("Aliases: /m"),
+        "missing alias detail:\n{text}"
+    );
+    assert!(
+        text.contains("↑/↓ select · Enter prefill · Esc close"),
+        "missing prefill footer hint:\n{text}"
+    );
+    assert!(text.contains("1/2"), "missing position counter:\n{text}");
+
+    // Short viewport drops vertical padding and caps detail rows cleanly.
+    let short_h = overlay_height(&app, &overlay, ctx, 6, false);
+    assert_eq!(short_h, 6);
+    let short_text = draw_overlay_text(&app, &overlay, ctx, 64, short_h);
+    assert!(
+        short_text.contains("/model"),
+        "missing item row:\n{short_text}"
     );
 }
 

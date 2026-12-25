@@ -54,8 +54,12 @@ pub(crate) enum EntryViewerFooterAction {
 pub(crate) enum StatuslineSlashCommand {
     Context,
     Diff,
+    Doctor,
     Effort,
+    Help,
+    HelpSkills,
     Model,
+    Plugin,
     Resume,
     Stats,
 }
@@ -77,8 +81,12 @@ impl StatuslineSlashCommand {
         match self {
             Self::Context => "context",
             Self::Diff => "diff",
+            Self::Doctor => "doctor",
             Self::Effort => "effort",
+            Self::Help => "help",
+            Self::HelpSkills => "help skill",
             Self::Model => "model",
+            Self::Plugin => "plugin",
             Self::Resume => "resume",
             Self::Stats => "stats",
         }
@@ -109,6 +117,7 @@ pub(crate) enum HitTarget {
     TranscriptPane,
     JumpToBottom,
     WelcomeSession(usize),
+    WelcomeShellHint,
     SideChatPane,
     SideChatJumpToBottom,
     DiffPane,

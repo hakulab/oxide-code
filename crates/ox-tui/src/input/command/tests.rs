@@ -11,7 +11,7 @@ use super::{
     SideChatCmd,
 };
 use crate::app::TranscriptEntry;
-use crate::input::keymap::{CommandId, KeyChord, Keymap};
+use crate::input::keymap::Keymap;
 use crate::input::overlay::Overlay;
 use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
@@ -19,10 +19,14 @@ use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
     let registry = CommandRegistry::with_builtins();
 
-    assert!(matches!(
+    assert_eq!(
         registry.dispatch_stateless("/help"),
-        Some(CommandEffect::MarkdownMessage(md)) if md.contains("## Slash Commands")
-    ));
+        Some(CommandEffect::OpenHelp(None))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/help skill"),
+        Some(CommandEffect::OpenHelp(Some("skill".into())))
+    );
 
     let cases = [
         ("hello", None),
@@ -203,61 +207,6 @@ fn model_and_effort_commands_dispatch_optional_arguments_and_errors() {
 }
 
 #[test]
-fn format_help_markdown_reflects_active_keymap_and_unbound_actions() {
-    let registry = CommandRegistry::with_builtins();
-    let mut keymap = Keymap::default();
-    keymap.unbind_command(CommandId::Quit);
-    keymap.bind(KeyChord::ctrl('q'), CommandId::Quit);
-    keymap.unbind_command(CommandId::ToggleExpand);
-
-    let help = registry.format_help_markdown(&keymap);
-    assert!(help.contains("## Slash Commands"));
-    assert!(help.contains("| `/palette` | Open searchable command palette |"));
-    assert!(help.contains("| `/quit` (`/exit`, `/q`) | Exit the TUI |"));
-    assert!(help.contains("## Keybindings"));
-    assert!(help.contains("| `quit` | `Ctrl+Q` | Quit |"));
-    assert!(
-        help.contains(
-            "| `toggle-expand` | *(unbound)* | Toggle expanded thinking and tool output |"
-        )
-    );
-    assert!(help.contains("| `/clear-screen [turns]` |"));
-    assert!(help.contains("| `/fork [turn]` |"));
-    assert!(help.contains("| `/rewind [--no-prefill]` |"));
-    assert!(help.contains(r"| `/diff [close \| refresh]` |"));
-    assert!(help.contains(
-        r"| `/mouse [on \| off \| toggle]` | Toggle or set terminal mouse capture for this session |"
-    ));
-    assert!(help.contains(
-        "| `toggle-mouse-capture` | *(unbound)* | Toggle terminal mouse capture for native text selection |"
-    ));
-
-    let theme = crate::style::theme::Theme::default();
-    let rendered = crate::render::markdown::render_markdown(
-        &help,
-        &crate::render::markdown::MarkdownOptions::new(&theme).width(Some(100)),
-    );
-    let rendered_text: String = rendered
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        rendered_text.contains("/diff [close | refresh]"),
-        "escaped pipe in /help usage should render cleanly inside table cell:\n{rendered_text}"
-    );
-    assert!(
-        rendered_text.contains("/mouse [on | off | toggle]"),
-        "escaped pipes in /mouse /help usage should render cleanly inside table cell:\n{rendered_text}"
-    );
-}
-
-#[test]
 fn register_allows_custom_commands_and_overlays() {
     let mut registry = CommandRegistry::with_builtins();
     registry.register("pick", "Open a selector overlay", |args| {
@@ -297,13 +246,15 @@ fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
         )))
     );
 
-    assert!(matches!(
+    assert_eq!(
         registry.dispatch_stateless("/h"),
-        Some(CommandEffect::MarkdownMessage(md)) if md.contains("## Slash Commands")
-    ));
-    let help = registry.format_help_markdown(&Keymap::default());
-    assert!(help.contains("`/help` (`/h`)"));
-    assert!(help.contains("`/pick` (`/choose`, `/p`)"));
+        Some(CommandEffect::OpenHelp(None))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/h quit"),
+        Some(CommandEffect::OpenHelp(Some("quit".into())))
+    );
+    assert_eq!(registry.aliases_for("help"), vec!["h"]);
 
     assert_eq!(
         registry.dispatch_stateless("/dangling"),
@@ -326,11 +277,15 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
         registry.dispatch_stateless("/exit"),
         Some(CommandEffect::Quit)
     );
-    let help = registry.format_help_markdown(&Keymap::default());
-    assert!(help.contains("`/review`"));
-    assert!(help.contains("Review changes for correctness"));
-    assert!(!help.contains("`/always-on`"));
-    assert!(!help.contains("`/hidden`"));
+    assert!(
+        registry
+            .specs()
+            .iter()
+            .any(|spec| spec.name == "review"
+                && spec.description == "Review changes for correctness")
+    );
+    assert!(!registry.specs().iter().any(|spec| spec.name == "always-on"));
+    assert!(!registry.specs().iter().any(|spec| spec.name == "hidden"));
 
     assert_eq!(
         registry.dispatch_stateless("/review"),
@@ -514,10 +469,10 @@ async fn register_plugin_commands_registers_canonical_names_and_protects_builtin
         })
     );
 
-    assert!(matches!(
+    assert_eq!(
         registry.dispatch_stateless("/help"),
-        Some(CommandEffect::MarkdownMessage(_))
-    ));
+        Some(CommandEffect::OpenHelp(None))
+    );
     assert_eq!(
         registry.dispatch_stateless("/context"),
         Some(CommandEffect::OpenContext)
@@ -536,10 +491,12 @@ async fn register_plugin_commands_registers_canonical_names_and_protects_builtin
         Some(&CommandSource::Plugin("ox-stats".into()))
     );
     assert_eq!(registry.aliases_for("ox-stats:stats"), [] as [&str; 0]);
-
-    let help = registry.format_help_markdown(&Keymap::default());
-    assert!(help.contains("| `/ox-stats:stats` | Custom stats report |"));
-    assert!(help.contains("| `/ox-stats:help` | Attempted help shadow |"));
+    assert!(
+        registry
+            .specs()
+            .iter()
+            .any(|spec| spec.name == "ox-stats:help")
+    );
 }
 
 #[tokio::test]

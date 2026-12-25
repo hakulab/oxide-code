@@ -13,6 +13,8 @@ use tempfile::tempdir;
 use super::{render_buffer, render_snapshot, render_snapshot_matrix, render_to_string};
 use crate::app::{App, AppAction, PluginLoadKind};
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
+use crate::input::overlay::Overlay;
+use crate::render::hit_map::StatuslineSlashCommand;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::test_support::{TEST_WALL_CLOCK_MS, find_text, mock_plugin, write_test_skill};
 
@@ -142,6 +144,86 @@ fn welcome_screen_click_recent_session_emits_switch_session_and_guards_stale_hit
     app.submit_user_message("started".to_owned(), Vec::new());
     assert_eq!(app.handle_mouse(down), None);
     assert_eq!(app.handle_mouse(up), None);
+}
+
+#[test]
+fn welcome_screen_interactive_targets_dispatch_in_wide_and_compact_layouts() {
+    fn click_text(app: &mut App, width: u16, height: u16, needle: &str) -> Option<AppAction> {
+        let buf = render_buffer(app, width, height);
+        let (col, row) = find_text(&buf, needle);
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let up = MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(app.handle_mouse(down), None);
+        app.handle_mouse(up)
+    }
+
+    // External statusline parser stays strictly limited to the 6 external commands.
+    for internal in ["/doctor", "/help", "/help skill", "/plugin"] {
+        assert_eq!(StatuslineSlashCommand::parse(internal), None, "{internal}");
+    }
+
+    let mut app = welcome_app();
+    assert_eq!(click_text(&mut app, 100, 18, "(medium)"), None);
+    assert!(
+        matches!(app.overlay(), Some(Overlay::Select { title, .. }) if title == "Reasoning effort")
+    );
+    app.handle_key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Esc,
+    ));
+
+    assert_eq!(click_text(&mut app, 100, 18, "2 plugins"), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
+    app.handle_key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Esc,
+    ));
+
+    assert_eq!(click_text(&mut app, 100, 18, "3 skills"), None);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Help { list, .. }) if list.query == "skill"
+    ));
+    app.handle_key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Esc,
+    ));
+
+    assert_eq!(click_text(&mut app, 100, 18, "/help"), None);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Help { list, .. }) if list.query.is_empty()
+    ));
+    app.handle_key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Esc,
+    ));
+
+    assert!(matches!(
+        click_text(&mut app, 100, 18, "Shift+Tab"),
+        Some(AppAction::SetSessionMode(_))
+    ));
+
+    // Clicking `!cmd` prefills `!` only when the composer is empty.
+    assert_eq!(click_text(&mut app, 100, 18, "!cmd"), None);
+    assert_eq!(app.input(), "!");
+    app.set_input("existing draft".to_owned());
+    assert_eq!(click_text(&mut app, 100, 18, "!cmd"), None);
+    assert_eq!(app.input(), "existing draft");
+
+    // Compact layout preserves clickable identity and workspace spans.
+    let mut compact_app = welcome_app();
+    assert_eq!(click_text(&mut compact_app, 64, 12, "3 skills"), None);
+    assert!(matches!(
+        compact_app.overlay(),
+        Some(Overlay::Help { list, .. }) if list.query == "skill"
+    ));
 }
 
 #[test]

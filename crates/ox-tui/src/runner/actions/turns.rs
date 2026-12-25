@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use super::compact::cancel_active_recap;
 use super::session::sync_peer_session_metadata;
 use crate::app::{App, SideChatState, TaskId, with_session_store};
+use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 use crate::runner::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, BackgroundEvent, LoopContext, RunnerHost,
@@ -459,5 +460,5 @@ pub(super) async fn handle_list_peers(app: &mut App) {
             lines.push(format!("- `{peer_id}` ({details}){title}"));
         }
     }
-    app.push_markdown_message(lines.join("\n"));
+    app.open_overlay(Overlay::info("Peers", lines.join("\n"), false));
 }

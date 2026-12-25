@@ -18,7 +18,7 @@ use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 
 use crate::app::TranscriptEntry;
-use crate::input::keymap::{CommandId, Keymap};
+use crate::input::keymap::Keymap;
 use crate::input::overlay::Overlay;
 use crate::render::markdown::CodeBlockSnippet;
 
@@ -86,7 +86,7 @@ pub enum CommandEffect {
         prefill: bool,
     },
     SystemMessage(String),
-    MarkdownMessage(String),
+    OpenHelp(Option<String>),
     OpenOverlay(Overlay),
     SubmitPrompt {
         text: String,
@@ -352,64 +352,6 @@ impl CommandRegistry {
             now_secs: 0,
         };
         self.dispatch(input, '/', &ctx)
-    }
-
-    #[must_use]
-    pub fn format_help_markdown(&self, keymap: &Keymap) -> String {
-        let mut lines = vec![
-            "## Slash Commands".to_owned(),
-            String::new(),
-            "| Command | Description |".to_owned(),
-            "| --- | --- |".to_owned(),
-        ];
-
-        for cmd in self.commands.values() {
-            let invocation = match cmd.spec.usage.as_deref().map(str::trim) {
-                Some(usage) if !usage.is_empty() => {
-                    let escaped_usage = usage.replace('|', r"\|");
-                    format!("`/{} {escaped_usage}`", cmd.spec.name)
-                }
-                _ => format!("`/{}`", cmd.spec.name),
-            };
-            let aliases = self.aliases_for(&cmd.spec.name);
-            let label = if aliases.is_empty() {
-                invocation
-            } else {
-                let formatted = aliases
-                    .into_iter()
-                    .map(|alias| format!("`/{alias}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("{invocation} ({formatted})")
-            };
-            lines.push(format!("| {label} | {} |", cmd.spec.description));
-        }
-
-        lines.push(String::new());
-        lines.push("## Keybindings".to_owned());
-        lines.push(String::new());
-        lines.push("| Action | Keys | Description |".to_owned());
-        lines.push("| --- | --- | --- |".to_owned());
-
-        for &action in CommandId::ALL {
-            let sequences = keymap.sequences_for(action);
-            let keys = if sequences.is_empty() {
-                "*(unbound)*".to_owned()
-            } else {
-                sequences
-                    .into_iter()
-                    .map(|seq| format!("`{seq}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            lines.push(format!(
-                "| `{}` | {keys} | {} |",
-                action.name(),
-                action.description()
-            ));
-        }
-
-        lines.join("\n")
     }
 }
 

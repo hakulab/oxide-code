@@ -312,6 +312,10 @@
             "description": "Active wire model identifier.",
             "type": "string"
           },
+          "model_display_name": {
+            "description": "Human-readable display name for the active model, if known.",
+            "type": ["string", "null"]
+          },
           "provider": {
             "description": "Active provider name, if any.",
             "type": ["string", "null"]
@@ -2204,6 +2208,10 @@
           "model": {
             "description": "Active wire model identifier.",
             "type": "string"
+          },
+          "model_display_name": {
+            "description": "Human-readable display name for the active model, if known.",
+            "type": ["string", "null"]
           },
           "provider": {
             "description": "Active provider name, if any.",
@@ -4834,6 +4842,10 @@
       "model": {
         "description": "Active wire model identifier.",
         "type": "string"
+      },
+      "model_display_name": {
+        "description": "Human-readable display name for the active model, if known.",
+        "type": ["string", "null"]
       },
       "provider": {
         "description": "Active provider name, if any.",

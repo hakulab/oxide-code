@@ -580,7 +580,7 @@ impl App {
                 let mut selection_moved = false;
                 if let Some(active) = self.overlay.as_mut() {
                     match active.overlay {
-                        Overlay::Select { .. } | Overlay::Palette { .. } => {
+                        Overlay::Select { .. } | Overlay::Palette { .. } | Overlay::Help { .. } => {
                             active.overlay.move_selection(if up { -1 } else { 1 });
                             selection_moved = true;
                         }
@@ -623,7 +623,11 @@ impl App {
                         Some(HitTarget::PermissionButton(choice)),
                     ) => overlay.permission_choice(choice),
                     (
-                        Some(overlay @ (Overlay::Select { .. } | Overlay::Palette { .. })),
+                        Some(
+                            overlay @ (Overlay::Select { .. }
+                            | Overlay::Palette { .. }
+                            | Overlay::Help { .. }),
+                        ),
                         Some(HitTarget::OverlayListRow(idx)),
                     ) => overlay.select_filtered_row(idx),
                     (Some(Overlay::Inspector(state)), Some(HitTarget::OverlayListRow(idx))) => {
@@ -794,6 +798,14 @@ impl App {
                     .recent_sessions
                     .get(idx)
                     .map(|session| AppAction::SwitchSession(session.id.clone()));
+            }
+            Some(HitTarget::WelcomeShellHint)
+                if self.transcript.entries.is_empty()
+                    && self.transcript.hidden_turns() == 0
+                    && self.tui_config.show_welcome
+                    && self.input().is_empty() =>
+            {
+                self.set_input(self.tui_config.input.triggers.shell.to_string());
             }
             Some(HitTarget::CodeBlockCopy(idx)) => {
                 return self.copy_code_block_hit(idx);

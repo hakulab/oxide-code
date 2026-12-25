@@ -29,6 +29,33 @@ pub struct PaletteEntry {
     pub target: PaletteTarget,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelpEntryKind {
+    BuiltIn,
+    Plugin,
+    Skill,
+    Keybinding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelpAction {
+    Prefill(String),
+    RunCommand(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpEntry {
+    pub name: String,
+    pub source: String,
+    pub kind: HelpEntryKind,
+    pub description: String,
+    pub usage: Option<String>,
+    pub aliases: Vec<String>,
+    pub shortcut: Option<String>,
+    pub meta: Vec<String>,
+    pub action: Option<HelpAction>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterableList<T> {
     pub items: Vec<T>,
@@ -219,6 +246,10 @@ pub enum Overlay {
         title: String,
         list: FilterableList<PaletteEntry>,
     },
+    Help {
+        title: String,
+        list: FilterableList<HelpEntry>,
+    },
     Info {
         title: String,
         body: String,
@@ -241,6 +272,7 @@ pub enum OverlayOutcome {
     Permission(PermissionChoice),
     Submitted(String),
     PaletteSelected(PaletteTarget),
+    HelpSelected(HelpAction),
     Copied(String),
     /// Non-dismissing action triggered inside [`Overlay::Inspector`].
     InspectorAction {
@@ -383,6 +415,25 @@ impl Overlay {
         }
     }
 
+    pub fn help(
+        title: impl Into<String>,
+        entries: Vec<HelpEntry>,
+        initial_query: Option<&str>,
+    ) -> Self {
+        let mut list = FilterableList::new(entries);
+        if let Some(query) = initial_query {
+            let trimmed = query.trim();
+            if !trimmed.is_empty() {
+                trimmed.clone_into(&mut list.query);
+                list.cursor = list.query.len();
+            }
+        }
+        Self::Help {
+            title: title.into(),
+            list,
+        }
+    }
+
     pub fn info(title: impl Into<String>, body: impl Into<String>, streaming: bool) -> Self {
         Self::Info {
             title: title.into(),
@@ -421,6 +472,13 @@ impl Overlay {
         filter_palette_entries(&list.items, &list.query)
     }
 
+    pub fn filtered_help_entries(&self) -> Vec<&HelpEntry> {
+        let Self::Help { list, .. } = self else {
+            return Vec::new();
+        };
+        filter_help_entries(&list.items, &list.query)
+    }
+
     #[must_use]
     pub const fn dismiss_policy(&self) -> DismissPolicy {
         match self {
@@ -435,7 +493,8 @@ impl Overlay {
             | Self::Confirm { .. }
             | Self::Permission { .. }
             | Self::Input { .. }
-            | Self::Palette { .. } => DismissPolicy::EscOnly,
+            | Self::Palette { .. }
+            | Self::Help { .. } => DismissPolicy::EscOnly,
         }
     }
 
@@ -466,6 +525,8 @@ impl Overlay {
             Self::Input { value, cursor, .. } => handle_input_key(value, cursor, key),
 
             Self::Palette { list, .. } => handle_palette_key(list, key),
+
+            Self::Help { list, .. } => handle_help_key(list, key),
 
             Self::Info { body, scroll, .. } => handle_info_key(body, scroll, key),
 
@@ -532,6 +593,13 @@ impl Overlay {
                 Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
+            Self::Help { list, .. } => {
+                let filtered = filter_help_entries(&list.items, &list.query);
+                let entry = filtered.get(filtered_idx)?;
+                list.selected = filtered_idx;
+                entry.action.clone().map(OverlayOutcome::HelpSelected)
+            }
+
             Self::Confirm { .. }
             | Self::Permission { .. }
             | Self::Input { .. }
@@ -549,6 +617,11 @@ impl Overlay {
 
             Self::Palette { list, .. } => {
                 let len = filter_palette_entries(&list.items, &list.query).len();
+                list.move_selection(delta, len);
+            }
+
+            Self::Help { list, .. } => {
+                let len = filter_help_entries(&list.items, &list.query).len();
                 list.move_selection(delta, len);
             }
 
@@ -815,6 +888,110 @@ fn handle_palette_key(
     let filtered = filter_palette_entries(&list.items, &list.query);
     let entry = filtered.get(chosen)?;
     Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
+}
+
+fn handle_help_key(list: &mut FilterableList<HelpEntry>, key: KeyEvent) -> Option<OverlayOutcome> {
+    let chosen = list.handle_key(key, |l| filter_help_entries(&l.items, &l.query).len())?;
+    let filtered = filter_help_entries(&list.items, &list.query);
+    let entry = filtered.get(chosen)?;
+    entry.action.clone().map(OverlayOutcome::HelpSelected)
+}
+
+fn filter_help_entries<'a>(entries: &'a [HelpEntry], query: &str) -> Vec<&'a HelpEntry> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return entries.iter().collect();
+    }
+    let needle = trimmed.to_lowercase();
+    let query_bare = needle.strip_prefix('/').unwrap_or(&needle);
+    let slash_prefixed = needle.starts_with('/');
+    let mut matched: Vec<(u8, &'a HelpEntry)> = entries
+        .iter()
+        .filter_map(|entry| {
+            help_match_tier(entry, &needle, query_bare, slash_prefixed).map(|tier| (tier, entry))
+        })
+        .collect();
+    matched.sort_by_key(|&(tier, _)| tier);
+    matched.into_iter().map(|(_, entry)| entry).collect()
+}
+
+fn help_match_tier(
+    entry: &HelpEntry,
+    needle: &str,
+    query_bare: &str,
+    slash_prefixed: bool,
+) -> Option<u8> {
+    let name_lower = entry.name.to_lowercase();
+    let name_bare = name_lower.strip_prefix('/').unwrap_or(&name_lower);
+
+    if name_lower == needle
+        || (!query_bare.is_empty()
+            && (!slash_prefixed || name_lower.starts_with('/'))
+            && name_bare == query_bare)
+        || entry.aliases.iter().any(|alias| {
+            let alias_lower = alias.to_lowercase();
+            let alias_bare = alias_lower.strip_prefix('/').unwrap_or(&alias_lower);
+            alias_lower == needle || (!query_bare.is_empty() && alias_bare == query_bare)
+        })
+    {
+        return Some(0);
+    }
+
+    if !slash_prefixed {
+        let source_lower = entry.source.to_lowercase();
+        let source_exact = source_lower == needle
+            || source_lower
+                .strip_prefix("plugin:")
+                .is_some_and(|plugin| plugin == needle);
+        let kind_exact = matches!(
+            (entry.kind, needle),
+            (
+                HelpEntryKind::BuiltIn,
+                "builtin" | "built-in" | "builtins" | "command" | "commands"
+            ) | (HelpEntryKind::Plugin, "plugin" | "plugins")
+                | (HelpEntryKind::Skill, "skill" | "skills")
+                | (
+                    HelpEntryKind::Keybinding,
+                    "key"
+                        | "keys"
+                        | "keybind"
+                        | "keybinds"
+                        | "keybinding"
+                        | "keybindings"
+                        | "shortcut"
+                        | "shortcuts"
+                )
+        );
+        if source_exact || kind_exact {
+            return Some(1);
+        }
+    }
+
+    if name_lower.starts_with(needle)
+        || (!query_bare.is_empty()
+            && (!slash_prefixed || name_lower.starts_with('/'))
+            && (name_bare.starts_with(query_bare) || is_subsequence(name_bare, query_bare)))
+    {
+        return Some(2);
+    }
+
+    let matches_secondary = name_lower.contains(needle)
+        || entry
+            .aliases
+            .iter()
+            .any(|alias| alias.to_lowercase().contains(needle))
+        || entry.source.to_lowercase().contains(needle)
+        || entry
+            .shortcut
+            .as_deref()
+            .is_some_and(|shortcut| shortcut.to_lowercase().contains(needle))
+        || entry
+            .usage
+            .as_deref()
+            .is_some_and(|usage| usage.to_lowercase().contains(needle))
+        || entry.description.to_lowercase().contains(needle);
+
+    matches_secondary.then_some(3)
 }
 
 fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option<OverlayOutcome> {

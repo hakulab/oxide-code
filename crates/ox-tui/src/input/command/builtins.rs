@@ -74,10 +74,10 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
         "help",
-        "Show available slash commands and keybindings",
-        None,
+        "Search slash commands, skills, and keybindings",
+        Some("[query]"),
         CommandExecution::Immediate,
-        |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
+        |args, _| CommandEffect::OpenHelp((!args.is_empty()).then(|| args.to_owned())),
     );
     register_spec(
         registry,

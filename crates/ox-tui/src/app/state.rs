@@ -907,11 +907,6 @@ impl TranscriptState {
         self.scroll.reset();
     }
 
-    pub(super) fn push_markdown_message(&mut self, msg: impl Into<String>) {
-        self.entries.push(TranscriptEntry::Markdown(msg.into()));
-        self.scroll.reset();
-    }
-
     pub(super) fn push_recap_card(&mut self, content: impl Into<String>) {
         self.entries.push(TranscriptEntry::Recap {
             content: content.into(),

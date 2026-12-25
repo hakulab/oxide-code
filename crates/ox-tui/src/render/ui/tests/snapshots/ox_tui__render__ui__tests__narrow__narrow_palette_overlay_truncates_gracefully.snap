@@ -7,9 +7,8 @@ Type a prompt below
 and press Enter to
 begin (/help for
 commands).
-
-
 ╭ Command Palette ─╮
+│                  │
 │ ⌕  Type to filt… │
 │ ──────────────── │
 │ ›  /archive      │
@@ -18,7 +17,8 @@ commands).
 │    /clear-screen │
 │    /compact      │
 │    /context      │
-╰──────────────────╯
+│                  │
+╰ ↑/↓ sele… ↓ 1/74 ╯
 
 ──────────── MANUAL
 ❯ Ask anything...
@@ -29,9 +29,8 @@ Type a prompt below and press Enter to
 begin (/help for commands).
 
 
-
-
 ╭ Command Palette ─────────────────────╮
+│                                      │
 │ ⌕  Type to filter...                 │
 │ ──────────────────────────────────── │
 │ ›  /archive       Archive the curre… │
@@ -40,7 +39,8 @@ begin (/help for commands).
 │    /clear-screen  Redraw screen and… │
 │    /compact       Compact conversat… │
 │    /context       Show current cont… │
-╰──────────────────────────────────────╯
+│                                      │
+╰ ↑/↓ select · Enter run · Esc… ↓ 1/74 ╯
 
 ──────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
@@ -51,9 +51,8 @@ Type a prompt below and press Enter to begin (/help for commands).
 
 
 
-
-
-╭ Command Palette (Enter run · Esc cancel) ────────────────────────────────────╮
+╭ Command Palette ─────────────────────────────────────────────────────────────╮
+│                                                                              │
 │ ⌕  Type to filter...                                                         │
 │ ──────────────────────────────────────────────────────────────────────────── │
 │ ›  /archive       Archive the current session and start a new session        │
@@ -62,7 +61,8 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)       │
 │    /compact       Compact conversation history ([focus])                     │
 │    /context       Show current context window token breakdown                │
-╰──────────────────────────────────────────────────────────────────────────────╯
+│                                                                              │
+╰ ↑/↓ select · Enter run · Esc cancel ───────────────────────────────── ↓ 1/74 ╯
 
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)

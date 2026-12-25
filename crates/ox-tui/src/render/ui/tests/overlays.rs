@@ -131,10 +131,12 @@ fn render_palette_overlay_and_markdown_help_entry() {
     type_text(&mut app, "/help");
     app.handle_key(key(KeyCode::Enter));
 
-    let help_rendered = render_to_string(&app, 90, 96);
-    assert!(help_rendered.contains("Slash Commands"));
-    assert!(help_rendered.contains("Keybindings"));
+    let help_rendered = render_to_string(&app, 90, 24);
+    assert!(help_rendered.contains("Help"));
+    assert!(help_rendered.contains("Type to filter..."));
+    assert!(help_rendered.contains("Source:"));
 
+    app.handle_key(key(KeyCode::Esc));
     app.open_palette();
     let default_screen = render_snapshot(&app, 90, 24);
 
@@ -258,7 +260,9 @@ fn render_overlay_and_completion_align_description_column() {
             .iter()
             .copied()
             .filter(|line| {
-                line.contains(case.selected_prefix) || line.contains(case.unselected_prefix)
+                !is_blank_boxed_row(line)
+                    && (line.contains(case.selected_prefix)
+                        || line.contains(case.unselected_prefix))
             })
             .collect();
         assert!(

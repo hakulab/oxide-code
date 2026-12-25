@@ -121,10 +121,7 @@ fn render_context_meter(
         return Vec::new();
     }
     let sep = ctx.glyphs.sep;
-    let model_label = match &snapshot.provider {
-        Some(provider) => format!("{} ({provider})", snapshot.model),
-        None => snapshot.model.clone(),
-    };
+    let model_label = snapshot.model_display_label();
     let reconciled = totals.reconciled;
     let summary = match totals.fill_pct {
         Some(pct) => format!(
@@ -152,7 +149,7 @@ fn render_context_meter(
     } else {
         meter_lines.push(section_heading_line(
             "Context Window",
-            Some(&model_label),
+            Some(model_label),
             ctx,
         ));
         meter_lines.push(Line::from(vec![

@@ -296,12 +296,8 @@ fn write_context_header(
     snapshot: &SessionContextSnapshot,
     breakdown: &ContextBreakdown,
 ) {
-    let model = &snapshot.model;
-    if let Some(provider) = snapshot.provider.as_deref() {
-        _ = writeln!(out, "**Model**: `{model}` ({provider})");
-    } else {
-        _ = writeln!(out, "**Model**: `{model}`");
-    }
+    let model = snapshot.model_display_label();
+    _ = writeln!(out, "**Model**: {model}");
 
     let used = breakdown.reconciled.used;
     let used_fmt = format_tokens(used);
@@ -1227,9 +1223,10 @@ mod tests {
     }
 
     #[test]
-    fn header_omits_provider_when_absent_and_formats_prompt_cache_hit_ratio() {
+    fn header_uses_model_display_name_without_provider_and_formats_prompt_cache_hit_ratio() {
         let snapshot = SessionContextSnapshot {
-            provider: None,
+            model_display_name: Some("  Synthetic Model Pro  ".to_owned()),
+            provider: Some(TEST_PROVIDER.to_owned()),
             session_input_tokens: 2_000,
             session_cache_read_tokens: 6_000,
             session_cache_write_tokens: 2_000,
@@ -1238,10 +1235,19 @@ mod tests {
 
         let out = format_context_breakdown_markdown(&snapshot);
 
-        assert!(out.starts_with(&format!("**Model**: `{TEST_MODEL}`\n")));
+        assert!(out.starts_with("**Model**: Synthetic Model Pro\n"));
+        assert!(!out.contains(TEST_PROVIDER));
         assert!(out.contains(
             "**Session prompt cache**: 60.0% hit (6.0K read, 2.0K write, 2.0K uncached)\n"
         ));
+
+        let blank_display = SessionContextSnapshot {
+            model_display_name: Some("   ".to_owned()),
+            ..base_snapshot()
+        };
+        let fallback_out = format_context_breakdown_markdown(&blank_display);
+        assert!(fallback_out.starts_with(&format!("**Model**: {TEST_MODEL}\n")));
+        assert!(!fallback_out.contains(TEST_PROVIDER));
     }
 
     fn base_snapshot() -> SessionContextSnapshot {
@@ -1261,7 +1267,7 @@ mod tests {
     ) -> String {
         let rows = rows.trim_end_matches('\n');
         formatdoc! {"
-            **Model**: `{TEST_MODEL}` ({TEST_PROVIDER})
+            **Model**: {TEST_MODEL}
             **Context**: {context_line}
             **Auto-compact**: disabled
 
