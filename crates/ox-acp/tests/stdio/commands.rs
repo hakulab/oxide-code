@@ -373,7 +373,7 @@ async fn immediate_slash_commands_report_status_and_validation_errors() -> Resul
 }
 
 #[tokio::test]
-async fn model_switch_updates_provider_in_context() -> Result<()> {
+async fn model_switch_updates_model_and_omits_provider_in_context() -> Result<()> {
     let dir = TempDir::new()?;
     let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
     let resolver = make_two_provider_model_resolver(Arc::clone(&wire));
