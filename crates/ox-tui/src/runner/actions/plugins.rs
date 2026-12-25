@@ -506,6 +506,8 @@ pub(in crate::runner) fn apply_single_plugin_task_outcome<B, H>(
 
         SinglePluginPayload::InPlace(Err(err)) => {
             app.apply_single_plugin_reload(&outcome.target, None, Some(&err), true);
+            host.sync_context_metadata(app);
+            reconcile_session_mode_after_plugin_load(app, host, PluginLoadKind::Reload);
         }
     }
 }

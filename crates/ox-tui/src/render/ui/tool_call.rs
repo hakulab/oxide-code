@@ -337,8 +337,9 @@ fn render_expanded_tool_body(
                     true,
                     None,
                 );
-            } else if !output_is_error && call.name == "invoke_subagent" {
-                let block = clamped_markdown_block(None, text);
+            } else if !output_is_error && call.name == ox_core::subagent::INVOKE_SUBAGENT_TOOL_NAME
+            {
+                let block = clamped_markdown_block(text);
                 pre_omitted += render_display_blocks(
                     &mut body_lines,
                     &[Cow::Owned(block)],
@@ -508,16 +509,16 @@ fn viewer_blocks<'a>(call: ToolCallView<'a>, target: Option<&str>) -> Vec<Cow<'a
     let ToolCallStatus::Ok(text) = call.status else {
         return blocks;
     };
-    if call.name != "invoke_subagent" || text.trim().is_empty() {
+    if text.trim().is_empty() {
         return blocks;
     }
     match blocks.as_slice() {
         [block] => {
             let DisplayBlock::Markdown {
+                title,
                 content,
                 truncated: true,
                 omitted_lines,
-                ..
             } = block.as_ref()
             else {
                 return blocks;
@@ -528,16 +529,25 @@ fn viewer_blocks<'a>(call: ToolCallView<'a>, target: Option<&str>) -> Vec<Cow<'a
             if omitted != *omitted_lines || preview.trim_end() != content.trim_end() {
                 return blocks;
             }
+            vec![Cow::Owned(DisplayBlock::Markdown {
+                title: title.clone(),
+                content: text.clone(),
+                truncated: false,
+                omitted_lines: None,
+            })]
         }
-        [] if parse_inline_json_output(text, false).is_none() => {}
-        _ => return blocks,
+        [] if call.name == ox_core::subagent::INVOKE_SUBAGENT_TOOL_NAME
+            && parse_inline_json_output(text, false).is_none() =>
+        {
+            vec![Cow::Owned(DisplayBlock::Markdown {
+                title: None,
+                content: text.clone(),
+                truncated: false,
+                omitted_lines: None,
+            })]
+        }
+        _ => blocks,
     }
-    vec![Cow::Owned(DisplayBlock::Markdown {
-        title: None,
-        content: text.clone(),
-        truncated: false,
-        omitted_lines: None,
-    })]
 }
 
 fn finalize_viewer_cap(
@@ -1202,11 +1212,11 @@ fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock
     }
 }
 
-fn clamped_markdown_block(title: Option<String>, content: &str) -> DisplayBlock {
+fn clamped_markdown_block(content: &str) -> DisplayBlock {
     let (clamped, truncated, omitted_lines) =
         truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
     DisplayBlock::Markdown {
-        title,
+        title: None,
         content: clamped,
         truncated,
         omitted_lines,

@@ -9,7 +9,7 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::{PermissionDecisionScope, SessionMode};
 use ox_core::session::SessionSummary;
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
-use ox_protocol::plugin::{PluginManifest, PluginServiceState};
+use ox_protocol::plugin::PluginServiceState;
 use serde_json::Value;
 
 use super::types::{
@@ -281,9 +281,10 @@ impl App {
     pub fn open_palette(&mut self) {
         let mut entries = Vec::new();
 
+        let prefix = self.command_prefix();
         for spec in self.commands.specs() {
             entries.push(PaletteEntry {
-                name: format!("/{}", spec.name),
+                name: format!("{prefix}{}", spec.name),
                 description: spec.description.clone(),
                 shortcut: None,
                 target: PaletteTarget::SlashCommand(spec.name.clone()),
@@ -495,7 +496,7 @@ impl App {
             let manifest = client.manifest();
             if client.is_unavailable()
                 || self.unavailable_plugins().contains(&manifest.name)
-                || !manifest_is_permission_classifier(&manifest)
+                || !manifest.capabilities.permission_classifier
             {
                 continue;
             }
@@ -542,7 +543,7 @@ impl App {
                 let unavailable =
                     client.is_unavailable() || self.unavailable_plugins().contains(&manifest.name);
                 (unavailable
-                    && (manifest_is_permission_classifier(&manifest)
+                    && (manifest.capabilities.permission_classifier
                         || is_classifier_plugin_name(&manifest.name)))
                 .then(|| {
                     let reason = self
@@ -577,10 +578,6 @@ impl App {
 
         "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)".to_owned()
     }
-}
-
-fn manifest_is_permission_classifier(manifest: &PluginManifest) -> bool {
-    manifest.capabilities.permission_classifier
 }
 
 fn is_classifier_plugin_name(name: &str) -> bool {

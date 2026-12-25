@@ -398,9 +398,10 @@ impl App {
 
         let models = resolver.models();
         if models.is_empty() {
+            let prefix = self.command_prefix();
             self.queue_model_warning(
                 MODEL_SWITCH_NOTICE_KEY,
-                "No configured models in config.toml (use /model <name>)",
+                format!("No configured models in config.toml (use {prefix}model <name>)"),
             );
             return;
         }

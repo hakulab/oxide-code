@@ -289,14 +289,8 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
     }
     ctx.state.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
-    ctx.state.turn_persistence.reset(0);
-    ctx.app.clear_transcript();
     if ctx.app.session_store().is_some() {
-        ctx.host.detach_session();
-        ctx.app.clear_permission_cache();
-        ctx.app.clear_session_id();
-        ctx.app.refresh_recent_sessions();
-        update_peer_session_handle(ctx.app, &generate_session_id(), None);
+        reset_to_fresh_persisted_session(ctx);
         let prefix = ctx.app.command_prefix();
         ctx.app.push_notice(
             SESSION_CLEAR_NOTICE_KEY,
@@ -304,6 +298,8 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
             format!("Started a new session. Use {prefix}resume to reopen the previous session."),
         );
     } else {
+        ctx.state.turn_persistence.reset(0);
+        ctx.app.clear_transcript();
         ctx.host.reset_session_state();
     }
     ctx.host.sync_context_metadata(ctx.app);
@@ -370,21 +366,23 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
         return;
     }
 
-    ctx.host.detach_session();
-    ctx.app.clear_pending_compact();
-    ctx.app.clear_permission_cache();
-    ctx.app.reset_usage_context();
-    ctx.app.clear_session_id();
-    ctx.app.refresh_recent_sessions();
-    ctx.app.replace_transcript_from_messages(Vec::new());
-    ctx.state.turn_persistence.reset(0);
-    update_peer_session_handle(ctx.app, &generate_session_id(), None);
+    reset_to_fresh_persisted_session(ctx);
     ctx.host.sync_context_metadata(ctx.app);
     ctx.app.push_notice(
         SESSION_ARCHIVE_NOTICE_KEY,
         NoticeSeverity::Info,
         "Archived session and started a new session.",
     );
+}
+
+fn reset_to_fresh_persisted_session<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) {
+    ctx.host.detach_session();
+    ctx.app.clear_permission_cache();
+    ctx.app.clear_session_id();
+    ctx.app.refresh_recent_sessions();
+    ctx.app.clear_transcript();
+    ctx.state.turn_persistence.reset(0);
+    update_peer_session_handle(ctx.app, &generate_session_id(), None);
 }
 
 pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(

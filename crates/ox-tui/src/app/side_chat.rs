@@ -9,7 +9,8 @@ use ox_core::message::Message;
 
 use super::dispatch::apply_text_input_command;
 use super::events::{
-    apply_stream_event_to_entries, cancel_running_tool_calls, messages_to_transcript_entries,
+    apply_stream_event_to_entries, cancel_running_tool_calls, finalize_running_tool_calls_on_done,
+    finalize_running_tool_calls_on_error, messages_to_transcript_entries,
 };
 use super::{
     App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
@@ -149,6 +150,7 @@ impl SideChatState {
                 turns,
                 messages,
             }) => {
+                finalize_running_tool_calls_on_done(&mut self.entries, now);
                 self.messages = messages;
                 self.turn_started_at = None;
                 if matches!(reason, AgentStopReason::MaxTurnsReached) {
@@ -184,6 +186,7 @@ impl SideChatState {
             }
 
             Err(AgentEvent::Error(err)) => {
+                finalize_running_tool_calls_on_error(&mut self.entries, now, &err);
                 self.turn_started_at = None;
                 self.entries
                     .push(TranscriptEntry::System(format!("error: {err}")));

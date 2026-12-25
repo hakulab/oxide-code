@@ -1071,20 +1071,31 @@ impl App {
     }
 
     pub(super) fn sync_task_preview_target(&mut self, replaced_task_id: Option<&TaskId>) {
-        let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() else {
-            return;
+        let task_id = match self.fullscreen.as_ref() {
+            Some(FullscreenMode::TaskPreview(state)) => state.task_id.clone(),
+            Some(FullscreenMode::EntryViewer(ev)) => {
+                if let Some(FullscreenMode::TaskPreview(state)) = ev.return_to.as_deref() {
+                    state.task_id.clone()
+                } else {
+                    return;
+                }
+            }
+            _ => return,
         };
         if let Some((idx, record)) = self
             .tasks
             .records()
             .iter()
             .enumerate()
-            .find(|(_, r)| r.id == state.task_id)
+            .find(|(_, r)| r.id == task_id)
         {
-            if replaced_task_id == Some(&state.task_id) {
+            if replaced_task_id == Some(&task_id) {
                 self.reset_task_preview_to_index(idx);
             } else {
-                state.expand.prune_before(record.evicted_entries());
+                let evicted = record.evicted_entries();
+                if let Some(state) = self.task_preview_state_mut() {
+                    state.expand.prune_before(evicted);
+                }
             }
             return;
         }
@@ -1094,8 +1105,23 @@ impl App {
             .or_else(|| (!self.tasks.records().is_empty()).then_some(0));
         if let Some(fallback_idx) = fallback_idx {
             self.reset_task_preview_to_index(fallback_idx);
+        } else if let Some(FullscreenMode::EntryViewer(ev)) = self.fullscreen.as_mut() {
+            ev.return_to = None;
+            self.tasks.clear_preview_caches();
+            self.clear_copied_code_block_for(super::CodeBlockSurface::TaskPreview);
         } else {
             self.close_task_preview();
+        }
+    }
+
+    fn task_preview_state_mut(&mut self) -> Option<&mut TaskPreviewState> {
+        match self.fullscreen.as_mut() {
+            Some(FullscreenMode::TaskPreview(state)) => Some(state),
+            Some(FullscreenMode::EntryViewer(ev)) => match ev.return_to.as_deref_mut() {
+                Some(FullscreenMode::TaskPreview(state)) => Some(state),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -1110,7 +1136,7 @@ impl App {
             return;
         };
         let expanded = self.transcript.expand.default_expanded() || !is_subagent;
-        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+        if let Some(state) = self.task_preview_state_mut() {
             state.reset_for(&id, expanded);
         }
         self.tasks.clear_preview_caches();
@@ -1633,6 +1659,64 @@ mod tests {
             other => panic!("expected TaskPreview, got {other:?}"),
         };
         assert_eq!(after_down, 0, "PageDown should scroll back toward bottom");
+    }
+
+    #[test]
+    fn entry_viewer_propagates_same_id_task_replacement_to_return_preview() {
+        let mut app = crate::test_support::test_app();
+        app.apply_plugin_task_event(PluginTaskEvent::Started {
+            plugin_name: "demo".into(),
+            params: TaskStartedParams {
+                task_id: "t-reuse".into(),
+                kind: "shell".into(),
+                label: "run-1".into(),
+                description: None,
+                agent_id: None,
+                output_path: None,
+            },
+        });
+        app.apply_plugin_task_event(PluginTaskEvent::Output {
+            plugin_name: "demo".into(),
+            params: ox_protocol::plugin::TaskOutputParams {
+                task_id: "t-reuse".into(),
+                stream: ox_protocol::plugin::TaskOutputStream::Stdout,
+                chunk: "first run output".into(),
+            },
+        });
+        assert!(app.open_task_preview(0));
+
+        if let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen_mut() {
+            state.scroll.set_viewport_height(10);
+            state.scroll.scroll_by(5, true);
+            state.expand.toggle_entry(0);
+        }
+        assert!(app.open_entry_viewer(crate::app::EntryViewerSource::TaskPreview, 0));
+
+        app.apply_plugin_task_event(PluginTaskEvent::Started {
+            plugin_name: "demo".into(),
+            params: TaskStartedParams {
+                task_id: "t-reuse".into(),
+                kind: "shell".into(),
+                label: "run-2".into(),
+                description: None,
+                agent_id: None,
+                output_path: None,
+            },
+        });
+
+        app.close_entry_viewer();
+        let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {
+            panic!("expected TaskPreview after closing EntryViewer");
+        };
+        assert_eq!(
+            state.scroll.offset(),
+            0,
+            "scroll must reset on same-ID replacement"
+        );
+        assert!(
+            state.expand.is_expanded(0),
+            "expand state must reset to default on same-ID replacement"
+        );
     }
 
     #[test]

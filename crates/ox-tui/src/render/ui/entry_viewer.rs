@@ -17,8 +17,8 @@ use super::tool_call::{
     tool_call_title_target,
 };
 use super::transcript::{
-    background_notification_subheader, format_archive_pointer_hint, notification_group_label,
-    notification_is_cancelled, notification_is_failed, notification_label, task_notification_lines,
+    NotificationBatchTone, background_notification_subheader, format_archive_pointer_hint,
+    notification_batch_tone, notification_group_label, notification_label, task_notification_lines,
 };
 use crate::app::{
     App, CachedEntryViewerLines, EntryViewerCacheKey, EntryViewerState, ToolCallStatus,
@@ -299,11 +299,7 @@ fn push_background_notification_viewer_lines(
                     }
                 }
                 SubagentNotificationStatus::Failed => {
-                    let text = if subagent.detail.trim().is_empty() {
-                        subagent.summary.as_str()
-                    } else {
-                        subagent.detail.as_str()
-                    };
+                    let text = crate::transcript::subagent_notification_body(subagent);
                     if text.trim().is_empty() {
                         out.push(Line::from(Span::styled(
                             "(no error detail)",
@@ -454,12 +450,11 @@ fn format_background_notification_title(
     notifications: &[BackgroundNotification],
     config: &TuiConfig,
 ) -> String {
-    let icon = if notifications.iter().any(notification_is_failed)
-        || !notifications.is_empty() && notifications.iter().all(notification_is_cancelled)
-    {
-        config.glyphs.tool_error.as_str()
-    } else {
-        config.glyphs.tool_ok.as_str()
+    let icon = match notification_batch_tone(notifications) {
+        NotificationBatchTone::Failed | NotificationBatchTone::Cancelled => {
+            config.glyphs.tool_error.as_str()
+        }
+        NotificationBatchTone::Ok => config.glyphs.tool_ok.as_str(),
     };
     let label = match notifications {
         [single] => notification_label(single),

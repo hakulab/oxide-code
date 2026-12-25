@@ -25,14 +25,6 @@ use crate::render::wrapping::{
 use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
-const HINT_ITEMS: &[HintItem<'static>] = &[
-    HintItem::new("Enter send", 0),
-    HintItem::new("Shift+Enter newline", 3),
-    HintItem::new("Ctrl+O expand", 4),
-    HintItem::new("/help", 2),
-    HintItem::new("Ctrl+C quit", 1),
-];
-
 const MAX_HINT_ROWS: u16 = 2;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 const ACTIVITY_NOTICE_GAP: usize = 2;
@@ -215,7 +207,7 @@ pub(super) fn prepared_hint_height(lines: Option<&[Line<'static>]>) -> u16 {
 pub(super) fn render_hints(
     prepared_hint: Option<&[Line<'static>]>,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    config: &TuiConfig,
     padding: HintPadding,
     frame: &mut Frame,
     area: Rect,
@@ -237,7 +229,21 @@ pub(super) fn render_hints(
         }
         frame.render_widget(Paragraph::new(lines), area);
     } else {
-        let line = fit_hint_bar(None, HINT_ITEMS, ctx.theme.chrome.muted, width, ascii);
+        let help_hint = format!("{}help", config.input.triggers.command);
+        let hint_items = [
+            HintItem::new("Enter send", 0),
+            HintItem::new("Shift+Enter newline", 3),
+            HintItem::new("Ctrl+O expand", 4),
+            HintItem::new(&help_hint, 2),
+            HintItem::new("Ctrl+C quit", 1),
+        ];
+        let line = fit_hint_bar(
+            None,
+            &hint_items,
+            ctx.theme.chrome.muted,
+            width,
+            config.glyphs.is_ascii(),
+        );
         frame.render_widget(Paragraph::new(line), area);
     }
 }

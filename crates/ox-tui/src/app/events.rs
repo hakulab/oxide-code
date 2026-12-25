@@ -129,8 +129,8 @@ impl App {
                 reason,
                 turns,
                 messages,
-            }) => self.apply_done(&reason, turns, messages),
-            Err(AgentEvent::Error(err)) => self.apply_error(&err),
+            }) => self.apply_done(&reason, turns, messages, now),
+            Err(AgentEvent::Error(err)) => self.apply_error(&err, now),
             Err(
                 AgentEvent::TextDelta(_)
                 | AgentEvent::ThinkingDelta(_)
@@ -210,7 +210,14 @@ impl App {
         ));
     }
 
-    fn apply_done(&mut self, reason: &AgentStopReason, turns: usize, messages: Vec<Message>) {
+    fn apply_done(
+        &mut self,
+        reason: &AgentStopReason,
+        turns: usize,
+        messages: Vec<Message>,
+        now: Instant,
+    ) {
+        finalize_running_tool_calls_on_done(&mut self.transcript.entries, now);
         self.transcript.messages = messages;
         self.restore_pending_steering();
         self.activity.clear_busy();
@@ -225,7 +232,9 @@ impl App {
         self.sync_live_overlay();
     }
 
-    fn apply_error(&mut self, err: &str) {
+    fn apply_error(&mut self, err: &str, now: Instant) {
+        finalize_running_tool_calls_on_error(&mut self.transcript.entries, now, err);
+        self.cancel_pending_permissions();
         self.restore_pending_steering();
         self.activity.clear_busy();
         self.transcript
@@ -651,7 +660,28 @@ fn apply_tool_result_to_entries(
     }
 }
 
+pub(super) fn finalize_running_tool_calls_on_done(entries: &mut TrackedEntries, now: Instant) {
+    finalize_running_tool_calls(entries, now, "Turn ended before tool completed");
+}
+
+pub(super) fn finalize_running_tool_calls_on_error(
+    entries: &mut TrackedEntries,
+    now: Instant,
+    err: &str,
+) {
+    let reason = if err.trim().is_empty() {
+        "Turn failed before tool completed"
+    } else {
+        err
+    };
+    finalize_running_tool_calls(entries, now, reason);
+}
+
 pub(super) fn cancel_running_tool_calls(entries: &mut TrackedEntries, now: Instant) {
+    finalize_running_tool_calls(entries, now, ox_core::CANCELLED_BY_USER_MESSAGE);
+}
+
+fn finalize_running_tool_calls(entries: &mut TrackedEntries, now: Instant, reason: &str) {
     entries.mutate_each_if(|entry| {
         if let TranscriptEntry::ToolCall {
             status,
@@ -661,7 +691,7 @@ pub(super) fn cancel_running_tool_calls(entries: &mut TrackedEntries, now: Insta
         } = entry
             && matches!(status, ToolCallStatus::Running(_))
         {
-            *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
+            *status = ToolCallStatus::Error(reason.to_owned());
             *duration = started_at.map(|started| now.saturating_duration_since(started));
             true
         } else {

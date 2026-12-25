@@ -226,7 +226,7 @@ pub struct App {
 impl App {
     pub fn new(model: impl Into<String>) -> Self {
         let tui_config = Box::new(TuiConfig::default());
-        let hint_engine = HintEngine::new(tui_config.hints);
+        let hint_engine = HintEngine::with_triggers(tui_config.hints, tui_config.input.triggers);
         Self {
             session: SessionMeta::new(model.into()),
             transcript: TranscriptState::default(),
@@ -791,6 +791,7 @@ impl App {
     #[must_use]
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
         self.hint_engine.set_config(tui_config.hints);
+        self.hint_engine.set_triggers(tui_config.input.triggers);
         *self.tui_config = tui_config;
         self.reload_prompt_history();
         self

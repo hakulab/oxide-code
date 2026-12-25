@@ -3,7 +3,10 @@
 use std::fmt::Write as _;
 
 use indoc::{formatdoc, writedoc};
-use ox_core::message::{BackgroundNotification, SubagentNotificationStatus};
+use ox_core::message::{
+    BackgroundNotification, BackgroundTaskNotification, SubagentNotification,
+    SubagentNotificationStatus,
+};
 
 use crate::app::{ToolCallStatus, TranscriptEntry};
 use crate::render::markdown::{CodeBlockSnippet, extract_code_blocks};
@@ -147,6 +150,7 @@ fn format_tool_call(name: &str, arguments: &str, status: &ToolCallStatus) -> Str
         ToolCallStatus::Error(_) => "error",
     };
 
+    let name = escape_summary_text(name);
     let mut out = formatdoc! {"
         <details>
         <summary>Tool: <code>{name}</code> ({status_label})</summary>
@@ -256,11 +260,7 @@ fn format_background_notifications(notifications: &[BackgroundNotification]) -> 
                     <details>
                     <summary>Subagent: <code>{name}</code> ({status_label})</summary>
                 "};
-                let body = if subagent.detail.trim().is_empty() {
-                    subagent.summary.trim()
-                } else {
-                    subagent.detail.trim()
-                };
+                let body = subagent_notification_body(subagent).trim();
                 if !body.is_empty() {
                     match subagent.status {
                         SubagentNotificationStatus::Completed => {
@@ -290,32 +290,13 @@ fn format_background_notifications(notifications: &[BackgroundNotification]) -> 
                 out
             }
             BackgroundNotification::Task(task) => {
-                let label = if task.label.trim().is_empty() {
-                    &task.task_id
-                } else {
-                    &task.label
-                };
-                let label = escape_summary_text(label);
+                let label = escape_summary_text(task_notification_label(task));
                 let status_label = task.status_label();
                 let mut out = formatdoc! {"
                     <details>
                     <summary>Background task: <code>{label}</code> ({status_label})</summary>
                 "};
-                let mut body_parts = Vec::new();
-                let text = task.detail.trim();
-                if !text.is_empty() {
-                    body_parts.push(text.to_owned());
-                }
-                if let Some(path) = task
-                    .output_path
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                {
-                    body_parts.push(format!("Output log: {path}"));
-                }
-                if !body_parts.is_empty() {
-                    let body = body_parts.join("\n");
+                if let Some(body) = task_notification_plain_body(task) {
                     let fence = safe_fence(&body);
                     _ = writedoc!(
                         out,
@@ -335,8 +316,49 @@ fn format_background_notifications(notifications: &[BackgroundNotification]) -> 
     Some(sections.join("\n"))
 }
 
+#[must_use]
+pub(crate) fn task_notification_label(task: &BackgroundTaskNotification) -> &str {
+    if task.label.trim().is_empty() {
+        task.task_id.as_str()
+    } else {
+        task.label.as_str()
+    }
+}
+
+#[must_use]
+pub(crate) fn task_notification_output_path(task: &BackgroundTaskNotification) -> Option<&str> {
+    task.output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+}
+
+#[must_use]
+pub(crate) fn task_notification_plain_body(task: &BackgroundTaskNotification) -> Option<String> {
+    let mut parts = Vec::new();
+    let detail = task.detail.trim();
+    if !detail.is_empty() {
+        parts.push(detail.to_owned());
+    }
+    if let Some(path) = task_notification_output_path(task) {
+        parts.push(format!("Output log: {path}"));
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+#[must_use]
+pub(crate) fn subagent_notification_body(subagent: &SubagentNotification) -> &str {
+    if subagent.detail.trim().is_empty() {
+        subagent.summary.as_str()
+    } else {
+        subagent.detail.as_str()
+    }
+}
+
 fn escape_summary_text(text: &str) -> String {
-    text.replace('&', "&amp;")
+    let clean = crate::sanitize_single_line_text(text).unwrap_or_default();
+    clean
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
@@ -666,6 +688,40 @@ mod tests {
             .expect("task export");
         assert!(
             exported.contains("<code>echo '&lt;/summary&gt;' &amp;&amp; exit 1</code> (exit 1)")
+        );
+    }
+
+    #[test]
+    fn summary_export_collapses_newlines_controls_and_escapes_tool_names() {
+        let tool = format_tool_call(
+            concat!("\x1b[31m", "read\n</summary>\r\t<img src=x>&", "\x1b[0m"),
+            "",
+            &ToolCallStatus::Ok("ok".into()),
+        );
+        assert!(
+            tool.contains(
+                "<summary>Tool: <code>read &lt;/summary&gt; &lt;img src=x&gt;&amp;</code> (ok)</summary>"
+            ),
+            "tool summary must sanitize controls/newlines and escape HTML:\n{tool}"
+        );
+
+        let task = BackgroundTaskNotification {
+            task_id: "bg-2".into(),
+            kind: "bash".into(),
+            label: "line1\nline2\r\t<script>".into(),
+            status: TaskFinalState::Completed,
+            exit_code: Some(0),
+            duration_ms: None,
+            detail: String::new(),
+            output_path: None,
+        };
+        let exported = format_background_notifications(&[BackgroundNotification::Task(task)])
+            .expect("task export");
+        assert!(
+            exported.contains(
+                "<summary>Background task: <code>line1 line2 &lt;script&gt;</code> (completed)</summary>"
+            ),
+            "task summary must stay single-line and escaped:\n{exported}"
         );
     }
 }

@@ -1179,21 +1179,18 @@ fn render_background_notification_entry(
     } else {
         glyphs.tool_collapsed.as_str()
     };
-    let any_failed = notifications.iter().any(notification_is_failed);
-    let all_cancelled = !any_failed
-        && !notifications.is_empty()
-        && notifications.iter().all(notification_is_cancelled);
-    let icon = if any_failed || all_cancelled {
-        glyphs.tool_error.as_str()
-    } else {
-        glyphs.tool_ok.as_str()
+    let tone = notification_batch_tone(notifications);
+    let any_failed = tone == NotificationBatchTone::Failed;
+    let icon = match tone {
+        NotificationBatchTone::Failed | NotificationBatchTone::Cancelled => {
+            glyphs.tool_error.as_str()
+        }
+        NotificationBatchTone::Ok => glyphs.tool_ok.as_str(),
     };
-    let header_style = if any_failed {
-        theme.tool.error
-    } else if all_cancelled {
-        theme.chrome.muted
-    } else {
-        theme.tool.ok
+    let header_style = match tone {
+        NotificationBatchTone::Failed => theme.tool.error,
+        NotificationBatchTone::Cancelled => theme.chrome.muted,
+        NotificationBatchTone::Ok => theme.tool.ok,
     };
 
     let (name, target, badge_text, duration) = notification_header(notifications);
@@ -1246,6 +1243,25 @@ fn render_background_notification_entry(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotificationBatchTone {
+    Ok,
+    Cancelled,
+    Failed,
+}
+
+pub(super) fn notification_batch_tone(
+    notifications: &[BackgroundNotification],
+) -> NotificationBatchTone {
+    if notifications.iter().any(notification_is_failed) {
+        NotificationBatchTone::Failed
+    } else if !notifications.is_empty() && notifications.iter().all(notification_is_cancelled) {
+        NotificationBatchTone::Cancelled
+    } else {
+        NotificationBatchTone::Ok
+    }
+}
+
 pub(super) fn notification_is_failed(item: &BackgroundNotification) -> bool {
     match item {
         BackgroundNotification::Subagent(n) => n.status == SubagentNotificationStatus::Failed,
@@ -1283,11 +1299,7 @@ fn notification_header(
                 single.kind.as_str()
             };
             let name = super::tool_call::sanitize_body_line(raw_name).into_owned();
-            let raw_target = if single.label.trim().is_empty() {
-                single.task_id.as_str()
-            } else {
-                single.label.as_str()
-            };
+            let raw_target = crate::transcript::task_notification_label(single);
             let target = (!raw_target.trim().is_empty())
                 .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
             let badge = single.status_label();
@@ -1342,11 +1354,7 @@ fn notification_short_name(item: &BackgroundNotification) -> String {
             super::tool_call::sanitize_body_line(&n.agent_name).into_owned()
         }
         BackgroundNotification::Task(t) => {
-            let raw = if t.label.trim().is_empty() {
-                t.task_id.as_str()
-            } else {
-                t.label.as_str()
-            };
+            let raw = crate::transcript::task_notification_label(t);
             super::tool_call::sanitize_body_line(raw).into_owned()
         }
     }
@@ -1462,11 +1470,7 @@ pub(super) fn task_notification_lines<'a>(
         theme.tool.body
     };
     let detail = task.detail.trim_end();
-    let path = task
-        .output_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty());
+    let path = crate::transcript::task_notification_output_path(task);
     let footer = if let Some(path) = path {
         let clean = super::tool_call::sanitize_body_line(path);
         Some(format!("Output log: {clean}"))
@@ -1546,11 +1550,7 @@ fn push_subagent_notification_body(
             }
         }
         SubagentNotificationStatus::Failed => {
-            let text = if item.detail.trim().is_empty() {
-                item.summary.as_str()
-            } else {
-                item.detail.as_str()
-            };
+            let text = crate::transcript::subagent_notification_body(item);
             if text.trim().is_empty() {
                 super::tool_call::push_gutter_line(
                     sink.lines,

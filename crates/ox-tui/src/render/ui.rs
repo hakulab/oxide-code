@@ -335,7 +335,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
-                render_hints(hint.as_deref(), ctx, ascii, hint_padding, frame, area);
+                render_hints(hint.as_deref(), ctx, config, hint_padding, frame, area);
             }
 
             ResolvedSlot::Overlay => {

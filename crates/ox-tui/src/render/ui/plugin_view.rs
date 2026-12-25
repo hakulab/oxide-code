@@ -425,7 +425,10 @@ fn render_footer(
                 let ascii = view.config.glyphs.is_ascii();
                 let nav = nav_vertical_key(ascii);
                 let scroll_hint = format!("{nav} scroll");
-                let prefix = format!("/{}", view.state.command_name);
+                let prefix = format!(
+                    "{}{}",
+                    view.config.input.triggers.command, view.state.command_name
+                );
                 let mut items: Vec<(HintItem<'_>, Option<HitTarget>)> = Vec::new();
                 let tab_hint =
                     if !view.state.view.single_tab_shorthand && view.state.view.tabs.len() > 1 {
