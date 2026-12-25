@@ -1467,9 +1467,22 @@ fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
         "empty transcript + idle should place tip directly above blank SystemStatusRow:\n{empty_screen}"
     );
 
+    let assert_top_padding = |screen: &str, tip_y: usize, label: &str| {
+        let rows: Vec<&str> = screen.lines().collect();
+        assert!(
+            !rows[tip_y - 2].trim().is_empty(),
+            "{label}: transcript must fill row above top padding:\n{screen}"
+        );
+        assert!(
+            rows[tip_y - 1].trim().is_empty(),
+            "{label}: expected blank top padding row above tip:\n{screen}"
+        );
+    };
+
     // Non-empty transcript + idle: top padding only.
+    let filled_prompt = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8";
     let mut idle_app = test_app();
-    idle_app.submit_user_message("hello".into(), Vec::new());
+    idle_app.submit_user_message(filled_prompt.into(), Vec::new());
     idle_app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
@@ -1478,15 +1491,7 @@ fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
     activate_dynamic_hint(&mut idle_app, "test.pad.idle", "Idle transcript tip");
     let idle_screen = render_to_string(&idle_app, 80, 12);
     let idle_tip_y = find_row(&idle_screen, "Idle transcript tip");
-    assert!(
-        idle_screen
-            .lines()
-            .nth(idle_tip_y - 1)
-            .expect("top padding row")
-            .trim()
-            .is_empty(),
-        "expected blank top padding row above tip:\n{idle_screen}"
-    );
+    assert_top_padding(&idle_screen, idle_tip_y, "idle");
     assert_eq!(
         idle_tip_y + 2,
         find_row(&idle_screen, "MANUAL"),
@@ -1495,19 +1500,11 @@ fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
 
     // Non-empty transcript + active status: both top and bottom padding.
     let mut busy_app = test_app();
-    busy_app.submit_user_message("hello".into(), Vec::new());
+    busy_app.submit_user_message(filled_prompt.into(), Vec::new());
     activate_dynamic_hint(&mut busy_app, "test.pad.busy", "Busy transcript tip");
     let busy_screen = render_to_string(&busy_app, 80, 12);
     let busy_tip_y = find_row(&busy_screen, "Busy transcript tip");
-    assert!(
-        busy_screen
-            .lines()
-            .nth(busy_tip_y - 1)
-            .expect("top padding row")
-            .trim()
-            .is_empty(),
-        "expected blank top padding row above busy tip:\n{busy_screen}"
-    );
+    assert_top_padding(&busy_screen, busy_tip_y, "busy");
     assert_eq!(
         busy_tip_y + 2,
         find_row(&busy_screen, "Thinking..."),
@@ -1517,15 +1514,7 @@ fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
     // Tight viewports: reserved_rows = transcript(3) + hint(1) + status(1) + input(3) = 8.
     let one_spare = render_to_string(&busy_app, 80, 9);
     let one_spare_tip_y = find_row(&one_spare, "Busy transcript tip");
-    assert!(
-        one_spare
-            .lines()
-            .nth(one_spare_tip_y - 1)
-            .expect("top padding row")
-            .trim()
-            .is_empty(),
-        "1 spare row should keep top padding:\n{one_spare}"
-    );
+    assert_top_padding(&one_spare, one_spare_tip_y, "one_spare");
     assert_eq!(
         one_spare_tip_y + 1,
         find_row(&one_spare, "Thinking..."),
@@ -1533,13 +1522,18 @@ fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
     );
 
     let zero_spare = render_to_string(&busy_app, 80, 8);
-    assert_eq!(
-        find_row(&zero_spare, "Busy transcript tip"),
-        3,
-        "0 spare rows should drop top padding:\n{zero_spare}"
+    let zero_spare_tip_y = find_row(&zero_spare, "Busy transcript tip");
+    assert!(
+        !zero_spare
+            .lines()
+            .nth(zero_spare_tip_y - 1)
+            .expect("row above tip")
+            .trim()
+            .is_empty(),
+        "0 spare rows should drop top padding so transcript sits directly above tip:\n{zero_spare}"
     );
     assert_eq!(
-        find_row(&zero_spare, "Busy transcript tip") + 1,
+        zero_spare_tip_y + 1,
         find_row(&zero_spare, "Thinking..."),
         "0 spare rows should drop bottom padding:\n{zero_spare}"
     );
