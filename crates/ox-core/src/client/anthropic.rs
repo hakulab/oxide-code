@@ -109,6 +109,7 @@ impl SseParser for AnthropicSseParser {
 
     fn on_event(
         &mut self,
+        _event_name: Option<&str>,
         event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {

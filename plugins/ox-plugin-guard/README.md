@@ -142,17 +142,25 @@ Configuration composes across three layers:
 
 1. **Layer 0 (built-in `default.toml`)**: Ships the default `[file_edits]` values shown above using the same TOML schema as `guard.toml`.
 2. **Layer 1 (global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`)**: Explicit `allow_paths`, `ask_paths`, and `deny_paths` replace Layer 0 defaults (for example, `ask_paths = []` clears the built-in ask list), while `*_append` fields extend them.
-3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes `allow_paths_append`, `ask_paths_append`, `deny_paths_append`, and `[[rules]]` onto the global baseline and inherits global `enabled` when omitted. Layer 2 is non-weakening on `enabled`, `session_modes`, `ask_paths`, `deny_paths`, and an enabled `[auto_classifier]`, so a project config can only extend (never disable, narrow, clear, or replace) global protections.
+3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes `allow_paths_append`, `ask_paths_append`, `deny_paths_append`, and `[[rules]]` onto the global baseline and inherits global `enabled` when omitted. Layer 2 is non-weakening on `enabled`, `session_modes`, `ask_paths`, and `deny_paths`, and always ignores project `[auto_classifier]` definitions so global configuration remains authoritative.
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
-Enable `[auto_classifier]` in `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` to unlock `Auto` mode with a fast model classifier. When enabled, `ox-plugin-guard` expands it into a `PermissionRequest` rule for mutating tools in `Auto` mode, evaluated after any explicit `[[rules]]`:
+Enable `[auto_classifier]` in global `guard.toml`, `[guard.auto_classifier]` in `config.toml`, or inline under `[[plugins]].config.auto_classifier` to unlock `Auto` mode with a fast model classifier. Project overlays (`<workdir>/.ox/guard.toml`) cannot enable or override `[auto_classifier]`, so global configuration is always authoritative. When enabled, `ox-plugin-guard` expands it into a `PermissionRequest` rule for mutating tools in `Auto` mode, evaluated after any explicit `[[rules]]`.
+
+The built-in prompt forwards the latest user-authored prompt inside `<user_intent>` before `<tool_call>` (neutralizing `<user_intent>` and `<tool_call>` tags inside interpolated fields) so the classifier can judge whether a mutating tool call matches what the user requested.
+
+To customize the classifier policy declaratively without rewriting the full system prompt, set `environment`, `allow`, and `soft_deny`. Inside `allow` and `soft_deny`, the literal `"$defaults"` expands in place to the built-in default rules. Raw `system` overrides remain mutually exclusive with `environment`, `allow`, and `soft_deny`.
 
 ```toml title="guard.toml"
 [auto_classifier]
 enabled = true
 # Or set model = "<models-key>" using a [models.<key>] alias (mutually exclusive with profile)
 profile = "fast"
+# Optional declarative policy composition (mutually exclusive with `system`):
+# environment = ["Local development workstation with isolated Docker daemon."]
+# allow = ["$defaults", "Running local docker compose commands."]
+# soft_deny = ["$defaults", "Any command targeting production clusters."]
 # Optional overrides (values below are the defaults):
 # reasoning_effort = "low"
 # max_tokens = 4096

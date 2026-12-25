@@ -636,3 +636,127 @@ async fn premature_eof_without_terminal_event_emits_stream_parse_error() {
             if msg.contains("stream ended unexpectedly before completion")
     ));
 }
+
+#[tokio::test]
+async fn typeless_error_envelopes_surface_provider_message_without_eof_error() {
+    let cases = [
+        (
+            "object error message",
+            indoc! {r#"
+                data: {"error":{"message":"upstream overloaded","code":"overloaded","type":"server_error"}}
+
+            "#},
+            "upstream overloaded",
+        ),
+        (
+            "object error code fallback",
+            indoc! {r#"
+                data: {"error":{"code":"rate_limit_exceeded"}}
+
+            "#},
+            "rate_limit_exceeded",
+        ),
+        (
+            "object error type fallback",
+            indoc! {r#"
+                data: {"error":{"type":"invalid_request_error"}}
+
+            "#},
+            "invalid_request_error",
+        ),
+        (
+            "string error envelope",
+            indoc! {r#"
+                data: {"error":"gateway timeout"}
+
+            "#},
+            "gateway timeout",
+        ),
+    ];
+
+    for (label, chunk, expected) in cases {
+        let events = crate::client::collect_sse_chunks(
+            vec![chunk.as_bytes().to_vec()],
+            OpenAiSseParser::default(),
+        )
+        .await;
+        assert_eq!(events.len(), 1, "case `{label}` should mark terminal");
+        assert!(
+            matches!(events[0], Err(ClientError::StreamParse(ref msg)) if msg == expected),
+            "case `{label}` got {:?}",
+            events[0]
+        );
+    }
+}
+
+#[tokio::test]
+async fn sse_event_name_fallback_routes_typeless_frames() {
+    let chunk = indoc! {r#"
+        event: response.output_text.delta
+        data: {"delta":"Hello"}
+
+        event: error
+        data: {"message":"proxy stream failure"}
+
+    "#};
+
+    let events = crate::client::collect_sse_chunks(
+        vec![chunk.as_bytes().to_vec()],
+        OpenAiSseParser::default(),
+    )
+    .await;
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(
+        events[0].as_ref().unwrap(),
+        &ResponseEvent::TextDelta("Hello".into())
+    );
+    assert!(matches!(
+        events[1],
+        Err(ClientError::StreamParse(ref msg)) if msg == "proxy stream failure"
+    ));
+}
+
+#[tokio::test]
+async fn typeless_metadata_frames_are_ignored_and_do_not_satisfy_terminal_eof() {
+    let complete_chunk = indoc! {r#"
+        data: {"id":"req_1","status":"queued"}
+
+        data: {"type":"response.output_text.delta","delta":"Done"}
+
+        data: {"type":"response.completed","response":{}}
+
+    "#};
+
+    let complete_events: Vec<ResponseEvent> = crate::client::collect_sse_chunks(
+        vec![complete_chunk.as_bytes().to_vec()],
+        OpenAiSseParser::default(),
+    )
+    .await
+    .into_iter()
+    .map(Result::unwrap)
+    .collect();
+    assert_eq!(
+        complete_events,
+        vec![
+            ResponseEvent::TextDelta("Done".into()),
+            ResponseEvent::Done(StopReason::EndTurn),
+        ]
+    );
+
+    let metadata_only = indoc! {r#"
+        data: {"id":"req_2","status":"queued"}
+
+    "#};
+    let eof_events = crate::client::collect_sse_chunks(
+        vec![metadata_only.as_bytes().to_vec()],
+        OpenAiSseParser::default(),
+    )
+    .await;
+    assert_eq!(eof_events.len(), 1);
+    assert!(matches!(
+        eof_events[0],
+        Err(ClientError::StreamParse(ref msg))
+            if msg.contains("stream ended unexpectedly before completion")
+    ));
+}

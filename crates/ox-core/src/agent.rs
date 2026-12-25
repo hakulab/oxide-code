@@ -4,6 +4,7 @@ mod compaction;
 mod complete;
 mod hooks;
 mod steering;
+mod tool_output;
 mod tools;
 mod turn;
 
@@ -22,8 +23,8 @@ use tokio::sync::mpsc;
 
 use self::compaction::AutoCompactionState;
 use self::hooks::{
-    TurnEndTelemetry, last_role_text, run_session_end_for_runtime, run_session_end_hook,
-    run_session_start_hooks, run_stop_hook, run_turn_end_hook,
+    TurnEndTelemetry, last_role_text, message_text, run_session_end_for_runtime,
+    run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
 use self::tools::{ToolBatchParams, execute_tools, load_pinned_skills, preloaded_skills};
 use self::turn::{TurnResult, run_turn};
@@ -34,7 +35,7 @@ use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
 use crate::config::{AttachmentsConfig, CompactionConfig};
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
-use crate::message::{Message, Role, ToolSpec};
+use crate::message::{Message, MessageDisplay, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::{SessionLease, SessionStore, generate_session_id};
@@ -995,6 +996,12 @@ impl Agent {
             })
             .unwrap_or(0);
 
+        let latest_user_prompt = if prompt_origin == SteeringOrigin::User {
+            messages.iter().rev().find_map(extract_user_prompt)
+        } else {
+            None
+        };
+
         tokio::spawn(
             LoopState {
                 ctx,
@@ -1005,6 +1012,7 @@ impl Agent {
                 external_cancel,
                 detach,
                 prompt_origin,
+                latest_user_prompt,
                 cancelled_messages,
                 turns: 0,
                 stop_block_count: 0,
@@ -1063,6 +1071,7 @@ struct LoopState {
     external_cancel: Option<CancellationToken>,
     detach: Option<DetachHandle>,
     prompt_origin: SteeringOrigin,
+    latest_user_prompt: Option<String>,
     cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
     turns: usize,
     stop_block_count: usize,
@@ -1334,6 +1343,7 @@ impl LoopState {
                 loaded_skills: &mut self.loaded_skills,
                 tool_calls,
                 last_assistant_message: last_assistant_message.as_deref(),
+                user_prompt: self.latest_user_prompt.as_deref(),
                 model: Some(self.config.model.as_str()),
                 provider: self.config.provider.as_deref(),
                 cancel,
@@ -1397,6 +1407,37 @@ fn build_turn_request(
         reasoning_effort: config.reasoning_effort,
         prompt_cache_key: Some(prompt_cache_key),
     }
+}
+
+pub(crate) const MAX_PERMISSION_USER_PROMPT_BYTES: usize = 2 * 1024;
+const USER_PROMPT_TRUNCATED_SUFFIX: &str = " [truncated]";
+
+pub(super) fn extract_user_prompt(msg: &Message) -> Option<String> {
+    if !crate::session::is_user_turn(msg)
+        || matches!(
+            msg.display_metadata(),
+            Some(MessageDisplay::BackgroundNotifications { .. })
+        )
+    {
+        return None;
+    }
+    let text = message_text(msg)?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(cap_user_prompt(trimmed))
+}
+
+fn cap_user_prompt(text: &str) -> String {
+    if text.len() <= MAX_PERMISSION_USER_PROMPT_BYTES {
+        return text.to_owned();
+    }
+    let budget =
+        MAX_PERMISSION_USER_PROMPT_BYTES.saturating_sub(USER_PROMPT_TRUNCATED_SUFFIX.len());
+    let cut = text.floor_char_boundary(budget);
+    let prefix = text[..cut].trim_end();
+    format!("{prefix}{USER_PROMPT_TRUNCATED_SUFFIX}")
 }
 
 fn is_cancelled(token: Option<&CancellationToken>) -> bool {

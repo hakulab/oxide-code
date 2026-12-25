@@ -435,11 +435,12 @@ pub(crate) trait SseParser: Send + 'static {
     /// Parses a single trimmed, non-empty, non-`[DONE]` SSE `data:` payload.
     fn on_data(
         &mut self,
+        event_name: Option<&str>,
         payload: &str,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         match serde_json::from_str::<Self::Event>(payload) {
-            Ok(event) => self.on_event(event, pending),
+            Ok(event) => self.on_event(event_name, event, pending),
             Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
                 "failed to parse {} SSE event: {err}",
                 Self::PROVIDER
@@ -450,6 +451,7 @@ pub(crate) trait SseParser: Send + 'static {
     /// Processes one decoded SSE event and appends zero or more [`ResponseEvent`] items.
     fn on_event(
         &mut self,
+        event_name: Option<&str>,
         event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     );
@@ -533,7 +535,12 @@ where
                             && !payload.is_empty()
                             && payload != "[DONE]"
                         {
-                            parser.on_data(payload, &mut pending);
+                            let event_name = event
+                                .event
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            parser.on_data(event_name, payload, &mut pending);
                         }
                     }
                     Some(Err(err)) => {

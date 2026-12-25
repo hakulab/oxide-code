@@ -339,6 +339,13 @@ impl HookInput {
         self
     }
 
+    /// Attaches user prompt text to this hook payload.
+    #[must_use]
+    pub fn with_prompt(mut self, prompt: Option<String>) -> Self {
+        self.prompt = prompt;
+        self
+    }
+
     /// Attaches the active [`PermissionHookStage`] to this hook payload.
     #[must_use]
     pub const fn with_permission_stage(mut self, stage: PermissionHookStage) -> Self {

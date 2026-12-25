@@ -340,6 +340,7 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
                 session_mode: SessionMode::Auto,
                 hooks: &hooks,
                 handler: Some(handler.as_ref()),
+                user_prompt: None,
                 model: None,
                 provider: None,
                 cancel: None,

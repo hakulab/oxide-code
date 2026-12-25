@@ -634,6 +634,10 @@ struct RawAutoClassifierConfig {
     on_error: Option<RawGuardErrorPolicy>,
     system: Option<String>,
     prompt: Option<String>,
+    #[serde(default)]
+    environment: Vec<String>,
+    allow: Option<Vec<String>>,
+    soft_deny: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -816,27 +820,10 @@ impl GuardCompositionState {
             self.rules.push((rule, source.clone()));
         }
         if let Some(file_edits) = cfg.file_edits {
-            self.file_edits.merge_overlay(file_edits, source.clone());
+            self.file_edits.merge_overlay(file_edits, source);
         }
-        if let Some(auto) = cfg.auto_classifier {
-            match &mut self.auto_classifier {
-                Some(existing) if existing.enabled => {
-                    push_unique(&mut existing.sources, source);
-                }
-                Some(existing) => {
-                    existing.enabled = auto.enabled;
-                    existing.on_error = auto.on_error.unwrap_or(RawGuardErrorPolicy::Ask);
-                    push_unique(&mut existing.sources, source);
-                }
-                None => {
-                    self.auto_classifier = Some(ComposedAutoClassifier {
-                        enabled: auto.enabled,
-                        on_error: auto.on_error.unwrap_or(RawGuardErrorPolicy::Ask),
-                        sources: vec![source],
-                    });
-                }
-            }
-        }
+        // Project overlays ignore `[auto_classifier]` so global config remains authoritative.
+        _ = cfg.auto_classifier;
     }
 
     fn into_inventory_entries(self, plugin_unavailable: bool) -> Vec<GuardRuleInventoryEntry> {

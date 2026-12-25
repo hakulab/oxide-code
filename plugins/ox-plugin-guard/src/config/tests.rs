@@ -881,7 +881,7 @@ fn project_overlay_cannot_disable_or_replace_enabled_auto_classifier() {
 }
 
 #[test]
-fn project_overlay_can_enable_auto_classifier_when_global_unset_or_disabled() {
+fn project_overlay_always_ignores_auto_classifier_even_when_global_unset_or_disabled() {
     let dir = tempfile::TempDir::new().expect("temp dir");
     let unset_global_path = dir.path().join("global-unset.toml");
     let disabled_global_path = dir.path().join("global-disabled.toml");
@@ -915,13 +915,125 @@ fn project_overlay_can_enable_auto_classifier_when_global_unset_or_disabled() {
         let compiled = layered.compile().expect("compile layered config");
 
         assert!(
-            compiled.has_permission_classifier(),
-            "{label}: project overlay should enable auto_classifier"
+            !compiled.has_permission_classifier(),
+            "{label}: project overlay must not enable auto_classifier"
         );
-        assert_eq!(compiled.rules().len(), 1, "{label}: expected one rule");
-        let rule = &compiled.rules()[0].rule;
-        assert_eq!(rule.on_error, GuardErrorPolicy::Ask, "{label}");
-        assert_eq!(rule.prompt, "Project classifier prompt.", "{label}");
+        assert!(
+            compiled.rules().is_empty(),
+            "{label}: expected no auto_classifier rule"
+        );
+    }
+}
+
+#[test]
+fn auto_classifier_composes_declarative_policy_and_expands_defaults() {
+    let cfg = GuardConfig::from_toml_str(indoc! {r#"
+        [auto_classifier]
+        enabled = true
+        environment = ["Local NixOS developer workstation."]
+        allow = ["$defaults", "Running local docker compose commands."]
+        soft_deny = ["Any production database command.", "$defaults"]
+    "#})
+    .expect("valid declarative auto_classifier");
+
+    let rules = cfg.effective_rules();
+    assert_eq!(rules.len(), 1);
+    let system = rules[0].system.as_deref().expect("composed system prompt");
+
+    assert!(system.contains("## Environment\n- Local NixOS developer workstation.\n"));
+    let default_allow = crate::render::DEFAULT_AUTO_CLASSIFIER_ALLOW[0];
+    let allow_default_pos = system
+        .find(default_allow)
+        .expect("expanded default allow entry");
+    let allow_custom_pos = system
+        .find("Running local docker compose commands.")
+        .expect("custom allow entry");
+    assert!(
+        allow_default_pos < allow_custom_pos,
+        "$defaults must expand in place before trailing custom entries"
+    );
+
+    let default_soft_deny = crate::render::DEFAULT_AUTO_CLASSIFIER_SOFT_DENY[0];
+    let soft_deny_custom_pos = system
+        .find("Any production database command.")
+        .expect("custom soft_deny entry");
+    let soft_deny_default_pos = system
+        .find(default_soft_deny)
+        .expect("expanded default soft_deny entry");
+    assert!(
+        soft_deny_custom_pos < soft_deny_default_pos,
+        "$defaults must expand in place after leading custom entries"
+    );
+}
+
+#[test]
+fn auto_classifier_rejects_empty_policy_entries_and_system_conflict() {
+    let cases = [
+        (
+            "empty environment entry",
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                environment = ["   "]
+            "#},
+            "`environment` entries must not be empty",
+        ),
+        (
+            "empty allow entry",
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                allow = [""]
+            "#},
+            "`allow` entries must not be empty",
+        ),
+        (
+            "empty soft_deny entry",
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                soft_deny = ["valid", "  "]
+            "#},
+            "`soft_deny` entries must not be empty",
+        ),
+        (
+            "raw system with environment",
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                system = "Custom system."
+                environment = ["Workstation"]
+            "#},
+            "cannot combine raw `system`",
+        ),
+        (
+            "raw system with allow",
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                system = "Custom system."
+                allow = ["$defaults"]
+            "#},
+            "cannot combine raw `system`",
+        ),
+        (
+            "raw system with soft_deny",
+            indoc! {r#"
+                [auto_classifier]
+                enabled = true
+                system = "Custom system."
+                soft_deny = ["Ask before deploy."]
+            "#},
+            "cannot combine raw `system`",
+        ),
+    ];
+
+    for (label, toml, expected) in cases {
+        let err = GuardConfig::from_toml_str(toml).expect_err(label);
+        assert!(
+            err.to_string().contains(expected),
+            "case `{label}`: expected `{expected}`, got `{err}`"
+        );
     }
 }
 

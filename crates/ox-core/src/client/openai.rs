@@ -88,32 +88,47 @@ impl SseParser for OpenAiSseParser {
 
     fn on_event(
         &mut self,
+        event_name: Option<&str>,
         event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
-        match event.kind.as_str() {
-            "response.output_text.delta" => Self::handle_output_text_delta(event.delta, pending),
-            "response.reasoning_summary_text.delta" => {
+        let effective_kind = event
+            .kind
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or(event_name);
+        match effective_kind {
+            Some("response.output_text.delta") => {
+                Self::handle_output_text_delta(event.delta, pending);
+            }
+            Some("response.reasoning_summary_text.delta") => {
                 Self::handle_reasoning_summary_delta(event.delta, pending);
             }
-            "response.output_item.done" => self.handle_output_item_done(event.item, pending),
-            "response.completed" => {
+            Some("response.output_item.done") => self.handle_output_item_done(event.item, pending),
+            Some("response.completed") => {
                 self.saw_terminal = true;
                 self.handle_response_completed(event.response, pending);
             }
-            "response.incomplete" => {
+            Some("response.incomplete") => {
                 self.saw_terminal = true;
                 Self::handle_response_incomplete(event.response, pending);
             }
-            "response.failed" => {
+            Some("response.failed") => {
                 self.saw_terminal = true;
                 Self::handle_response_failed(event.response, pending);
             }
-            "error" => {
+            Some("error") => {
                 self.saw_terminal = true;
-                Self::handle_error(event.error, event.message, pending);
+                Self::handle_error(event.error, event.message.as_deref(), pending);
             }
-            _ => {}
+            None if event.error.is_some() => {
+                self.saw_terminal = true;
+                Self::handle_error(event.error, event.message.as_deref(), pending);
+            }
+            None => {
+                tracing::debug!("ignoring typeless OpenAI Responses SSE metadata frame");
+            }
+            Some(_) => {}
         }
     }
 
@@ -218,19 +233,19 @@ impl OpenAiSseParser {
     ) {
         let msg = response
             .and_then(|r| r.error)
-            .and_then(|e| e.message)
+            .and_then(ResponsesErrorField::into_message)
             .unwrap_or_else(|| "OpenAI response failed".into());
         pending.push_back(Err(ClientError::StreamParse(msg)));
     }
 
     fn handle_error(
-        error: Option<ResponsesErrorDetail>,
-        message: Option<String>,
+        error: Option<ResponsesErrorField>,
+        message: Option<&str>,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         let msg = error
-            .and_then(|e| e.message)
-            .or(message)
+            .and_then(ResponsesErrorField::into_message)
+            .or_else(|| message.and_then(non_empty))
             .unwrap_or_else(|| "OpenAI stream error".into());
         pending.push_back(Err(ClientError::StreamParse(msg)));
     }
@@ -578,11 +593,11 @@ impl<'a> ResponsesTool<'a> {
 #[derive(Debug, Deserialize)]
 struct ResponsesStreamEvent {
     #[serde(rename = "type")]
-    kind: String,
+    kind: Option<String>,
     delta: Option<String>,
     item: Option<ResponsesOutputItem>,
     response: Option<ResponsesCompletedBody>,
-    error: Option<ResponsesErrorDetail>,
+    error: Option<ResponsesErrorField>,
     message: Option<String>,
 }
 
@@ -600,7 +615,7 @@ struct ResponsesOutputItem {
 struct ResponsesCompletedBody {
     usage: Option<ResponsesUsage>,
     incomplete_details: Option<ResponsesIncompleteDetails>,
-    error: Option<ResponsesErrorDetail>,
+    error: Option<ResponsesErrorField>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -627,8 +642,42 @@ struct ResponsesIncompleteDetails {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ResponsesErrorField {
+    Detail(ResponsesErrorDetail),
+    Message(String),
+}
+
+impl ResponsesErrorField {
+    fn into_message(self) -> Option<String> {
+        match self {
+            Self::Detail(detail) => detail.into_message(),
+            Self::Message(msg) => non_empty(&msg),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct ResponsesErrorDetail {
     message: Option<String>,
+    code: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+impl ResponsesErrorDetail {
+    fn into_message(self) -> Option<String> {
+        self.message
+            .as_deref()
+            .and_then(non_empty)
+            .or_else(|| self.code.as_deref().and_then(non_empty))
+            .or_else(|| self.kind.as_deref().and_then(non_empty))
+    }
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 #[cfg(test)]

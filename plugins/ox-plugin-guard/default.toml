@@ -4,7 +4,7 @@
 # (`$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`) can replace
 # or extend these defaults, while trusted project (`<workdir>/.ox/guard.toml`)
 # config layers on top without weakening `enabled`, `session_modes`,
-# `ask_paths`, `deny_paths`, or an enabled `[auto_classifier]`.
+# `ask_paths`, or `deny_paths` and ignores `[auto_classifier]` (global-only).
 
 [file_edits]
 enabled = false
