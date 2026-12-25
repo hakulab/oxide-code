@@ -3,17 +3,16 @@ source: crates/ox-tui/src/render/ui/tests/overlays.rs
 expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_filter\", empty_filter),])"
 ---
 === default ===
-│ open-palette         │ Ctrl+Shift+P, Cmd+Shift+P      │ Open command palette           │
-│ open-editor          │ Ctrl+G, Ctrl+X Ctrl+E          │ Edit prompt in $VISUAL / $EDI… │
-│ open-rewind          │ Esc Esc                        │ Rewind conversation to an ear… │
-│ clear-screen         │ Ctrl+L                         │ Clear screen (keep recent tur… │
-│ toggle-expand        │ Ctrl+O                         │ Toggle expanded thinking and … │
-│ toggle-focus         │ Ctrl+Shift+O, Alt+O            │ Toggle focus transcript view … │
-│ toggle-side-chat     │ Alt+S                          │ Toggle or switch focus to the… │
-│ toggle-diff-pane     │ Ctrl+X Ctrl+D                  │ Toggle the git diff side pane  │
-│ toggle-mouse-capture │ (unbound)                      │ Toggle terminal mouse capture… │
-│ select-model         │ Alt+M                          │ Switch active model            │
-╭ Command Palette (Enter run · Esc cancel) ──────────────────────────────────────────────╮
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+╭ Command Palette ───────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
 │ ⌕  Type to filter...                                                                   │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
 │ ›  /archive       Archive the current session and start a new session                  │
@@ -22,33 +21,34 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                 │
 │    /compact       Compact conversation history ([focus])                               │
 │    /context       Show current context window token breakdown                          │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
+│                                                                                        │
+╰ ↑/↓ select · Enter run · Esc cancel ─────────────────────────────────────────── ↓ 1/74 ╯
 
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
 
 === empty_filter ===
-│ open-palette         │ Ctrl+Shift+P, Cmd+Shift+P      │ Open command palette           │
-│ open-editor          │ Ctrl+G, Ctrl+X Ctrl+E          │ Edit prompt in $VISUAL / $EDI… │
-│ open-rewind          │ Esc Esc                        │ Rewind conversation to an ear… │
-│ clear-screen         │ Ctrl+L                         │ Clear screen (keep recent tur… │
-│ toggle-expand        │ Ctrl+O                         │ Toggle expanded thinking and … │
-│ toggle-focus         │ Ctrl+Shift+O, Alt+O            │ Toggle focus transcript view … │
-│ toggle-side-chat     │ Alt+S                          │ Toggle or switch focus to the… │
-│ toggle-diff-pane     │ Ctrl+X Ctrl+D                  │ Toggle the git diff side pane  │
-│ toggle-mouse-capture │ (unbound)                      │ Toggle terminal mouse capture… │
-│ select-model         │ Alt+M                          │ Switch active model            │
-│ cycle-effort         │ Alt+T                          │ Cycle reasoning effort level   │
-│ cycle-session-mode   │ Shift+Tab                      │ Cycle session mode (Auto -> P… │
-│ detach-task          │ Ctrl+B Ctrl+B                  │ Move running foreground task … │
-│ dismiss-overlay      │ Esc                            │ Dismiss overlay                │
-│ suspend              │ Ctrl+Z                         │ Suspend TUI to background      │
-╭ Command Palette (Enter run · Esc cancel) ──────────────────────────────────────────────╮
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+
+
+
+
+
+
+╭ Command Palette ───────────────────────────────────────────────────────────────────────╮
+│                                                                                        │
 │ ⌕  zzzz-no-match                                                                       │
 │ ────────────────────────────────────────────────────────────────────────────────────── │
 │ (no matching commands)                                                                 │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
+│                                                                                        │
+╰ Enter run · Esc cancel ────────────────────────────────────────────────────────────────╯
 
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
