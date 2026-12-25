@@ -5,13 +5,12 @@ use ox_core::agent::SteeringMessage;
 use ox_core::message::ContentBlock;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::hint_bar::{HintItem, fit_hint_bar, hint_separator};
-use super::primitives::format_session_mode_badge;
+use super::primitives::{CHROME_LEFT_RAIL, format_session_mode_badge, inset_left};
 use crate::app::{
     App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, YOLO_MODE_NOTICE_KEY,
     format_attachment_label, format_elapsed_compact,
@@ -19,13 +18,10 @@ use crate::app::{
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{
-    WrapOptions, clamp_wrapped_lines, ellipsis_str, truncate_to_width, wrap_owned_line,
-};
+use crate::render::wrapping::{ellipsis_str, truncate_to_width};
 use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
-const MAX_HINT_ROWS: u16 = 2;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 const ACTIVITY_NOTICE_GAP: usize = 2;
 const MIN_NOTICE_MESSAGE_COLS: usize = 12;
@@ -138,141 +134,6 @@ pub(super) fn render_header(
         spans.push(Span::styled(text, style));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct HintPadding {
-    pub(super) top: bool,
-    pub(super) bottom: bool,
-}
-
-pub(super) fn prepare_contextual_hint(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-) -> Option<Vec<Line<'static>>> {
-    let hint = app.active_hint()?;
-    let width = usize::from(ctx.width);
-    if width == 0 {
-        return Some(Vec::new());
-    }
-
-    let ascii = config.glyphs.is_ascii();
-    let badge = contextual_hint_badge(ctx, &config.glyphs.tip, ascii);
-    let badge_w = badge.width();
-    let body_spans = vec![
-        Span::styled(
-            crate::sanitize_body_line(&hint.text).into_owned(),
-            ctx.theme.overlay.item,
-        ),
-        Span::styled(hint_separator(ascii), ctx.theme.chrome.border),
-        Span::styled("Esc dismiss", ctx.theme.chrome.muted),
-    ];
-
-    // Reserve 1 separator column plus 2 columns so wide CJK glyphs fit beside the badge.
-    let mut wrapped = if width >= badge_w + 3 {
-        wrap_owned_line(
-            Line::from(body_spans),
-            &WrapOptions::new(width).initial_indent(vec![badge, Span::raw(" ")]),
-        )
-    } else if width >= badge_w {
-        let mut lines = vec![Line::from(badge)];
-        lines.extend(wrap_owned_line(
-            Line::from(body_spans),
-            &WrapOptions::new(width),
-        ));
-        lines
-    } else {
-        let mut spans = Vec::with_capacity(body_spans.len() + 2);
-        spans.push(badge);
-        spans.push(Span::raw(" "));
-        spans.extend(body_spans);
-        wrap_owned_line(Line::from(spans), &WrapOptions::new(width))
-    };
-
-    clamp_wrapped_lines(
-        &mut wrapped,
-        usize::from(MAX_HINT_ROWS),
-        width,
-        ctx.theme.chrome.muted,
-        ascii,
-    );
-    Some(wrapped)
-}
-
-pub(super) fn prepared_hint_height(lines: Option<&[Line<'static>]>) -> u16 {
-    lines.map_or(1, |rows| u16::try_from(rows.len()).unwrap_or(1).max(1))
-}
-
-pub(super) fn render_hints(
-    prepared_hint: Option<&[Line<'static>]>,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    padding: HintPadding,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let width = usize::from(area.width);
-    if let Some(wrapped) = prepared_hint {
-        if width == 0 {
-            return;
-        }
-        let mut lines = Vec::with_capacity(
-            wrapped.len() + usize::from(padding.top) + usize::from(padding.bottom),
-        );
-        if padding.top {
-            lines.push(Line::default());
-        }
-        lines.extend(wrapped.iter().cloned());
-        if padding.bottom {
-            lines.push(Line::default());
-        }
-        frame.render_widget(Paragraph::new(lines), area);
-    } else {
-        let command_prefix = config.input.triggers.command;
-        let help_hint = format!("{command_prefix}help");
-        let hint_items = [
-            HintItem::new("Enter send", 0),
-            HintItem::new("Shift+Enter newline", 3),
-            HintItem::new("Ctrl+O expand", 4),
-            HintItem::new(&help_hint, 2),
-            HintItem::new("Ctrl+C quit", 1),
-        ];
-        let line = fit_hint_bar(
-            None,
-            &hint_items,
-            ctx.theme.chrome.muted,
-            width,
-            config.glyphs.is_ascii(),
-        );
-        frame.render_widget(Paragraph::new(line), area);
-    }
-}
-
-fn contextual_hint_badge(ctx: RenderCtx<'_>, tip_glyph: &str, ascii: bool) -> Span<'static> {
-    let sanitized = crate::sanitize_body_line(tip_glyph);
-    let glyph = sanitized.trim();
-    let label: Cow<'static, str> = if glyph.is_empty() {
-        Cow::Borrowed("Tip")
-    } else {
-        Cow::Owned(format!("{glyph} Tip"))
-    };
-    if ascii {
-        Span::styled(format!("[{label}]"), ctx.theme.overlay.title)
-    } else if let Some(bg) = ctx
-        .theme
-        .chrome
-        .status_bar
-        .bg
-        .filter(|&color| color != Color::Reset)
-    {
-        Span::styled(
-            format!(" {label} "),
-            Style::default().bg(bg).patch(ctx.theme.overlay.title),
-        )
-    } else {
-        Span::styled(label, ctx.theme.overlay.title)
-    }
 }
 
 pub(super) struct ActivityParts<'a> {
@@ -425,7 +286,73 @@ pub(super) fn resolve_activity_notice_layout(
     }
 }
 
-pub(super) fn render_activity_and_notice_row(
+pub(super) struct SystemStatusRowView<'a> {
+    pub(super) layout: ActivityNoticeLayout,
+    pub(super) activity: Option<&'a ActivityParts<'a>>,
+    pub(super) notice: Option<&'a NoticeBarParts<'a>>,
+    pub(super) ctx: RenderCtx<'a>,
+    pub(super) ascii: bool,
+}
+
+pub(super) fn render_system_status_row(
+    view: &SystemStatusRowView<'_>,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let rail_area = inset_left(area, CHROME_LEFT_RAIL);
+    let SystemStatusRowView {
+        layout,
+        activity,
+        notice,
+        ctx,
+        ascii,
+    } = *view;
+    match layout {
+        ActivityNoticeLayout::None => {}
+        ActivityNoticeLayout::NoticeOnly => {
+            if let Some(notice) = notice {
+                render_notice_bar(notice, ctx, ascii, frame, rail_area, hits);
+            }
+        }
+        ActivityNoticeLayout::ActivityOnly => {
+            if let Some(activity) = activity {
+                render_activity_indicator(activity, ctx, ascii, frame, rail_area);
+            }
+        }
+        ActivityNoticeLayout::CoLocated => {
+            if let (Some(activity), Some(notice)) = (activity, notice) {
+                render_activity_and_notice_row(
+                    activity, notice, ctx, ascii, frame, rail_area, hits,
+                );
+            }
+        }
+        ActivityNoticeLayout::Stacked => {
+            if area.height >= 2 {
+                let notice_row = Rect::new(rail_area.x, rail_area.y, rail_area.width, 1);
+                let activity_row = Rect::new(
+                    rail_area.x,
+                    rail_area.y.saturating_add(1),
+                    rail_area.width,
+                    1,
+                );
+                if let Some(notice) = notice {
+                    render_notice_bar(notice, ctx, ascii, frame, notice_row, hits);
+                }
+                if let Some(activity) = activity {
+                    render_activity_indicator(activity, ctx, ascii, frame, activity_row);
+                }
+            } else if let Some(activity) = activity {
+                render_activity_indicator(activity, ctx, ascii, frame, rail_area);
+            }
+        }
+    }
+}
+
+fn render_activity_and_notice_row(
     activity: &ActivityParts<'_>,
     notice: &NoticeBarParts<'_>,
     ctx: RenderCtx<'_>,
@@ -519,6 +446,7 @@ pub(super) fn render_pending_steering(
     frame: &mut Frame,
     area: Rect,
 ) {
+    let area = inset_left(area, CHROME_LEFT_RAIL);
     let width = usize::from(area.width);
     if queued.is_empty() || width == 0 {
         return;

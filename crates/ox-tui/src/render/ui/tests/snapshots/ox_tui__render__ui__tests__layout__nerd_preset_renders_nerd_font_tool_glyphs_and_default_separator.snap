@@ -13,8 +13,8 @@ expression: "render_snapshot(&app, 80, 16)"
 
 
 
-
- Thinking...
+   Thinking...
 ──────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Working...
 ────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette

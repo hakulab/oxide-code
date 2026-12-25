@@ -250,8 +250,8 @@ fn statusline_height_and_render_respect_enabled_flag_and_cached_lines() {
         .expect("draw statusline");
     let buf = term.backend().buffer();
     let row: String = (0..20).map(|x| buf[(x, 0)].symbol()).collect();
-    assert!(row.starts_with("cached-bar"));
-    assert_eq!(buf[(0, 0)].fg, Color::Cyan);
+    assert!(row.starts_with("  cached-bar"));
+    assert_eq!(buf[(2, 0)].fg, Color::Cyan);
     assert_eq!(buf[(15, 0)].bg, Color::Reset);
 
     let mut disabled = test_app().with_statusline(StatusLineConfig::disabled());
@@ -544,11 +544,10 @@ fn render_statusline_with_hits_translates_and_clips_regions_to_area() {
         })
         .expect("draw statusline with hits");
 
-    assert_eq!(hits.hit_test(9, 5), None);
-    assert_eq!(hits.hit_test(10, 5), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(11, 5), None);
     assert_eq!(hits.hit_test(12, 5), Some(HitTarget::StatuslineContext));
     assert_eq!(hits.hit_test(13, 5), None);
-    assert_eq!(hits.hit_test(10, 6), None);
+    assert_eq!(hits.hit_test(12, 6), None);
 }
 
 #[test]
@@ -597,12 +596,12 @@ fn render_statusline_with_hits_translates_second_row_and_drops_off_row_regions()
         })
         .expect("draw 2-line statusline with hits");
 
-    assert_eq!(hits.hit_test(7, 5), None);
-    assert_eq!(hits.hit_test(6, 6), None);
-    assert_eq!(hits.hit_test(7, 6), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(9, 5), None);
+    assert_eq!(hits.hit_test(8, 6), None);
     assert_eq!(hits.hit_test(9, 6), Some(HitTarget::StatuslineContext));
-    assert_eq!(hits.hit_test(10, 6), None);
-    assert_eq!(hits.hit_test(3, 7), None);
+    assert_eq!(hits.hit_test(11, 6), Some(HitTarget::StatuslineContext));
+    assert_eq!(hits.hit_test(12, 6), None);
+    assert_eq!(hits.hit_test(5, 7), None);
 
     let mut clipped_hits = HitMap::default();
     _ = term

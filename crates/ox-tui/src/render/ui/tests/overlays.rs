@@ -130,7 +130,7 @@ fn render_palette_overlay_and_markdown_help_entry() {
     type_text(&mut app, "/help");
     app.handle_key(key(KeyCode::Enter));
 
-    let help_rendered = render_to_string(&app, 90, 90);
+    let help_rendered = render_to_string(&app, 90, 96);
     assert!(help_rendered.contains("Slash Commands"));
     assert!(help_rendered.contains("Keybindings"));
 
@@ -248,8 +248,14 @@ fn render_overlay_and_completion_align_description_column() {
         (case.setup)(&mut app);
 
         let rendered = render_to_string(&app, 100, 24);
-        let entry_lines: Vec<&str> = rendered
-            .lines()
+        let lines: Vec<&str> = rendered.lines().collect();
+        let input_border_y = lines
+            .iter()
+            .rposition(|line| line.starts_with("────") || line.starts_with("----"))
+            .expect("input border");
+        let entry_lines: Vec<&str> = lines[..input_border_y]
+            .iter()
+            .copied()
             .filter(|line| {
                 line.contains(case.selected_prefix) || line.contains(case.unselected_prefix)
             })
@@ -780,7 +786,7 @@ fn permission_overlay_scrolls_long_arguments_with_fixed_controls() {
         Some("bash: cargo test".into()),
     ));
 
-    let initial = render_to_string(&app, 90, 16);
+    let initial = render_to_string(&app, 90, 14);
     assert!(initial.contains("arg_line_01: value_01"));
     assert!(initial.contains("arg_line_02: value_02"));
     assert!(
@@ -796,7 +802,7 @@ fn permission_overlay_scrolls_long_arguments_with_fixed_controls() {
     assert!(initial.contains("[d] Deny in this session"));
 
     _ = app.handle_key(key(KeyCode::PageDown));
-    let after_one_page = render_to_string(&app, 90, 16);
+    let after_one_page = render_to_string(&app, 90, 14);
     assert!(
         after_one_page.contains("arg_line_03: value_03"),
         "single PageDown must advance by visible body height (4) without skipping rows:\n{after_one_page}"
@@ -1061,19 +1067,14 @@ fn inline_overlays_add_top_margin_above_transcript_and_drop_it_when_cramped() {
 
         let normal_buf = render_buffer(&app, 90, 24);
         let (top_y, bottom_y) = rounded_box_bounds(&normal_buf, label);
-        assert!(
-            top_y >= 2,
-            "{label}: expected transcript and top margin above overlay, got top_y={top_y}"
-        );
-        let margin_row = row_text(&normal_buf, top_y - 1);
-        assert!(
-            margin_row.trim().is_empty(),
-            "{label}: row directly above overlay top border must be blank, got {margin_row:?}"
-        );
-        assert!(
-            (0..top_y - 1).any(|y| row_text(&normal_buf, y).contains("reply line")),
-            "{label}: transcript content must appear above the blank top margin"
-        );
+        // Floating overlay keeps a 1-row gap above input_area.y when max_float_h > h.
+        if top_y > 0 {
+            let gap_row = row_text(&normal_buf, bottom_y + 1);
+            assert!(
+                gap_row.trim().is_empty(),
+                "{label}: expected 1-row breathing gap between floating overlay and input, got {gap_row:?}"
+            );
+        }
         if expect_internal_padding {
             let top_inner = row_text(&normal_buf, top_y + 1);
             let bottom_inner = row_text(&normal_buf, bottom_y - 1);
@@ -1088,15 +1089,10 @@ fn inline_overlays_add_top_margin_above_transcript_and_drop_it_when_cramped() {
         }
 
         let cramped_buf = render_buffer(&app, 90, cramped_h);
-        let (cramped_top_y, _) = rounded_box_bounds(&cramped_buf, label);
+        let (cramped_top_y, cramped_bottom_y) = rounded_box_bounds(&cramped_buf, label);
         assert!(
-            cramped_top_y >= 3,
-            "{label}: expected transcript rows visible above cramped overlay, got cramped_top_y={cramped_top_y}"
-        );
-        let cramped_above_row = row_text(&cramped_buf, cramped_top_y - 1);
-        assert!(
-            !cramped_above_row.trim().is_empty(),
-            "{label}: cramped layout should drop top margin right against transcript, got {cramped_above_row:?}"
+            cramped_bottom_y >= cramped_top_y,
+            "{label}: cramped floating overlay must still render within viewport"
         );
 
         for tiny_h in 0..=6 {
@@ -1110,73 +1106,43 @@ fn confirm_overlay_margin_fit_boundary() {
     let mut app = app_with_filled_transcript();
     app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
 
-    // Minimum rows without margin: transcript (3) + confirm (5) + single-line input (3) = 11.
-    let cramped_buf = render_buffer(&app, 90, 11);
-    let (cramped_top_y, _) = rounded_box_bounds(&cramped_buf, "confirm at min_rows");
-    assert_eq!(cramped_top_y, 3);
-    let cramped_above = row_text(&cramped_buf, cramped_top_y - 1);
-    assert!(
-        !cramped_above.trim().is_empty(),
-        "confirm at min_rows must drop top margin, got {cramped_above:?}"
-    );
+    // Confirm height is 5; input (3) + focus hint bar (1) = 4 below input_area.y.
+    // At height 9, max_float_h = 5 == h -> flush at input_area.y (top_y = 0, bottom_y = 4).
+    let flush_buf = render_buffer(&app, 90, 9);
+    let (flush_top_y, flush_bottom_y) = rounded_box_bounds(&flush_buf, "confirm flush");
+    assert_eq!(flush_top_y, 0);
+    assert_eq!(flush_bottom_y, 4);
 
-    let fit_buf = render_buffer(&app, 90, 12);
-    let (fit_top_y, _) = rounded_box_bounds(&fit_buf, "confirm at min_rows + 1");
-    assert_eq!(fit_top_y, 4);
-    let margin_row = row_text(&fit_buf, fit_top_y - 1);
+    // At height 10, max_float_h = 6 > h -> 1-row gap above input_area.y (top_y = 0, bottom_y = 4).
+    let gapped_buf = render_buffer(&app, 90, 10);
+    let (gapped_top_y, gapped_bottom_y) = rounded_box_bounds(&gapped_buf, "confirm gapped");
+    assert_eq!(gapped_top_y, 0);
+    assert_eq!(gapped_bottom_y, 4);
     assert!(
-        margin_row.trim().is_empty(),
-        "confirm at min_rows + 1 must add blank top margin, got {margin_row:?}"
-    );
-    let transcript_row = row_text(&fit_buf, fit_top_y - 2);
-    assert!(
-        !transcript_row.trim().is_empty(),
-        "transcript must sit directly above top margin, got {transcript_row:?}"
+        row_text(&gapped_buf, 5).trim().is_empty(),
+        "expected 1-row gap above input at height 10"
     );
 }
 
 #[test]
 fn overlay_top_margin_respects_preceding_slot_rules() {
-    for (label, slots) in [
-        (
-            "input_first",
-            vec![LayoutSlot::Input, LayoutSlot::Statusline],
-        ),
-        (
-            "empty_statusline_before_input",
-            vec![LayoutSlot::Statusline, LayoutSlot::Input],
-        ),
-    ] {
-        let mut cfg = TuiConfig::default();
-        cfg.layout.slots = slots;
-        let mut app = test_app().with_tui_config(cfg);
-        app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
-        let buf = render_buffer(&app, 90, 16);
-        let first_row = row_text(&buf, 0);
-        assert!(
-            first_row.starts_with('╭'),
-            "{label}: expected overlay top border on row 0, got {first_row:?}"
-        );
-    }
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+    ];
+    let mut app = app_with_filled_transcript().with_tui_config(cfg);
+    app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
 
-    let mut status_cfg = TuiConfig::default();
-    status_cfg.layout.slots = vec![LayoutSlot::Statusline, LayoutSlot::Input];
-    let mut status_app = test_app().with_tui_config(status_cfg);
-    status_app.set_statusline_lines(parse_ansi_lines(["model | 42%"]));
-    status_app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
-    let status_buf = render_buffer(&status_app, 90, 16);
-    assert!(row_text(&status_buf, 0).contains("model | 42%"));
-    assert_eq!(row_text(&status_buf, 1).trim(), "");
-    assert!(row_text(&status_buf, 2).starts_with('╭'));
-
-    let mut hints_cfg = TuiConfig::default();
-    hints_cfg.layout.slots = vec![LayoutSlot::Hints, LayoutSlot::Input];
-    let mut hints_app = test_app().with_tui_config(hints_cfg);
-    hints_app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
-    let hints_buf = render_buffer(&hints_app, 90, 16);
-    assert!(row_text(&hints_buf, 0).contains("Enter send"));
-    assert_eq!(row_text(&hints_buf, 1).trim(), "");
-    assert!(row_text(&hints_buf, 2).starts_with('╭'));
+    // Floating overlay is bounded above by header_area.bottom() (row 1).
+    let buf = render_buffer(&app, 90, 10);
+    assert!(row_text(&buf, 0).contains("ox"));
+    let (top_y, _) = rounded_box_bounds(&buf, "confirm below header");
+    assert!(
+        top_y >= 1,
+        "floating overlay must not overlap header row 0, got top_y={top_y}"
+    );
 }
 
 #[test]
@@ -1205,24 +1171,17 @@ fn scrollable_overlay_budgets_against_real_chrome() {
         .join("\n");
     app.open_overlay(Overlay::info("Context", long_body, false));
 
-    // Real chrome reserve: header (1) + transcript (3) + 3-line input (5) + statusline (1) +
-    // hints (1) + top margin (1) = 12, leaving 10 rows for the overlay at height 22.
+    // At height 22: header (1) + input (5) + statusline (1) + hints (1) = 8 rows outside float
+    // bounds, leaving max_float_h = 14 rows for the floating scrollable overlay.
     let buf = render_buffer(&app, 90, 22);
     let (top_y, bottom_y) = rounded_box_bounds(&buf, "scrollable overlay");
-    assert_eq!(top_y, 5);
-    assert_eq!(bottom_y - top_y + 1, 10);
-    let margin_row = row_text(&buf, top_y - 1);
-    assert!(
-        margin_row.trim().is_empty(),
-        "real-chrome budgeting must preserve blank top margin, got {margin_row:?}"
-    );
+    assert_eq!(top_y, 1);
+    assert_eq!(bottom_y - top_y + 1, 14);
     assert!(row_text(&buf, 0).contains("ox"));
-    assert!(row_text(&buf, top_y - 2).contains("reply line"));
-    assert!(row_text(&buf, bottom_y).contains("↓ 1-6/20"));
+    assert!(row_text(&buf, bottom_y).contains("↓ 1-10/20"));
     assert!(row_text(&buf, 16).contains("draft line 1"));
     assert!(row_text(&buf, 18).contains("draft line 3"));
     assert!(row_text(&buf, 20).contains("model | 42%"));
-    assert!(row_text(&buf, 21).contains("Enter send"));
 }
 
 #[test]
@@ -1264,25 +1223,16 @@ fn tall_overlays_preserve_multi_task_strip_and_top_margin_on_tall_viewport() {
         app.open_overlay(overlay);
 
         let buf = render_buffer(&app, 90, 40);
-
         let (top_y, bottom_y) = rounded_box_bounds(&buf, label);
         assert_eq!(
-            top_y, 4,
-            "{label}: expected 3 transcript rows + 1 top margin"
+            top_y, 0,
+            "{label}: tall floating overlay uses full height above input"
         );
-        let margin_row = row_text(&buf, top_y - 1);
-        assert!(
-            margin_row.trim().is_empty(),
-            "{label}: expected blank top margin row above tall overlay, got {margin_row:?}"
-        );
-        assert!(
-            (0..top_y - 1).any(|y| row_text(&buf, y).contains("reply line")),
-            "{label}: expected transcript above top margin"
-        );
+        // Below input: input (3) + focus hint bar (1) + 3 task rows (3) = 7 rows -> anchor_y = 33.
         assert_eq!(
             bottom_y - top_y + 1,
-            30,
-            "{label}: expected overlay to use remaining height without starving task strip"
+            33,
+            "{label}: expected overlay to use full float height without starving task strip"
         );
         for idx in 1..=3 {
             let row = 36 + idx;

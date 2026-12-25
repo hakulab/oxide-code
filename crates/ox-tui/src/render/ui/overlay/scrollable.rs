@@ -10,6 +10,7 @@ use super::{
     scroll_position_indicator,
 };
 use crate::app::{App, TopScrollState};
+use crate::input::dismiss::DismissPolicy;
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
@@ -75,22 +76,24 @@ pub(super) fn render_info_overlay(
             ascii,
         },
         |scrollable| {
+            let cancel = DismissPolicy::EscOrQ.hint_label("cancel");
+            let close = DismissPolicy::EscOrQ.hint_label("close");
             if view.streaming {
                 if view.spinner.is_empty() {
-                    join_hints(&["streaming...", "Esc cancel"], ascii)
+                    join_hints(&["streaming...", &cancel], ascii)
                 } else {
                     let spinner = view.spinner;
                     let streaming_label = format!("{spinner} streaming...");
-                    join_hints(&[&streaming_label, "Esc cancel"], ascii)
+                    join_hints(&[&streaming_label, &cancel], ascii)
                 }
             } else if view.body.is_empty() {
-                "Esc close".to_owned()
+                close
             } else if !scrollable {
-                join_hints(&["c copy", "Esc close"], ascii)
+                join_hints(&["c copy", &close], ascii)
             } else {
                 let nav = nav_vertical_key(ascii);
                 let scroll_hint = format!("{nav} scroll");
-                join_hints(&[&scroll_hint, "c copy", "Esc close"], ascii)
+                join_hints(&[&scroll_hint, "c copy", &close], ascii)
             }
         },
         frame,
@@ -128,11 +131,26 @@ pub(super) fn info_body_lines(
         .width(width_opt)
         .ascii(ascii);
     let rendered = render_markdown(body, &md_opts);
-    let wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
+    let mut wrapped = wrap_markdown_lines(&rendered, usize::from(content_width));
+    trim_blank_lines(&mut wrapped);
     if wrapped.is_empty() {
         vec![Line::default()]
     } else {
         wrapped
+    }
+}
+
+fn is_blank_line(line: &Line<'_>) -> bool {
+    line.spans.iter().all(|span| span.content.trim().is_empty())
+}
+
+fn trim_blank_lines(lines: &mut Vec<Line<'static>>) {
+    while lines.last().is_some_and(is_blank_line) {
+        _ = lines.pop();
+    }
+    let leading = lines.iter().take_while(|line| is_blank_line(line)).count();
+    if leading > 0 {
+        lines.drain(..leading);
     }
 }
 
@@ -233,7 +251,7 @@ fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
         }
         parts.push(format!("{} {}", action.key_label, action.label));
     }
-    parts.push("Esc close".to_owned());
+    parts.push(DismissPolicy::EscOrQ.hint_label("close"));
     parts.join(sep)
 }
 

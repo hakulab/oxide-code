@@ -12,11 +12,11 @@ commands).
 
 
 
-
 ──────────────────────────────────────────────────── MANUAL
 ❯ a
   bc
 ────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand
 
 === rounded ===
 Type a prompt below and press Enter to begin (/help for
@@ -28,11 +28,11 @@ commands).
 
 
 
-
 ╭────────────────────────────────────────────────── MANUAL ╮
 │ » a                                                      │
 │   bc                                                     │
 ╰──────────────────────────────────────────────────────────╯
+  /help · Shift+Tab mode · Ctrl+O expand
 
 === none ===
 Type a prompt below and press Enter to begin (/help for
@@ -46,6 +46,6 @@ commands).
 
 
 
-
 $ a
   bc
+  /help · Shift+Tab mode · Ctrl+O expand

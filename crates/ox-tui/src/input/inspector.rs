@@ -325,10 +325,6 @@ impl InspectorState {
                 return None;
             }
 
-            (KeyCode::Char('q'), KeyModifiers::NONE) => {
-                return Some(OverlayOutcome::Dismissed);
-            }
-
             _ => {}
         }
 
@@ -517,8 +513,6 @@ mod tests {
 
         state.items[1].status = InspectorStatus::Pending;
         assert_eq!(state.handle_key(key('r')), None);
-
-        assert_eq!(state.handle_key(key('q')), Some(OverlayOutcome::Dismissed));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Input handling: slash commands, keymaps, overlays, and text editing.
 
 pub(crate) mod command;
+pub(crate) mod dismiss;
 pub(crate) mod history;
 pub(crate) mod inspector;
 pub(crate) mod keymap;

@@ -89,7 +89,7 @@ fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
     assert_eq!(overlay_height(&app, &loaded, ctx, 4, false), 6);
 
     let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
-    assert!(text.contains("↑/↓ scroll · c copy · Esc close"));
+    assert!(text.contains("↑/↓ scroll · c copy · Esc/q close"));
     assert!(text.contains("↓ 1-10/29"));
 
     loaded.scroll(4, false);
@@ -124,7 +124,7 @@ fn info_overlay_omits_scroll_indicator_and_hint_when_content_fits() {
     let h = overlay_height(&app, &short, ctx, 16, false);
     assert_eq!(h, 5);
     let text = draw_overlay_text(&app, &short, ctx, 60, h);
-    assert!(text.contains("c copy · Esc close"));
+    assert!(text.contains("c copy · Esc/q close"));
     assert!(!text.contains("scroll"));
     assert!(!text.contains("1-1/1"));
 }
@@ -517,7 +517,7 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
     assert!(text.contains("statusline  active"));
     assert!(text.contains("r restart"));
     assert!(text.contains("R reload all"));
-    assert!(text.contains("Esc close"));
+    assert!(text.contains("Esc/q close"));
 
     let mut expanded_overlay = overlay;
     if let Overlay::Inspector(ref mut state) = expanded_overlay {
@@ -607,6 +607,61 @@ fn draw_overlay(
         })
         .expect("draw overlay");
     (buffer_text(terminal.backend().buffer()), hits)
+}
+
+#[test]
+fn info_overlay_trims_leading_and_trailing_blank_lines_for_symmetrical_padding() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+    let overlay = Overlay::info("Context", "\n\nFirst line\n\nLast line\n\n   \n", false);
+    let h = overlay_height(&app, &overlay, ctx, 16, false);
+    assert_eq!(
+        h, 7,
+        "3 body lines + 2 borders + 2 symmetrical padding rows"
+    );
+
+    let text = draw_overlay_text(&app, &overlay, ctx, 60, h);
+    let rows: Vec<&str> = text.lines().collect();
+    assert!(is_blank_boxed_row(rows[1]), "top inner padding:\n{text}");
+    assert!(rows[2].contains("First line"), "first body row:\n{text}");
+    assert!(rows[4].contains("Last line"), "last body row:\n{text}");
+    assert!(
+        is_blank_boxed_row(rows[rows.len() - 2]),
+        "bottom inner padding:\n{text}"
+    );
+}
+
+#[test]
+fn non_filterable_select_overlay_omits_search_bar_and_uses_esc_or_q_hint() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_mode_picker();
+    let overlay = app.overlay().expect("mode picker overlay");
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 72,
+        theme: &theme,
+        expanded: false,
+    };
+
+    let h = overlay_height(&app, overlay, ctx, 20, false);
+    let text = draw_overlay_text(&app, overlay, ctx, 72, h);
+    assert!(
+        text.contains("Enter select · Esc/q cancel"),
+        "non-filterable select must advertise Esc/q cancel:\n{text}"
+    );
+    assert!(
+        !text.contains("Type to filter..."),
+        "non-filterable select must omit search bar:\n{text}"
+    );
+    assert!(
+        !text.contains('⌕'),
+        "non-filterable select must omit search icon:\n{text}"
+    );
 }
 
 fn sample_inspector_items(count: usize) -> Vec<InspectorItem> {

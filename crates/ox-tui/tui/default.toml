@@ -38,6 +38,7 @@ shell_inject_default = true
 [chrome]
 density = "normal"
 activity_indicator = true
+hints = true
 
 [chrome.prefixes]
 user = "❯ "

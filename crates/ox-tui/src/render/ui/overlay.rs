@@ -48,9 +48,11 @@ pub(super) fn overlay_height(
     ascii: bool,
 ) -> u16 {
     match overlay {
-        Overlay::Select { details, .. } => {
-            searchable_list_height(overlay.filtered_items().len(), details.len())
-        }
+        Overlay::Select {
+            details,
+            filterable,
+            ..
+        } => searchable_list_height(overlay.filtered_items().len(), details.len(), *filterable),
 
         Overlay::Confirm {
             message,
@@ -106,7 +108,7 @@ pub(super) fn overlay_height(
         Overlay::Input { .. } => 3,
 
         Overlay::Palette { .. } => {
-            searchable_list_height(overlay.filtered_palette_entries().len(), 0)
+            searchable_list_height(overlay.filtered_palette_entries().len(), 0, true)
         }
 
         Overlay::Info {
@@ -154,6 +156,7 @@ pub(super) fn render_overlay(
             title,
             list,
             details,
+            filterable,
         } => {
             let items = overlay.filtered_items();
             let view = ListView {
@@ -163,6 +166,7 @@ pub(super) fn render_overlay(
                 selected: list.selected,
                 items: &items,
                 details,
+                filterable: *filterable,
             };
             render_select_overlay(view, ctx, chrome, frame, area, hits);
         }
@@ -193,6 +197,7 @@ pub(super) fn render_overlay(
                 selected: list.selected,
                 items: &entries,
                 details: &[],
+                filterable: true,
             };
             render_palette_overlay(view, ctx, chrome, frame, area, hits);
         }

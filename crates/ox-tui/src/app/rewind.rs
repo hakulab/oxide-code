@@ -12,6 +12,7 @@ use super::{
     RewindState, with_session_store,
 };
 use crate::hints::HINT_ID_TOOL_ERROR;
+use crate::input::dismiss::DismissPolicy;
 use crate::input::overlay::Overlay;
 use crate::notices::NoticeSeverity;
 
@@ -258,6 +259,10 @@ impl App {
     }
 
     pub(super) fn handle_rewind_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        if DismissPolicy::EscOrQ.matches(key) {
+            self.cancel_rewind();
+            return None;
+        }
         if let Some(command) = self.keymap.resolve(&key)
             && self.execute_transcript_viewport_command(command)
         {
@@ -282,11 +287,6 @@ impl App {
             (KeyCode::Enter, KeyModifiers::NONE) => self.confirm_rewind(),
 
             (KeyCode::Char('f'), KeyModifiers::NONE) => self.fork_rewind(),
-
-            (KeyCode::Esc, KeyModifiers::NONE) => {
-                self.cancel_rewind();
-                None
-            }
 
             _ => None,
         }

@@ -9,14 +9,14 @@ use ox_core::test_support::SessionSeed;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
+    key, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
     test_app_with_sessions, type_text,
 };
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::style::config::{LayoutSlot, TuiConfig};
-use crate::test_support::{row_text, spawn_subagent_event};
+use crate::test_support::spawn_subagent_event;
 
 const NARROW_OVERLAY_WIDTHS: [u16; 3] = [20, 40, 80];
 
@@ -78,25 +78,25 @@ fn narrow_activity_indicator_drops_detach_hint_whole_without_truncating_shortcut
     });
     app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(125)));
 
-    // Full line: "⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background" (width 52).
-    let exact_fit = render_to_string(&app, 52, 12);
+    // Full line: "  ⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background" (width 54 with col-2 rail).
+    let exact_fit = render_to_string(&app, 54, 12);
     let fit_row = exact_fit
         .lines()
         .find(|row| row.contains("Running bash..."))
         .expect("activity row at exact width");
     assert!(
         fit_row.contains("⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background"),
-        "expected full detach hint at width 52, got: {fit_row:?}"
+        "expected full detach hint at width 54, got: {fit_row:?}"
     );
 
-    let dropped = render_to_string(&app, 51, 12);
+    let dropped = render_to_string(&app, 53, 12);
     let dropped_row = dropped
         .lines()
         .find(|row| row.contains("Running bash..."))
-        .expect("activity row at width 51");
+        .expect("activity row at width 53");
     assert!(
         dropped_row.contains("⣾ Running bash... (2m05s)"),
-        "expected label and elapsed preserved at width 51, got: {dropped_row:?}"
+        "expected label and elapsed preserved at width 53, got: {dropped_row:?}"
     );
     assert!(
         !dropped_row.contains("Ctrl+B") && !dropped_row.contains("background"),
@@ -126,25 +126,18 @@ fn narrow_composer_hints_drop_lower_priority_items() {
         .join("\n");
 
     assert_snapshot!(summary, @"
-    100: Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit
-     80: Enter send · Shift+Enter newline · Ctrl+O expand · /help · Ctrl+C quit
-     60: Enter send · Shift+Enter newline · /help · Ctrl+C quit
-     50: Enter send · Ctrl+O expand · /help · Ctrl+C quit
-     40: Enter send · /help · Ctrl+C quit
-     20: Enter send · /help
+    100:   /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
+     80:   /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
+     60:   /help · Shift+Tab mode · Ctrl+O expand
+     50:   /help · Shift+Tab mode · Ctrl+O expand
+     40:   /help · Shift+Tab mode · Ctrl+O expand
+     20:   /help
     ");
 }
 
 #[test]
-fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![
-        LayoutSlot::Transcript,
-        LayoutSlot::Input,
-        LayoutSlot::Statusline,
-        LayoutSlot::Hints,
-    ];
-    let mut app = test_app().with_tui_config(cfg);
+fn narrow_contextual_tip_truncates_in_single_row_focus_hint_bar() {
+    let mut app = test_app();
     app.hint_engine_mut().push_dynamic(
         "test.wrap",
         "Press Ctrl+O to expand collapsed tool output",
@@ -152,112 +145,25 @@ fn narrow_contextual_tip_wraps_dynamically_up_to_two_rows() {
     );
     app.evaluate_hints();
 
-    let summary = [100_u16, 80, 60, 50, 40, 20]
+    let summary = [80_u16, 60, 40, 20]
         .into_iter()
         .map(|width| {
-            let rendered = render_snapshot(&app, width, 16);
-            let rows: Vec<&str> = rendered.lines().collect();
-            let tip_start = rows
-                .iter()
-                .position(|row| row.contains("✦ Tip"))
-                .expect("Tip row");
-            let tip_block = rows[tip_start..].join("\n  ");
-            format!("width={width}:\n  {tip_block}")
+            let rendered = render_snapshot(&app, width, 12);
+            let tip_row = rendered.lines().last().expect("focus hint bar row");
+            format!("{width:>2}: {tip_row}")
         })
         .collect::<Vec<_>>()
         .join("\n");
 
     assert_snapshot!(summary, @"
-    width=100:
-       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc dismiss
-    width=80:
-       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc dismiss
-    width=60:
-       ✦ Tip  Press Ctrl+O to expand collapsed tool output · Esc
-      dismiss
-    width=50:
-       ✦ Tip  Press Ctrl+O to expand collapsed tool
-      output · Esc dismiss
-    width=40:
-       ✦ Tip  Press Ctrl+O to expand collapsed
-      tool output · Esc dismiss
-    width=20:
-       ✦ Tip  Press Ctrl+O
-      to expand collapsed…
+    80:   Press Ctrl+O to expand collapsed tool output · Esc dismiss
+    60:   Press Ctrl+O to expand collapsed tool output · Esc dismiss
+    40:   Press Ctrl+O to expand … · Esc dismiss
+    20:   Pre… · Esc dismiss
     ");
-}
 
-#[test]
-fn narrow_contextual_tip_preserves_pill_padding_and_wraps_cjk_body() {
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![
-        LayoutSlot::Transcript,
-        LayoutSlot::Input,
-        LayoutSlot::Statusline,
-        LayoutSlot::Hints,
-    ];
-    let mut app = test_app().with_tui_config(cfg);
-    app.hint_engine_mut()
-        .push_dynamic("test.cjk_pill", "你 好世界测试", 100);
-    app.evaluate_hints();
-
-    let pill_bg = app
-        .theme()
-        .chrome
-        .status_bar
-        .bg
-        .expect("default theme status_bar bg");
-
-    // `badge_w == 7` (" ✦ Tip "): widths 7..=9 stack the pill intact on row 0 above the CJK body.
-    // Width 10 (`badge_w + 3`) places the first 2-column CJK glyph beside the intact pill.
-    for (width, expected_row0, expected_row1) in [
-        (10_u16, " ✦ Tip  你", "好世界测…"),
-        (9, " ✦ Tip", "你 好世…"),
-        (7, " ✦ Tip", "你 好…"),
-    ] {
-        let buf = render_buffer(&app, width, 16);
-        let tip_y = (0..16_u16)
-            .find(|&y| row_text(&buf, y).contains("✦ Tip"))
-            .unwrap_or_else(|| panic!("width={width}: missing tip row"));
-
-        assert_eq!(
-            row_text(&buf, tip_y).trim_end_matches(' '),
-            expected_row0,
-            "width={width}: row 0"
-        );
-        assert_eq!(
-            row_text(&buf, tip_y + 1).trim_end_matches(' '),
-            expected_row1,
-            "width={width}: row 1"
-        );
-        for col in 0..7_u16 {
-            assert_eq!(
-                buf[(col, tip_y)].bg,
-                pill_bg,
-                "width={width}: pill cell col {col} must keep pill background"
-            );
-        }
-    }
-
-    for (width, expected_row0, expected_row1) in [(6_u16, " ✦ Tip", "你 好…"), (3, " ✦", "Ti…")]
-    {
-        let rendered = render_snapshot(&app, width, 16);
-        let rows: Vec<&str> = rendered.lines().collect();
-        let tip_start = rows
-            .iter()
-            .position(|row| row.contains('✦'))
-            .unwrap_or_else(|| panic!("width={width}: missing tip row:\n{rendered}"));
-        assert_eq!(
-            rows.len() - tip_start,
-            2,
-            "width={width}: expected 2-row clamped tip:\n{rendered}"
-        );
-        assert_eq!(rows[tip_start], expected_row0, "width={width}: row 0");
-        assert_eq!(rows[tip_start + 1], expected_row1, "width={width}: row 1");
-    }
-
-    for width in [0_u16, 1] {
-        let rendered = render_snapshot(&app, width, 16);
+    for width in [0_u16, 1, 2, 6, 10] {
+        let rendered = render_snapshot(&app, width, 12);
         for row in rendered.lines() {
             assert!(
                 row.width() <= usize::from(width),
@@ -265,29 +171,6 @@ fn narrow_contextual_tip_preserves_pill_padding_and_wraps_cjk_body() {
             );
         }
     }
-
-    // A 55-col token after an 8-col badge indent overflows width 60 if OptimalFit's
-    // overflow_penalty is smaller than the raggedness cost of leaving 52 columns empty on row 0.
-    let long_token = "a".repeat(55);
-    let mut wide_app = test_app().with_tui_config(TuiConfig::default());
-    wide_app
-        .hint_engine_mut()
-        .push_dynamic("test.long_token", &long_token, 100);
-    wide_app.evaluate_hints();
-    let rendered = render_snapshot(&wide_app, 60, 14);
-    for row in rendered.lines() {
-        assert!(row.width() <= 60, "width=60: row overflowed: {row:?}");
-    }
-    let rows: Vec<&str> = rendered.lines().collect();
-    let tip_y = rows
-        .iter()
-        .position(|row| row.contains("✦ Tip"))
-        .unwrap_or_else(|| panic!("missing tip row:\n{rendered}"));
-    assert_eq!(rows[tip_y], " ✦ Tip");
-    assert!(
-        rows[tip_y + 1].starts_with(&long_token),
-        "long token should wrap intact onto row 1:\n{rendered}"
-    );
 }
 
 #[test]
@@ -380,11 +263,11 @@ fn narrow_rewind_footer_drops_lower_priority_hints_without_mid_token_clipping() 
         .join("\n");
 
     assert_snapshot!(summary, @"
-    104: Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Ctrl+O expand · Enter rewind · f fork · Esc cancel
-     98: Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Enter rewind · f fork · Esc cancel
-     80: Rewind [turn 2/2] · ↑/↓ turn · Enter rewind · f fork · Esc cancel
-     60: Rewind [turn 2/2] · ↑/↓ turn · Enter rewind · Esc cancel
-     50: Rewind [turn 2/2] · Enter rewind · Esc cancel
+    104: Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Ctrl+O expand · Enter rewind · f fork · Esc/q cancel
+     98: Rewind [turn 2/2] · ↑/↓ turn · Shift+↑/↓ scroll · Enter rewind · f fork · Esc/q cancel
+     80: Rewind [turn 2/2] · ↑/↓ turn · Enter rewind · f fork · Esc/q cancel
+     60: Rewind [turn 2/2] · ↑/↓ turn · Enter rewind · Esc/q cancel
+     50: Rewind [turn 2/2] · Enter rewind · Esc/q cancel
      40: Rewind [turn 2/2] · Enter rewind
      20: Rewind [turn 2/2]
      14: Rewind [turn …

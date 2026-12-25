@@ -14,11 +14,11 @@ expression: "render_snapshot_matrix([(\"running\", running), (\"compact\", compa
 
 
 
-
-⣾ Running read...
+  ⣾ Running read...
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Working...
 ──────────────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === compact ===
 ❯ check files
@@ -41,10 +41,10 @@ Done
 
 
 
- ✦ Tip  Press Ctrl+O to expand or collapse tool output · Esc dismiss
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
+  Press Ctrl+O to expand or collapse tool output · Esc dismiss
 
 === expanded ===
 ❯ check files
@@ -71,7 +71,7 @@ Done
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────────────────────────────────────────────
+  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette

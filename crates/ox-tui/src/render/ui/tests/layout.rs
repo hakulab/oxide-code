@@ -162,7 +162,7 @@ fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
         .chars()
         .position(|c| c == '⣾')
         .expect("activity spinner glyph");
-    assert_eq!(activity_col, 0, "activity spinner at col 0");
+    assert_eq!(activity_col, 2, "activity spinner at col 2");
 
     let rule_rows: Vec<&&str> = rows
         .iter()
@@ -184,8 +184,8 @@ fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
 
     let status_row = rows.last().expect("statusline row");
     assert!(
-        status_row.starts_with("status-left"),
-        "expected cached statusline on bottom row, got: {status_row:?}"
+        status_row.starts_with("  status-left"),
+        "expected cached statusline aligned on col 2 on bottom row, got: {status_row:?}"
     );
 }
 
@@ -270,9 +270,9 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
 #[test]
 fn render_input_border_styles_and_cursor_positioning() {
     let cases = [
-        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 2, 12),
-        ("rounded", InputBorderStyle::Rounded, "» ", 4, 12),
-        ("none", InputBorderStyle::None, "$ ", 2, 13),
+        ("top_bottom", InputBorderStyle::TopBottom, "❯ ", 2, 11),
+        ("rounded", InputBorderStyle::Rounded, "» ", 4, 11),
+        ("none", InputBorderStyle::None, "$ ", 2, 12),
     ];
 
     let sections = cases
@@ -463,13 +463,13 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
     assert_eq!(input_h, 4, "2 wrapped content rows + 2 border rows");
 
     let (_, cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(cursor, Position::new(9, 10));
+    assert_eq!(cursor, Position::new(9, 9));
 
     for _ in 0..7 {
         app.handle_key(key(KeyCode::Left));
     }
     let (_, mid_cursor) = render_with_cursor(&app, 12, 12);
-    assert_eq!(mid_cursor, Position::new(2, 10));
+    assert_eq!(mid_cursor, Position::new(2, 9));
 }
 
 #[test]
@@ -527,7 +527,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
         })
         .expect("input top border row");
     assert_eq!(activity_y + 1, input_top_rule_y);
-    assert_eq!(rows[activity_y].chars().position(|c| c == '⣾'), Some(0));
+    assert_eq!(rows[activity_y].chars().position(|c| c == '⣾'), Some(2));
 
     let status_row = rows.last().expect("statusline row");
     assert!(!status_row.contains("thinking"));
@@ -648,9 +648,13 @@ fn render_activity_indicator_detach_hint_lifecycle_hides_on_confirm_detach_and_d
     assert_eq!(app.handle_key_at(ctrl('b'), now), None);
     assert!(app.is_detach_confirm_pending());
     let armed_screen = render_to_string(&app, 80, 14);
+    let armed_activity_row = armed_screen
+        .lines()
+        .find(|line| line.contains("Running bash..."))
+        .expect("activity row while detach confirm pending");
     assert!(
-        !armed_screen.contains("Ctrl+B Ctrl+B background"),
-        "detach hint must hide while detach confirm is pending:\n{armed_screen}"
+        !armed_activity_row.contains("Ctrl+B Ctrl+B background"),
+        "activity row detach hint must hide while detach confirm is pending:\n{armed_screen}"
     );
     assert!(
         armed_screen.contains("Press Ctrl+B again to move running task to background"),
@@ -997,20 +1001,33 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     assert!(!unfocused.contains("worker-3"), "{unfocused}");
     assert!(!unfocused.contains("↑ "), "{unfocused}");
     assert!(
-        unfocused.contains("  ↓ 2 more · ↓ focus"),
-        "expected unfocused overflow footer in:\n{unfocused}"
+        unfocused.contains("↓ manage tasks"),
+        "expected manage tasks focus hint in:\n{unfocused}"
     );
+    assert!(
+        unfocused.contains("  ↓ 2 more"),
+        "expected unfocused overflow row in:\n{unfocused}"
+    );
+    let unfocused_input_y = find_row(&unfocused, "Ask anything...");
 
     assert!(app.focus_task_strip());
     let focused_top = render_to_string(&app, 80, 14);
+    assert_eq!(
+        find_row(&focused_top, "Ask anything..."),
+        unfocused_input_y,
+        "focusing task strip must cause zero row shift:\n{focused_top}"
+    );
     assert!(
         focused_top.contains("› ⣾ worker-1 · step 1"),
         "expected selected first row in:\n{focused_top}"
     );
     assert!(
-        focused_top
-            .contains("  ↓ 2 more · ↑/↓ select · Enter open · k cancel · x dismiss · Esc back"),
-        "expected focused footer with bottom overflow in:\n{focused_top}"
+        focused_top.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
+        "expected focused task strip hints in focus hint bar:\n{focused_top}"
+    );
+    assert!(
+        focused_top.contains("  ↓ 2 more"),
+        "expected bottom overflow row in:\n{focused_top}"
     );
 
     app.handle_key(key(KeyCode::Down));
@@ -1026,9 +1043,8 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
         "{focused_mid}"
     );
     assert!(
-        focused_mid
-            .contains("  ↓ 1 more · ↑/↓ select · Enter open · k cancel · x dismiss · Esc back"),
-        "expected middle window overflow footer in:\n{focused_mid}"
+        focused_mid.contains("  ↓ 1 more"),
+        "expected middle window overflow row in:\n{focused_mid}"
     );
 
     let hits = app.take_hit_map();
@@ -1051,8 +1067,8 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     );
     assert!(!focused_bottom.contains("  ↓ "), "{focused_bottom}");
     assert!(
-        focused_bottom.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc back"),
-        "expected focused footer without bottom overflow in:\n{focused_bottom}"
+        focused_bottom.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
+        "expected focused hints in focus hint bar:\n{focused_bottom}"
     );
 }
 
@@ -1075,7 +1091,8 @@ fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals(
     ));
 
     let unfocused = render_to_string(&app, 60, 12);
-    assert!(unfocused.contains("  v 1 more | Down focus"), "{unfocused}");
+    assert!(unfocused.contains("  v 1 more"), "{unfocused}");
+    assert!(unfocused.contains("Down manage tasks"), "{unfocused}");
 
     assert!(app.focus_task_strip());
     app.handle_key(key(KeyCode::Down));
@@ -1083,13 +1100,13 @@ fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals(
     assert!(focused.contains("  ^ 1 more"), "{focused}");
     assert!(focused.contains("> "), "{focused}");
     assert!(
-        focused.contains("Up/Down select | Enter open | k cancel | x dismiss | Esc back"),
+        focused.contains("Up/Down select | Enter open | k cancel | x dismiss | Esc/q back"),
         "{focused}"
     );
 
     let narrow = render_to_string(&app, 30, 12);
     assert!(narrow.contains("Enter open"), "{narrow}");
-    assert!(narrow.contains("Esc back"), "{narrow}");
+    assert!(narrow.contains("Esc/q back"), "{narrow}");
     assert!(!narrow.contains("x dismiss"), "{narrow}");
 
     for tiny in [0_u16, 1, 2, 5, 10] {
@@ -1125,15 +1142,17 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
     let medium = render_to_string(&app, 80, 16);
     assert!(medium.contains("keep transcript visible"), "{medium}");
     assert!(medium.contains("› ⣾ worker-9 · job 9"), "{medium}");
-    assert!(medium.contains("  ↓ 3 more · "), "{medium}");
+    assert!(medium.contains("  ↓ 3 more"), "{medium}");
 
-    let short = render_to_string(&app, 80, 10);
+    // Minimum reserved rows without task strip: transcript(3) + system_status(1) + input(3) +
+    // focus_hint_bar(1) = 8.
+    let short = render_to_string(&app, 80, 12);
     assert!(short.contains("keep transcript visible"), "{short}");
     assert!(short.contains("  ↑ 7 more"), "{short}");
     assert!(short.contains("› ⣾ worker-9 · job 9"), "{short}");
-    assert!(short.contains("  ↓ 3 more · "), "{short}");
+    assert!(short.contains("  ↓ 3 more"), "{short}");
 
-    let two_row_budget = render_to_string(&app, 80, 8);
+    let two_row_budget = render_to_string(&app, 80, 10);
     assert!(
         two_row_budget.contains("keep transcript visible"),
         "{two_row_budget}"
@@ -1142,9 +1161,9 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
         two_row_budget.contains("› ⣾ worker-9 · job 9"),
         "{two_row_budget}"
     );
-    assert!(two_row_budget.contains("  ↓ 3 more · "), "{two_row_budget}");
+    assert!(two_row_budget.contains("  ↓ 3 more"), "{two_row_budget}");
 
-    let one_row_budget = render_to_string(&app, 80, 7);
+    let one_row_budget = render_to_string(&app, 80, 9);
     assert!(
         one_row_budget.contains("keep transcript visible"),
         "{one_row_budget}"
@@ -1155,7 +1174,7 @@ fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_sel
     );
     assert!(!one_row_budget.contains("  ↓ "), "{one_row_budget}");
 
-    let zero_budget = render_to_string(&app, 80, 6);
+    let zero_budget = render_to_string(&app, 80, 8);
     assert!(
         zero_budget.contains("keep transcript visible"),
         "{zero_budget}"
@@ -1215,7 +1234,7 @@ fn background_task_strip_renders_finished_group_summary_ascii_and_adapted_footer
         "{focused_collapsed}"
     );
     assert!(
-        focused_collapsed.contains("↑/↓ select · Enter expand · x dismiss all · Esc back"),
+        focused_collapsed.contains("↑/↓ select · Enter expand · x dismiss all · Esc/q back"),
         "{focused_collapsed}"
     );
     let (sel_failed_col, sel_failed_row) = find_text(&focused_buf, "1 failed");
@@ -1231,7 +1250,7 @@ fn background_task_strip_renders_finished_group_summary_ascii_and_adapted_footer
         "{focused_expanded}"
     );
     assert!(
-        focused_expanded.contains("↑/↓ select · Enter collapse · x dismiss all · Esc back"),
+        focused_expanded.contains("↑/↓ select · Enter collapse · x dismiss all · Esc/q back"),
         "{focused_expanded}"
     );
     assert!(
@@ -1390,16 +1409,13 @@ fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
 
     let with_tip = render_snapshot(&app, 100, 20);
     assert_snapshot!(with_tip);
-    let hint_y = find_row(
-        &with_tip,
-        " ✦ Tip  Try /stats for token usage · Esc dismiss",
-    );
+    let hint_y = find_row(&with_tip, "  Try /stats for token usage · Esc dismiss");
     let input_y_with = find_row(&with_tip, "Ask anything...");
     let status_y_with = find_row(&with_tip, TEST_MODEL);
 
     assert_eq!(input_y_with, input_y_without);
     assert_eq!(status_y_with, status_y_without);
-    assert!(hint_y < input_y_with);
+    assert!(hint_y > input_y_with);
 
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_hint().is_none());
@@ -1549,7 +1565,7 @@ fn assert_quit_notice_case(case: &QuitHintCase) {
     );
     if case.include_hints_slot {
         assert!(
-            after.contains("Enter send") && find_row(&after, "Enter send") > input_y,
+            after.contains("Shift+Tab mode") && find_row(&after, "Shift+Tab mode") > input_y,
             "{}: hints slot should stay intact below input in:\n{after}",
             case.name
         );
@@ -1810,7 +1826,7 @@ fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narr
     );
     let shared_row = wide.lines().nth(activity_y).expect("shared row");
     assert!(
-        shared_row.starts_with("⣾ Thinking...")
+        shared_row.starts_with("  ⣾ Thinking...")
             && shared_row.contains(")  ")
             && shared_row.ends_with("✗ proxy/db: failed · click or /plugin "),
         "co-located row should separate left activity indicator and right notice pill with 1-col right margin, got: {shared_row:?}"
@@ -1998,9 +2014,13 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
         let (row_idx, col) = (0..16u16)
             .find_map(|y| {
                 let row = row_text(&buf, y);
-                row.find(badge).map(|byte_idx| (y, row[..byte_idx].width()))
+                (row.contains('─'))
+                    .then(|| row.find(badge).map(|byte_idx| (y, row[..byte_idx].width())))
+                    .flatten()
             })
-            .unwrap_or_else(|| panic!("expected {badge:?} badge in default layout"));
+            .unwrap_or_else(|| {
+                panic!("expected {badge:?} badge on input border in default layout")
+            });
         let modifier = buf[(u16::try_from(col).unwrap_or(0), row_idx)].modifier;
         assert!(
             modifier.contains(Modifier::BOLD | Modifier::REVERSED),
@@ -2215,220 +2235,106 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         screen.contains("[◫ Image #1: chip 1.png]"),
         "sanitized inline attachment token expected in:\n{screen}"
     );
+    // Clear queued steering so Level 4 contextual hint surfaces in the focus hint bar.
+    app.set_active_steering(None);
+    let hint_screen = render_to_string(&app, 120, 20);
     assert!(
-        screen.contains("tip    clean-ok") && !screen.contains("[35m"),
-        "sanitized contextual hint expected without ANSI fragments in:\n{screen}"
+        hint_screen.contains("tip    clean-ok") && !hint_screen.contains("[35m"),
+        "sanitized contextual hint expected without ANSI fragments in:\n{hint_screen}"
     );
 }
 
 #[test]
-fn contextual_hint_adds_top_blank_row_when_transcript_non_empty() {
-    let mut app = test_app().with_messages(vec![
-        Message::user("first question"),
-        Message::assistant("line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"),
-    ]);
+fn focus_hint_bar_precedence_custom_keymap_and_chrome_hints_flag() {
+    let mut app = test_app();
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    activate_dynamic_hint(&mut app, "test.pad", "Try /diff to inspect changes");
 
-    let screen = render_to_string(&app, 80, 12);
-    let tip_y = find_row(&screen, " ✦ Tip  Try /diff to inspect changes");
-    let row_above_tip = screen.lines().nth(tip_y - 1).expect("row above tip");
+    // Level 6: Composer focused idle.
+    let idle = render_to_string(&app, 100, 14);
     assert!(
-        row_above_tip.trim().is_empty(),
-        "non-empty transcript must leave 1 blank row above ContextualHint:\n{screen}"
+        idle.contains("  /help · Shift+Tab mode · Ctrl+O expand · Ctrl+Shift+P palette"),
+        "expected level 6 idle hints:\n{idle}"
     );
 
-    // At a cramped 80x8 terminal, optional top padding is dropped so transcript keeps its minimum
-    // rows and the tip still sits directly above the composer.
-    let cramped = render_to_string(&app, 80, 8);
-    let cramped_tip_y = find_row(&cramped, " ✦ Tip  Try /diff to inspect changes");
-    let cramped_above = cramped
-        .lines()
-        .nth(cramped_tip_y - 1)
-        .expect("row above cramped tip");
+    // Custom keymap reflects rebound chords.
+    let mut custom_app = test_app();
+    custom_app
+        .keymap_mut()
+        .unbind_command(crate::input::keymap::CommandId::OpenPalette);
+    custom_app.keymap_mut().bind(
+        crate::input::keymap::KeyChord::ctrl('k'),
+        crate::input::keymap::CommandId::OpenPalette,
+    );
+    let custom_idle = render_to_string(&custom_app, 100, 14);
     assert!(
-        !cramped_above.trim().is_empty(),
-        "cramped 80x8 viewport should omit optional top pad above tip:\n{cramped}"
+        custom_idle.contains("Ctrl+K palette"),
+        "expected rebound OpenPalette chord in focus hint bar:\n{custom_idle}"
     );
 
-    // On an empty transcript (only the 1-row placeholder), no extra top pad row is reserved:
-    // the hint takes 1 row instead of 2, leaving 1 more row for the transcript area.
-    let mut empty_app = test_app();
-    let without_tip = render_to_string(&empty_app, 80, 12);
-    let input_y_without = find_row(&without_tip, "Ask anything...");
-    activate_dynamic_hint(&mut empty_app, "test.pad", "Try /diff to inspect changes");
-    let empty_screen = render_to_string(&empty_app, 80, 12);
-    let empty_tip_y = find_row(&empty_screen, " ✦ Tip  Try /diff to inspect changes");
-    let empty_input_y = find_row(&empty_screen, "Ask anything...");
-    assert_eq!(empty_input_y, input_y_without);
-    assert_eq!(
-        empty_tip_y + 2,
-        empty_input_y,
-        "empty transcript tip should occupy 1 row directly above composer top border:\n{empty_screen}"
+    // Level 5: Composer focused + background tasks present.
+    app.apply_team_event(spawn_subagent_event(
+        "worker-1",
+        "step 1",
+        TeammateState::Running,
+    ));
+    let with_tasks = render_to_string(&app, 100, 14);
+    assert!(
+        with_tasks.contains("  Shift+Tab mode · ↓ manage tasks · Ctrl+O expand · /help"),
+        "expected level 5 task hints:\n{with_tasks}"
     );
-}
 
-struct HintStyleCase {
-    name: &'static str,
-    app: App,
-    expected_row: &'static str,
-    badge: &'static str,
-    separator: &'static str,
-    uses_pill: bool,
-    expect_status_bar_bg: bool,
-    expect_ascii: bool,
-}
-
-#[test]
-fn contextual_hint_styles_badge_body_separator_and_dismiss_across_themes_and_ascii() {
-    let tip_body = "Try /stats for token usage";
-    let mut reset_bg_theme = Theme::default();
-    reset_bg_theme.chrome.status_bar = reset_bg_theme.chrome.status_bar.bg(Color::Reset);
-    let mut decorated_status_theme = Theme::default();
-    decorated_status_theme.chrome.status_bar = Style::default()
-        .fg(Color::Yellow)
-        .bg(Color::Blue)
-        .add_modifier(Modifier::UNDERLINED | Modifier::ITALIC);
-    let mut blank_tip_cfg = TuiConfig::default();
-    blank_tip_cfg.glyphs.tip = " \x1b[31m \x1b[0m ".to_owned();
-    let mut ascii_star_cfg = preset_config("ascii");
-    ascii_star_cfg.glyphs.tip = "*".to_owned();
-
-    let cases = vec![
-        HintStyleCase {
-            name: "default pill",
-            app: test_app(),
-            expected_row: " ✦ Tip  Try /stats for token usage · Esc dismiss",
-            badge: " ✦ Tip ",
-            separator: " · ",
-            uses_pill: true,
-            expect_status_bar_bg: true,
-            expect_ascii: false,
-        },
-        HintStyleCase {
-            name: "status_bar modifiers do not leak into pill",
-            app: test_app().with_theme(decorated_status_theme),
-            expected_row: " ✦ Tip  Try /stats for token usage · Esc dismiss",
-            badge: " ✦ Tip ",
-            separator: " · ",
-            uses_pill: true,
-            expect_status_bar_bg: true,
-            expect_ascii: false,
-        },
-        HintStyleCase {
-            name: "ansi",
-            app: test_app().with_theme(Theme::by_name("ansi").expect("ansi theme")),
-            expected_row: "✦ Tip Try /stats for token usage · Esc dismiss",
-            badge: "✦ Tip",
-            separator: " · ",
-            uses_pill: false,
-            expect_status_bar_bg: false,
-            expect_ascii: false,
-        },
-        HintStyleCase {
-            name: "reset status_bar bg omits pill",
-            app: test_app().with_theme(reset_bg_theme),
-            expected_row: "✦ Tip Try /stats for token usage · Esc dismiss",
-            badge: "✦ Tip",
-            separator: " · ",
-            uses_pill: false,
-            expect_status_bar_bg: true,
-            expect_ascii: false,
-        },
-        HintStyleCase {
-            name: "ascii",
-            app: test_app().with_tui_config(preset_config("ascii")),
-            expected_row: "[Tip] Try /stats for token usage | Esc dismiss",
-            badge: "[Tip]",
-            separator: " | ",
-            uses_pill: false,
-            expect_status_bar_bg: true,
-            expect_ascii: true,
-        },
-        HintStyleCase {
-            name: "nerd pill",
-            app: test_app().with_tui_config(preset_config("nerd")),
-            expected_row: " \u{f0eb} Tip  Try /stats for token usage · Esc dismiss",
-            badge: " \u{f0eb} Tip ",
-            separator: " · ",
-            uses_pill: true,
-            expect_status_bar_bg: true,
-            expect_ascii: false,
-        },
-        HintStyleCase {
-            name: "whitespace and ANSI-only tip glyph falls back to bare pill",
-            app: test_app().with_tui_config(blank_tip_cfg),
-            expected_row: " Tip  Try /stats for token usage · Esc dismiss",
-            badge: " Tip ",
-            separator: " · ",
-            uses_pill: true,
-            expect_status_bar_bg: true,
-            expect_ascii: false,
-        },
-        HintStyleCase {
-            name: "ascii preset with custom tip glyph",
-            app: test_app().with_tui_config(ascii_star_cfg),
-            expected_row: "[* Tip] Try /stats for token usage | Esc dismiss",
-            badge: "[* Tip]",
-            separator: " | ",
-            uses_pill: false,
-            expect_status_bar_bg: true,
-            expect_ascii: true,
-        },
-    ];
-
-    for case in cases {
-        assert_hint_style_case(case, tip_body);
-    }
-}
-
-fn assert_hint_style_case(mut case: HintStyleCase, tip_body: &str) {
-    let name = case.name;
-    activate_dynamic_hint(&mut case.app, "test.style", tip_body);
-
-    let buf = render_buffer(&case.app, 100, 12);
-    let screen = buffer_text(&buf);
-
-    if case.expect_ascii {
-        assert!(
-            screen.is_ascii(),
-            "{name}: ascii preset must render only ASCII:\n{screen}"
-        );
-    }
-    let y = u16::try_from(find_row(&screen, case.expected_row)).expect("row fits u16");
-    let row = row_text(&buf, y);
-    let theme = case.app.theme();
-    assert_eq!(
-        theme.chrome.status_bar.bg.is_some(),
-        case.expect_status_bar_bg,
-        "{name}: status_bar bg expectation"
+    // Level 4: Composer focused + active_hint() overrides level 5 in the same 1-row slot.
+    activate_dynamic_hint(&mut app, "test.hint", "Try /diff to inspect changes");
+    let with_hint = render_to_string(&app, 100, 14);
+    assert!(
+        with_hint.contains("  Try /diff to inspect changes · Esc dismiss"),
+        "expected level 4 active hint:\n{with_hint}"
     );
-    let expected_badge = if case.uses_pill {
-        Style::default()
-            .bg(theme.chrome.status_bar.bg.expect("pill status_bar bg"))
-            .patch(theme.overlay.title)
-    } else {
-        theme.overlay.title
-    };
-    let badge_width = u16::try_from(case.badge.width()).expect("badge width fits u16");
-    for col in 0..badge_width {
-        assert_cell_style(&buf[(col, y)], expected_badge, name, "badge");
-    }
-    let body_col = u16::try_from(row[..row.find(tip_body).expect("tip body")].width())
-        .expect("body col fits u16");
-    assert_eq!(buf[(body_col, y)].symbol(), "T", "{name}: body start");
-    assert_cell_style(&buf[(body_col, y)], theme.overlay.item, name, "body");
-    let sep_col = u16::try_from(row[..row.find(case.separator).expect("separator")].width())
-        .expect("sep col fits u16");
-    assert_cell_style(
-        &buf[(sep_col + 1, y)],
-        theme.chrome.border,
-        name,
-        "separator",
+    assert!(!with_hint.contains("↓ manage tasks"));
+
+    // Level 3: Composer focused + detachable foreground task overrides level 4.
+    let detach = DetachHandle::new();
+    let _guard = detach.arm_for_test(CancellationToken::new());
+    app.set_active_detach(Some(detach));
+    app.submit_user_message("run build".into(), Vec::new());
+    let detachable = render_to_string(&app, 100, 14);
+    assert!(
+        detachable.contains("  Ctrl+B Ctrl+B background · Ctrl+C stop · Shift+Tab mode"),
+        "expected level 3 detachable task hints:\n{detachable}"
     );
-    let dismiss_col = u16::try_from(row[..row.find("Esc dismiss").expect("dismiss text")].width())
-        .expect("dismiss col fits u16");
-    assert_cell_style(&buf[(dismiss_col, y)], theme.chrome.muted, name, "dismiss");
+
+    // Level 2: Composer focused + busy + queued user steering overrides level 3.
+    let (tx, _rx) = steering_channel();
+    tx.send(
+        SteeringMessage::new("queued follow-up", Vec::new()),
+        SteeringMode::Queue,
+    )
+    .expect("queue steering");
+    app.set_active_steering(Some(tx));
+    let steering = render_to_string(&app, 100, 14);
+    assert!(
+        steering.contains("  Up edit · Ctrl+Enter send now · Ctrl+C stop"),
+        "expected level 2 queued steering hints:\n{steering}"
+    );
+
+    // Level 1: TaskStrip focused overrides everything.
+    assert!(app.focus_task_strip());
+    let task_focused = render_to_string(&app, 100, 14);
+    assert!(
+        task_focused.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
+        "expected level 1 task strip hints:\n{task_focused}"
+    );
+
+    // chrome.hints = false hides the focus hint bar completely.
+    let mut hidden_cfg = TuiConfig::default();
+    hidden_cfg.chrome.hints = false;
+    let hidden_app = test_app().with_tui_config(hidden_cfg);
+    let hidden = render_to_string(&hidden_app, 100, 14);
+    let bottom_row = hidden.lines().last().expect("bottom row");
+    assert!(
+        bottom_row.starts_with("────"),
+        "chrome.hints = false must omit focus hint bar below input:\n{hidden}"
+    );
 }
 
 fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {
@@ -2445,122 +2351,6 @@ fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {
     assert_eq!(
         cell.modifier, expected.add_modifier,
         "{case}: {label} modifier"
-    );
-}
-
-#[test]
-fn contextual_hint_separates_from_activity_spinner_when_height_allows_and_drops_when_cramped() {
-    let mut app = test_app().with_messages(vec![
-        Message::user("first question"),
-        Message::assistant("line 1\nline 2\nline 3\nline 4\nline 5\nline 6"),
-    ]);
-    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    app.submit_user_message("run a slow check".into(), Vec::new());
-    app.set_turn_started_at(None);
-    activate_dynamic_hint(&mut app, "test.bottom_pad", "Try /diff to inspect changes");
-
-    let roomy = render_to_string(&app, 80, 14);
-    let tip_y = find_row(&roomy, " ✦ Tip  Try /diff to inspect changes");
-    let activity_y = find_row(&roomy, "Thinking...");
-    assert!(
-        roomy
-            .lines()
-            .nth(tip_y - 1)
-            .expect("row above roomy tip")
-            .trim()
-            .is_empty(),
-        "roomy viewport should leave 1 blank row above active tip:\n{roomy}"
-    );
-    assert_eq!(
-        tip_y + 2,
-        activity_y,
-        "roomy viewport should leave 1 blank row between active tip and Thinking...:\n{roomy}"
-    );
-    let gap_row = roomy.lines().nth(tip_y + 1).expect("gap row");
-    assert!(
-        gap_row.trim().is_empty(),
-        "gap row between tip and Thinking... must be blank:\n{roomy}"
-    );
-
-    // At 80x10: transcript(3) + tip(1) + activity(1) + input(3) + statusline(1) = 9, leaving
-    // exactly 1 spare row, so top pad must win and bottom pad must be omitted.
-    let tight = render_to_string(&app, 80, 10);
-    let tight_tip_y = find_row(&tight, " ✦ Tip  Try /diff to inspect changes");
-    let tight_activity_y = find_row(&tight, "Thinking...");
-    assert!(
-        tight
-            .lines()
-            .nth(tight_tip_y - 1)
-            .expect("row above tight tip")
-            .trim()
-            .is_empty(),
-        "80x10 viewport with 1 spare row must keep top pad above tip:\n{tight}"
-    );
-    assert_eq!(
-        tight_tip_y + 1,
-        tight_activity_y,
-        "80x10 viewport with 1 spare row must drop bottom pad after allocating top pad:\n{tight}"
-    );
-
-    // At 80x8: min_rows(9) > 8, so both optional top and bottom padding rows are dropped.
-    let cramped = render_to_string(&app, 80, 8);
-    let cramped_tip_y = find_row(&cramped, " ✦ Tip  Try /diff to inspect changes");
-    let cramped_activity_y = find_row(&cramped, "Thinking...");
-    assert!(
-        !cramped
-            .lines()
-            .nth(cramped_tip_y - 1)
-            .expect("row above cramped tip")
-            .trim()
-            .is_empty(),
-        "cramped 80x8 viewport should drop optional top pad above tip:\n{cramped}"
-    );
-    assert_eq!(
-        cramped_tip_y + 1,
-        cramped_activity_y,
-        "cramped 80x8 viewport should drop optional bottom pad between tip and Thinking...:\n{cramped}"
-    );
-}
-
-#[test]
-fn explicit_hints_slot_suppresses_optional_padding_with_lower_transient_row() {
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![
-        LayoutSlot::Transcript,
-        LayoutSlot::Hints,
-        LayoutSlot::Input,
-        LayoutSlot::Statusline,
-    ];
-    let mut app = test_app().with_tui_config(cfg).with_messages(vec![
-        Message::user("first question"),
-        Message::assistant("line 1\nline 2\nline 3\nline 4\nline 5\nline 6"),
-    ]);
-    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    app.submit_user_message("run a slow check".into(), Vec::new());
-    app.set_turn_started_at(None);
-    activate_dynamic_hint(
-        &mut app,
-        "test.explicit_hints",
-        "Try /diff to inspect changes",
-    );
-
-    let screen = render_to_string(&app, 80, 14);
-
-    let tip_y = find_row(&screen, " ✦ Tip  Try /diff to inspect changes");
-    let activity_y = find_row(&screen, "Thinking...");
-    assert!(
-        !screen
-            .lines()
-            .nth(tip_y - 1)
-            .expect("row above explicit Hints slot")
-            .trim()
-            .is_empty(),
-        "explicit LayoutSlot::Hints must not reserve optional top pad:\n{screen}"
-    );
-    assert_eq!(
-        tip_y + 1,
-        activity_y,
-        "explicit LayoutSlot::Hints must suppress optional bottom pad above Thinking...:\n{screen}"
     );
 }
 
@@ -2842,7 +2632,7 @@ fn render_pending_steering_strip_preserves_interleaved_text_and_attachment_order
 }
 
 #[test]
-fn activity_indicator_adds_top_blank_row_when_height_allows_and_drops_when_cramped() {
+fn system_status_row_prevents_transcript_jump_across_idle_busy_notice_and_overlay() {
     let mut app = test_app().with_messages(vec![
         Message::user("first question"),
         Message::assistant(indoc! {"
@@ -2857,322 +2647,79 @@ fn activity_indicator_adds_top_blank_row_when_height_allows_and_drops_when_cramp
         }),
     ]);
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    app.submit_user_message("run checks".into(), Vec::new());
-    app.set_turn_started_at(None);
 
-    let assert_heights = |app: &App, needle: &str| {
-        let roomy = render_to_string(app, 80, 12);
-        let roomy_y = find_row(&roomy, needle);
-        assert!(
-            roomy
-                .lines()
-                .nth(roomy_y - 1)
-                .expect("row above roomy activity")
-                .trim()
-                .is_empty(),
-            "roomy 80x12 viewport must leave 1 blank row above {needle}:\n{roomy}"
-        );
-        assert!(
-            !roomy
-                .lines()
-                .nth(roomy_y - 2)
-                .expect("transcript row above blank margin")
-                .trim()
-                .is_empty(),
-            "roomy 80x12 viewport must leave only 1 blank row above {needle}:\n{roomy}"
-        );
+    // Idle: permanent 1-row SystemStatusRow renders blank above input.
+    let idle = render_to_string(&app, 90, 16);
+    let idle_vp = app.viewport_height();
+    let idle_line8_y = find_row(&idle, "line 8");
 
-        // At 80x9: transcript(3) + activity(1) + top_margin(1) + input(3) + statusline(1) = 9.
-        let exact = render_to_string(app, 80, 9);
-        let exact_y = find_row(&exact, needle);
-        assert!(
-            exact
-                .lines()
-                .nth(exact_y - 1)
-                .expect("row above exact-min activity")
-                .trim()
-                .is_empty(),
-            "exact-minimum 80x9 viewport must keep 1 blank row above {needle}:\n{exact}"
-        );
-
-        // At 80x8: min_rows(8) leaves no room for top margin, so the blank row is dropped.
-        let cramped = render_to_string(app, 80, 8);
-        let cramped_y = find_row(&cramped, needle);
-        assert!(
-            !cramped
-                .lines()
-                .nth(cramped_y - 1)
-                .expect("row above cramped activity")
-                .trim()
-                .is_empty(),
-            "cramped 80x8 viewport must drop optional blank row above {needle}:\n{cramped}"
-        );
-    };
-
-    assert_heights(&app, "Thinking...");
-
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "call_1".into(),
-        name: "bash".into(),
-        arguments: serde_json::json!({ "command": "cargo test" }),
-        summary: None,
-    });
-    assert_heights(&app, "Running bash...");
-}
-
-#[test]
-fn activity_notice_row_top_margin_has_no_hit_target_and_omits_when_stacked() {
-    let mut app = test_app().with_messages(vec![
-        Message::user("first question"),
-        Message::assistant(indoc! {"
-            line 1
-            line 2
-            line 3
-            line 4
-            line 5
-            line 6
-            line 7
-            line 8"
-        }),
-    ]);
-    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    app.submit_user_message("check status".into(), Vec::new());
-    app.set_turn_started_at(None);
+    // Notice only: transcript viewport and line positions do not shift.
     app.notices_mut().upsert(
         Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
             .with_action(NoticeAction::OpenPluginStatus)
             .with_default_action_hint()
             .queued(),
     );
+    let with_notice = render_to_string(&app, 90, 16);
+    assert_eq!(app.viewport_height(), idle_vp);
+    assert_eq!(find_row(&with_notice, "line 8"), idle_line8_y);
 
-    let wide = render_to_string(&app, 90, 12);
-    let activity_y = find_row(&wide, "Thinking...");
-    let notice_y = find_row(&wide, "proxy/db: failed");
-    assert_eq!(activity_y, notice_y);
+    // Floating overlay: transcript viewport does not shrink, Clear occludes underlying text,
+    // and HitMap gives floating overlay priority over occluded transcript.
+    app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+    let overlay_buf = render_buffer(&app, 90, 16);
+    assert_eq!(app.viewport_height(), idle_vp);
+    let (top_y, bottom_y) = super::rounded_box_bounds(&overlay_buf, "floating confirm");
     assert!(
-        wide.lines()
-            .nth(activity_y - 1)
-            .expect("blank margin above co-located row")
-            .trim()
-            .is_empty(),
-        "wide co-located ActivityNoticeRow must leave 1 blank row above:\n{wide}"
+        !buffer_text(&overlay_buf).contains("line 8"),
+        "Clear must occlude transcript text behind floating overlay"
     );
-
-    let activity_row_u16 = u16::try_from(activity_y).expect("row fits u16");
     let hits = app.hit_map().borrow();
     assert_eq!(
-        hits.hit_test(88, activity_row_u16 - 1),
-        None,
-        "blank margin row above ActivityNoticeRow must not be clickable"
+        hits.hit_test(4, top_y),
+        Some(HitTarget::OverlaySurface),
+        "floating overlay border must win hit-testing over transcript"
     );
-    assert_eq!(
-        hits.hit_test(88, activity_row_u16),
-        Some(HitTarget::NoticeBar),
-        "NoticeBar hit target must sit on the rendered ActivityNoticeRow"
-    );
-    drop(hits);
-
-    let narrow = render_to_string(&app, 48, 12);
-    let narrow_notice_y = find_row(&narrow, "proxy/db: failed");
-    let narrow_activity_y = find_row(&narrow, "Thinking...");
-    assert_eq!(
-        narrow_notice_y + 1,
-        narrow_activity_y,
-        "stacked narrow layout must not insert a blank row between NoticeBar and ActivityIndicator:\n{narrow}"
-    );
+    assert!(bottom_y > top_y);
 }
 
 #[test]
-fn activity_top_margin_accounts_for_pending_steering_rows() {
-    let mut app = test_app().with_messages(vec![
-        Message::user("first question"),
-        Message::assistant(indoc! {"
-            line 1
-            line 2
-            line 3
-            line 4
-            line 5
-            line 6
-            line 7
-            line 8"
-        }),
-    ]);
+fn statusline_gap_separates_task_strip_from_statusline_and_collapses_when_cramped() {
+    let mut app = test_app();
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    app.submit_user_message("run checks".into(), Vec::new());
-    app.set_turn_started_at(None);
-    let (tx, _rx) = steering_channel();
-    tx.send(
-        SteeringMessage::new("first follow-up", Vec::new()),
-        SteeringMode::Queue,
-    )
-    .expect("queue first steering");
-    tx.send(
-        SteeringMessage::new("second follow-up", Vec::new()),
-        SteeringMode::Queue,
-    )
-    .expect("queue second steering");
-    app.set_active_steering(Some(tx));
+    app.apply_team_event(spawn_subagent_event(
+        "worker-1",
+        "running checks",
+        TeammateState::Running,
+    ));
 
+    // Roomy viewport: 1-row blank StatuslineGap between task strip and statusline.
     let roomy = render_to_string(&app, 80, 14);
-    let roomy_y = find_row(&roomy, "Thinking...");
+    let task_y = find_row(&roomy, "worker-1");
+    let status_y = find_row(&roomy, TEST_MODEL);
+    assert_eq!(
+        task_y + 2,
+        status_y,
+        "expected 1-row StatuslineGap between task strip and statusline:\n{roomy}"
+    );
     assert!(
         roomy
             .lines()
-            .nth(roomy_y - 1)
-            .expect("row above roomy activity with steering")
+            .nth(task_y + 1)
+            .expect("gap row")
             .trim()
             .is_empty(),
-        "roomy 80x14 viewport with queued steering must keep blank row above Thinking...:\n{roomy}"
+        "StatuslineGap row must be blank:\n{roomy}"
     );
 
-    // At 80x10: transcript(3) + activity(1) + steering(2) + input(3) + statusline(1) = 10,
-    // so no spare row remains for the optional activity top margin.
+    // Cramped viewport (height 10: transcript(3) + system_status(1) + input(3) + hint(1) +
+    // task(1) + statusline(1) = 10 -> no spare row for StatuslineGap).
     let cramped = render_to_string(&app, 80, 10);
-    let cramped_y = find_row(&cramped, "Thinking...");
-    assert!(
-        !cramped
-            .lines()
-            .nth(cramped_y - 1)
-            .expect("row above cramped activity with steering")
-            .trim()
-            .is_empty(),
-        "cramped 80x10 viewport with queued steering must drop blank row above Thinking...:\n{cramped}"
-    );
-}
-
-#[test]
-fn activity_top_margin_suppresses_with_overlay_or_transient_hint() {
-    let mut overlay_app = test_app().with_messages(vec![
-        Message::user("first question"),
-        Message::assistant(indoc! {"
-            line 1
-            line 2
-            line 3
-            line 4
-            line 5
-            line 6"
-        }),
-    ]);
-    overlay_app.submit_user_message("run checks".into(), Vec::new());
-    overlay_app.set_turn_started_at(None);
-    overlay_app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
-    let overlay_buf = render_buffer(&overlay_app, 80, 16);
-    let overlay_screen = buffer_text(&overlay_buf);
-    let (_, overlay_bottom_y) = super::rounded_box_bounds(&overlay_buf, "busy overlay");
-    let overlay_activity_y = u16::try_from(find_row(&overlay_screen, "Thinking...")).expect("y");
+    let cramped_task_y = find_row(&cramped, "worker-1");
+    let cramped_status_y = find_row(&cramped, TEST_MODEL);
     assert_eq!(
-        overlay_bottom_y + 1,
-        overlay_activity_y,
-        "active overlay must suppress extra blank row above Thinking...:\n{overlay_screen}"
+        cramped_task_y + 1,
+        cramped_status_y,
+        "cramped viewport must collapse StatuslineGap:\n{cramped}"
     );
-
-    // Active transient ContextualHint already supplies 1 bottom-padding row, so activity top margin
-    // must not double it to 2 blank rows.
-    let mut hint_app = test_app().with_messages(vec![
-        Message::user("first question"),
-        Message::assistant(indoc! {"
-            line 1
-            line 2
-            line 3
-            line 4
-            line 5
-            line 6"
-        }),
-    ]);
-    hint_app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    hint_app.submit_user_message("run checks".into(), Vec::new());
-    hint_app.set_turn_started_at(None);
-    activate_dynamic_hint(
-        &mut hint_app,
-        "test.activity_gap",
-        "Try /diff to inspect changes",
-    );
-    let hint_screen = render_to_string(&hint_app, 80, 14);
-    let tip_y = find_row(&hint_screen, " ✦ Tip  Try /diff to inspect changes");
-    let hint_activity_y = find_row(&hint_screen, "Thinking...");
-    assert_eq!(
-        tip_y + 2,
-        hint_activity_y,
-        "transient ContextualHint + busy must leave 1 blank row:\n{hint_screen}"
-    );
-}
-
-#[test]
-fn activity_top_margin_follows_preceding_visible_slot_and_non_empty_transcript() {
-    let mut custom_cfg = TuiConfig::default();
-    custom_cfg.layout.slots = vec![
-        LayoutSlot::Input,
-        LayoutSlot::Transcript,
-        LayoutSlot::Statusline,
-    ];
-    let mut custom_app = test_app().with_tui_config(custom_cfg).with_messages(vec![
-        Message::user("first question"),
-        Message::assistant(indoc! {"
-            line 1
-            line 2
-            line 3
-            line 4
-            line 5
-            line 6"
-        }),
-    ]);
-    custom_app.submit_user_message("run checks".into(), Vec::new());
-    custom_app.set_turn_started_at(None);
-    let custom_screen = render_to_string(&custom_app, 80, 12);
-    assert_eq!(
-        find_row(&custom_screen, "Thinking..."),
-        0,
-        "custom [Input, Transcript, Statusline] layout must not reserve a blank row above Thinking...:\n{custom_screen}"
-    );
-
-    let mut zero_height_slot_cfg = TuiConfig::default();
-    zero_height_slot_cfg.layout.slots = vec![
-        LayoutSlot::Transcript,
-        LayoutSlot::Statusline,
-        LayoutSlot::Input,
-    ];
-    let mut zero_height_slot_app = test_app()
-        .with_tui_config(zero_height_slot_cfg)
-        .with_messages(vec![
-            Message::user("first question"),
-            Message::assistant(indoc! {"
-                line 1
-                line 2
-                line 3
-                line 4
-                line 5
-                line 6
-                line 7
-                line 8"
-            }),
-        ]);
-    zero_height_slot_app.submit_user_message("run checks".into(), Vec::new());
-    zero_height_slot_app.set_turn_started_at(None);
-    let zero_height_screen = render_to_string(&zero_height_slot_app, 80, 12);
-    let zero_height_y = find_row(&zero_height_screen, "Thinking...");
-    assert!(
-        zero_height_screen
-            .lines()
-            .nth(zero_height_y - 1)
-            .expect("row above activity with zero-height Statusline slot")
-            .trim()
-            .is_empty(),
-        "zero-height Statusline between Transcript and Input must not suppress blank row:\n{zero_height_screen}"
-    );
-
-    let mut empty_app = test_app();
-    empty_app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
-    empty_app.apply_agent_event(AgentEvent::Compacting {
-        attempt: 1,
-        max_attempts: 3,
-    });
-    assert_eq!(empty_app.entries(), []);
-    let empty_screen = render_to_string(&empty_app, 80, 12);
-    let empty_activity_y = find_row(&empty_screen, "Compacting context");
-    assert_eq!(
-        empty_app.viewport_height(),
-        7,
-        "empty transcript while busy must not reserve a top margin row (12 - 3 input - 1 status - 1 activity = 7):\n{empty_screen}"
-    );
-    assert_eq!(empty_activity_y, 7);
 }

@@ -3,7 +3,6 @@ source: crates/ox-tui/src/render/ui/tests/welcome.rs
 expression: matrix
 ---
 === rebound_mode_key ===
-
   oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
   2 plugins · 3 skills
 
@@ -19,9 +18,9 @@ expression: matrix
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
+  /help · Alt+P mode · Ctrl+O expand · Ctrl+Shift+P palette
 
 === unbound_mode_key ===
-
   oxide-code v0.3.0 · google/test-model (medium) · ● sandbox
   2 plugins · 3 skills
 
@@ -37,3 +36,4 @@ expression: matrix
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
+  /help · Ctrl+O expand · Ctrl+Shift+P palette

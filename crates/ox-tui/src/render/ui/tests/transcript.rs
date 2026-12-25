@@ -92,7 +92,7 @@ fn render_reflects_input_and_scroll_offset() {
     assert!(bottom_screen.contains("msg-9"));
     assert!(bottom_screen.contains("hi"));
 
-    for _ in 0..4 {
+    for _ in 0..8 {
         app.handle_key(key(KeyCode::PageUp));
     }
     let top_screen = render_to_string(&app, 80, 10);

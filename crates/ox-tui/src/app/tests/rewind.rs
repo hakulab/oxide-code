@@ -595,6 +595,7 @@ fn rewind_mode_overlay_dispatches_modes_and_cancel() {
             title,
             list,
             details,
+            ..
         }) => {
             assert!(title.contains("2 files"));
             assert_eq!(list.items.len(), 3);
@@ -700,6 +701,7 @@ fn rewind_conflict_overlay_dispatches_skip_overwrite_and_cancel() {
             title,
             list,
             details,
+            ..
         }) => {
             assert!(title.contains("2 files"));
             assert!(list.items[0].contains("no files will be restored"));

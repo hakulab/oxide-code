@@ -3,6 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, AppAction, FullscreenMode, PluginViewState, TopScrollState};
+use crate::input::dismiss::DismissPolicy;
 use crate::render::plugin_view_types::{CachedPluginView, CachedViewTab};
 
 impl PluginViewState {
@@ -277,6 +278,11 @@ impl App {
     }
 
     pub(super) fn handle_plugin_view_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        if DismissPolicy::EscOrQ.matches(key) {
+            _ = self.take_fullscreen();
+            self.last_click = None;
+            return None;
+        }
         match (key.code, key.modifiers) {
             (KeyCode::Tab | KeyCode::Right | KeyCode::Char('l'), KeyModifiers::NONE) => {
                 if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
@@ -368,12 +374,6 @@ impl App {
                 if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
                     state.scroll_to_bottom();
                 }
-                None
-            }
-
-            (KeyCode::Esc | KeyCode::Char('q'), KeyModifiers::NONE) => {
-                _ = self.take_fullscreen();
-                self.last_click = None;
                 None
             }
 

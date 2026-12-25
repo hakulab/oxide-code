@@ -6,6 +6,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block};
+use crate::input::dismiss::DismissPolicy;
 use crate::input::overlay::PaletteEntry;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::ui::hint_bar::join_hints;
@@ -20,7 +21,7 @@ const MAX_OVERLAY_ITEMS: u16 = 6;
 const MAX_OVERLAY_DETAIL_LINES: usize = 6;
 const SEARCH_PLACEHOLDER: &str = "Type to filter...";
 
-pub(super) fn searchable_list_height(count: usize, detail_count: usize) -> u16 {
+pub(super) fn searchable_list_height(count: usize, detail_count: usize, filterable: bool) -> u16 {
     let rows = u16::try_from(count)
         .unwrap_or(MAX_OVERLAY_ITEMS)
         .clamp(1, MAX_OVERLAY_ITEMS);
@@ -29,7 +30,8 @@ pub(super) fn searchable_list_height(count: usize, detail_count: usize) -> u16 {
     } else {
         u16::try_from(detail_count.min(MAX_OVERLAY_DETAIL_LINES) + 1).unwrap_or(u16::MAX)
     };
-    rows.saturating_add(4).saturating_add(detail_rows)
+    let chrome_rows = if filterable { 4 } else { 2 };
+    rows.saturating_add(chrome_rows).saturating_add(detail_rows)
 }
 
 #[derive(Clone, Copy)]
@@ -40,6 +42,7 @@ pub(super) struct ListView<'a, T> {
     pub(super) selected: usize,
     pub(super) items: &'a [T],
     pub(super) details: &'a [String],
+    pub(super) filterable: bool,
 }
 
 pub(super) fn render_select_overlay(
@@ -50,7 +53,13 @@ pub(super) fn render_select_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let hint = join_hints(&["Enter select", "Esc cancel"], chrome.ascii);
+    let dismiss = if view.filterable {
+        DismissPolicy::EscOnly
+    } else {
+        DismissPolicy::EscOrQ
+    };
+    let cancel_hint = dismiss.hint_label("cancel");
+    let hint = join_hints(&["Enter select", &cancel_hint], chrome.ascii);
     render_searchable_list_overlay(
         &SearchableListSpec {
             title: view.title,
@@ -61,6 +70,7 @@ pub(super) fn render_select_overlay(
             selected: view.selected,
             items: view.items,
             details: view.details,
+            filterable: view.filterable,
             search_icon: chrome.search_icon,
             ascii: chrome.ascii,
         },
@@ -138,7 +148,8 @@ pub(super) fn render_palette_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let hint = join_hints(&["Enter run", "Esc cancel"], chrome.ascii);
+    let cancel_hint = DismissPolicy::EscOnly.hint_label("cancel");
+    let hint = join_hints(&["Enter run", &cancel_hint], chrome.ascii);
     render_searchable_list_overlay(
         &SearchableListSpec {
             title: view.title,
@@ -149,6 +160,7 @@ pub(super) fn render_palette_overlay(
             selected: view.selected,
             items: view.items,
             details: &[],
+            filterable: true,
             search_icon: chrome.search_icon,
             ascii: chrome.ascii,
         },
@@ -253,6 +265,7 @@ struct SearchableListSpec<'a, T> {
     selected: usize,
     items: &'a [T],
     details: &'a [String],
+    filterable: bool,
     search_icon: &'a str,
     ascii: bool,
 }
@@ -275,15 +288,20 @@ fn render_searchable_list_overlay<T>(
     let inner = block.inner(area);
     hits.push_selectable(inner);
     let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
-    let (mut lines, cursor_col) = search_bar_lines(
-        spec.query,
-        spec.cursor,
-        SEARCH_PLACEHOLDER,
-        inner_width,
-        ctx,
-        spec.search_icon,
-        spec.ascii,
-    );
+    let (mut lines, cursor_col) = if spec.filterable {
+        let (bar_lines, col) = search_bar_lines(
+            spec.query,
+            spec.cursor,
+            SEARCH_PLACEHOLDER,
+            inner_width,
+            ctx,
+            spec.search_icon,
+            spec.ascii,
+        );
+        (bar_lines, Some(col))
+    } else {
+        (Vec::new(), None)
+    };
     let header_rows = lines.len();
     if spec.items.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -296,7 +314,11 @@ fn render_searchable_list_overlay<T>(
         let range = visible_window(spec.items.len(), clamped_selected, max_visible);
         let start = range.start;
         let visible = &spec.items[range];
-        let gutter_width = search_icon_prefix(spec.search_icon).width();
+        let gutter_width = if spec.filterable {
+            search_icon_prefix(spec.search_icon).width()
+        } else {
+            2
+        };
         lines.extend(render_rows(
             visible,
             clamped_selected - start,
@@ -329,7 +351,9 @@ fn render_searchable_list_overlay<T>(
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
 
-    place_line_cursor(inner, cursor_col, frame);
+    if let Some(col) = cursor_col {
+        place_line_cursor(inner, col, frame);
+    }
 }
 
 fn search_bar_lines(
