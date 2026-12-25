@@ -1,5 +1,6 @@
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
@@ -9,10 +10,12 @@ use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, Mo
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
+use indoc::indoc;
 use ox_core::agent::{
     AgentConfig, AgentEvent, AgentStopReason, RunOptions, SteeringMode, steering_channel,
 };
 use ox_core::client::{StopReason, Wire};
+use ox_core::compaction::{CompactionMetadata, CompactionOutcome, CompactionTrigger};
 use ox_core::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::Message;
@@ -21,6 +24,7 @@ use ox_core::plugin::{
     PluginManifest, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
     TaskOutputStream,
 };
+use ox_core::session::{ConflictPolicy, ForkPoint, SessionStore, generate_session_id};
 use ox_core::subagent::{AgentSpawner, SpawnLifecycle, SpawnSpec, TeamHandle, TeamSpawnOptions};
 use ox_core::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
@@ -35,24 +39,28 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::actions::MOUSE_CAPTURE_NOTICE_KEY;
 use super::super::{
-    EditorOutcome, FRAME_INTERVAL, RedrawState, SignalEvent, StatuslineRefresher,
-    SyncOutputBackend, draw_synchronized, handle_notice_expiry, notice_expiry_deadline,
-    poll_unix_signals, prepare_and_render, run_loop, unix_signal_stream,
+    BackgroundEvent, CompactOutcome, CompactPrepared, EditorOutcome, FRAME_INTERVAL, LoopState,
+    RedrawState, ShellCommandOutcome, SignalEvent, StatuslineRefresher, SyncOutputBackend,
+    draw_synchronized, handle_agent_select, handle_app_action, handle_background_event,
+    handle_notice_expiry, notice_expiry_deadline, poll_unix_signals, prepare_and_render, run_loop,
+    unix_signal_stream,
 };
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost,
-    delegate_test_backend_methods, run_loop_with_noop_handlers, run_test_loop,
+    delegate_test_backend_methods, fork_from_store, run_loop_with_noop_handlers, run_test_loop,
     wait_for_frame_containing,
 };
 use crate::app::{
-    App, AppStatus, FullscreenMode, PERMISSION_GUARD_WINDOW, TaskState, TranscriptEntry,
+    App, AppAction, AppStatus, FullscreenMode, PERMISSION_GUARD_WINDOW, RewindMode, TaskState,
+    TranscriptEntry,
 };
-use crate::input::keymap::{CommandId, KeyChord};
+use crate::input::keymap::{CommandId, KeyChord, Keymap, parse_keybindings_table};
 use crate::input::overlay::Overlay;
 use crate::notices::{
     DEFAULT_TOAST_DURATION, Notice, NoticeAction, NoticeLifetime, NoticeSeverity,
 };
 use crate::render::statusline::StatusLineConfig;
+use crate::style::config::TuiConfig;
 use crate::test_support::{
     alt, buffer_text, ctrl, enqueue_bash_permission, find_rendered_text, key, spawn_subagent_event,
     test_app,
@@ -3070,6 +3078,592 @@ async fn run_loop_reports_mouse_capture_notices_in_fullscreen() {
     );
 }
 
+#[tokio::test]
+async fn exact_and_prefix_chord_timeout_executes_fallback_action_in_run_loop() {
+    let custom_toml = toml::toml! {
+        "open-editor" = "ctrl+g"
+        "open-palette" = "ctrl+g ctrl+p"
+    };
+    let kb_cfg = parse_keybindings_table(custom_toml).expect("custom keybindings should parse");
+    let keymap = Keymap::from_config(&kb_cfg).expect("custom keymap");
+    let mut tui_cfg = TuiConfig {
+        show_welcome: false,
+        ..TuiConfig::default()
+    };
+    tui_cfg.input.chord_timeout_ms = 50;
+
+    let mut app = App::new(TEST_MODEL)
+        .with_tui_config(tui_cfg)
+        .with_statusline(StatusLineConfig::disabled())
+        .with_keymap(keymap);
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let editor_opened = Arc::new(AtomicUsize::new(0));
+    let editor_opened_host = Arc::clone(&editor_opened);
+    let mut quit_tx = Some(ev_tx);
+
+    quit_tx
+        .as_ref()
+        .expect("ev_tx")
+        .send(Ok(Event::Key(ctrl('g'))))
+        .expect("send prefix");
+
+    let host = TestHost::<TestBackend> {
+        open_editor: Box::new(move |_term, _initial| {
+            editor_opened_host.fetch_add(1, Ordering::SeqCst);
+            // Close the event stream so run_loop exits after applying the editor result.
+            drop(quit_tx.take());
+            Ok(EditorOutcome::Updated("edited-after-timeout".into()))
+        }),
+        ..TestHost::default()
+    };
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("test terminal");
+    let mut events = Box::pin(stream::poll_fn(move |cx| ev_rx.poll_recv(cx)));
+    let mut signals = stream::pending();
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("ExactAndPrefix fallback should fire before timeout")
+    .expect("run_loop should exit cleanly");
+
+    assert_eq!(
+        editor_opened.load(Ordering::SeqCst),
+        1,
+        "expired ExactAndPrefix chord must execute its AppAction fallback without another key"
+    );
+    assert_eq!(app.input(), "edited-after-timeout");
+}
+
+#[tokio::test]
+async fn exact_and_prefix_mismatch_executes_fallback_and_queued_followup_action_in_run_loop() {
+    let custom_toml = toml::toml! {
+        "open-editor" = "ctrl+g"
+        "open-palette" = "ctrl+g ctrl+p"
+    };
+    let kb_cfg = parse_keybindings_table(custom_toml).expect("custom keybindings should parse");
+    let keymap = Keymap::from_config(&kb_cfg).expect("custom keymap");
+    let mut app = test_app().with_keymap(keymap);
+    app.set_input("submit me".into());
+
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(80, 12, ev_tx.clone(), |text| {
+        text.contains("reply") && !text.contains("Thinking...")
+    });
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    let editor_opened = Arc::new(AtomicUsize::new(0));
+    let editor_opened_host = Arc::clone(&editor_opened);
+    let turns_started = Arc::new(AtomicUsize::new(0));
+    let turns_started_host = Arc::clone(&turns_started);
+
+    ev_tx
+        .send(Ok(Event::Key(ctrl('g'))))
+        .expect("send exact-and-prefix chord");
+    ev_tx
+        .send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send non-matching follow-up action key");
+
+    let host = TestHost {
+        open_editor: Box::new(move |_term, initial| {
+            editor_opened_host.fetch_add(1, Ordering::SeqCst);
+            Ok(EditorOutcome::Updated(initial.to_owned()))
+        }),
+        start_turn: Box::new(move |mut messages, _steering, _cancel| {
+            turns_started_host.fetch_add(1, Ordering::SeqCst);
+            messages.push(Message::assistant("reply"));
+            Box::pin(stream::iter(vec![
+                AgentEvent::TextDelta("reply".into()),
+                AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
+                    turns: 1,
+                    messages,
+                },
+            ]))
+        }),
+        ..TestHost::default()
+    };
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| ev_rx.poll_recv(cx)));
+    let mut signals = stream::pending();
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop should execute both fallback and queued follow-up action")
+    .expect("run_loop should exit cleanly");
+
+    assert_eq!(editor_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(turns_started.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        app.messages(),
+        &[Message::user("submit me"), Message::assistant("reply")]
+    );
+}
+
+#[tokio::test]
+async fn injected_shell_completing_during_active_turn_buffers_until_done_and_preserves_rewind() {
+    let mut app = test_app();
+    let mut host = TestHost::<TestBackend>::default();
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    // User starts a turn while an idle `!cmd` is still running in the background.
+    let messages_before_turn = app.submit_user_message("explain bug".into(), Vec::new());
+    state.active_turn.stream = Some(Box::pin(stream::pending()));
+
+    // Buffer injected completions while a turn is active so messages and transcript stay aligned.
+    handle_background_event(
+        shell_outcome("echo diag", "diag-ok", true, state.session_generation),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    assert_eq!(app.messages().len(), 1);
+    assert_eq!(app.entries().len(), 1);
+    assert_eq!(state.pending_injected_shells.len(), 1);
+
+    // Non-injected `!!cmd` still applies immediately while busy.
+    handle_background_event(
+        shell_outcome("pwd", "/work", false, state.session_generation),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    assert_eq!(app.messages().len(), 1);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::Shell {
+            command,
+            injected: false,
+            ..
+        }) if command == "pwd"
+    ));
+
+    // Turn finishes with Done -> buffered injected shell flushes immediately afterward.
+    let mut done_messages = messages_before_turn;
+    done_messages.push(Message::assistant("here is why"));
+    let redraw_timer = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(redraw_timer);
+    handle_agent_select(
+        Some(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: done_messages,
+        }),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+        redraw_timer.as_mut(),
+    )
+    .await
+    .expect("handle_agent_select");
+
+    let expected_injected = indoc! {"
+        $ echo diag
+        (exit 0)
+        diag-ok"
+    };
+    assert!(state.pending_injected_shells.is_empty());
+    assert_eq!(app.messages().len(), 3);
+    assert_eq!(app.messages()[2], Message::user(expected_injected));
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::Shell {
+            command,
+            output,
+            injected: true,
+            ..
+        }) if command == "echo diag" && output == "diag-ok"
+    ));
+
+    // Rewinding to before turn #2 (the injected shell turn) removes ONLY the injected shell
+    // and leaves turn #1 aligned across messages and entries.
+    let removed = app
+        .apply_rewind(1, false)
+        .expect("injected shell should be rewindable turn #2");
+    assert_eq!(removed, expected_injected);
+    assert_eq!(
+        app.messages(),
+        &[
+            Message::user("explain bug"),
+            Message::assistant("here is why"),
+        ]
+    );
+    assert!(
+        !app.entries()
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::Shell { injected: true, .. })),
+        "rewinding before injected shell turn must remove its entry"
+    );
+}
+
+#[tokio::test]
+async fn injected_shell_completing_during_active_turn_flushes_on_interrupt() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+    ));
+    let cwd = dir.path().to_str().expect("utf8");
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("s-int", "Interrupt session", TEST_MODEL, cwd)
+        .expect("create session");
+
+    let mut app = test_app()
+        .with_cwd(cwd)
+        .with_session_store(Arc::clone(&store))
+        .with_session_id("s-int");
+    let mut host = store_backed_host(&store, Some("s-int"));
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    _ = app.submit_user_message("in flight".into(), Vec::new());
+    state.active_turn.stream = Some(Box::pin(stream::pending()));
+
+    handle_background_event(
+        BackgroundEvent::ShellCommand(ShellCommandOutcome {
+            command: "echo after-int".into(),
+            output: "int-ok".into(),
+            exit_code: Some(0),
+            inject: true,
+            session_generation: state.session_generation,
+        }),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    assert_eq!(state.pending_injected_shells.len(), 1);
+    assert_eq!(app.messages().len(), 1);
+
+    app.interrupt_active_turn();
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(&mut ctx, AppAction::InterruptTurn)
+            .await
+            .expect("handle InterruptTurn");
+    }
+
+    let expected_injected = indoc! {"
+        $ echo after-int
+        (exit 0)
+        int-ok"
+    };
+    assert!(state.pending_injected_shells.is_empty());
+    assert_eq!(
+        app.messages().last(),
+        Some(&Message::user(expected_injected))
+    );
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::Shell {
+            command,
+            output,
+            injected: true,
+            ..
+        }) if command == "echo after-int" && output == "int-ok"
+    ));
+    assert!(!state.turn_persistence.has_unsaved_turn());
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages("s-int")
+        .expect("load persisted");
+    assert_eq!(persisted.last(), Some(&Message::user(expected_injected)));
+}
+
+#[tokio::test]
+async fn injected_shell_completing_during_manual_compact_flushes_after_compaction() {
+    let original = vec![Message::user("old turn"), Message::assistant("old reply")];
+    let mut app = test_app().with_messages(original.clone());
+    let mut host = TestHost::<TestBackend>::default();
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    let (compact_gen, _cancel) = state.active_manual_compact.start();
+    app.begin_manual_compaction();
+
+    // Idle `!cmd` finishes while manual compaction is running.
+    handle_background_event(
+        BackgroundEvent::ShellCommand(ShellCommandOutcome {
+            command: "git status".into(),
+            output: "clean".into(),
+            exit_code: Some(0),
+            inject: true,
+            session_generation: state.session_generation,
+        }),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    assert_eq!(state.pending_injected_shells.len(), 1);
+    assert_eq!(
+        app.messages(),
+        original.as_slice(),
+        "messages must stay unchanged while manual compaction is in flight"
+    );
+
+    let summary_meta = CompactionMetadata {
+        summary: "compact summary".into(),
+        ..CompactionMetadata::default()
+    };
+    let compacted_messages = vec![
+        Message::user("<compaction-summary>compact summary</compaction-summary>")
+            .with_compaction(summary_meta.clone()),
+    ];
+    let outcome = CompactionOutcome {
+        trigger: CompactionTrigger::Manual,
+        before_messages: 2,
+        after_messages: 1,
+        summary: "compact summary".into(),
+        metadata: summary_meta,
+        compacted_prefix_len: 2,
+        active_skills: Vec::new(),
+    };
+
+    handle_background_event(
+        BackgroundEvent::Compact(Box::new(CompactOutcome {
+            generation: compact_gen,
+            manual: true,
+            result: Ok(CompactPrepared::Mock {
+                original_messages: original,
+                next_messages: compacted_messages,
+                outcome,
+            }),
+        })),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+
+    assert!(!app.is_busy());
+    assert!(state.pending_injected_shells.is_empty());
+    assert_eq!(app.messages().len(), 2);
+    assert_eq!(
+        app.messages()[1],
+        Message::user(indoc! {"
+            $ git status
+            (exit 0)
+            clean"
+        })
+    );
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::Shell {
+            command,
+            injected: true,
+            ..
+        }) if command == "git status"
+    ));
+}
+
+#[tokio::test]
+async fn shell_completions_from_previous_session_or_rewind_are_cancelled_and_dropped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+    ));
+    let cwd = dir.path().to_str().expect("utf8");
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .create_session("session-a", "Session A", TEST_MODEL, cwd)
+            .expect("create session-a");
+        guard
+            .create_session("session-b", "Session B", TEST_MODEL, cwd)
+            .expect("create session-b");
+        guard
+            .append_message("session-a", &Message::user("turn 1"))
+            .expect("append a");
+        guard
+            .append_message("session-b", &Message::user("hello b"))
+            .expect("append b");
+    }
+
+    let mut app = test_app()
+        .with_session_store(Arc::clone(&store))
+        .with_session_id("session-a")
+        .with_messages(vec![Message::user("turn 1")]);
+    let mut host = store_backed_host(&store, Some("session-a"));
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    let gen_before_switch = state.session_generation;
+    assert_transition_cancels_shells(
+        "switch",
+        AppAction::SwitchSession("session-b".into()),
+        &mut terminal,
+        &mut app,
+        &mut state,
+        &mut host,
+    )
+    .await;
+
+    let (msg_count_b, entry_count_b) = (app.messages().len(), app.entries().len());
+    handle_background_event(
+        shell_outcome("echo leaked", "secret-a", true, gen_before_switch),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    assert_eq!(app.messages().len(), msg_count_b);
+    assert_eq!(app.entries().len(), entry_count_b);
+
+    let transitions = [
+        (
+            "fork",
+            AppAction::Fork {
+                turn_index: None,
+                prefill: None,
+            },
+        ),
+        (
+            "fork_session",
+            AppAction::ForkSession {
+                session_id: "session-b".into(),
+                at: ForkPoint::Head,
+                title: None,
+            },
+        ),
+        ("archive", AppAction::ArchiveSession),
+        ("clear", AppAction::Clear),
+        (
+            "rewind",
+            AppAction::ExecuteRewind {
+                turn_index: 0,
+                prefill: false,
+                mode: RewindMode::ChatOnly,
+                conflict_policy: ConflictPolicy::SkipConflicting,
+            },
+        ),
+    ];
+    for (label, action) in transitions {
+        if label == "rewind" {
+            app.replace_transcript_from_messages(vec![Message::user("turn to rewind")]);
+        }
+        assert_transition_cancels_shells(
+            label,
+            action,
+            &mut terminal,
+            &mut app,
+            &mut state,
+            &mut host,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn idle_injected_shell_persists_before_fork_and_clear() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+    ));
+    let mut app = test_app()
+        .with_cwd(dir.path().to_str().expect("utf8"))
+        .with_session_store(Arc::clone(&store));
+    let mut host = store_backed_host(&store, None);
+    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
+    let mut state = LoopState::new((80, 16), &mut app, &host);
+
+    handle_background_event(
+        BackgroundEvent::ShellCommand(ShellCommandOutcome {
+            command: "echo seed".into(),
+            output: "seeded".into(),
+            exit_code: Some(0),
+            inject: true,
+            session_generation: state.session_generation,
+        }),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    assert!(state.turn_persistence.has_unsaved_turn());
+
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(
+            &mut ctx,
+            AppAction::Fork {
+                turn_index: None,
+                prefill: None,
+            },
+        )
+        .await
+        .expect("fork after idle shell");
+    }
+    let expected_first = indoc! {"
+        $ echo seed
+        (exit 0)
+        seeded"
+    };
+    let forked_id = app.session_id().expect("forked session").to_owned();
+    let forked_msgs = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&forked_id)
+        .expect("load forked msgs");
+    assert_eq!(forked_msgs, vec![Message::user(expected_first)]);
+
+    handle_background_event(
+        BackgroundEvent::ShellCommand(ShellCommandOutcome {
+            command: "echo second".into(),
+            output: "two".into(),
+            exit_code: Some(0),
+            inject: true,
+            session_generation: state.session_generation,
+        }),
+        &mut app,
+        &mut state,
+        &mut host,
+    );
+    let expected_second = indoc! {"
+        $ echo second
+        (exit 0)
+        two"
+    };
+    assert!(
+        !state.turn_persistence.has_unsaved_turn(),
+        "attached idle injected shell must persist immediately"
+    );
+    let persisted_immediately = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&forked_id)
+        .expect("load msgs immediately after idle shell");
+    assert_eq!(
+        persisted_immediately,
+        vec![
+            Message::user(expected_first),
+            Message::user(expected_second)
+        ]
+    );
+
+    {
+        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
+        _ = handle_app_action(&mut ctx, AppAction::Clear)
+            .await
+            .expect("clear after idle shell");
+    }
+    let persisted_after_clear = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&forked_id)
+        .expect("load msgs after clear");
+    assert_eq!(
+        persisted_after_clear,
+        vec![
+            Message::user(expected_first),
+            Message::user(expected_second)
+        ]
+    );
+}
+
 fn line_events(text: &str) -> Vec<io::Result<Event>> {
     text.chars()
         .map(|ch| Ok(Event::Key(key(ch))))
@@ -3137,265 +3731,65 @@ fn assert_mouse_capture_notice(
     assert_eq!(notice.message, expected_message, "{context}");
 }
 
-#[tokio::test]
-async fn exact_and_prefix_chord_timeout_executes_fallback_action_in_run_loop() {
-    let custom_toml = toml::toml! {
-        "open-editor" = "ctrl+g"
-        "open-palette" = "ctrl+g ctrl+p"
-    };
-    let kb_cfg = crate::input::keymap::parse_keybindings_table(custom_toml)
-        .expect("custom keybindings should parse");
-    let keymap = crate::input::keymap::Keymap::from_config(&kb_cfg).expect("custom keymap");
-    let mut tui_cfg = crate::style::config::TuiConfig {
-        show_welcome: false,
-        ..crate::style::config::TuiConfig::default()
-    };
-    tui_cfg.input.chord_timeout_ms = 50;
-
-    let mut app = App::new(TEST_MODEL)
-        .with_tui_config(tui_cfg)
-        .with_statusline(StatusLineConfig::disabled())
-        .with_keymap(keymap);
-
-    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let editor_opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let editor_opened_host = Arc::clone(&editor_opened);
-    let mut quit_tx = Some(ev_tx);
-
-    quit_tx
-        .as_ref()
-        .expect("ev_tx")
-        .send(Ok(Event::Key(ctrl('g'))))
-        .expect("send prefix");
-
-    let host = TestHost::<TestBackend> {
-        open_editor: Box::new(move |_term, _initial| {
-            editor_opened_host.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            // Close the event stream so run_loop exits after applying the editor result.
-            drop(quit_tx.take());
-            Ok(EditorOutcome::Updated("edited-after-timeout".into()))
-        }),
-        ..TestHost::default()
-    };
-
-    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("test terminal");
-    let mut events = Box::pin(stream::poll_fn(move |cx| ev_rx.poll_recv(cx)));
-    let mut signals = stream::pending();
-
-    tokio::time::timeout(
-        RUN_LOOP_TEST_TIMEOUT,
-        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
-    )
-    .await
-    .expect("ExactAndPrefix fallback should fire before timeout")
-    .expect("run_loop should exit cleanly");
-
-    assert_eq!(
-        editor_opened.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "expired ExactAndPrefix chord must execute its AppAction fallback without another key"
-    );
-    assert_eq!(app.input(), "edited-after-timeout");
-}
-
-#[tokio::test]
-async fn injected_shell_completing_during_active_turn_buffers_until_done_and_preserves_rewind() {
-    let mut app = test_app();
-    let mut host = TestHost::<TestBackend>::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("test terminal");
-    let mut state = super::super::LoopState::new((80, 16), &mut app, &host);
-
-    // User starts a turn while an idle `!cmd` is still running in the background.
-    let messages_before_turn = app.submit_user_message("explain bug".into(), Vec::new());
-    state.active_turn.stream = Some(Box::pin(stream::pending()));
-
-    // Injected shell finishes mid-turn: must buffer instead of mutating transcript/messages early.
-    super::super::handle_background_event(
-        super::super::BackgroundEvent::ShellCommand(super::super::ShellCommandOutcome {
-            command: "echo diag".into(),
-            output: "diag-ok".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
-        &mut app,
-        &mut state,
-        &mut host,
-    );
-    assert_eq!(
-        app.messages().len(),
-        1,
-        "injected shell completing mid-turn must not append to messages before Done"
-    );
-    assert_eq!(
-        app.entries().len(),
-        1,
-        "injected shell completing mid-turn must not append to entries before Done"
-    );
-    assert_eq!(state.pending_injected_shells.len(), 1);
-
-    // Non-injected `!!cmd` still applies immediately while busy.
-    super::super::handle_background_event(
-        super::super::BackgroundEvent::ShellCommand(super::super::ShellCommandOutcome {
-            command: "pwd".into(),
-            output: "/work".into(),
-            exit_code: Some(0),
-            inject: false,
-            session_generation: state.session_generation,
-        }),
-        &mut app,
-        &mut state,
-        &mut host,
-    );
-    assert_eq!(app.messages().len(), 1);
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::Shell {
-            command,
-            injected: false,
-            ..
-        }) if command == "pwd"
+async fn assert_transition_cancels_shells(
+    label: &str,
+    action: AppAction,
+    terminal: &mut Terminal<TestBackend>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut TestHost<'_, TestBackend>,
+) {
+    let prev_gen = state.session_generation;
+    let prev_cancel = state.shell_cancel.child_token();
+    state.pending_injected_shells.push(pending_shell(
+        &format!("echo pending-{label}"),
+        "pending",
+        prev_gen,
     ));
-
-    // Turn finishes with Done -> buffered injected shell flushes immediately afterward.
-    let mut done_messages = messages_before_turn;
-    done_messages.push(Message::assistant("here is why"));
-    let redraw_timer = tokio::time::sleep(Duration::ZERO);
-    tokio::pin!(redraw_timer);
-    super::super::handle_agent_select(
-        Some(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            messages: done_messages,
-        }),
-        &mut terminal,
-        &mut app,
-        &mut state,
-        &mut host,
-        redraw_timer.as_mut(),
-    )
-    .await
-    .expect("handle_agent_select");
-
-    assert!(state.pending_injected_shells.is_empty());
-    assert_eq!(app.messages().len(), 3);
-    assert_eq!(
-        app.messages()[2],
-        Message::user("$ echo diag\n(exit 0)\ndiag-ok")
-    );
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::Shell {
-            command,
-            output,
-            injected: true,
-            ..
-        }) if command == "echo diag" && output == "diag-ok"
-    ));
-
-    // Rewinding to before turn #2 (the injected shell turn) removes ONLY the injected shell
-    // and leaves turn #1 aligned across messages and entries.
-    let removed = app
-        .apply_rewind(1, false)
-        .expect("injected shell should be rewindable turn #2");
-    assert_eq!(removed, "$ echo diag\n(exit 0)\ndiag-ok");
-    assert_eq!(
-        app.messages(),
-        &[
-            Message::user("explain bug"),
-            Message::assistant("here is why"),
-        ]
-    );
+    {
+        let mut ctx = state.context(terminal, app, host);
+        _ = handle_app_action(&mut ctx, action)
+            .await
+            .expect("transition action");
+    }
+    assert!(prev_cancel.is_cancelled(), "{label} must cancel shells");
     assert!(
-        !app.entries()
-            .iter()
-            .any(|e| matches!(e, TranscriptEntry::Shell { injected: true, .. })),
-        "rewinding before injected shell turn must remove its entry"
+        state.pending_injected_shells.is_empty(),
+        "{label} must clear pending_injected_shells"
+    );
+    assert_ne!(
+        state.session_generation, prev_gen,
+        "{label} must advance session_generation"
     );
 }
 
-#[tokio::test]
-async fn injected_shell_completing_during_manual_compact_flushes_after_compaction() {
-    let original = vec![Message::user("old turn"), Message::assistant("old reply")];
-    let mut app = test_app().with_messages(original.clone());
-    let mut host = TestHost::<TestBackend>::default();
-    let mut state = super::super::LoopState::new((80, 16), &mut app, &host);
+fn pending_shell(command: &str, output: &str, session_generation: u64) -> ShellCommandOutcome {
+    ShellCommandOutcome {
+        command: command.into(),
+        output: output.into(),
+        exit_code: Some(0),
+        inject: true,
+        session_generation,
+    }
+}
 
-    let (compact_gen, _cancel) = state.active_manual_compact.start();
-    app.begin_manual_compaction();
-
-    // Idle `!cmd` finishes while manual compaction is running.
-    super::super::handle_background_event(
-        super::super::BackgroundEvent::ShellCommand(super::super::ShellCommandOutcome {
-            command: "git status".into(),
-            output: "clean".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
-        &mut app,
-        &mut state,
-        &mut host,
-    );
-    assert_eq!(state.pending_injected_shells.len(), 1);
-    assert_eq!(
-        app.messages(),
-        original.as_slice(),
-        "messages must stay unchanged while manual compaction is in flight"
-    );
-
-    let summary_meta = ox_core::compaction::CompactionMetadata {
-        summary: "compact summary".into(),
-        ..ox_core::compaction::CompactionMetadata::default()
-    };
-    let compacted_messages = vec![
-        Message::user("<compaction-summary>compact summary</compaction-summary>")
-            .with_compaction(summary_meta.clone()),
-    ];
-    let outcome = ox_core::compaction::CompactionOutcome {
-        trigger: ox_core::compaction::CompactionTrigger::Manual,
-        before_messages: 2,
-        after_messages: 1,
-        summary: "compact summary".into(),
-        metadata: summary_meta,
-        compacted_prefix_len: 2,
-        active_skills: Vec::new(),
-    };
-
-    super::super::handle_background_event(
-        super::super::BackgroundEvent::Compact(Box::new(super::super::CompactOutcome {
-            generation: compact_gen,
-            manual: true,
-            result: Ok(super::super::CompactPrepared::Mock {
-                original_messages: original,
-                next_messages: compacted_messages,
-                outcome,
-            }),
-        })),
-        &mut app,
-        &mut state,
-        &mut host,
-    );
-
-    assert!(!app.is_busy());
-    assert!(state.pending_injected_shells.is_empty());
-    assert_eq!(app.messages().len(), 2);
-    assert_eq!(
-        app.messages()[1],
-        Message::user("$ git status\n(exit 0)\nclean")
-    );
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::Shell {
-            command,
-            injected: true,
-            ..
-        }) if command == "git status"
-    ));
+fn shell_outcome(
+    command: &str,
+    output: &str,
+    inject: bool,
+    session_generation: u64,
+) -> BackgroundEvent {
+    BackgroundEvent::ShellCommand(ShellCommandOutcome {
+        command: command.into(),
+        output: output.into(),
+        exit_code: Some(0),
+        inject,
+        session_generation,
+    })
 }
 
 fn store_backed_host(
-    store: &Arc<Mutex<ox_core::session::SessionStore>>,
+    store: &Arc<Mutex<SessionStore>>,
     initial_session_id: Option<&str>,
 ) -> TestHost<'static, TestBackend> {
     let attached_id: Arc<Mutex<Option<String>>> =
@@ -3412,7 +3806,7 @@ fn store_backed_host(
 
     TestHost::<TestBackend> {
         ensure_session: Box::new(move |title, model, working_dir| {
-            let id = ox_core::session::generate_session_id();
+            let id = generate_session_id();
             store_ensure
                 .lock()
                 .expect("lock store")
@@ -3438,7 +3832,7 @@ fn store_backed_host(
                 .map(str::to_owned)
                 .or_else(|| attached_fork.lock().expect("lock id").clone())
                 .expect("session id for fork");
-            super::fork_from_store(&store_fork, &current, at, title)
+            fork_from_store(&store_fork, &current, at, title)
         }),
         switch_session: Box::new(move |id| {
             *attached_switch.lock().expect("lock id") = Some(id.to_owned());
@@ -3450,187 +3844,4 @@ fn store_backed_host(
         }),
         ..TestHost::default()
     }
-}
-
-#[tokio::test]
-async fn shell_completions_from_previous_session_or_rewind_are_cancelled_and_dropped() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = Arc::new(Mutex::new(
-        ox_core::session::SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
-    ));
-    let cwd = dir.path().to_str().expect("utf8");
-    {
-        let guard = store.lock().expect("lock store");
-        guard
-            .create_session("session-a", "Session A", TEST_MODEL, cwd)
-            .expect("create session-a");
-        guard
-            .create_session("session-b", "Session B", TEST_MODEL, cwd)
-            .expect("create session-b");
-        guard
-            .append_message("session-a", &Message::user("turn 1"))
-            .expect("append a");
-        guard
-            .append_message("session-b", &Message::user("hello b"))
-            .expect("append b");
-    }
-
-    let mut app = test_app()
-        .with_session_store(Arc::clone(&store))
-        .with_session_id("session-a")
-        .with_messages(vec![Message::user("turn 1")]);
-    let mut host = store_backed_host(&store, Some("session-a"));
-    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
-    let mut state = super::super::LoopState::new((80, 16), &mut app, &host);
-
-    let gen_before_switch = state.session_generation;
-    let cancel_before_switch = state.shell_cancel.child_token();
-    {
-        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
-        _ = super::super::handle_app_action(
-            &mut ctx,
-            crate::app::AppAction::SwitchSession("session-b".into()),
-        )
-        .await
-        .expect("switch session");
-    }
-    assert!(cancel_before_switch.is_cancelled());
-    assert_ne!(state.session_generation, gen_before_switch);
-
-    let (msg_count_b, entry_count_b) = (app.messages().len(), app.entries().len());
-    super::super::handle_background_event(
-        super::super::BackgroundEvent::ShellCommand(super::super::ShellCommandOutcome {
-            command: "echo leaked".into(),
-            output: "secret-a".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: gen_before_switch,
-        }),
-        &mut app,
-        &mut state,
-        &mut host,
-    );
-    assert_eq!(app.messages().len(), msg_count_b);
-    assert_eq!(app.entries().len(), entry_count_b);
-
-    let transitions = [
-        (
-            "fork",
-            crate::app::AppAction::Fork {
-                turn_index: None,
-                prefill: None,
-            },
-        ),
-        ("archive", crate::app::AppAction::ArchiveSession),
-        ("clear", crate::app::AppAction::Clear),
-        (
-            "rewind",
-            crate::app::AppAction::ExecuteRewind {
-                turn_index: 0,
-                prefill: false,
-                mode: crate::app::RewindMode::ChatOnly,
-                conflict_policy: ox_core::session::ConflictPolicy::SkipConflicting,
-            },
-        ),
-    ];
-    for (label, action) in transitions {
-        if label == "rewind" {
-            app.replace_transcript_from_messages(vec![Message::user("turn to rewind")]);
-        }
-        let prev_gen = state.session_generation;
-        let prev_cancel = state.shell_cancel.child_token();
-        {
-            let mut ctx = state.context(&mut terminal, &mut app, &mut host);
-            _ = super::super::handle_app_action(&mut ctx, action)
-                .await
-                .expect("transition action");
-        }
-        assert!(prev_cancel.is_cancelled(), "{label} must cancel shells");
-        assert_ne!(
-            state.session_generation, prev_gen,
-            "{label} must advance session_generation"
-        );
-    }
-}
-
-#[tokio::test]
-async fn idle_injected_shell_persists_before_fork_and_clear() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = Arc::new(Mutex::new(
-        ox_core::session::SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
-    ));
-    let mut app = test_app()
-        .with_cwd(dir.path().to_str().expect("utf8"))
-        .with_session_store(Arc::clone(&store));
-    let mut host = store_backed_host(&store, None);
-    let mut terminal = Terminal::new(TestBackend::new(80, 16)).expect("terminal");
-    let mut state = super::super::LoopState::new((80, 16), &mut app, &host);
-
-    super::super::handle_background_event(
-        super::super::BackgroundEvent::ShellCommand(super::super::ShellCommandOutcome {
-            command: "echo seed".into(),
-            output: "seeded".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
-        &mut app,
-        &mut state,
-        &mut host,
-    );
-    assert!(state.turn_persistence.has_unsaved_turn());
-
-    {
-        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
-        _ = super::super::handle_app_action(
-            &mut ctx,
-            crate::app::AppAction::Fork {
-                turn_index: None,
-                prefill: None,
-            },
-        )
-        .await
-        .expect("fork after idle shell");
-    }
-    let forked_id = app.session_id().expect("forked session").to_owned();
-    let forked_msgs = store
-        .lock()
-        .expect("lock store")
-        .load_hydrated_active_messages(&forked_id)
-        .expect("load forked msgs");
-    assert_eq!(
-        forked_msgs,
-        vec![Message::user("$ echo seed\n(exit 0)\nseeded")]
-    );
-
-    super::super::handle_background_event(
-        super::super::BackgroundEvent::ShellCommand(super::super::ShellCommandOutcome {
-            command: "echo second".into(),
-            output: "two".into(),
-            exit_code: Some(0),
-            inject: true,
-            session_generation: state.session_generation,
-        }),
-        &mut app,
-        &mut state,
-        &mut host,
-    );
-    {
-        let mut ctx = state.context(&mut terminal, &mut app, &mut host);
-        _ = super::super::handle_app_action(&mut ctx, crate::app::AppAction::Clear)
-            .await
-            .expect("clear after idle shell");
-    }
-    let persisted_before_clear = store
-        .lock()
-        .expect("lock store")
-        .load_hydrated_active_messages(&forked_id)
-        .expect("load msgs before clear");
-    assert_eq!(
-        persisted_before_clear,
-        vec![
-            Message::user("$ echo seed\n(exit 0)\nseeded"),
-            Message::user("$ echo second\n(exit 0)\ntwo"),
-        ]
-    );
 }

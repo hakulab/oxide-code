@@ -88,10 +88,7 @@ pub(crate) fn test_app() -> App {
     };
     let mut app = App::new(TEST_MODEL)
         .with_tui_config(cfg)
-        .with_statusline(StatusLineConfig {
-            enabled: false,
-            ..StatusLineConfig::default()
-        });
+        .with_statusline(StatusLineConfig::disabled());
     app.set_task_clock_override(Some(Instant::now()));
     app
 }

@@ -45,7 +45,7 @@ pub(super) fn render_resume(
     let (search_area, top_divider, body_area, bottom_divider) =
         split_fullscreen_content(content_area);
 
-    let rows = view.state.visible_rows(view.app.cwd());
+    let rows = view.state.visible_rows();
     let selected_idx = if rows.is_empty() {
         0
     } else {

@@ -2755,14 +2755,14 @@ fn system_status_row_prevents_transcript_jump_across_idle_busy_notice_and_overla
         .with_messages(vec![
             Message::user("first question"),
             Message::assistant(indoc! {"
-            line 1
-            line 2
-            line 3
-            line 4
-            line 5
-            line 6
-            line 7
-            line 8"
+                line 1
+                line 2
+                line 3
+                line 4
+                line 5
+                line 6
+                line 7
+                line 8"
             }),
         ]);
     app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));

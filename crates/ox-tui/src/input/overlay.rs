@@ -737,29 +737,18 @@ fn handle_select_key(
     })
 }
 
-fn prompt_page_step(scroll: &TopScrollState) -> u16 {
-    let height = scroll.viewport_height();
-    if height > 0 {
-        height
-    } else {
-        scroll.page_scroll_step()
-    }
-}
-
-fn handle_top_scroll_key(
-    scroll: &TopScrollState,
-    key: KeyEvent,
-    require_scrollable_arrows: bool,
-    page_step: u16,
-) -> bool {
-    let allow_arrows = !require_scrollable_arrows || scroll.is_scrollable();
+fn handle_prompt_scroll_key(scroll: &TopScrollState, key: KeyEvent) -> bool {
+    let page_step = match scroll.viewport_height() {
+        0 => scroll.page_scroll_step(),
+        height => height,
+    };
     match (key.code, key.modifiers) {
-        (KeyCode::Up, KeyModifiers::NONE) if allow_arrows => {
+        (KeyCode::Up, KeyModifiers::NONE) if scroll.is_scrollable() => {
             scroll.scroll_by(1, true);
             true
         }
 
-        (KeyCode::Down, KeyModifiers::NONE) if allow_arrows => {
+        (KeyCode::Down, KeyModifiers::NONE) if scroll.is_scrollable() => {
             scroll.scroll_by(1, false);
             true
         }
@@ -787,7 +776,7 @@ fn handle_confirm_key(
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_top_scroll_key(scroll, key, true, prompt_page_step(scroll)) {
+    if handle_prompt_scroll_key(scroll, key) {
         return None;
     }
 
@@ -835,7 +824,7 @@ fn handle_permission_key(
     if key.modifiers.intersects(forbidden) {
         return None;
     }
-    if handle_top_scroll_key(scroll, key, true, prompt_page_step(scroll)) {
+    if handle_prompt_scroll_key(scroll, key) {
         return None;
     }
 
@@ -1037,7 +1026,7 @@ fn help_match_tier(
 }
 
 fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option<OverlayOutcome> {
-    if scroll.handle_scroll_key(key, true) {
+    if scroll.handle_scroll_key(key) {
         return None;
     }
     match (key.code, key.modifiers) {

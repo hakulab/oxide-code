@@ -23,7 +23,7 @@ use super::super::{
 };
 use super::{alt, ctrl, key, shift, test_app, test_app_with_sessions, type_text};
 use crate::input::command::{CommandEffect, LocalEffect};
-use crate::input::inspector::InspectorStatus;
+use crate::input::inspector::{InspectorActionKind, InspectorStatus};
 use crate::input::keymap::{CommandId, KeyChord, KeybindingsConfig, Keymap};
 use crate::input::overlay::{HelpSource, Overlay, OverlayOutcome, PermissionChoice};
 use crate::input::trigger::ActiveTrigger;
@@ -1600,7 +1600,7 @@ fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
     assert_eq!(
         app.last_overlay_outcome(),
         Some(&OverlayOutcome::InspectorAction(
-            crate::input::inspector::InspectorActionKind::ReloadPlugin("broken".into())
+            InspectorActionKind::ReloadPlugin("broken".into())
         ))
     );
 
@@ -1609,7 +1609,7 @@ fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
     assert_eq!(
         app.last_overlay_outcome(),
         Some(&OverlayOutcome::InspectorAction(
-            crate::input::inspector::InspectorActionKind::ReloadAllPlugins
+            InspectorActionKind::ReloadAllPlugins
         ))
     );
 

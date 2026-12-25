@@ -28,6 +28,14 @@ const SESSION_REWIND_NOTICE_KEY: &str = "session.rewind";
 
 const MAX_SUMMARY_DETAIL_PATHS: usize = 4;
 
+impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
+    fn on_session_transition(&mut self) {
+        self.state.active_idle_compact.cancel_and_clear();
+        cancel_active_recap(self.app, &mut self.state.active_recap);
+        self.state.advance_session_generation();
+    }
+}
+
 pub(super) fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     turn_index: usize,
@@ -112,9 +120,7 @@ pub(super) fn handle_execute_rewind_action<B: Backend, H: RunnerHost<B>>(
         {
             _ = with_session_store(store, |s| s.discard_unlinked_file_snapshots(session_id));
         }
-        ctx.state.advance_session_generation();
-        ctx.state.active_idle_compact.cancel_and_clear();
-        cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+        ctx.on_session_transition();
         if ctx.app.apply_rewind(turn_index, prefill).is_some() {
             ctx.host.reset_context_fill();
         }
@@ -288,9 +294,7 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
     if !retry_unsaved_turn_before_transition(ctx, SESSION_CLEAR_NOTICE_KEY, "clearing") {
         return;
     }
-    ctx.state.advance_session_generation();
-    ctx.state.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
+    ctx.on_session_transition();
     if ctx.app.session_store().is_some() {
         reset_to_fresh_persisted_session(ctx);
         let prefix = ctx.app.command_prefix();
@@ -319,8 +323,6 @@ pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
         return;
     }
-    ctx.state.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if let Some(len) = fork_and_switch_session(
         ctx.app,
         None,
@@ -329,7 +331,7 @@ pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
         turn_index.is_some(),
         ctx.host,
     ) {
-        ctx.state.advance_session_generation();
+        ctx.on_session_transition();
         ctx.state.turn_persistence.reset(len);
         if let Some(blocks) = prefill {
             ctx.app.load_composer_blocks(blocks);
@@ -346,9 +348,6 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_ARCHIVE_NOTICE_KEY, "archiving") {
         return;
     }
-    ctx.state.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
-
     let (Some(store), Some(session_id)) = (
         ctx.app.session_store().cloned(),
         ctx.app.session_id().map(str::to_owned),
@@ -370,7 +369,7 @@ pub(super) fn handle_archive_session_action<B: Backend, H: RunnerHost<B>>(
         return;
     }
 
-    ctx.state.advance_session_generation();
+    ctx.on_session_transition();
     reset_to_fresh_persisted_session(ctx);
     ctx.host.sync_context_metadata(ctx.app);
     ctx.app.push_notice(
@@ -414,14 +413,12 @@ pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_RESUME_NOTICE_KEY, "resuming") {
         return;
     }
-    ctx.state.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     let resumed_updated_at =
         load_session_record(ctx.app, session_id).map(|record| record.updated_at);
     if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
         return;
     }
-    ctx.state.advance_session_generation();
+    ctx.on_session_transition();
     ctx.host.sync_context_metadata(ctx.app);
     ctx.state.turn_persistence.reset(ctx.app.messages().len());
     ctx.app
@@ -537,10 +534,8 @@ pub(super) fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
     if !retry_unsaved_turn_before_transition(ctx, SESSION_FORK_NOTICE_KEY, "forking") {
         return;
     }
-    ctx.state.active_idle_compact.cancel_and_clear();
-    cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
     if let Some(len) = handle_fork_session(ctx.app, session_id, at, title, ctx.host) {
-        ctx.state.advance_session_generation();
+        ctx.on_session_transition();
         ctx.state.turn_persistence.reset(len);
     }
 }

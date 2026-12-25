@@ -150,6 +150,11 @@ impl App {
         let Some(fallback) = pending.fallback else {
             return (true, None);
         };
+        if self.focus_target() != FocusTarget::Normal(NormalFocus::Composer)
+            || self.composer.active_trigger.is_some()
+        {
+            return (true, None);
+        }
         let action = self.execute_command_id(fallback, None, now);
         self.refresh_trigger();
         (true, action)

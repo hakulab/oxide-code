@@ -319,7 +319,7 @@ impl App {
 
             _ => {
                 if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() {
-                    _ = state.scroll.handle_scroll_key(key, true);
+                    _ = state.scroll.handle_scroll_key(key);
                 }
                 None
             }

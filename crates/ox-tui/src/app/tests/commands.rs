@@ -212,6 +212,38 @@ fn injected_shell_rejected_while_busy_or_compacting_but_non_injected_allowed() {
             "{label}: non-injected !!cmd must still run while busy"
         );
     }
+
+    let mut inverted_cfg = TuiConfig::default();
+    inverted_cfg.input.triggers.shell_inject_default = false;
+    let mut app = test_app().with_tui_config(inverted_cfg);
+    _ = app.submit_user_message("working".into(), Vec::new());
+
+    app.set_input("!!echo blocked".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        None,
+        "shell_inject_default = false: double-bang injected command must be rejected while busy"
+    );
+    let notice = app
+        .notices()
+        .get(crate::app::BUSY_COMMAND_NOTICE_KEY)
+        .expect("busy warning notice");
+    assert!(
+        notice.message.contains("use !cmd to run without injecting"),
+        "shell_inject_default = false notice should suggest single-prefix !cmd, got: {}",
+        notice.message
+    );
+    assert_eq!(
+        {
+            app.set_input("!echo allowed".into());
+            app.handle_key(key(KeyCode::Enter))
+        },
+        Some(AppAction::RunShell {
+            command: "echo allowed".into(),
+            inject: false,
+        }),
+        "shell_inject_default = false: single-bang local command must still run while busy"
+    );
 }
 
 #[test]

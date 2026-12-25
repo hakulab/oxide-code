@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::bail;
@@ -8,12 +9,13 @@ use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::SessionStore;
-use ox_core::test_support::SessionSeed;
+use ox_core::subagent::{ModelResolution, SpawnRun};
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::run_loop;
+use super::super::{ActiveSideTurn, LoopState, handle_app_action, run_loop};
 use super::{RUN_LOOP_TEST_TIMEOUT, TestHost, fork_from_store};
 use crate::app::{App, AppAction, AppStatus, TranscriptEntry};
 use crate::input::overlay::Overlay;
@@ -619,7 +621,9 @@ async fn failed_side_open_or_load_keeps_active_streaming_side_chat_intact() {
     let (started_tx, started_rx) = oneshot::channel();
     let (eof_tx, eof_rx) = oneshot::channel();
     let mut side_slot = Some((side_rx, started_tx, eof_tx));
-    let fork_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (failed_fork_tx, failed_fork_rx) = oneshot::channel();
+    let mut failed_fork_tx = Some(failed_fork_tx);
+    let fork_attempts = Arc::new(AtomicUsize::new(0));
     let fork_attempts_host = Arc::clone(&fork_attempts);
 
     let driver = tokio::spawn(async move {
@@ -631,7 +635,9 @@ async fn failed_side_open_or_load_keeps_active_streaming_side_chat_intact() {
         // Unfocus side chat and attempt a failing /side fork while the existing side chat streams.
         _ = ev_tx.send(Ok(Event::Key(alt('s'))));
         type_command(&ev_tx, "/side broken-topic");
-        tokio::task::yield_now().await;
+        failed_fork_rx
+            .await
+            .expect("failing /side fork must execute before assertions");
         assert!(
             !cancel_tok.is_cancelled(),
             "failing /side open must not cancel the active side chat turn"
@@ -666,22 +672,25 @@ async fn failed_side_open_or_load_keeps_active_streaming_side_chat_intact() {
             &mut signals,
             TestHost::<TestBackend> {
                 fork_session: Box::new(move |source_id, at, title| {
-                    if fork_attempts_host.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    if fork_attempts_host.fetch_add(1, Ordering::SeqCst) == 0 {
                         fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
                     } else {
+                        if let Some(tx) = failed_fork_tx.take() {
+                            _ = tx.send(());
+                        }
                         bail!("fork failed intentionally")
                     }
                 }),
                 start_side_turn: Box::new(move |_history, _prompt, session_id, cancel| {
                     let (rx, started, eof) = side_slot.take().expect("single side turn");
                     _ = started.send(cancel);
-                    Ok(ox_core::subagent::SpawnRun {
+                    Ok(SpawnRun {
                         stream: unbounded_agent_stream(rx, Some(eof)),
                         session_id,
-                        model: ox_core::test_support::TEST_MODEL.to_owned(),
+                        model: TEST_MODEL.to_owned(),
                         provider: None,
                         pricing: None,
-                        resolution: ox_core::subagent::ModelResolution::Inherited,
+                        resolution: ModelResolution::Inherited,
                     })
                 }),
                 ..TestHost::default()
@@ -716,7 +725,7 @@ async fn failed_side_open_or_load_keeps_active_streaming_side_chat_intact() {
 async fn failed_persisted_side_chat_load_keeps_active_side_turn_intact() {
     let (mut app, _store) = app_with_parent_session();
     let cancel_probe = CancellationToken::new();
-    let active_side = super::super::ActiveSideTurn {
+    let active_side = ActiveSideTurn {
         stream: Some(Box::pin(stream::pending())),
         cancel: Some(cancel_probe.clone()),
         session_id: Some("keep-me".into()),
@@ -725,11 +734,11 @@ async fn failed_persisted_side_chat_load_keeps_active_side_turn_intact() {
     };
     let mut host = TestHost::<TestBackend>::default();
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
-    let mut state = super::super::LoopState::new((80, 12), &mut app, &host);
+    let mut state = LoopState::new((80, 12), &mut app, &host);
     state.active_side = active_side;
     {
         let mut ctx = state.context(&mut terminal, &mut app, &mut host);
-        _ = super::super::handle_app_action(
+        _ = handle_app_action(
             &mut ctx,
             AppAction::OpenSideChat {
                 topic: None,

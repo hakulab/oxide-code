@@ -1877,6 +1877,22 @@ fn custom_exact_and_prefix_action_fallback_replays_followup_key_and_queues_secon
         Some(AppAction::OpenEditor),
         "expire_transients must execute ExactAndPrefix fallback and queue its action"
     );
+
+    // An async overlay arriving before expiry suppresses the stale composer fallback.
+    let t4 = expire_at + Duration::from_millis(50);
+    assert_eq!(app.handle_key_at(ctrl('g'), t4), None);
+    let _rx = crate::test_support::enqueue_permission(
+        &mut app,
+        "bash",
+        serde_json::json!({ "command": "ls" }),
+    );
+    let expire_overlay = t4 + Duration::from_millis(app.tui_config().input.chord_timeout_ms + 10);
+    assert!(app.expire_transients(expire_overlay));
+    assert_eq!(
+        app.take_pending_action(),
+        None,
+        "expired composer chord fallback must not fire while a permission overlay is active"
+    );
 }
 
 #[test]

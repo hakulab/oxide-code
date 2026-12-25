@@ -23,11 +23,16 @@ impl App {
             }
             if parsed.inject && self.is_busy() {
                 let prefix = triggers.shell;
+                let non_inject_hint = if triggers.shell_inject_default {
+                    format!("{prefix}{prefix}cmd")
+                } else {
+                    format!("{prefix}cmd")
+                };
                 self.push_notice(
                     BUSY_COMMAND_NOTICE_KEY,
                     NoticeSeverity::Warn,
                     format!(
-                        "Cannot inject shell output while the agent is busy (use {prefix}{prefix}cmd to run without injecting)."
+                        "Cannot inject shell output while the agent is busy (use {non_inject_hint} to run without injecting)."
                     ),
                 );
                 return None;

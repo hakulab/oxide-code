@@ -502,7 +502,7 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
     .await
     .expect("PromptWait hook process must actually start in the background");
     if let Some(pid) = rustix::process::Pid::from_raw(pid) {
-        _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
     }
 }
 

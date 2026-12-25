@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::fmt;
 use std::ops::Deref;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,18 +18,22 @@ use ox_core::compaction::render_compaction_summary;
 use ox_core::config::AttachmentsConfig;
 use ox_core::context::AgentContextMetadata;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::permissions::SessionMode;
-use ox_core::plugin::PluginClient;
+use ox_core::permissions::{SessionMode, SessionPermissionCache};
+use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::session::{SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::now_millis;
 use ox_protocol::tui::TranscriptViewMode;
+use tokio::sync::mpsc;
 
 use super::events::{
     compaction_summary_entry, format_blocks_inline, is_rewindable_user_turn,
     messages_to_transcript_entries,
 };
-use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, TranscriptEntry};
+use super::theme_picker::TuiOverrideLayers;
+use super::{
+    AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PluginLoadKind, PluginRestartStatus, TranscriptEntry,
+};
 use crate::hints::HintStore;
 use crate::input::history::{HistoryStore, PromptHistory};
 use crate::input::text_input::TextInput;
@@ -36,10 +42,13 @@ use crate::input::tokens::{
     resolve_composer_blocks, span_containing, span_for_backspace, span_for_delete,
 };
 use crate::input::trigger::ActiveTrigger;
+use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{RenderedStatusline, StatusLineConfig};
 use crate::render::transcript_cache::TranscriptRenderCache;
+use crate::runner::PluginReloader;
 use crate::style::config::TuiGlyphsConfig;
+use crate::style::theme::Theme;
 
 pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
 const DEFAULT_TOP_PAGE_SCROLL_STEP: u16 = 10;
@@ -290,29 +299,17 @@ impl TopScrollState {
         }
     }
 
-    /// Handles common vertical navigation keys (`Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`,
-    /// plus `j`/`k`/`g`/`G` when `allow_vim_keys` is `true`), returning `true` when consumed.
-    pub fn handle_scroll_key(&self, key: KeyEvent, allow_vim_keys: bool) -> bool {
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
-        {
-            return false;
-        }
+    /// Handles arrow, paging, home / end, and vim vertical scroll keys, returning `true` when
+    /// consumed.
+    pub fn handle_scroll_key(&self, key: KeyEvent) -> bool {
         match (key.code, key.modifiers) {
-            (KeyCode::Up, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            (KeyCode::Up, KeyModifiers::NONE | KeyModifiers::SHIFT)
+            | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                 self.scroll_by(1, true);
                 true
             }
-            (KeyCode::Char('k'), KeyModifiers::NONE) if allow_vim_keys => {
-                self.scroll_by(1, true);
-                true
-            }
-            (KeyCode::Down, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.scroll_by(1, false);
-                true
-            }
-            (KeyCode::Char('j'), KeyModifiers::NONE) if allow_vim_keys => {
+            (KeyCode::Down, KeyModifiers::NONE | KeyModifiers::SHIFT)
+            | (KeyCode::Char('j'), KeyModifiers::NONE) => {
                 self.scroll_by(1, false);
                 true
             }
@@ -324,19 +321,12 @@ impl TopScrollState {
                 self.scroll_by(self.page_scroll_step(), false);
                 true
             }
-            (KeyCode::Home, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+            (KeyCode::Home, KeyModifiers::NONE | KeyModifiers::SHIFT)
+            | (KeyCode::Char('g'), KeyModifiers::NONE) => {
                 self.scroll_to_top();
                 true
             }
-            (KeyCode::Char('g'), KeyModifiers::NONE) if allow_vim_keys => {
-                self.scroll_to_top();
-                true
-            }
-            (KeyCode::End, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.scroll_to_bottom();
-                true
-            }
-            (KeyCode::Char('G'), KeyModifiers::NONE | KeyModifiers::SHIFT) if allow_vim_keys => {
+            (KeyCode::End | KeyCode::Char('G'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
                 self.scroll_to_bottom();
                 true
             }
@@ -1595,6 +1585,70 @@ impl ActivityState {
     #[cfg(test)]
     pub(super) const fn set_turn_started_at(&mut self, started_at: Option<Instant>) {
         self.turn_started_at = started_at;
+    }
+}
+
+pub(super) struct DebugOpaque<T: ?Sized>(pub(super) Arc<T>);
+
+impl<T: ?Sized> fmt::Debug for DebugOpaque<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(std::any::type_name::<T>())
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ThemeState {
+    pub(super) theme: Theme,
+    pub(super) active_name: String,
+    pub(super) dir: Option<PathBuf>,
+    pub(super) dir_is_config_local: bool,
+    pub(super) tui_layers: Option<TuiOverrideLayers>,
+}
+
+impl Default for ThemeState {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            active_name: Theme::builtin_names()[0].to_owned(),
+            dir: None,
+            dir_is_config_local: true,
+            tui_layers: None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct PluginRuntimeState {
+    pub(super) hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    pub(super) lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+    pub(super) task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+    pub(super) restarting: Vec<PluginRestartStatus>,
+    pub(super) reloading: BTreeSet<String>,
+    pub(super) restarting_services: BTreeSet<(String, String)>,
+    pub(super) unavailable: BTreeMap<String, Option<String>>,
+    pub(super) reloader: Option<DebugOpaque<dyn PluginReloader>>,
+    pub(super) startup_load: bool,
+    pub(super) load_kind: Option<PluginLoadKind>,
+}
+
+#[derive(Debug)]
+pub(super) struct PermissionQueue {
+    pub(super) rx: Option<PermissionRequestReceiver>,
+    pub(super) cache: Arc<SessionPermissionCache>,
+    pub(super) active: Option<(u64, PendingPermissionRequest)>,
+    pub(super) queued: VecDeque<PendingPermissionRequest>,
+    pub(super) next_id: u64,
+}
+
+impl Default for PermissionQueue {
+    fn default() -> Self {
+        Self {
+            rx: None,
+            cache: Arc::new(SessionPermissionCache::new()),
+            active: None,
+            queued: VecDeque::new(),
+            next_id: 1,
+        }
     }
 }
 

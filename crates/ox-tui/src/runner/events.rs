@@ -36,6 +36,45 @@ pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const PLUGIN_VIEW_RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
 const MAX_DRAIN_AGENT_EVENTS: usize = 256;
 
+pub(super) async fn prepare_loop_iteration<B, H>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+) -> Result<LoopControl>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    if app.expire_transients(app.task_clock_now()) {
+        state.redraw.needs_redraw = true;
+    }
+    {
+        let mut ctx = state.context(terminal, app, host);
+        if matches!(
+            drain_pending_app_actions(&mut ctx).await?,
+            LoopControl::Break
+        ) {
+            return Ok(LoopControl::Break);
+        }
+    }
+    render_frame_if_needed(
+        terminal,
+        app,
+        &mut state.refresher,
+        state.terminal_size.0,
+        &mut state.spinner_tick,
+        &mut state.redraw,
+    )?;
+    if app.should_quit() {
+        return Ok(LoopControl::Break);
+    }
+    state.prompt_wait.sync(app, host);
+    Ok(LoopControl::Continue)
+}
+
+#[cfg(test)]
 pub(super) fn prepare_and_render<B: SyncOutputBackend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -51,6 +90,27 @@ where
     if app.expire_transients(now) {
         redraw.needs_redraw = true;
     }
+    render_frame_if_needed(
+        terminal,
+        app,
+        refresher,
+        terminal_width,
+        spinner_tick,
+        redraw,
+    )
+}
+
+fn render_frame_if_needed<B: SyncOutputBackend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    refresher: &mut StatuslineRefresher,
+    terminal_width: u16,
+    spinner_tick: &mut Option<tokio::time::Interval>,
+    redraw: &mut RedrawState,
+) -> Result<()>
+where
+    B::Error: Send + Sync + 'static,
+{
     sync_spinner_interval(app.needs_spinner(), spinner_tick);
     if redraw.needs_redraw {
         refresher.poll_refresh(app, statusline_slot_width(app, terminal_width));
@@ -800,17 +860,10 @@ pub(super) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
                 return;
             }
             if outcome.inject {
-                if app.is_busy()
-                    || state.active_turn.stream.is_some()
-                    || state.active_manual_compact.is_active()
-                {
-                    state.pending_injected_shells.push(outcome);
-                } else {
-                    state.active_idle_compact.cancel_and_clear();
-                    apply_injected_shell_outcome(app, &mut state.turn_persistence, host, outcome);
-                }
+                state.pending_injected_shells.push(outcome);
+                _ = flush_pending_injected_shells(app, state, host);
             } else {
-                apply_shell_command_outcome(app, outcome);
+                app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, false);
             }
             if app.is_diff_pane_open() {
                 let action = app.request_diff_refresh(false);
@@ -875,18 +928,9 @@ fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
     app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, true);
     if app.session_id().is_some() {
         persist_completed_turn(app, turn_persistence, host, false);
-    } else {
+    } else if app.session_store().is_some() {
         turn_persistence.mark_unsaved(false);
     }
-}
-
-fn apply_shell_command_outcome(app: &mut App, outcome: ShellCommandOutcome) {
-    app.record_shell_result(
-        outcome.command,
-        outcome.output,
-        outcome.exit_code,
-        outcome.inject,
-    );
 }
 
 pub(super) async fn next_from_rx<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {
@@ -1067,61 +1111,6 @@ pub(super) fn flush_plugin_view_resize_debounce(
         return;
     };
     spawn_plugin_view_resize_refresh(app, tx, plugin, command, args, terminal_size, generation);
-}
-
-pub(super) async fn prepare_loop_iteration<B, H>(
-    terminal: &mut Terminal<B>,
-    app: &mut App,
-    state: &mut LoopState,
-    host: &mut H,
-) -> Result<LoopControl>
-where
-    B: SyncOutputBackend,
-    B::Error: Send + Sync + 'static,
-    H: RunnerHost<B>,
-{
-    if app.expire_transients(app.task_clock_now()) {
-        state.redraw.needs_redraw = true;
-    }
-    {
-        let mut ctx = state.context(terminal, app, host);
-        if matches!(
-            drain_pending_app_actions(&mut ctx).await?,
-            LoopControl::Break
-        ) {
-            return Ok(LoopControl::Break);
-        }
-    }
-    prepare_and_render(
-        terminal,
-        app,
-        &mut state.refresher,
-        state.terminal_size.0,
-        &mut state.spinner_tick,
-        &mut state.redraw,
-    )?;
-    if app.should_quit() {
-        return Ok(LoopControl::Break);
-    }
-    state.prompt_wait.sync(app, host);
-    Ok(LoopControl::Continue)
-}
-
-pub(super) async fn handle_notice_expiry_select<B, H>(
-    terminal: &mut Terminal<B>,
-    app: &mut App,
-    state: &mut LoopState,
-    host: &mut H,
-    notice_deadline: Option<(Instant, std::time::Instant)>,
-) -> Result<LoopControl>
-where
-    B: Backend,
-    B::Error: Send + Sync + 'static,
-    H: RunnerHost<B>,
-{
-    handle_notice_expiry(app, notice_deadline, &mut state.redraw);
-    let mut ctx = state.context(terminal, app, host);
-    drain_pending_app_actions(&mut ctx).await
 }
 
 pub(super) fn handle_notice_expiry(

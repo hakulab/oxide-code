@@ -62,8 +62,7 @@ pub(crate) fn default_export_filename(session_id: Option<&str>, now_secs: u64) -
 }
 
 /// Exports `User`, `Assistant`, `ToolCall`, `Shell`, `CompactionSummary`, and
-/// `BackgroundNotification` entries, skipping other variants and returning `None` if none are
-/// present.
+/// `BackgroundNotification` entries, skipping other variants and returning `None` when empty.
 #[must_use]
 pub(crate) fn format_transcript_markdown(
     entries: &[TranscriptEntry],

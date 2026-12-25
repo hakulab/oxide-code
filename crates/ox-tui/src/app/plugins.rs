@@ -386,11 +386,7 @@ impl App {
 
     /// Marks `plugin` as unavailable without appending a transcript notice.
     pub fn mark_plugin_unavailable(&mut self, plugin: impl Into<String>) {
-        let name = plugin.into();
-        self.clear_plugin_active_notices(&name);
-        _ = self.plugins.unavailable.entry(name).or_insert(None);
-        self.sync_unavailable_plugins_notice();
-        self.sync_plugin_inspector();
+        self.mark_plugin_unavailable_with_reason(plugin, "");
     }
 
     pub(crate) fn mark_plugin_unavailable_with_reason(

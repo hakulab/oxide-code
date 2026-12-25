@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 use ox_core::message::Message;
-use ox_core::session::{ForkPoint, SessionArchiveFilter};
+use ox_core::session::{ForkPoint, SessionArchiveFilter, SessionStore};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 
 use super::super::{
@@ -48,12 +48,12 @@ fn resume_picker_scopes_to_cwd_and_toggles_all_projects_with_tab() {
     open_resume_picker(&mut app);
     let state = resume_state(&app);
     assert!(!state.all_projects);
-    assert_eq!(state.filtered_sessions(app.cwd()).len(), 2);
+    assert_eq!(state.filtered_sessions().len(), 2);
 
     app.handle_key(key(KeyCode::Tab));
     let state = resume_state(&app);
     assert!(state.all_projects);
-    assert_eq!(state.filtered_sessions(app.cwd()).len(), 3);
+    assert_eq!(state.filtered_sessions().len(), 3);
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn resume_picker_filters_by_query_and_clears_query_before_closing_on_esc() {
     open_resume_picker(&mut app);
     app.handle_key(key(KeyCode::Tab));
     type_text(&mut app, "other");
-    let filtered = resume_state(&app).filtered_sessions(app.cwd());
+    let filtered = resume_state(&app).filtered_sessions();
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].id, "s-other");
 
@@ -287,7 +287,7 @@ fn resume_picker_cancels_rename_on_esc_and_ignores_empty_title() {
     assert!(state.renaming.is_none());
 
     let orig_title = state
-        .selected_session(app.cwd())
+        .selected_session()
         .expect("selected session")
         .title
         .clone();
@@ -298,7 +298,7 @@ fn resume_picker_cancels_rename_on_esc_and_ignores_empty_title() {
     app.handle_key(key(KeyCode::Enter));
     assert_eq!(
         resume_state(&app)
-            .selected_session(app.cwd())
+            .selected_session()
             .expect("selected session")
             .title,
         orig_title
@@ -343,7 +343,7 @@ fn resume_picker_backspace_edits_query_and_ctrl_f_forks_selected_session() {
     assert_eq!(state.query, "s-");
 
     let expected_id = state
-        .selected_session(app.cwd())
+        .selected_session()
         .expect("selected session")
         .id
         .clone();
@@ -422,7 +422,7 @@ fn resume_picker_tree_expands_active_ancestors_folds_and_promotes_on_parent_dele
     assert!(!state.expanded_sessions.contains("s-root-b"));
 
     let ids: Vec<&str> = state
-        .filtered_sessions(app.cwd())
+        .filtered_sessions()
         .into_iter()
         .map(|s| s.id.as_str())
         .collect();
@@ -434,26 +434,26 @@ fn resume_picker_tree_expands_active_ancestors_folds_and_promotes_on_parent_dele
         app.handle_key(key(KeyCode::Down));
     }
     assert_eq!(
-        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        resume_state(&app).selected_session().unwrap().id,
         "s-root-b"
     );
 
     app.handle_key(key(KeyCode::Right));
     assert!(resume_state(&app).expanded_sessions.contains("s-root-b"));
     assert_eq!(
-        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        resume_state(&app).selected_session().unwrap().id,
         "s-root-b"
     );
 
     app.handle_key(key(KeyCode::Right));
     assert_eq!(
-        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        resume_state(&app).selected_session().unwrap().id,
         "s-child-b"
     );
 
     app.handle_key(key(KeyCode::Left));
     assert_eq!(
-        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        resume_state(&app).selected_session().unwrap().id,
         "s-root-b"
     );
 
@@ -503,7 +503,7 @@ fn resume_picker_search_includes_dimmed_ancestors_without_mutating_fold_state() 
     let state = resume_state(&app);
     assert!(state.expanded_sessions.is_empty());
 
-    let rows = state.visible_rows(app.cwd());
+    let rows = state.visible_rows();
     assert_eq!(rows.len(), 2);
     assert!(matches!(
         &rows[0],
@@ -549,7 +549,7 @@ fn resume_picker_expands_archived_epochs_and_forks_on_enter_and_ctrl_f() {
     assert!(state.expanded_sessions.contains("s-comp"));
     assert!(state.cached_epochs.contains_key("s-comp"));
 
-    let rows = state.visible_rows(app.cwd());
+    let rows = state.visible_rows();
     assert_eq!(rows.len(), 2);
     assert!(matches!(
         &rows[1],
@@ -666,7 +666,7 @@ fn resume_picker_archives_unarchives_and_cycles_archive_filter() {
 
     let visible_ids = |app: &App| -> Vec<String> {
         resume_state(app)
-            .filtered_sessions(app.cwd())
+            .filtered_sessions()
             .into_iter()
             .map(|s| s.id.clone())
             .collect()
@@ -794,7 +794,7 @@ fn resume_picker_enforces_inherited_archive_guards_and_refreshes_recent_on_close
     app.handle_key(key(KeyCode::Esc));
     app.handle_key(key(KeyCode::BackTab));
     type_text(&mut app, "s-child");
-    let archived_rows = resume_state(&app).visible_rows(app.cwd());
+    let archived_rows = resume_state(&app).visible_rows();
     assert!(archived_rows.iter().all(|row| matches!(
         row,
         ResumeRow::Session {
@@ -866,7 +866,7 @@ fn recent_sessions_excludes_child_and_fork_sessions_so_roots_are_not_crowded_out
 }
 
 #[test]
-fn resume_cwd_filter_normalizes_symlinks_and_trailing_slashes() {
+fn resume_cwd_filter_matches_normalized_and_legacy_raw_working_dirs() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let real_proj = dir.path().join("real-proj");
     let link_proj = dir.path().join("link-proj");
@@ -875,35 +875,34 @@ fn resume_cwd_filter_normalizes_symlinks_and_trailing_slashes() {
     std::fs::create_dir(&other_proj).expect("create other proj");
     std::os::unix::fs::symlink(&real_proj, &link_proj).expect("create symlink");
 
-    let real_str = ox_core::session::SessionStore::normalize_working_dir(
-        real_proj.to_str().expect("utf8 path"),
-    );
-    let other_str = ox_core::session::SessionStore::normalize_working_dir(
-        other_proj.to_str().expect("utf8 path"),
-    );
+    let real_str = SessionStore::normalize_working_dir(real_proj.to_str().expect("utf8 path"));
+    let other_str = SessionStore::normalize_working_dir(other_proj.to_str().expect("utf8 path"));
     let link_with_slash = format!("{}/", link_proj.display());
 
     let (mut app, _store) = test_app_with_sessions([
         SessionSeed::new("s-real")
-            .title("Real project")
+            .title("Canonical project")
             .working_dir(&real_str),
+        SessionSeed::new("s-legacy")
+            .title("Legacy raw cwd")
+            .working_dir(&link_with_slash),
         SessionSeed::new("s-other")
             .title("Other project")
             .working_dir(&other_str),
     ]);
     app = app.with_cwd(&link_with_slash);
 
-    type_text(&mut app, "/resume");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    open_resume_picker(&mut app);
 
-    let visible_ids: Vec<&str> = resume_state(&app)
-        .filtered_sessions(app.cwd())
+    let mut visible_ids: Vec<&str> = resume_state(&app)
+        .filtered_sessions()
         .into_iter()
         .map(|s| s.id.as_str())
         .collect();
+    visible_ids.sort_unstable();
     assert_eq!(
         visible_ids,
-        vec!["s-real"],
-        "symlinked cwd with trailing slash must match canonicalized session working_dir"
+        vec!["s-legacy", "s-real"],
+        "symlinked cwd with trailing slash must match both canonicalized and legacy raw working_dir rows"
     );
 }

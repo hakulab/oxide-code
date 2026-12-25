@@ -139,12 +139,18 @@ impl App {
         }
     }
 
-    fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
-        if self.is_busy() {
-            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, busy_message);
-            None
-        } else {
-            Some(action)
+    fn apply_local_command_effect(&mut self, effect: LocalEffect) {
+        match effect {
+            LocalEffect::UnarchiveSession => self.unarchive_current_session(),
+            LocalEffect::OpenPalette => self.open_palette(),
+            LocalEffect::History(cmd) => self.apply_history_command(cmd),
+            LocalEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
+            LocalEffect::SystemMessage(msg) => self.push_system_message(msg),
+            LocalEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
+            LocalEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
+            LocalEffect::OpenContext => self.open_context_overlay(),
+            LocalEffect::OpenModePicker => self.open_mode_picker(),
+            LocalEffect::OpenCodeBlockPicker(blocks) => self.open_code_block_picker(blocks),
         }
     }
 
@@ -225,29 +231,6 @@ impl App {
         }
     }
 
-    pub(crate) fn clear_transcript(&mut self) {
-        self.clear_pending_compact();
-        self.transcript.clear();
-        self.clear_copied_code_block_for(CodeBlockSurface::Transcript);
-        self.usage.reset_context();
-        self.usage.session_cost_micros = None;
-    }
-
-    fn apply_local_command_effect(&mut self, effect: LocalEffect) {
-        match effect {
-            LocalEffect::UnarchiveSession => self.unarchive_current_session(),
-            LocalEffect::OpenPalette => self.open_palette(),
-            LocalEffect::History(cmd) => self.apply_history_command(cmd),
-            LocalEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
-            LocalEffect::SystemMessage(msg) => self.push_system_message(msg),
-            LocalEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
-            LocalEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
-            LocalEffect::OpenContext => self.open_context_overlay(),
-            LocalEffect::OpenModePicker => self.open_mode_picker(),
-            LocalEffect::OpenCodeBlockPicker(blocks) => self.open_code_block_picker(blocks),
-        }
-    }
-
     fn apply_history_command(&mut self, cmd: HistoryCmd) {
         match cmd {
             HistoryCmd::Search => {
@@ -295,6 +278,23 @@ impl App {
             Overlay::select("Copy code block", items),
             OverlayKind::CopyCodeBlock { blocks },
         );
+    }
+
+    fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {
+        if self.is_busy() {
+            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, busy_message);
+            None
+        } else {
+            Some(action)
+        }
+    }
+
+    pub(crate) fn clear_transcript(&mut self) {
+        self.clear_pending_compact();
+        self.transcript.clear();
+        self.clear_copied_code_block_for(CodeBlockSurface::Transcript);
+        self.usage.reset_context();
+        self.usage.session_cost_micros = None;
     }
 
     fn apply_resume_command(&mut self, session_id: Option<String>) -> Option<AppAction> {

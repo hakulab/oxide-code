@@ -21,7 +21,7 @@ mod types;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
@@ -38,7 +38,6 @@ use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{
     AUTO_MODE_REQUIRES_CLASSIFIER_MESSAGE, SessionMode, SessionPermissionCache,
 };
-use ox_core::plugin::{PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::session::{SessionArchiveFilter, SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
@@ -57,8 +56,8 @@ pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
 use self::state::{
-    ActivityState, ComposerState, ModeSelection, SessionMeta, StatuslineState, TranscriptState,
-    UsageState,
+    ActivityState, ComposerState, DebugOpaque, ModeSelection, PermissionQueue, PluginRuntimeState,
+    SessionMeta, StatuslineState, ThemeState, TranscriptState, UsageState,
 };
 pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState, TrackedEntries};
 use self::tasks::BackgroundTaskStripState;
@@ -98,7 +97,7 @@ use crate::input::overlay::OverlayOutcome;
 use crate::input::tokens::InlineTokenSpan;
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::{Notice, NoticeCenter, NoticeSeverity};
-use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
+use crate::permissions::PermissionRequestReceiver;
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
 use crate::render::selection::SelectionRange;
@@ -106,7 +105,6 @@ use crate::render::statusline::{
     RenderedStatusline, StatusLineConfig, StatusLineInput, StatuslineHitRegion,
 };
 use crate::render::transcript_cache::TranscriptRenderCache;
-use crate::runner::PluginReloader;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
 
@@ -127,70 +125,6 @@ static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::bui
 
 pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
     &BUILTIN_CATALOG
-}
-
-struct DebugOpaque<T: ?Sized>(Arc<T>);
-
-impl<T: ?Sized> fmt::Debug for DebugOpaque<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(std::any::type_name::<T>())
-    }
-}
-
-#[derive(Debug)]
-struct ThemeState {
-    theme: Theme,
-    active_name: String,
-    dir: Option<PathBuf>,
-    dir_is_config_local: bool,
-    tui_layers: Option<TuiOverrideLayers>,
-}
-
-impl Default for ThemeState {
-    fn default() -> Self {
-        Self {
-            theme: Theme::default(),
-            active_name: Theme::builtin_names()[0].to_owned(),
-            dir: None,
-            dir_is_config_local: true,
-            tui_layers: None,
-        }
-    }
-}
-
-#[derive(Debug, Default)]
-struct PluginRuntimeState {
-    hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
-    lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
-    task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
-    restarting: Vec<PluginRestartStatus>,
-    reloading: BTreeSet<String>,
-    restarting_services: BTreeSet<(String, String)>,
-    unavailable: BTreeMap<String, Option<String>>,
-    reloader: Option<DebugOpaque<dyn PluginReloader>>,
-    startup_load: bool,
-    load_kind: Option<PluginLoadKind>,
-}
-
-#[derive(Debug)]
-struct PermissionQueue {
-    rx: Option<PermissionRequestReceiver>,
-    cache: Arc<SessionPermissionCache>,
-    active: Option<(u64, PendingPermissionRequest)>,
-    queued: VecDeque<PendingPermissionRequest>,
-    next_id: u64,
-}
-
-impl Default for PermissionQueue {
-    fn default() -> Self {
-        Self {
-            rx: None,
-            cache: Arc::new(SessionPermissionCache::new()),
-            active: None,
-            queued: VecDeque::new(),
-            next_id: 1,
-        }
-    }
 }
 
 #[derive(Debug)]

@@ -39,27 +39,17 @@ pub enum InspectorActionKind {
 }
 
 impl InspectorActionKind {
-    /// Returns whether this action requires an idle agent.
+    /// Returns the warning message displayed when this action requires an idle agent, or `None`
+    /// when it may run while busy.
     #[must_use]
-    pub const fn requires_idle(&self) -> bool {
-        matches!(
-            self,
-            Self::ReloadAllPlugins | Self::ReloadPlugin(_) | Self::RestartPluginService { .. }
-        )
-    }
-
-    /// Returns the warning message displayed when the agent is busy.
-    #[must_use]
-    pub const fn busy_message(&self) -> &'static str {
+    pub const fn busy_message(&self) -> Option<&'static str> {
         match self {
-            Self::ReloadAllPlugins => "Cannot reload plugins while the agent is busy.",
-            Self::ReloadPlugin(_) => "Cannot restart plugins while the agent is busy.",
+            Self::ReloadAllPlugins => Some("Cannot reload plugins while the agent is busy."),
+            Self::ReloadPlugin(_) => Some("Cannot restart plugins while the agent is busy."),
             Self::RestartPluginService { .. } => {
-                "Cannot restart plugin services while the agent is busy."
+                Some("Cannot restart plugin services while the agent is busy.")
             }
-            Self::CopySelected | Self::RerunDoctor => {
-                "Cannot run this action while the agent is busy."
-            }
+            Self::CopySelected | Self::RerunDoctor => None,
         }
     }
 }

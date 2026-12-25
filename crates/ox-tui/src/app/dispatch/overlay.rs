@@ -45,12 +45,10 @@ impl App {
     }
 
     fn handle_inspector_action(&mut self, kind: InspectorActionKind) -> Option<AppAction> {
-        if kind.requires_idle() && self.is_busy() {
-            self.push_notice(
-                BUSY_COMMAND_NOTICE_KEY,
-                NoticeSeverity::Warn,
-                kind.busy_message(),
-            );
+        if self.is_busy()
+            && let Some(message) = kind.busy_message()
+        {
+            self.push_notice(BUSY_COMMAND_NOTICE_KEY, NoticeSeverity::Warn, message);
             return None;
         }
 

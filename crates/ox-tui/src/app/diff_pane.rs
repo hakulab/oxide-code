@@ -300,7 +300,7 @@ impl App {
             }
             (KeyCode::Char('r'), KeyModifiers::NONE) => Some(self.request_diff_refresh(true)),
             _ => {
-                _ = self.diff_pane.scroll.handle_scroll_key(key, true);
+                _ = self.diff_pane.scroll.handle_scroll_key(key);
                 None
             }
         }

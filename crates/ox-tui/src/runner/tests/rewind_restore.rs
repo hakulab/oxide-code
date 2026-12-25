@@ -4,19 +4,24 @@ use std::sync::{Arc, Mutex};
 
 use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
+use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::client::StopReason;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{
-    FileRestoreEntryReport, FileRestoreOutcome, FileRestoreReport, RestoreConflict, RewindTarget,
-    SessionStore,
+    ConflictPolicy, FileRestoreEntryReport, FileRestoreOutcome, FileRestoreReport, RestoreConflict,
+    RewindTarget, SessionStore,
 };
+use ox_core::test_support::TEST_MODEL;
 use ox_protocol::plugin::FileChangeSnapshot;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tokio::sync::mpsc;
 
-use super::TestHost;
+use super::super::{LoopState, handle_app_action, run_loop};
+use super::{RUN_LOOP_TEST_TIMEOUT, TestHost};
+use crate::app::{AppAction, RewindMode, TranscriptEntry};
+use crate::notices::NoticeSeverity;
 use crate::runner::actions::format_file_restore_summary;
-use crate::runner::run_loop;
 use crate::test_support::{key, test_app};
 
 #[test]
@@ -147,75 +152,6 @@ async fn run_loop_rewind_with_file_snapshots_restores_chat_and_files_or_files_on
     drop(dir);
 }
 
-fn seed_session_with_created_file_snapshot(
-    session_id: &str,
-) -> (
-    tempfile::TempDir,
-    Arc<Mutex<SessionStore>>,
-    PathBuf,
-    Vec<Message>,
-) {
-    let dir = tempfile::tempdir().expect("create tempdir");
-    let db_path = dir.path().join("sessions.db");
-    let store = Arc::new(Mutex::new(
-        SessionStore::open(&db_path).expect("open session store"),
-    ));
-    let created_path = dir.path().join("created.txt");
-    std::fs::write(&created_path, b"new content").expect("write created");
-    let msgs = vec![
-        Message::user("create file"),
-        Message::new(
-            Role::Assistant,
-            vec![ContentBlock::ToolCall {
-                id: "call-create".into(),
-                name: "write".into(),
-                arguments: serde_json::json!({ "path": "created.txt" }),
-                thought_signature: None,
-            }],
-        ),
-        Message::assistant("done"),
-    ];
-    {
-        let guard = store.lock().expect("lock store");
-        guard
-            .create_session(
-                session_id,
-                "Snap session",
-                ox_core::test_support::TEST_MODEL,
-                dir.path().to_str().expect("utf8 path"),
-            )
-            .expect("create session");
-        guard
-            .record_file_snapshots(
-                session_id,
-                "call-create",
-                &[FileChangeSnapshot {
-                    path: created_path.clone(),
-                    existed: false,
-                    staged_pre_path: None,
-                    pre_size_bytes: None,
-                    pre_mode: None,
-                    oversized: false,
-                    post_sha256: "fe32608c9ef5b6cf7e3f946480253ff76f24f4ec0678f3d0f07f9844cbff9601"
-                        .into(),
-                }],
-            )
-            .expect("record snapshot");
-        for msg in &msgs {
-            guard.append_message(session_id, msg).expect("append");
-        }
-    }
-    (dir, store, created_path, msgs)
-}
-
-fn send_input_line(tx: &mpsc::UnboundedSender<io::Result<Event>>, line: &str) {
-    for ch in line.chars() {
-        tx.send(Ok(Event::Key(key(ch)))).expect("send key");
-    }
-    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
-        .expect("send enter");
-}
-
 #[tokio::test]
 async fn run_loop_rewind_unpersisted_turn_snapshots_restores_without_store_rewind() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -232,7 +168,7 @@ async fn run_loop_rewind_unpersisted_turn_snapshots_restores_without_store_rewin
             .create_session(
                 "s-unpersisted",
                 "Unpersisted",
-                ox_core::test_support::TEST_MODEL,
+                TEST_MODEL,
                 dir.path().to_str().expect("utf8 path"),
             )
             .expect("create session");
@@ -267,11 +203,9 @@ async fn run_loop_rewind_unpersisted_turn_snapshots_restores_without_store_rewin
         start_turn: Box::new(move |mut messages, _steering, _cancel| {
             messages.push(Message::assistant("done"));
             Box::pin(stream::iter(vec![
-                ox_core::agent::AgentEvent::TextDelta("done".into()),
-                ox_core::agent::AgentEvent::Done {
-                    reason: ox_core::agent::AgentStopReason::Completed(
-                        ox_core::client::StopReason::EndTurn,
-                    ),
+                AgentEvent::TextDelta("done".into()),
+                AgentEvent::Done {
+                    reason: AgentStopReason::Completed(StopReason::EndTurn),
                     turns: 1,
                     messages,
                 },
@@ -293,7 +227,7 @@ async fn run_loop_rewind_unpersisted_turn_snapshots_restores_without_store_rewin
     let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
     let mut signals = stream::pending();
     tokio::time::timeout(
-        super::RUN_LOOP_TEST_TIMEOUT,
+        RUN_LOOP_TEST_TIMEOUT,
         run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
     )
     .await
@@ -366,7 +300,7 @@ async fn run_loop_rewind_conflict_overlay_supports_skip_and_overwrite_policies()
         let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
         let mut signals = stream::pending();
         tokio::time::timeout(
-            super::RUN_LOOP_TEST_TIMEOUT,
+            RUN_LOOP_TEST_TIMEOUT,
             run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
         )
         .await
@@ -416,7 +350,7 @@ async fn run_loop_rewind_bash_only_plan_rewinds_immediately_with_note() {
             .create_session(
                 "s-bash",
                 "Bash session",
-                ox_core::test_support::TEST_MODEL,
+                TEST_MODEL,
                 dir.path().to_str().expect("utf8 path"),
             )
             .expect("create session");
@@ -453,7 +387,7 @@ async fn run_loop_rewind_bash_only_plan_rewinds_immediately_with_note() {
     let mut events = stream::poll_fn(move |cx| rx.poll_recv(cx));
     let mut signals = stream::pending();
     tokio::time::timeout(
-        super::RUN_LOOP_TEST_TIMEOUT,
+        RUN_LOOP_TEST_TIMEOUT,
         run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
     )
     .await
@@ -465,7 +399,7 @@ async fn run_loop_rewind_bash_only_plan_rewinds_immediately_with_note() {
     assert!(
         app.entries().iter().any(|entry| matches!(
             entry,
-            crate::app::TranscriptEntry::System(msg)
+            TranscriptEntry::System(msg)
                 if msg == "Note: 1 bash command was in the rewound turns and not undone."
         )),
         "bash-only rewind must note un-undone bash commands: {:?}",
@@ -494,16 +428,16 @@ async fn run_loop_rewind_file_restore_error_aborts_before_chat_mutation() {
         on_rewind: Box::new(|_| panic!("on_rewind must not be called when file restore fails")),
         ..TestHost::default()
     };
-    let mut state = super::super::LoopState::new((80, 16), &mut app, &host);
+    let mut state = LoopState::new((80, 16), &mut app, &host);
     {
         let mut ctx = state.context(&mut terminal, &mut app, &mut host);
-        _ = super::super::handle_app_action(
+        _ = handle_app_action(
             &mut ctx,
-            crate::app::AppAction::ExecuteRewind {
+            AppAction::ExecuteRewind {
                 turn_index: 0,
                 prefill: false,
-                mode: crate::app::RewindMode::ChatAndFiles,
-                conflict_policy: ox_core::session::ConflictPolicy::SkipConflicting,
+                mode: RewindMode::ChatAndFiles,
+                conflict_policy: ConflictPolicy::SkipConflicting,
             },
         )
         .await
@@ -519,10 +453,79 @@ async fn run_loop_rewind_file_restore_error_aborts_before_chat_mutation() {
         .notices()
         .get("session.rewind")
         .expect("rewind error notice");
-    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Error);
+    assert_eq!(notice.severity, NoticeSeverity::Error);
     assert!(
         notice.message.contains("Failed to restore files:"),
         "expected file restore error notice, got: {}",
         notice.message
     );
+}
+
+fn seed_session_with_created_file_snapshot(
+    session_id: &str,
+) -> (
+    tempfile::TempDir,
+    Arc<Mutex<SessionStore>>,
+    PathBuf,
+    Vec<Message>,
+) {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(Mutex::new(
+        SessionStore::open(&db_path).expect("open session store"),
+    ));
+    let created_path = dir.path().join("created.txt");
+    std::fs::write(&created_path, b"new content").expect("write created");
+    let msgs = vec![
+        Message::user("create file"),
+        Message::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolCall {
+                id: "call-create".into(),
+                name: "write".into(),
+                arguments: serde_json::json!({ "path": "created.txt" }),
+                thought_signature: None,
+            }],
+        ),
+        Message::assistant("done"),
+    ];
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .create_session(
+                session_id,
+                "Snap session",
+                TEST_MODEL,
+                dir.path().to_str().expect("utf8 path"),
+            )
+            .expect("create session");
+        guard
+            .record_file_snapshots(
+                session_id,
+                "call-create",
+                &[FileChangeSnapshot {
+                    path: created_path.clone(),
+                    existed: false,
+                    staged_pre_path: None,
+                    pre_size_bytes: None,
+                    pre_mode: None,
+                    oversized: false,
+                    post_sha256: "fe32608c9ef5b6cf7e3f946480253ff76f24f4ec0678f3d0f07f9844cbff9601"
+                        .into(),
+                }],
+            )
+            .expect("record snapshot");
+        for msg in &msgs {
+            guard.append_message(session_id, msg).expect("append");
+        }
+    }
+    (dir, store, created_path, msgs)
+}
+
+fn send_input_line(tx: &mpsc::UnboundedSender<io::Result<Event>>, line: &str) {
+    for ch in line.chars() {
+        tx.send(Ok(Event::Key(key(ch)))).expect("send key");
+    }
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
 }

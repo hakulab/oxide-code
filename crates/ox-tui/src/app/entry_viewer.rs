@@ -228,7 +228,7 @@ impl App {
         let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() else {
             return None;
         };
-        if state.scroll.handle_scroll_key(key, true) {
+        if state.scroll.handle_scroll_key(key) {
             return None;
         }
         match (key.code, key.modifiers) {
