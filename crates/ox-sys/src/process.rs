@@ -363,8 +363,7 @@ pub async fn open_in_browser(target: impl AsRef<OsStr>) -> io::Result<()> {
 /// Spawns the platform browser / default-viewer launcher for `target` without waiting for exit,
 /// reaping the child process in a background Tokio task so it never becomes a zombie.
 ///
-/// Returns an [`io::Error`] if called outside an active Tokio runtime instead of panicking or
-/// leaking an un-reaped child process.
+/// Returns an [`io::Error`] if called outside an active Tokio runtime.
 pub fn spawn_detached_opener(target: impl AsRef<OsStr>) -> io::Result<()> {
     let handle = tokio::runtime::Handle::try_current().map_err(|err| {
         io::Error::other(format!("detached opener requires a Tokio runtime: {err}"))
@@ -743,11 +742,11 @@ mod tests {
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
 
         let started = Instant::now();
-        open_with_program("sleep", OsStr::new("0.1"), Duration::from_millis(10))
+        open_with_program("sleep", OsStr::new("0.5"), Duration::from_millis(10))
             .await
             .expect("slow launcher should detach cleanly on timeout");
         assert!(
-            started.elapsed() < Duration::from_millis(200),
+            started.elapsed() < Duration::from_millis(250),
             "timeout detach should return promptly without waiting for child exit"
         );
     }

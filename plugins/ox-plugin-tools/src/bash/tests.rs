@@ -703,7 +703,7 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
 
 #[tokio::test]
 async fn foreground_readers_stream_denial_detector_past_tail_window() {
-    let dir = crate::test_support::bash_fixture_dir();
+    let dir = bash_fixture_dir();
     let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
     let runtime = SandboxRuntime::new(
         SandboxSpec {

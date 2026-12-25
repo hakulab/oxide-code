@@ -476,7 +476,7 @@ async fn adopt_propagates_foreground_denial_detector_across_eviction_and_split_b
     );
     assert!(evicted_log.contains("[sandbox: Command ran inside the "));
 
-    // Case 2: Denial pattern split across the foreground/background handoff boundary.
+    // Case 2: Denial pattern split across the foreground / background handoff boundary.
     let mut split_detector = crate::sandbox::DenialDetector::default();
     split_detector.observe(b"Permission ");
     let mut split_capture = StreamCapture::default();

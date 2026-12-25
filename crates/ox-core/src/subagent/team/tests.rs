@@ -1471,6 +1471,98 @@ async fn team_fork_with_persist_new_persists_across_oneshot_persistent_and_promo
     assert_forked_promoted_persists(dir.path(), &store, fork_history).await;
 }
 
+async fn assert_forked_oneshot_persists(
+    cwd: &std::path::Path,
+    store: &Arc<Mutex<SessionStore>>,
+    fork_history: Vec<Message>,
+) {
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "oneshot reply",
+        5,
+        3,
+    )]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(store));
+    let team = TeamHandle::new(spawner);
+
+    let mut spec = SpawnSpec::new("oneshot prompt", cwd);
+    spec.context = SpawnContext::Fork(fork_history);
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("parent-session".into()),
+        title: Some("Forked oneshot".into()),
+    };
+    team.spawn_agent(
+        TeamSpawnOptions {
+            name: Some("oneshot".into()),
+            ..TeamSpawnOptions::default()
+        },
+        spec,
+    )
+    .expect("spawn forked oneshot");
+
+    let snap = wait_for_snapshot(&team, "oneshot", |s| s.state == TeammateState::Completed).await;
+    let sid = snap.session_id.expect("oneshot session id");
+    let msgs = lock_unpoisoned(store)
+        .load_hydrated_active_messages(&sid)
+        .expect("load oneshot messages");
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0], Message::user("oneshot prompt"));
+    assert_eq!(msgs[1], Message::assistant("oneshot reply"));
+    _ = team.shutdown().await;
+}
+
+async fn assert_forked_persistent_persists(
+    cwd: &std::path::Path,
+    store: &Arc<Mutex<SessionStore>>,
+    fork_history: Vec<Message>,
+) {
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("turn 1 reply", 5, 3),
+        text_turn_with_usage("turn 2 reply", 6, 4),
+    ]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(store));
+    let team = TeamHandle::new(spawner);
+
+    let mut spec = SpawnSpec::new("persistent turn 1", cwd);
+    spec.context = SpawnContext::Fork(fork_history);
+    spec.lifecycle = SpawnLifecycle::Persistent;
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("parent-session".into()),
+        title: Some("Forked persistent".into()),
+    };
+    team.spawn_agent(
+        TeamSpawnOptions {
+            name: Some("worker".into()),
+            ..TeamSpawnOptions::default()
+        },
+        spec,
+    )
+    .expect("spawn forked persistent");
+
+    let turn1 = wait_for_snapshot(&team, "worker", |s| {
+        s.state == TeammateState::Waiting && s.turns == 1
+    })
+    .await;
+    let sid = turn1.session_id.expect("persistent session id");
+    team.mailbox()
+        .send("lead", "worker", "persistent turn 2")
+        .expect("send turn 2 message");
+    _ = wait_for_snapshot(&team, "worker", |s| {
+        s.state == TeammateState::Waiting && s.turns == 2
+    })
+    .await;
+
+    let msgs = lock_unpoisoned(store)
+        .load_hydrated_active_messages(&sid)
+        .expect("load persistent messages");
+    assert_eq!(msgs.len(), 4);
+    assert_eq!(msgs[0], Message::user("persistent turn 1"));
+    assert_eq!(msgs[1], Message::assistant("turn 1 reply"));
+    assert_eq!(msgs[3], Message::assistant("turn 2 reply"));
+    _ = team.shutdown().await;
+}
+
 async fn assert_forked_persistent_compacted_followup_persists(
     cwd: &std::path::Path,
     store: &Arc<Mutex<SessionStore>>,
@@ -1570,98 +1662,6 @@ async fn assert_forked_persistent_compacted_followup_persists(
         msgs.last(),
         Some(&Message::assistant("post-compaction turn 2 reply"))
     );
-    _ = team.shutdown().await;
-}
-
-async fn assert_forked_oneshot_persists(
-    cwd: &std::path::Path,
-    store: &Arc<Mutex<SessionStore>>,
-    fork_history: Vec<Message>,
-) {
-    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
-        "oneshot reply",
-        5,
-        3,
-    )]));
-    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
-        .with_session_store(Arc::clone(store));
-    let team = TeamHandle::new(spawner);
-
-    let mut spec = SpawnSpec::new("oneshot prompt", cwd);
-    spec.context = SpawnContext::Fork(fork_history);
-    spec.persistence = SpawnPersistence::PersistNew {
-        parent_session_id: Some("parent-session".into()),
-        title: Some("Forked oneshot".into()),
-    };
-    team.spawn_agent(
-        TeamSpawnOptions {
-            name: Some("oneshot".into()),
-            ..TeamSpawnOptions::default()
-        },
-        spec,
-    )
-    .expect("spawn forked oneshot");
-
-    let snap = wait_for_snapshot(&team, "oneshot", |s| s.state == TeammateState::Completed).await;
-    let sid = snap.session_id.expect("oneshot session id");
-    let msgs = lock_unpoisoned(store)
-        .load_hydrated_active_messages(&sid)
-        .expect("load oneshot messages");
-    assert_eq!(msgs.len(), 2);
-    assert_eq!(msgs[0], Message::user("oneshot prompt"));
-    assert_eq!(msgs[1], Message::assistant("oneshot reply"));
-    _ = team.shutdown().await;
-}
-
-async fn assert_forked_persistent_persists(
-    cwd: &std::path::Path,
-    store: &Arc<Mutex<SessionStore>>,
-    fork_history: Vec<Message>,
-) {
-    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
-        text_turn_with_usage("turn 1 reply", 5, 3),
-        text_turn_with_usage("turn 2 reply", 6, 4),
-    ]));
-    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
-        .with_session_store(Arc::clone(store));
-    let team = TeamHandle::new(spawner);
-
-    let mut spec = SpawnSpec::new("persistent turn 1", cwd);
-    spec.context = SpawnContext::Fork(fork_history);
-    spec.lifecycle = SpawnLifecycle::Persistent;
-    spec.persistence = SpawnPersistence::PersistNew {
-        parent_session_id: Some("parent-session".into()),
-        title: Some("Forked persistent".into()),
-    };
-    team.spawn_agent(
-        TeamSpawnOptions {
-            name: Some("worker".into()),
-            ..TeamSpawnOptions::default()
-        },
-        spec,
-    )
-    .expect("spawn forked persistent");
-
-    let turn1 = wait_for_snapshot(&team, "worker", |s| {
-        s.state == TeammateState::Waiting && s.turns == 1
-    })
-    .await;
-    let sid = turn1.session_id.expect("persistent session id");
-    team.mailbox()
-        .send("lead", "worker", "persistent turn 2")
-        .expect("send turn 2 message");
-    _ = wait_for_snapshot(&team, "worker", |s| {
-        s.state == TeammateState::Waiting && s.turns == 2
-    })
-    .await;
-
-    let msgs = lock_unpoisoned(store)
-        .load_hydrated_active_messages(&sid)
-        .expect("load persistent messages");
-    assert_eq!(msgs.len(), 4);
-    assert_eq!(msgs[0], Message::user("persistent turn 1"));
-    assert_eq!(msgs[1], Message::assistant("turn 1 reply"));
-    assert_eq!(msgs[3], Message::assistant("turn 2 reply"));
     _ = team.shutdown().await;
 }
 

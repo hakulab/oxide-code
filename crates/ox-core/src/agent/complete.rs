@@ -724,7 +724,7 @@ mod tests {
             // Guard caps classifier diagnostics at 512 characters.
             let prefix: String = err.chars().take(512).collect();
             assert!(err.contains("unknown model: raw-fast-wire-id"), "{label}");
-            assert!(!err.contains("\"details\""), "{label}: {err}");
+            assert!(!err.contains(r#""details""#), "{label}: {err}");
             assert!(
                 err.contains("`raw-fast-wire-id` is not a configured `[models.<key>]` alias"),
                 "{label}: {err}"
