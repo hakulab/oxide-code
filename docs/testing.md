@@ -50,6 +50,25 @@ OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox --test live_cli -- --ignore
 - `OX_LIVE_CONFIG` (required): path to the TOML configuration file defining providers and models.
 - `OX_LIVE_MODEL` (optional): model alias to test, overriding `default_model` in the config file.
 
+## Live Interactive TUI Verification (`tmux`)
+
+When changing interactive TUI layout, overlays, composer modes, or keybindings, run a live `tmux` smoke pass alongside static and animated `.webp` previews to verify real terminal input, escape-sequence handling, and redraw behavior.
+
+Build `ox`, launch it in a detached `tmux` pane at a fixed geometry (such as `104x30`) with `--no-session` and a temporary config, drive keystrokes with `tmux send-keys`, and inspect rendered frames with `tmux capture-pane -p`:
+
+```bash
+cargo build -p ox
+tmux new-session -d -s ox-tui-check -x 104 -y 30 \
+  "target/debug/ox --config /path/to/config.toml --no-session --trust"
+tmux capture-pane -t ox-tui-check -p
+tmux send-keys -t ox-tui-check "/help" Enter
+tmux capture-pane -t ox-tui-check -p
+tmux send-keys -t ox-tui-check Escape "!" Escape C-c C-c
+tmux kill-session -t ox-tui-check 2>/dev/null || true
+```
+
+Exercise the startup welcome screen, interactive overlays (such as `/help` and pickers), shell composer mode (`!`), affected keybindings, and clean exit before finishing.
+
 ## Shared Test and Tooling Code
 
 Organize shared test helpers into these layers:

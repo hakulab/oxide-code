@@ -132,7 +132,7 @@ Typing the shell trigger prefix (`!` or `!!`) switches the composer into shell m
 
 #### `[tui.chrome.prefixes]`
 
-Configures the first-line and continuation prefix for each transcript message role. Each role accepts one of three value shapes:
+Configures the first-line and continuation prefix for each transcript message role. Each role accepts one of these value shapes:
 
 - **Non-empty string**: Uses the string on the first line and hanging-indent spaces matching its display width on continuation lines.
 - **Empty string (`""`)**: Renders both first and continuation lines at column 0 with no leading space.

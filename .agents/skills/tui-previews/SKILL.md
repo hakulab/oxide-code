@@ -47,3 +47,7 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
    ```bash
    cargo test -p ox-tui-previews --test tui_previews
    ```
+
+6. **Run a live `tmux` verification pass** when changing interactive rendering, overlays, composer modes, or keybindings. Launch the built `ox` binary in a detached `tmux` pane at `104x30`, drive keystrokes across the welcome screen, affected overlays, shell composer mode, keybindings, and quit with `tmux send-keys`, and inspect `tmux capture-pane` output alongside the rendered `.webp` previews (see [`docs/testing.md`][testing-tmux]).
+
+[testing-tmux]: ../../../docs/testing.md#live-interactive-tui-verification-tmux

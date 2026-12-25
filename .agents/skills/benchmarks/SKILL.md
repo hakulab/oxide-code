@@ -15,7 +15,7 @@ on-files:
 
 # Benchmarks
 
-Measure `ox` binary size, startup latency, memory footprint, and Criterion hot paths with `scripts/bench-footprint.nu`, keeping [`docs/reference/core/performance.md`](../../../docs/reference/core/performance.md) as the single home for exact numbers, environment, and methodology (see [`docs/testing.md`](../../../docs/testing.md#benchmarks) for Criterion baselines and CI).
+Measure `ox` binary size, startup latency, memory footprint, and Criterion hot paths with `scripts/bench-footprint.nu`, keeping [`docs/reference/core/performance.md`][performance] as the single home for exact numbers, environment, and methodology (see [`docs/testing.md`][testing-benchmarks] for Criterion baselines and CI).
 
 ## When to Run
 
@@ -53,3 +53,6 @@ Measure `ox` binary size, startup latency, memory footprint, and Criterion hot p
    nix develop -c run-hooks
    pnpm --dir website build
    ```
+
+[performance]: ../../../docs/reference/core/performance.md
+[testing-benchmarks]: ../../../docs/testing.md#benchmarks
