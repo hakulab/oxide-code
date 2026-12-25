@@ -1812,7 +1812,7 @@ fn custom_exact_and_prefix_chord_executes_fallback_on_expiry_and_mismatch() {
 }
 
 #[test]
-fn custom_exact_and_prefix_action_fallback_returns_without_replaying_followup_key() {
+fn custom_exact_and_prefix_action_fallback_replays_followup_key_and_queues_second_action() {
     let custom_toml = toml::toml! {
         "open-editor" = "ctrl+g"
         "open-palette" = "ctrl+g ctrl+p"
@@ -1824,16 +1824,23 @@ fn custom_exact_and_prefix_action_fallback_returns_without_replaying_followup_ke
 
     let t0 = Instant::now();
     assert_eq!(app.handle_key_at(ctrl('g'), t0), None);
-    let after_timeout = t0 + Duration::from_millis(app.tui_config().input.chord_timeout_ms + 10);
+    let expected_expiry = t0 + Duration::from_millis(app.tui_config().input.chord_timeout_ms);
+    assert_eq!(
+        app.next_transient_expiry(t0),
+        Some(expected_expiry),
+        "ExactAndPrefix pending chord must register in next_transient_expiry"
+    );
+
+    let after_timeout = expected_expiry + Duration::from_millis(10);
     assert_eq!(
         app.handle_key_at(key('a'), after_timeout),
         Some(AppAction::OpenEditor),
-        "expired fallback returning an AppAction must return immediately"
+        "expired fallback returning an AppAction must execute"
     );
     assert_eq!(
         app.input(),
-        "",
-        "follow-up key must not mutate composer state when expired fallback returned an action"
+        "a",
+        "follow-up key must still be dispatched after expired fallback"
     );
 
     let t1 = after_timeout + Duration::from_millis(10);
@@ -1841,12 +1848,34 @@ fn custom_exact_and_prefix_action_fallback_returns_without_replaying_followup_ke
     assert_eq!(
         app.handle_key_at(key('b'), t1 + Duration::from_millis(20)),
         Some(AppAction::OpenEditor),
-        "mismatched fallback returning an AppAction must return immediately"
+        "mismatched fallback returning an AppAction must execute"
     );
     assert_eq!(
         app.input(),
-        "",
-        "follow-up key must not be replayed when mismatch fallback returned an action"
+        "ab",
+        "non-matching follow-up key must not be swallowed when fallback returns an action"
+    );
+
+    let t2 = t1 + Duration::from_millis(50);
+    assert_eq!(app.handle_key_at(ctrl('g'), t2), None);
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), t2 + Duration::from_millis(20)),
+        Some(AppAction::OpenEditor),
+        "fallback action must return first when follow-up also produces an action"
+    );
+    assert!(
+        matches!(app.take_pending_action(), Some(AppAction::Submit { .. })),
+        "follow-up action must be queued rather than dropped"
+    );
+
+    let t3 = t2 + Duration::from_millis(50);
+    assert_eq!(app.handle_key_at(ctrl('g'), t3), None);
+    let expire_at = t3 + Duration::from_millis(app.tui_config().input.chord_timeout_ms + 10);
+    assert!(app.expire_transients(expire_at));
+    assert_eq!(
+        app.take_pending_action(),
+        Some(AppAction::OpenEditor),
+        "expire_transients must execute ExactAndPrefix fallback and queue its action"
     );
 }
 

@@ -1,4 +1,4 @@
-//! Private cohesive sub-state structs backing [`super::App`].
+//! Sub-state and scroll / tracking primitives backing [`super::App`].
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -8,6 +8,7 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringOrigin, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
@@ -286,6 +287,60 @@ impl TopScrollState {
             DEFAULT_TOP_PAGE_SCROLL_STEP
         } else {
             height.saturating_sub(2).max(1)
+        }
+    }
+
+    /// Handles common vertical navigation keys (`Up`/`Down`/`PageUp`/`PageDown`/`Home`/`End`,
+    /// plus `j`/`k`/`g`/`G` when `allow_vim_keys` is `true`), returning `true` when consumed.
+    pub fn handle_scroll_key(&self, key: KeyEvent, allow_vim_keys: bool) -> bool {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+        {
+            return false;
+        }
+        match (key.code, key.modifiers) {
+            (KeyCode::Up, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.scroll_by(1, true);
+                true
+            }
+            (KeyCode::Char('k'), KeyModifiers::NONE) if allow_vim_keys => {
+                self.scroll_by(1, true);
+                true
+            }
+            (KeyCode::Down, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.scroll_by(1, false);
+                true
+            }
+            (KeyCode::Char('j'), KeyModifiers::NONE) if allow_vim_keys => {
+                self.scroll_by(1, false);
+                true
+            }
+            (KeyCode::PageUp, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.scroll_by(self.page_scroll_step(), true);
+                true
+            }
+            (KeyCode::PageDown, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.scroll_by(self.page_scroll_step(), false);
+                true
+            }
+            (KeyCode::Home, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.scroll_to_top();
+                true
+            }
+            (KeyCode::Char('g'), KeyModifiers::NONE) if allow_vim_keys => {
+                self.scroll_to_top();
+                true
+            }
+            (KeyCode::End, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                self.scroll_to_bottom();
+                true
+            }
+            (KeyCode::Char('G'), KeyModifiers::NONE | KeyModifiers::SHIFT) if allow_vim_keys => {
+                self.scroll_to_bottom();
+                true
+            }
+            _ => false,
         }
     }
 }

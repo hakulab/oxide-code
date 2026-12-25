@@ -7,7 +7,9 @@ use ox_core::plugin::PluginClient;
 use ox_protocol::plugin::{PluginManifest, PluginServiceState, PluginServiceStatus};
 
 use super::{App, OverlayKind, PluginLoadKind, first_line_compact};
-use crate::input::inspector::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
+use crate::input::inspector::{
+    InspectorAction, InspectorActionKind, InspectorItem, InspectorState, InspectorStatus,
+};
 
 impl App {
     pub(super) fn build_plugin_inspector_state(&self) -> InspectorState {
@@ -50,9 +52,9 @@ impl App {
             self.push_plugin_client_items(client, &manifest, &mut items);
         }
 
-        for name in self.unavailable_plugins() {
+        for (name, reason) in self.unavailable_plugins() {
             if listed.insert(name.clone()) {
-                let reason = self.unavailable_plugin_reason(name);
+                let reason = reason.as_deref();
                 let pending = self.is_reloading_plugin(name);
                 let (status, summary) = if pending {
                     (InspectorStatus::Pending, "restarting...".to_owned())
@@ -68,7 +70,7 @@ impl App {
                     tag: None,
                     summary,
                     details,
-                    actions: vec![restart_item_action()],
+                    actions: vec![restart_plugin_action(name.clone())],
                 });
             }
         }
@@ -99,7 +101,7 @@ impl App {
             .iter()
             .find(|entry| entry.plugin == name);
         let manual_reloading = self.is_reloading_plugin(name);
-        let unavailable = client.is_unavailable() || self.unavailable_plugins().contains(name);
+        let unavailable = self.is_client_unavailable(client);
         let has_service_issues = manifest
             .services
             .iter()
@@ -121,10 +123,7 @@ impl App {
                 Vec::new(),
             )
         } else if unavailable {
-            let reason = self
-                .unavailable_plugin_reason(name)
-                .map(str::to_owned)
-                .or_else(|| client.unavailable_reason());
+            let reason = self.plugin_unavailable_reason(client);
             let summary = format_unavailable_detail(reason.as_deref());
             let details = reason.as_deref().map_or_else(Vec::new, split_detail_lines);
             (InspectorStatus::Error, summary, details)
@@ -150,7 +149,7 @@ impl App {
             tag,
             summary,
             details,
-            actions: vec![restart_item_action()],
+            actions: vec![restart_plugin_action(name.to_owned())],
         });
 
         if !unavailable {
@@ -215,7 +214,10 @@ impl App {
             tag: None,
             summary,
             details,
-            actions: vec![restart_item_action()],
+            actions: vec![restart_service_action(
+                plugin_name.to_owned(),
+                service.name.clone(),
+            )],
         }
     }
 
@@ -244,29 +246,35 @@ impl App {
 fn plugin_inspector_global_actions() -> Vec<InspectorAction> {
     vec![
         InspectorAction {
-            id: "reload_all",
+            kind: InspectorActionKind::ReloadAllPlugins,
             key: KeyCode::Char('R'),
             key_label: "R",
             label: "reload all",
-            requires_idle: true,
         },
         InspectorAction {
-            id: "copy",
+            kind: InspectorActionKind::CopySelected,
             key: KeyCode::Char('c'),
             key_label: "c",
             label: "copy",
-            requires_idle: false,
         },
     ]
 }
 
-fn restart_item_action() -> InspectorAction {
+fn restart_plugin_action(plugin: String) -> InspectorAction {
     InspectorAction {
-        id: "restart",
+        kind: InspectorActionKind::ReloadPlugin(plugin),
         key: KeyCode::Char('r'),
         key_label: "r",
         label: "restart",
-        requires_idle: true,
+    }
+}
+
+fn restart_service_action(plugin: String, service: String) -> InspectorAction {
+    InspectorAction {
+        kind: InspectorActionKind::RestartPluginService { plugin, service },
+        key: KeyCode::Char('r'),
+        key_label: "r",
+        label: "restart",
     }
 }
 

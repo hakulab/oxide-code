@@ -1,6 +1,6 @@
 //! Cache-safe session recap prompt construction and session-age helpers.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use indoc::indoc;
 use ox_core::message::{ContentBlock, Message, Role};
@@ -46,16 +46,6 @@ pub(super) fn build_recap_params(
 pub(super) fn is_session_older_than(updated_at_ms: i64, now_ms: i64, threshold: Duration) -> bool {
     let threshold_ms = i64::try_from(threshold.as_millis()).unwrap_or(i64::MAX);
     now_ms.saturating_sub(updated_at_ms) >= threshold_ms
-}
-
-pub(super) fn current_unix_ms() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(i64::MAX)
 }
 
 fn format_recap_transcript(messages: &[Message]) -> String {

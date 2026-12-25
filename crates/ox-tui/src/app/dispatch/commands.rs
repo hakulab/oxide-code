@@ -15,7 +15,8 @@ use crate::app::{
     SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
-    CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
+    CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, LocalEffect, MouseCaptureCmd,
+    PluginCmd, SideChatCmd,
 };
 use crate::input::overlay::Overlay;
 use crate::notices::{Notice, NoticeSeverity};
@@ -50,17 +51,17 @@ impl App {
         effect: CommandEffect,
     ) -> Option<AppAction> {
         match effect {
+            CommandEffect::Local(local) => {
+                self.apply_local_command_effect(local);
+                None
+            }
+
             CommandEffect::Quit => self.request_quit(),
 
             CommandEffect::ArchiveSession => self.guard_idle(
                 "Cannot archive session while the agent is busy.",
                 AppAction::ArchiveSession,
             ),
-
-            CommandEffect::UnarchiveSession => {
-                self.unarchive_current_session();
-                None
-            }
 
             CommandEffect::ClearTranscript => self.guard_idle(
                 "Cannot clear transcript while the agent is busy.",
@@ -70,19 +71,6 @@ impl App {
             CommandEffect::ClearScreen(keep_turns) => {
                 self.clear_screen(keep_turns);
                 Some(AppAction::ClearScreen)
-            }
-
-            CommandEffect::OpenPalette
-            | CommandEffect::History(_)
-            | CommandEffect::OpenRewind { .. }
-            | CommandEffect::SystemMessage(_)
-            | CommandEffect::OpenHelp(_)
-            | CommandEffect::OpenOverlay(_)
-            | CommandEffect::OpenContext
-            | CommandEffect::OpenModePicker
-            | CommandEffect::OpenCodeBlockPicker(_) => {
-                self.apply_local_command_effect(effect);
-                None
             }
 
             CommandEffect::ListPeers => Some(AppAction::ListPeers),
@@ -245,18 +233,18 @@ impl App {
         self.usage.session_cost_micros = None;
     }
 
-    fn apply_local_command_effect(&mut self, effect: CommandEffect) {
+    fn apply_local_command_effect(&mut self, effect: LocalEffect) {
         match effect {
-            CommandEffect::OpenPalette => self.open_palette(),
-            CommandEffect::History(cmd) => self.apply_history_command(cmd),
-            CommandEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
-            CommandEffect::SystemMessage(msg) => self.push_system_message(msg),
-            CommandEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
-            CommandEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
-            CommandEffect::OpenContext => self.open_context_overlay(),
-            CommandEffect::OpenModePicker => self.open_mode_picker(),
-            CommandEffect::OpenCodeBlockPicker(blocks) => self.open_code_block_picker(blocks),
-            _ => {}
+            LocalEffect::UnarchiveSession => self.unarchive_current_session(),
+            LocalEffect::OpenPalette => self.open_palette(),
+            LocalEffect::History(cmd) => self.apply_history_command(cmd),
+            LocalEffect::OpenRewind { prefill } => self.open_rewind_picker(prefill),
+            LocalEffect::SystemMessage(msg) => self.push_system_message(msg),
+            LocalEffect::OpenHelp(query) => self.open_help_overlay(query.as_deref()),
+            LocalEffect::OpenOverlay(overlay) => self.open_overlay(overlay),
+            LocalEffect::OpenContext => self.open_context_overlay(),
+            LocalEffect::OpenModePicker => self.open_mode_picker(),
+            LocalEffect::OpenCodeBlockPicker(blocks) => self.open_code_block_picker(blocks),
         }
     }
 

@@ -24,7 +24,7 @@ pub(crate) fn normalize_pasted_text(text: String) -> String {
 /// `application/pdf`, `audio/*`, or `video/*`).
 #[must_use]
 pub(crate) fn parse_pasted_file_paths(text: &str) -> Vec<PathBuf> {
-    let Some(tokens) = tokenize_pasted_paths(text) else {
+    let Some(tokens) = super::split_shell_words(text) else {
         return Vec::new();
     };
     if tokens.is_empty() {
@@ -42,77 +42,6 @@ pub(crate) fn parse_pasted_file_paths(text: &str) -> Vec<PathBuf> {
         paths.push(path);
     }
     paths
-}
-
-fn tokenize_pasted_paths(text: &str) -> Option<Vec<String>> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut chars = text.chars().peekable();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut has_token = false;
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-        if in_double {
-            if ch == '"' {
-                in_double = false;
-            } else if ch == '\\'
-                && let Some(&next) = chars.peek()
-                && matches!(next, '"' | '\\')
-            {
-                _ = chars.next();
-                current.push(next);
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-
-        match ch {
-            '\'' => {
-                in_single = true;
-                has_token = true;
-            }
-            '"' => {
-                in_double = true;
-                has_token = true;
-            }
-            '\\' => {
-                has_token = true;
-                if let Some(escaped) = chars.next() {
-                    current.push(escaped);
-                } else {
-                    current.push('\\');
-                }
-            }
-            c if c.is_whitespace() => {
-                if has_token {
-                    tokens.push(std::mem::take(&mut current));
-                    has_token = false;
-                }
-            }
-            other => {
-                has_token = true;
-                current.push(other);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return None;
-    }
-    if has_token {
-        tokens.push(current);
-    }
-    Some(tokens)
 }
 
 fn parse_single_path_token(token: &str) -> Option<PathBuf> {
@@ -258,7 +187,7 @@ pub(crate) fn parse_missing_local_media_paths(text: &str) -> Vec<PathBuf> {
         return Vec::new();
     }
 
-    let Some(tokens) = tokenize_pasted_paths(text) else {
+    let Some(tokens) = super::split_shell_words(text) else {
         return Vec::new();
     };
     if tokens.is_empty() {

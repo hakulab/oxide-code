@@ -17,6 +17,7 @@ use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::config::MODEL_SWITCHING_UNAVAILABLE_MESSAGE;
 use ox_core::context::compute_agent_context_metadata;
+use ox_core::doctor::DoctorRunner;
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner};
 use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
@@ -32,14 +33,14 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 
 use super::actions::{
-    ensure_agent_session, persist_agent_turn_messages, rewind_agent_session,
-    set_agent_reasoning_effort, switch_agent_model, switch_agent_session,
+    copy_to_system_clipboard, ensure_agent_session, persist_agent_turn_messages,
+    rewind_agent_session, set_agent_reasoning_effort, switch_agent_model, switch_agent_session,
 };
 use super::terminal::{
     resume_terminal, set_terminal_mouse_capture, suspend_and_edit, suspend_and_resume,
 };
 use crate::app::App;
-use crate::doctor::DoctorRunner;
+use crate::clipboard::CopySummary;
 
 /// Opaque payload handed from [`PluginReloader::prepare`] to [`PluginReloader::apply`].
 pub struct PreparedPlugins(Box<dyn Any + Send>);
@@ -331,6 +332,8 @@ pub(super) trait RunnerHost<B: Backend> {
     fn set_mouse_capture(&mut self, _terminal: &mut Terminal<B>, _enabled: bool) -> Result<()> {
         Ok(())
     }
+
+    fn copy_to_clipboard(&mut self, text: &str) -> io::Result<CopySummary>;
 
     fn on_auto_compacted(&mut self, _app: &mut App) {}
 
@@ -634,6 +637,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         enabled: bool,
     ) -> Result<()> {
         set_terminal_mouse_capture(terminal, enabled).map_err(Into::into)
+    }
+
+    fn copy_to_clipboard(&mut self, text: &str) -> io::Result<CopySummary> {
+        copy_to_system_clipboard(text)
     }
 
     fn on_auto_compacted(&mut self, app: &mut App) {

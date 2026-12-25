@@ -35,14 +35,14 @@ use self::actions::{
     spawn_plugin_command, start_mailbox_turn, switch_agent_session, write_file_and_report,
 };
 #[cfg(test)]
-use self::events::{FRAME_INTERVAL, handle_agent_event};
+use self::events::{FRAME_INTERVAL, handle_agent_event, handle_notice_expiry, prepare_and_render};
 use self::events::{
-    apply_statusline_result, drain_btw_events, drain_side_events,
+    apply_statusline_result, drain_btw_events, drain_side_events, flush_pending_injected_shells,
     flush_plugin_view_resize_debounce, handle_agent_select, handle_background_event,
-    handle_mailbox_notify, handle_notice_expiry, handle_optional_event, handle_plugin_hint_event,
-    handle_plugin_task_select, handle_signal_event, handle_team_select, handle_terminal_select,
-    idle_compaction_deadline, next_agent_event, next_from_rx, next_spinner_tick,
-    notice_expiry_deadline, prepare_and_render, prune_injected_peer_mail,
+    handle_mailbox_notify, handle_notice_expiry_select, handle_optional_event,
+    handle_plugin_hint_event, handle_plugin_task_select, handle_signal_event, handle_team_select,
+    handle_terminal_select, idle_compaction_deadline, next_agent_event, next_from_rx,
+    next_spinner_tick, notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
     reconcile_persisted_history_after_incomplete_turn, schedule_agent_redraw, sleep_until_optional,
     wait_for_mailbox_notify,
 };
@@ -204,18 +204,12 @@ where
     tokio::pin!(redraw_timer);
 
     loop {
-        prepare_and_render(
-            terminal,
-            app,
-            &mut state.refresher,
-            state.terminal_size.0,
-            &mut state.spinner_tick,
-            &mut state.redraw,
-        )?;
-        if app.should_quit() {
+        if matches!(
+            prepare_loop_iteration(terminal, app, &mut state, &mut host).await?,
+            LoopControl::Break
+        ) {
             break;
         }
-        state.prompt_wait.sync(app, &mut host);
 
         let statusline_debounce = state.refresher.debounce_deadline();
         let notice_deadline = notice_expiry_deadline(app);
@@ -303,7 +297,9 @@ where
             }
 
             () = sleep_until_optional(notice_deadline.map(|(at, _)| at)), if notice_deadline.is_some() => {
-                handle_notice_expiry(app, notice_deadline, &mut state.redraw);
+                if matches!(handle_notice_expiry_select(terminal, app, &mut state, &mut host, notice_deadline).await?, LoopControl::Break) {
+                    break;
+                }
             }
 
             () = sleep_until_optional(idle_compact_deadline), if idle_compact_deadline.is_some() => {

@@ -398,8 +398,10 @@ impl App {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() {
+                    state
+                        .scroll
+                        .scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
                 }
                 None
             }
@@ -543,7 +545,9 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                    state
+                        .scroll
+                        .scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
                 }
                 None
             }

@@ -66,18 +66,10 @@ pub enum PluginCmd {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandEffect {
-    Quit,
-    ArchiveSession,
+pub enum LocalEffect {
     UnarchiveSession,
-    ClearTranscript,
-    /// Hides earlier turns without clearing history, keeping an optional number of recent turns.
-    ClearScreen(Option<usize>),
     OpenPalette,
     History(HistoryCmd),
-    ListPeers,
-    /// `Some(session_id)` switches directly, and `None` opens the session picker.
-    OpenResume(Option<String>),
     OpenRewind {
         /// Prefill the input composer with the rewound turn's prompt.
         prefill: bool,
@@ -85,6 +77,22 @@ pub enum CommandEffect {
     SystemMessage(String),
     OpenHelp(Option<String>),
     OpenOverlay(Overlay),
+    OpenContext,
+    OpenModePicker,
+    OpenCodeBlockPicker(Vec<CodeBlockSnippet>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandEffect {
+    Local(LocalEffect),
+    Quit,
+    ArchiveSession,
+    ClearTranscript,
+    /// Hides earlier turns without clearing history, keeping an optional number of recent turns.
+    ClearScreen(Option<usize>),
+    ListPeers,
+    /// `Some(session_id)` switches directly, and `None` opens the session picker.
+    OpenResume(Option<String>),
     SubmitPrompt {
         text: String,
         loaded_skills: Vec<String>,
@@ -102,7 +110,6 @@ pub enum CommandEffect {
     Compact(Option<String>),
     /// Request a read-only session recap card without mutating conversation history.
     Recap,
-    OpenContext,
     /// `Some(name)` switches directly, and `None` opens the model picker.
     Model(Option<String>),
     /// `Some(name)` switches directly, and `None` opens the live-preview theme picker.
@@ -110,9 +117,7 @@ pub enum CommandEffect {
     /// `Some(level)` sets directly, and `None` opens the effort picker.
     Effort(Option<ReasoningEffort>),
     SetSessionMode(SessionMode),
-    OpenModePicker,
     CopyToClipboard(String),
-    OpenCodeBlockPicker(Vec<CodeBlockSnippet>),
     WriteFile {
         path: PathBuf,
         content: String,
@@ -123,6 +128,12 @@ pub enum CommandEffect {
         command: String,
         args: String,
     },
+}
+
+impl CommandEffect {
+    pub(crate) fn system_message(msg: impl Into<String>) -> Self {
+        Self::Local(LocalEffect::SystemMessage(msg.into()))
+    }
 }
 
 type CommandHandler = Arc<dyn Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync>;
@@ -258,7 +269,7 @@ impl CommandRegistry {
                         loaded_skills: vec![skill_name.clone()],
                     },
 
-                    Err(err) => CommandEffect::SystemMessage(format!(
+                    Err(err) => CommandEffect::system_message(format!(
                         "failed to load skill `{skill_name}`: {err}"
                     )),
                 },
@@ -300,7 +311,7 @@ impl CommandRegistry {
         if let Some(effect) = self.dispatch_with_prefix(name, args, prefix, ctx) {
             Some(effect)
         } else {
-            Some(CommandEffect::SystemMessage(format!(
+            Some(CommandEffect::system_message(format!(
                 "unknown command: {prefix}{name} (try {prefix}help)"
             )))
         }
@@ -330,7 +341,7 @@ impl CommandRegistry {
         match resolve_plugin_suffix(name, self.commands.values().map(|cmd| (&cmd.spec, cmd))) {
             PluginSuffixMatch::Unique(single) => Some((single.handler)(args, ctx)),
             PluginSuffixMatch::None => None,
-            PluginSuffixMatch::Ambiguous(matches) => Some(CommandEffect::SystemMessage(
+            PluginSuffixMatch::Ambiguous(matches) => Some(CommandEffect::system_message(
                 format_ambiguous_command_error(prefix, name, &matches),
             )),
         }

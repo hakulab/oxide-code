@@ -115,22 +115,6 @@ impl PluginViewState {
         self.invoke_action(args)
     }
 
-    pub(crate) fn scroll_by(&self, lines: u16, up: bool) {
-        self.scroll.scroll_by(lines, up);
-    }
-
-    pub(crate) fn page_step(&self) -> u16 {
-        self.scroll.page_scroll_step()
-    }
-
-    pub(crate) fn scroll_to_top(&self) {
-        self.scroll.scroll_to_top();
-    }
-
-    pub(crate) fn scroll_to_bottom(&self) {
-        self.scroll.scroll_to_bottom();
-    }
-
     #[must_use]
     fn needs_resize_refresh(&self, viewport: (u16, u16)) -> bool {
         self.requested_viewport.unwrap_or(self.rendered_viewport) != viewport
@@ -158,8 +142,8 @@ impl App {
         viewport: (u16, u16),
     ) {
         if view.tabs.is_empty()
-            || self.active_permission.is_some()
-            || !self.queued_permissions.is_empty()
+            || self.permissions.active.is_some()
+            || !self.permissions.queued.is_empty()
         {
             return;
         }
@@ -238,7 +222,7 @@ impl App {
     }
 
     /// Drops stale generations or mismatched views, returning `false`. Preserves `active_tab` and
-    /// clamps `scroll_offset`.
+    /// clamps `scroll`.
     pub fn apply_plugin_view_resize(
         &mut self,
         plugin_name: &str,
@@ -333,51 +317,12 @@ impl App {
                 Some(state.refresh_action())
             }
 
-            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    state.scroll_by(1, false);
+            _ => {
+                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref() {
+                    _ = state.scroll.handle_scroll_key(key, true);
                 }
                 None
             }
-
-            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    state.scroll_by(1, true);
-                }
-                None
-            }
-
-            (KeyCode::PageDown, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    let step = state.page_step();
-                    state.scroll_by(step, false);
-                }
-                None
-            }
-
-            (KeyCode::PageUp, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    let step = state.page_step();
-                    state.scroll_by(step, true);
-                }
-                None
-            }
-
-            (KeyCode::Home, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    state.scroll_to_top();
-                }
-                None
-            }
-
-            (KeyCode::End, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
-                    state.scroll_to_bottom();
-                }
-                None
-            }
-
-            _ => None,
         }
     }
 }

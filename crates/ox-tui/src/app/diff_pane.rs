@@ -299,35 +299,10 @@ impl App {
                 Some(self.toggle_diff_scope())
             }
             (KeyCode::Char('r'), KeyModifiers::NONE) => Some(self.request_diff_refresh(true)),
-            (KeyCode::Up, KeyModifiers::NONE | KeyModifiers::SHIFT)
-            | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                self.diff_pane.scroll.scroll_by(1, true);
+            _ => {
+                _ = self.diff_pane.scroll.handle_scroll_key(key, true);
                 None
             }
-            (KeyCode::Down, KeyModifiers::NONE | KeyModifiers::SHIFT)
-            | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                self.diff_pane.scroll.scroll_by(1, false);
-                None
-            }
-            (KeyCode::PageUp, _) => {
-                let step = self.diff_pane.scroll.page_scroll_step();
-                self.diff_pane.scroll.scroll_by(step, true);
-                None
-            }
-            (KeyCode::PageDown, _) => {
-                let step = self.diff_pane.scroll.page_scroll_step();
-                self.diff_pane.scroll.scroll_by(step, false);
-                None
-            }
-            (KeyCode::Home, _) | (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                self.diff_pane.scroll.scroll_to_top();
-                None
-            }
-            (KeyCode::End, _) | (KeyCode::Char('G'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.diff_pane.scroll.scroll_to_bottom();
-                None
-            }
-            _ => None,
         }
     }
 }

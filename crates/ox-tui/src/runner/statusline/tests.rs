@@ -152,7 +152,7 @@ async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
     drop(closed_rx);
     refresher.worker_tx = Some(closed_tx);
     refresher.spawn_worker = spawn_stub_worker;
-    let default_app = test_app();
+    let default_app = test_app().with_statusline(StatusLineConfig::default());
     refresher.poll_refresh(&default_app, 80);
     assert!(refresher.in_flight);
     let respawned = refresher.result_rx.recv().await.expect("stub worker reply");

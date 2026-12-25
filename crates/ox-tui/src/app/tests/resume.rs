@@ -864,3 +864,46 @@ fn recent_sessions_excludes_child_and_fork_sessions_so_roots_are_not_crowded_out
         .collect();
     assert_eq!(recent_ids, vec!["root-3", "root-2", "root-1"]);
 }
+
+#[test]
+fn resume_cwd_filter_normalizes_symlinks_and_trailing_slashes() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let real_proj = dir.path().join("real-proj");
+    let link_proj = dir.path().join("link-proj");
+    let other_proj = dir.path().join("other-proj");
+    std::fs::create_dir(&real_proj).expect("create real proj");
+    std::fs::create_dir(&other_proj).expect("create other proj");
+    std::os::unix::fs::symlink(&real_proj, &link_proj).expect("create symlink");
+
+    let real_str = ox_core::session::SessionStore::normalize_working_dir(
+        real_proj.to_str().expect("utf8 path"),
+    );
+    let other_str = ox_core::session::SessionStore::normalize_working_dir(
+        other_proj.to_str().expect("utf8 path"),
+    );
+    let link_with_slash = format!("{}/", link_proj.display());
+
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-real")
+            .title("Real project")
+            .working_dir(&real_str),
+        SessionSeed::new("s-other")
+            .title("Other project")
+            .working_dir(&other_str),
+    ]);
+    app = app.with_cwd(&link_with_slash);
+
+    type_text(&mut app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    let visible_ids: Vec<&str> = resume_state(&app)
+        .filtered_sessions(app.cwd())
+        .into_iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(
+        visible_ids,
+        vec!["s-real"],
+        "symlinked cwd with trailing slash must match canonicalized session working_dir"
+    );
+}

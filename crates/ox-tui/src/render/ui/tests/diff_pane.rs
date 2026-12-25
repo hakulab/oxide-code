@@ -216,7 +216,9 @@ fn narrow_terminal_renders_diff_pane_fullscreen_and_hides_to_header_badge_on_esc
 
 #[test]
 fn narrow_diff_pane_renders_notice_bar_and_handles_tiny_height() {
-    let mut app = test_app().with_messages(vec![Message::user("main msg")]);
+    let mut app = test_app()
+        .with_statusline(crate::StatusLineConfig::default())
+        .with_messages(vec![Message::user("main msg")]);
     app.set_statusline_lines(parse_ansi_lines(["status-row"]));
     _ = app.open_diff_pane(true);
     app.set_diff_snapshot(sample_snapshot(DiffScope::WorkingTree));

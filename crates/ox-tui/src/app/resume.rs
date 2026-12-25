@@ -109,6 +109,9 @@ impl ResumeState {
     /// case-insensitive substring search with dimmed ancestors and omits epoch rows.
     #[must_use]
     pub fn visible_rows<'a>(&'a self, cwd: Option<&str>) -> Vec<ResumeRow<'a>> {
+        let normalized_cwd = (!self.all_projects)
+            .then(|| cwd.map(SessionStore::normalize_working_dir))
+            .flatten();
         let effectively_archived = effective_archived_flags(&self.sessions);
         let scoped_indices: Vec<usize> = self
             .sessions
@@ -116,7 +119,10 @@ impl ResumeState {
             .enumerate()
             .filter(|&(idx, session)| {
                 self.matches_archive_filter(effectively_archived[idx])
-                    && (self.all_projects || cwd.is_none_or(|dir| session.working_dir == dir))
+                    && (self.all_projects
+                        || normalized_cwd
+                            .as_deref()
+                            .is_none_or(|dir| session.working_dir == dir))
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -124,9 +130,9 @@ impl ResumeState {
             return Vec::new();
         }
 
-        let scoped_summaries: Vec<SessionSummary> = scoped_indices
+        let scoped_summaries: Vec<&SessionSummary> = scoped_indices
             .iter()
-            .map(|&idx| self.sessions[idx].clone())
+            .map(|&idx| &self.sessions[idx])
             .collect();
         let tree = build_session_tree(&scoped_summaries);
 
@@ -606,12 +612,18 @@ impl ResumeState {
         _ = self.expanded_sessions.remove(&id);
         _ = self.cached_epochs.remove(&id);
 
-        let remaining = self.visible_rows(cwd).len();
-        if remaining == 0 {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(remaining - 1);
-        }
+        let (remaining, selected_target) = {
+            let rows = self.visible_rows(cwd);
+            let len = rows.len();
+            let next_selected = if len == 0 {
+                0
+            } else {
+                self.selected.min(len - 1)
+            };
+            let target = rows.get(next_selected).map(preview_target_for_row);
+            (next_selected, target)
+        };
+        self.selected = remaining;
 
         let preview_deleted = match &self.preview_target {
             Some(ResumePreviewTarget::Session(sid)) => sid == &id,
@@ -623,7 +635,7 @@ impl ResumeState {
             self.preview_entries.clear();
             self.preview_scroll.reset();
         }
-        self.refresh_preview(cwd, store);
+        self.apply_preview_target(selected_target, store);
     }
 
     pub(super) fn move_selection(
@@ -632,9 +644,14 @@ impl ResumeState {
         cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) {
-        let visible_len = self.visible_rows(cwd).len();
-        self.selected = clamp_move(self.selected, delta, visible_len);
-        self.refresh_preview(cwd, store);
+        let (next_selected, selected_target) = {
+            let rows = self.visible_rows(cwd);
+            let next = clamp_move(self.selected, delta, rows.len());
+            let target = rows.get(next).map(preview_target_for_row);
+            (next, target)
+        };
+        self.selected = next_selected;
+        self.apply_preview_target(selected_target, store);
     }
 
     pub(super) fn select_row(
@@ -643,12 +660,16 @@ impl ResumeState {
         cwd: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) -> bool {
-        if idx >= self.visible_rows(cwd).len() {
-            return false;
-        }
+        let selected_target = {
+            let rows = self.visible_rows(cwd);
+            let Some(row) = rows.get(idx) else {
+                return false;
+            };
+            Some(preview_target_for_row(row))
+        };
         self.notice = None;
         self.selected = idx;
-        self.refresh_preview(cwd, store);
+        self.apply_preview_target(selected_target, store);
         true
     }
 
@@ -678,7 +699,10 @@ impl ResumeState {
                             None
                         }
                     } else if idx + 1 < rows.len() && rows[idx + 1].parent_row() == Some(idx) {
-                        Some(RightAction::Select(idx + 1))
+                        Some(RightAction::Select(
+                            idx + 1,
+                            preview_target_for_row(&rows[idx + 1]),
+                        ))
                     } else {
                         None
                     }
@@ -697,9 +721,9 @@ impl ResumeState {
                     self.ensure_epochs_loaded(&id, store);
                 }
             }
-            Some(RightAction::Select(next)) => {
+            Some(RightAction::Select(next, target)) => {
                 self.selected = next;
-                self.refresh_preview(cwd, store);
+                self.apply_preview_target(Some(target), store);
             }
             None => {}
         }
@@ -722,10 +746,15 @@ impl ResumeState {
                     if *expanded && self.query.is_empty() {
                         Some(LeftAction::Collapse(summary.id.clone()))
                     } else {
-                        parent_row.map(LeftAction::Select)
+                        parent_row.map(|parent| {
+                            LeftAction::Select(parent, preview_target_for_row(&rows[parent]))
+                        })
                     }
                 }
-                ResumeRow::Epoch { parent_row, .. } => Some(LeftAction::Select(*parent_row)),
+                ResumeRow::Epoch { parent_row, .. } => Some(LeftAction::Select(
+                    *parent_row,
+                    preview_target_for_row(&rows[*parent_row]),
+                )),
             }
         };
 
@@ -733,9 +762,9 @@ impl ResumeState {
             Some(LeftAction::Collapse(id)) => {
                 _ = self.expanded_sessions.remove(&id);
             }
-            Some(LeftAction::Select(parent_idx)) => {
+            Some(LeftAction::Select(parent_idx, target)) => {
                 self.selected = parent_idx;
-                self.refresh_preview(cwd, store);
+                self.apply_preview_target(Some(target), store);
             }
             None => {}
         }
@@ -925,13 +954,18 @@ impl ResumeState {
         }
         self.notice = None;
 
-        let remaining = self.visible_rows(cwd).len();
-        if remaining == 0 {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(remaining - 1);
-        }
-        self.refresh_preview(cwd, store);
+        let (next_selected, selected_target) = {
+            let rows = self.visible_rows(cwd);
+            let next = if rows.is_empty() {
+                0
+            } else {
+                self.selected.min(rows.len() - 1)
+            };
+            let target = rows.get(next).map(preview_target_for_row);
+            (next, target)
+        };
+        self.selected = next_selected;
+        self.apply_preview_target(selected_target, store);
     }
 
     pub(super) fn request_delete(&mut self, cwd: Option<&str>, active_session_id: Option<&str>) {
@@ -949,17 +983,15 @@ impl ResumeState {
     }
 
     fn refresh_preview(&mut self, cwd: Option<&str>, store: Option<&Arc<Mutex<SessionStore>>>) {
-        let selected_target = match self.selected_row(cwd) {
-            Some(ResumeRow::Session { summary, .. }) => {
-                Some(ResumePreviewTarget::Session(summary.id.clone()))
-            }
-            Some(ResumeRow::Epoch { session, epoch, .. }) => Some(ResumePreviewTarget::Epoch {
-                session_id: session.id.clone(),
-                epoch_index: epoch.epoch_index,
-            }),
-            None => None,
-        };
+        let selected_target = self.selected_row(cwd).as_ref().map(preview_target_for_row);
+        self.apply_preview_target(selected_target, store);
+    }
 
+    fn apply_preview_target(
+        &mut self,
+        selected_target: Option<ResumePreviewTarget>,
+        store: Option<&Arc<Mutex<SessionStore>>>,
+    ) {
         if self.preview_target == selected_target {
             return;
         }
@@ -1143,12 +1175,22 @@ fn emit_search_rows<'a>(
 
 enum RightAction {
     Expand { id: String, has_compactions: bool },
-    Select(usize),
+    Select(usize, ResumePreviewTarget),
 }
 
 enum LeftAction {
     Collapse(String),
-    Select(usize),
+    Select(usize, ResumePreviewTarget),
+}
+
+fn preview_target_for_row(row: &ResumeRow<'_>) -> ResumePreviewTarget {
+    match row {
+        ResumeRow::Session { summary, .. } => ResumePreviewTarget::Session(summary.id.clone()),
+        ResumeRow::Epoch { session, epoch, .. } => ResumePreviewTarget::Epoch {
+            session_id: session.id.clone(),
+            epoch_index: epoch.epoch_index,
+        },
+    }
 }
 
 fn fork_epoch_action(session: &SessionSummary, epoch: &SessionEpoch) -> AppAction {
@@ -1273,7 +1315,6 @@ impl App {
             ResumeOutcome::Close => {
                 _ = self.take_fullscreen();
                 self.last_click = None;
-                self.refresh_recent_sessions();
                 None
             }
             ResumeOutcome::Action(action) => {

@@ -14,7 +14,8 @@ use tokio::sync::mpsc;
 
 use crate::app::{App, CodeBlockId};
 use crate::clipboard::{
-    ClipboardContent, copy_to_clipboard, is_ssh_session, read_clipboard, write_local_clipboard,
+    ClipboardContent, CopySummary, copy_to_clipboard, is_ssh_session, read_clipboard,
+    write_local_clipboard,
 };
 use crate::diff::{DiffScope, load_diff_snapshot};
 use crate::notices::{Notice, NoticeSeverity};
@@ -65,6 +66,7 @@ pub(super) fn handle_run_shell_action<B: Backend, H: RunnerHost<B>>(
         ctx.app,
         &ctx.state.background_tx,
         ctx.state.shell_cancel.child_token(),
+        ctx.state.session_generation,
         command,
         inject,
     );
@@ -74,6 +76,7 @@ fn spawn_shell_command(
     app: &App,
     tx: &mpsc::UnboundedSender<BackgroundEvent>,
     cancel: CancellationToken,
+    session_generation: u64,
     command: String,
     inject: bool,
 ) {
@@ -81,12 +84,16 @@ fn spawn_shell_command(
     let tx = tx.clone();
     tokio::spawn(async move {
         let (output, exit_code) =
-            run_local_shell_command_with_cancel(&command, cwd.as_deref(), cancel).await;
+            run_local_shell_command_with_cancel(&command, cwd.as_deref(), cancel.clone()).await;
+        if cancel.is_cancelled() {
+            return;
+        }
         _ = tx.send(BackgroundEvent::ShellCommand(ShellCommandOutcome {
             command,
             output,
             exit_code,
             inject,
+            session_generation,
         }));
     });
 }
@@ -156,8 +163,8 @@ pub(in crate::runner) fn format_shell_output(stdout: &[u8], stderr: &[u8]) -> St
     text
 }
 
-pub(super) fn copy_and_report(app: &mut App, text: &str, copied_block: Option<CodeBlockId>) {
-    copy_and_report_to(app, &mut io::stdout(), text, copied_block);
+pub(in crate::runner) fn copy_to_system_clipboard(text: &str) -> io::Result<CopySummary> {
+    let summary = copy_to_clipboard(&mut io::stdout(), text)?;
     if !is_ssh_session() {
         let generation = CLIPBOARD_WRITE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
         let owned = text.to_owned();
@@ -170,15 +177,34 @@ pub(super) fn copy_and_report(app: &mut App, text: &str, copied_block: Option<Co
             );
         });
     }
+    Ok(summary)
 }
 
+pub(super) fn handle_copy_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    text: &str,
+    copied_block: Option<CodeBlockId>,
+) {
+    let result = ctx.host.copy_to_clipboard(text);
+    report_copy_result(ctx.app, result, copied_block);
+}
+
+#[cfg(test)]
 pub(in crate::runner) fn copy_and_report_to<W: io::Write>(
     app: &mut App,
     writer: &mut W,
     text: &str,
     copied_block: Option<CodeBlockId>,
 ) {
-    let (severity, msg) = match copy_to_clipboard(writer, text) {
+    report_copy_result(app, copy_to_clipboard(writer, text), copied_block);
+}
+
+fn report_copy_result(
+    app: &mut App,
+    result: io::Result<CopySummary>,
+    copied_block: Option<CodeBlockId>,
+) {
+    let (severity, msg) = match result {
         Ok(summary) => {
             if let Some(block) = copied_block {
                 app.mark_code_block_copied(block);
@@ -359,14 +385,20 @@ mod tests {
         current_gen.store(2, Ordering::Release);
         let gen_stale = Arc::clone(&current_gen);
         let lock_stale = Arc::clone(&lock);
+        let (waiter_ready_tx, waiter_ready_rx) = mpsc::channel();
         let stale_ran_body = Arc::new(AtomicU64::new(0));
         let stale_ran_body_clone = Arc::clone(&stale_ran_body);
         let waiter = thread::spawn(move || {
+            waiter_ready_tx.send(()).expect("signal waiter entering");
             write_local_clipboard_if_current(&gen_stale, &lock_stale, 2, || {
                 stale_ran_body_clone.fetch_add(1, Ordering::Relaxed);
             })
         });
 
+        waiter_ready_rx
+            .recv()
+            .expect("waiter entered before superseding generation");
+        thread::yield_now();
         current_gen.store(3, Ordering::Release);
         release_tx.send(()).expect("release holder");
 

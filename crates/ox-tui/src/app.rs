@@ -21,7 +21,7 @@ mod types;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
@@ -32,6 +32,7 @@ use ox_core::agent::{DetachHandle, SteeringMessage, SteeringSender};
 use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::context::AgentContextMetadata;
+use ox_core::doctor::DoctorRunner;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::permissions::{
@@ -86,7 +87,6 @@ pub use self::types::{
 pub(crate) use self::types::{
     CachedEntryViewerLines, EntryViewerCacheKey, PendingCompact, PluginLoadKind, ViewerLinesCache,
 };
-use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
 use crate::input::history::HistoryStore;
@@ -129,35 +129,67 @@ pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
     &BUILTIN_CATALOG
 }
 
-struct DebugModelResolver(Arc<ConfigModelResolver>);
+struct DebugOpaque<T: ?Sized>(Arc<T>);
 
-impl fmt::Debug for DebugModelResolver {
+impl<T: ?Sized> fmt::Debug for DebugOpaque<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ConfigModelResolver")
+        f.write_str(std::any::type_name::<T>())
     }
 }
 
-struct DebugPluginReloader(Arc<dyn PluginReloader>);
+#[derive(Debug)]
+struct ThemeState {
+    theme: Theme,
+    active_name: String,
+    dir: Option<PathBuf>,
+    dir_is_config_local: bool,
+    tui_layers: Option<TuiOverrideLayers>,
+}
 
-impl fmt::Debug for DebugPluginReloader {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("PluginReloader")
+impl Default for ThemeState {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            active_name: Theme::builtin_names()[0].to_owned(),
+            dir: None,
+            dir_is_config_local: true,
+            tui_layers: None,
+        }
     }
 }
 
-struct DebugDoctorRunner(Arc<dyn DoctorRunner>);
-
-impl fmt::Debug for DebugDoctorRunner {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DoctorRunner")
-    }
+#[derive(Debug, Default)]
+struct PluginRuntimeState {
+    hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+    task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+    restarting: Vec<PluginRestartStatus>,
+    reloading: BTreeSet<String>,
+    restarting_services: BTreeSet<(String, String)>,
+    unavailable: BTreeMap<String, Option<String>>,
+    reloader: Option<DebugOpaque<dyn PluginReloader>>,
+    startup_load: bool,
+    load_kind: Option<PluginLoadKind>,
 }
 
-struct DebugTeamHandle(Arc<TeamHandle>);
+#[derive(Debug)]
+struct PermissionQueue {
+    rx: Option<PermissionRequestReceiver>,
+    cache: Arc<SessionPermissionCache>,
+    active: Option<(u64, PendingPermissionRequest)>,
+    queued: VecDeque<PendingPermissionRequest>,
+    next_id: u64,
+}
 
-impl fmt::Debug for DebugTeamHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("TeamHandle")
+impl Default for PermissionQueue {
+    fn default() -> Self {
+        Self {
+            rx: None,
+            cache: Arc::new(SessionPermissionCache::new()),
+            active: None,
+            queued: VecDeque::new(),
+            next_id: 1,
+        }
     }
 }
 
@@ -169,15 +201,12 @@ pub struct App {
     statusline: StatuslineState,
     usage: UsageState,
     activity: ActivityState,
-    theme: Theme,
-    active_theme_name: String,
-    themes_dir: Option<PathBuf>,
-    themes_dir_is_config_local: bool,
+    theme_state: ThemeState,
     tui_config: Box<TuiConfig>,
-    tui_layers: Option<TuiOverrideLayers>,
     keymap: Keymap,
     pending_chord: Option<PendingChord>,
     pending_quit: Option<PendingQuit>,
+    pending_actions: VecDeque<AppAction>,
     commands: CommandRegistry,
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
@@ -192,33 +221,19 @@ pub struct App {
     tasks: BackgroundTaskStripState,
     notices: NoticeCenter,
     hint_engine: HintEngine,
-    plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
-    plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
-    plugin_task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+    plugins: PluginRuntimeState,
     team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
-    restarting_plugins: Vec<PluginRestartStatus>,
-    reloading_plugins: BTreeSet<String>,
-    restarting_services: BTreeSet<(String, String)>,
-    unavailable_plugins: BTreeSet<String>,
-    unavailable_plugin_reasons: HashMap<String, String>,
-    model_resolver: Option<DebugModelResolver>,
-    plugin_reloader: Option<DebugPluginReloader>,
-    doctor_runner: Option<DebugDoctorRunner>,
+    model_resolver: Option<DebugOpaque<ConfigModelResolver>>,
+    doctor_runner: Option<DebugOpaque<dyn DoctorRunner>>,
     doctor: DoctorInspectorState,
-    startup_plugin_load: bool,
-    plugin_load_kind: Option<PluginLoadKind>,
     pending_submit: Option<PendingSubmit>,
     pending_compact: Option<PendingCompact>,
-    permission_rx: Option<PermissionRequestReceiver>,
-    permission_cache: Arc<SessionPermissionCache>,
+    permissions: PermissionQueue,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
-    team: Option<DebugTeamHandle>,
+    team: Option<DebugOpaque<TeamHandle>>,
     active_detach: Option<DetachHandle>,
     peer_handle: Option<Box<PeerSessionHandle>>,
-    active_permission: Option<(u64, PendingPermissionRequest)>,
-    queued_permissions: VecDeque<PendingPermissionRequest>,
-    next_permission_id: u64,
     hit_map: RefCell<HitMap>,
     screen_snapshot: RefCell<Buffer>,
     mouse_gesture: MouseGesture,
@@ -237,15 +252,12 @@ impl App {
             statusline: StatuslineState::default(),
             usage: UsageState::default(),
             activity: ActivityState::default(),
-            theme: Theme::default(),
-            active_theme_name: Theme::builtin_names()[0].to_owned(),
-            themes_dir: None,
-            themes_dir_is_config_local: true,
+            theme_state: ThemeState::default(),
             tui_config,
-            tui_layers: None,
             keymap: Keymap::default(),
             pending_chord: None,
             pending_quit: None,
+            pending_actions: VecDeque::new(),
             commands: CommandRegistry::with_builtins(),
             overlay: None,
             fullscreen: None,
@@ -260,33 +272,19 @@ impl App {
             tasks: BackgroundTaskStripState::default(),
             notices: NoticeCenter::new(),
             hint_engine,
-            plugin_hint_rx: None,
-            plugin_lifecycle_rx: None,
-            plugin_task_event_rx: None,
+            plugins: PluginRuntimeState::default(),
             team_event_rx: None,
-            restarting_plugins: Vec::new(),
-            reloading_plugins: BTreeSet::new(),
-            restarting_services: BTreeSet::new(),
-            unavailable_plugins: BTreeSet::new(),
-            unavailable_plugin_reasons: HashMap::new(),
             model_resolver: None,
-            plugin_reloader: None,
             doctor_runner: None,
             doctor: DoctorInspectorState::default(),
-            startup_plugin_load: false,
-            plugin_load_kind: None,
             pending_submit: None,
             pending_compact: None,
-            permission_rx: None,
-            permission_cache: Arc::new(SessionPermissionCache::new()),
+            permissions: PermissionQueue::default(),
             mailbox: None,
             mailbox_notify: None,
             team: None,
             active_detach: None,
             peer_handle: None,
-            active_permission: None,
-            queued_permissions: VecDeque::new(),
-            next_permission_id: 1,
             hit_map: RefCell::new(HitMap::default()),
             screen_snapshot: RefCell::new(Buffer::empty(Rect::ZERO)),
             mouse_gesture: MouseGesture::Idle,
@@ -309,7 +307,7 @@ impl App {
 
     #[must_use]
     pub fn with_model_resolver(mut self, resolver: Arc<ConfigModelResolver>) -> Self {
-        self.model_resolver = Some(DebugModelResolver(resolver));
+        self.model_resolver = Some(DebugOpaque(resolver));
         self
     }
 
@@ -497,7 +495,7 @@ impl App {
     pub(crate) const fn visible_session_mode(&self) -> Option<SessionMode> {
         let mode = self.session.session_mode;
         if matches!(mode, SessionMode::Manual)
-            && matches!(self.plugin_load_kind, Some(PluginLoadKind::Startup))
+            && matches!(self.plugins.load_kind, Some(PluginLoadKind::Startup))
             && !self.user_selected_session_mode()
         {
             None
@@ -608,24 +606,24 @@ impl App {
 
     #[must_use]
     pub fn with_doctor_runner(mut self, runner: Arc<dyn DoctorRunner>) -> Self {
-        self.doctor_runner = Some(DebugDoctorRunner(runner));
+        self.doctor_runner = Some(DebugOpaque(runner));
         self
     }
 
     #[must_use]
     pub const fn with_startup_plugin_load(mut self, enabled: bool) -> Self {
-        self.startup_plugin_load = enabled;
+        self.plugins.startup_load = enabled;
         self
     }
 
     #[must_use]
     pub const fn needs_startup_plugin_load(&self) -> bool {
-        self.startup_plugin_load
+        self.plugins.startup_load
     }
 
     pub(crate) const fn take_startup_plugin_load(&mut self) -> bool {
-        let pending = self.startup_plugin_load;
-        self.startup_plugin_load = false;
+        let pending = self.plugins.startup_load;
+        self.plugins.startup_load = false;
         pending
     }
 
@@ -673,18 +671,18 @@ impl App {
 
     #[must_use]
     pub fn with_permission_receiver(mut self, rx: PermissionRequestReceiver) -> Self {
-        self.permission_rx = Some(rx);
+        self.permissions.rx = Some(rx);
         self
     }
 
     #[must_use]
     pub fn with_permission_cache(mut self, cache: Arc<SessionPermissionCache>) -> Self {
-        self.permission_cache = cache;
+        self.permissions.cache = cache;
         self
     }
 
     pub fn clear_permission_cache(&self) {
-        self.permission_cache.clear();
+        self.permissions.cache.clear();
     }
 
     #[must_use]
@@ -705,7 +703,7 @@ impl App {
 
     #[must_use]
     pub fn with_team(mut self, team: Arc<TeamHandle>) -> Self {
-        self.team = Some(DebugTeamHandle(team));
+        self.team = Some(DebugOpaque(team));
         self
     }
 
@@ -769,25 +767,25 @@ impl App {
 
     #[must_use]
     pub fn with_theme(mut self, theme: Theme) -> Self {
-        self.theme = theme;
+        self.theme_state.theme = theme;
         self
     }
 
     #[must_use]
     pub fn with_theme_name(mut self, name: impl Into<String>) -> Self {
-        self.active_theme_name = name.into();
+        self.theme_state.active_name = name.into();
         self
     }
 
     #[must_use]
     pub fn with_themes_dir(mut self, dir: Option<PathBuf>) -> Self {
-        self.themes_dir = dir;
+        self.theme_state.dir = dir;
         self
     }
 
     #[must_use]
     pub const fn with_themes_dir_config_local(mut self, is_config_local: bool) -> Self {
-        self.themes_dir_is_config_local = is_config_local;
+        self.theme_state.dir_is_config_local = is_config_local;
         self
     }
 
@@ -808,7 +806,7 @@ impl App {
 
     #[must_use]
     pub fn with_tui_layers(mut self, preset: Option<toml::Table>, user_tui: toml::Table) -> Self {
-        self.tui_layers = Some(TuiOverrideLayers { preset, user_tui });
+        self.theme_state.tui_layers = Some(TuiOverrideLayers { preset, user_tui });
         self
     }
 
@@ -955,7 +953,7 @@ impl App {
     }
 
     pub fn take_permission_receiver(&mut self) -> Option<PermissionRequestReceiver> {
-        self.permission_rx.take()
+        self.permissions.rx.take()
     }
 }
 
@@ -1278,6 +1276,10 @@ impl App {
         }
     }
 
+    pub(crate) fn take_pending_action(&mut self) -> Option<AppAction> {
+        self.pending_actions.pop_front()
+    }
+
     pub const fn status(&self) -> &AppStatus {
         self.activity.status()
     }
@@ -1299,7 +1301,7 @@ impl App {
         if matches!(previous, Some(FullscreenMode::Resume(_))) {
             self.refresh_recent_sessions();
         }
-        if previous.is_some() && self.overlay.is_none() && self.active_permission.is_none() {
+        if previous.is_some() && self.overlay.is_none() && self.permissions.active.is_none() {
             self.promote_next_permission();
         }
         previous
@@ -1491,12 +1493,12 @@ impl App {
     }
 
     pub const fn theme(&self) -> &Theme {
-        &self.theme
+        &self.theme_state.theme
     }
 
     #[must_use]
     pub fn active_theme_name(&self) -> &str {
-        &self.active_theme_name
+        &self.theme_state.active_name
     }
 
     pub const fn tui_config(&self) -> &TuiConfig {

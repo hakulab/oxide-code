@@ -61,8 +61,9 @@ pub(crate) fn default_export_filename(session_id: Option<&str>, now_secs: u64) -
     format!("ox-export-{now_secs}.md")
 }
 
-/// Exports `User`, `Assistant`, `ToolCall`, `Shell`, and `CompactionSummary` entries, skipping
-/// other variants and returning `None` if none are present.
+/// Exports `User`, `Assistant`, `ToolCall`, `Shell`, `CompactionSummary`, and
+/// `BackgroundNotification` entries, skipping other variants and returning `None` if none are
+/// present.
 #[must_use]
 pub(crate) fn format_transcript_markdown(
     entries: &[TranscriptEntry],

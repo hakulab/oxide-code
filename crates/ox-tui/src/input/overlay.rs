@@ -10,7 +10,7 @@ use crate::app::TopScrollState;
 use crate::input::dismiss::DismissPolicy;
 #[cfg(test)]
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorStatus};
-use crate::input::inspector::{InspectorItemId, InspectorState};
+use crate::input::inspector::{InspectorActionKind, InspectorState};
 use crate::input::is_subsequence;
 use crate::input::keymap::CommandId;
 use crate::input::plain_char;
@@ -289,11 +289,7 @@ pub enum OverlayOutcome {
     HelpSelected(HelpAction),
     Copied(String),
     /// Non-dismissing action triggered inside [`Overlay::Inspector`].
-    InspectorAction {
-        action_id: &'static str,
-        /// Selected item ID for per-item actions, or `None` for global actions.
-        item_id: Option<InspectorItemId>,
-    },
+    InspectorAction(InspectorActionKind),
     Dismissed,
 }
 
@@ -1041,7 +1037,7 @@ fn help_match_tier(
 }
 
 fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option<OverlayOutcome> {
-    if handle_top_scroll_key(scroll, key, false, scroll.page_scroll_step()) {
+    if scroll.handle_scroll_key(key, true) {
         return None;
     }
     match (key.code, key.modifiers) {
@@ -1150,8 +1146,9 @@ mod tests {
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{
-        HelpAction, HelpEntry, HelpSource, InspectorAction, InspectorItem, InspectorState,
-        InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice,
+        HelpAction, HelpEntry, HelpSource, InspectorAction, InspectorActionKind, InspectorItem,
+        InspectorState, InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget,
+        PermissionChoice,
     };
     use crate::input::dismiss::DismissPolicy;
     use crate::input::keymap::CommandId;
@@ -1696,11 +1693,10 @@ mod tests {
                 summary: "ready".into(),
                 details: vec!["line 1".into(), "line 2".into()],
                 actions: vec![InspectorAction {
-                    id: "restart",
+                    kind: InspectorActionKind::ReloadPlugin("demo".into()),
                     key: KeyCode::Char('r'),
                     key_label: "r",
                     label: "restart",
-                    requires_idle: true,
                 }],
             }],
             Vec::new(),
@@ -1714,10 +1710,9 @@ mod tests {
 
         assert_eq!(
             overlay.handle_key(key('r')),
-            Some(OverlayOutcome::InspectorAction {
-                action_id: "restart",
-                item_id: Some("plugin:demo".into()),
-            })
+            Some(OverlayOutcome::InspectorAction(
+                InspectorActionKind::ReloadPlugin("demo".into())
+            ))
         );
         assert_eq!(
             overlay.handle_key(key('q')),

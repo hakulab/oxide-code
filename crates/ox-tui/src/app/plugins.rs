@@ -1,6 +1,7 @@
 //! Plugin loading, reload, lifecycle, and context snapshot helpers for [`App`].
 
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use ox_protocol::plugin::PluginServiceState;
 use tokio::sync::mpsc;
 
 use super::types::{PendingSubmit, PluginLoadKind, PluginRestartStatus};
-use super::{App, DebugPluginReloader, first_line_compact};
+use super::{App, DebugOpaque, first_line_compact};
 use crate::notices::{Notice, NoticeAction, NoticeSeverity};
 use crate::runner::PluginReloader;
 
@@ -32,12 +33,12 @@ impl App {
 
     #[must_use]
     pub fn with_plugin_reloader(mut self, reloader: Arc<dyn PluginReloader>) -> Self {
-        self.plugin_reloader = Some(DebugPluginReloader(reloader));
+        self.plugins.reloader = Some(DebugOpaque(reloader));
         self
     }
 
     pub fn take_plugin_reloader(&mut self) -> Option<Arc<dyn PluginReloader>> {
-        self.plugin_reloader.take().map(|wrapper| wrapper.0)
+        self.plugins.reloader.take().map(|wrapper| wrapper.0)
     }
 
     #[must_use]
@@ -45,7 +46,7 @@ impl App {
         mut self,
         rx: mpsc::UnboundedReceiver<(String, PluginHint)>,
     ) -> Self {
-        self.plugin_hint_rx = Some(rx);
+        self.plugins.hint_rx = Some(rx);
         self
     }
 
@@ -54,7 +55,7 @@ impl App {
         mut self,
         rx: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
     ) -> Self {
-        self.plugin_lifecycle_rx = Some(rx);
+        self.plugins.lifecycle_rx = Some(rx);
         self
     }
 
@@ -63,35 +64,35 @@ impl App {
         mut self,
         rx: mpsc::UnboundedReceiver<PluginTaskEvent>,
     ) -> Self {
-        self.plugin_task_event_rx = Some(rx);
+        self.plugins.task_event_rx = Some(rx);
         self
     }
 
     pub fn take_plugin_hint_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<(String, PluginHint)>> {
-        self.plugin_hint_rx.take()
+        self.plugins.hint_rx.take()
     }
 
     pub fn take_plugin_lifecycle_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>> {
-        self.plugin_lifecycle_rx.take()
+        self.plugins.lifecycle_rx.take()
     }
 
     pub(crate) fn take_plugin_task_event_receiver(
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<PluginTaskEvent>> {
-        self.plugin_task_event_rx.take()
+        self.plugins.task_event_rx.take()
     }
 
     #[must_use]
     pub const fn is_loading_plugins(&self) -> bool {
-        self.plugin_load_kind.is_some()
+        self.plugins.load_kind.is_some()
     }
 
     pub(crate) const fn plugin_load_kind(&self) -> Option<PluginLoadKind> {
-        self.plugin_load_kind
+        self.plugins.load_kind
     }
 
     #[must_use]
@@ -100,13 +101,13 @@ impl App {
     }
 
     pub(crate) fn begin_plugin_load(&mut self, kind: PluginLoadKind) {
-        self.plugin_load_kind = Some(kind);
+        self.plugins.load_kind = Some(kind);
         self.sync_plugin_loading_notice();
         self.sync_plugin_inspector();
     }
 
     pub(crate) fn finish_plugin_load(&mut self) -> Option<PendingSubmit> {
-        self.plugin_load_kind = None;
+        self.plugins.load_kind = None;
         self.sync_plugin_loading_notice();
         self.sync_plugin_inspector();
         (!self.is_busy())
@@ -161,7 +162,7 @@ impl App {
     }
 
     fn sync_plugin_loading_notice(&mut self) {
-        let Some(kind) = self.plugin_load_kind else {
+        let Some(kind) = self.plugins.load_kind else {
             self.remove_notice(PLUGINS_LOADING_NOTICE_KEY);
             return;
         };
@@ -196,15 +197,14 @@ impl App {
     }
 
     pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) {
-        self.restarting_plugins.clear();
-        self.reloading_plugins.clear();
-        self.restarting_services.clear();
+        self.plugins.restarting.clear();
+        self.plugins.reloading.clear();
+        self.plugins.restarting_services.clear();
         self.remove_notice_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
-        self.unavailable_plugin_reasons.clear();
-        self.unavailable_plugins = plugins
+        self.plugins.unavailable = plugins
             .iter()
             .filter(|client| client.is_unavailable())
-            .map(|client| client.manifest().name.clone())
+            .map(|client| (client.manifest().name.clone(), None))
             .collect();
         self.reregister_plugin_commands_and_hints(&plugins);
         self.session.plugins = plugins;
@@ -216,10 +216,7 @@ impl App {
     fn reregister_plugin_commands_and_hints(&mut self, plugins: &[Arc<PluginClient>]) {
         let healthy: Vec<Arc<PluginClient>> = plugins
             .iter()
-            .filter(|client| {
-                !client.is_unavailable()
-                    && !self.unavailable_plugins.contains(&client.manifest().name)
-            })
+            .filter(|client| !self.is_client_unavailable(client))
             .cloned()
             .collect();
         self.commands.clear_plugin_commands();
@@ -241,49 +238,54 @@ impl App {
 
     #[must_use]
     pub fn active_plugin_restart(&self) -> Option<&PluginRestartStatus> {
-        self.restarting_plugins.first()
+        self.plugins.restarting.first()
     }
 
     pub(crate) fn restarting_plugins(&self) -> &[PluginRestartStatus] {
-        &self.restarting_plugins
+        &self.plugins.restarting
     }
 
     pub(crate) fn is_reloading_plugin(&self, plugin: &str) -> bool {
-        self.reloading_plugins.contains(plugin)
+        self.plugins.reloading.contains(plugin)
     }
 
     pub(crate) fn is_restarting_service(&self, plugin: &str, service: &str) -> bool {
-        self.restarting_services
+        self.plugins
+            .restarting_services
             .iter()
             .any(|(p, s)| p == plugin && s == service)
     }
 
     pub(crate) fn has_restarting_service_for_plugin(&self, plugin: &str) -> bool {
-        self.restarting_services.iter().any(|(p, _)| p == plugin)
+        self.plugins
+            .restarting_services
+            .iter()
+            .any(|(p, _)| p == plugin)
     }
 
     pub(crate) fn has_active_single_restarts(&self) -> bool {
-        !self.reloading_plugins.is_empty() || !self.restarting_services.is_empty()
+        !self.plugins.reloading.is_empty() || !self.plugins.restarting_services.is_empty()
     }
 
     pub(crate) fn begin_single_plugin_reload(&mut self, plugin: String) {
-        _ = self.reloading_plugins.insert(plugin);
+        _ = self.plugins.reloading.insert(plugin);
         self.sync_plugin_inspector();
     }
 
     pub(crate) fn fail_single_plugin_prepare(&mut self, target: &str, reason: &str) {
-        _ = self.reloading_plugins.remove(target);
+        _ = self.plugins.reloading.remove(target);
         self.sync_plugin_inspector();
         self.push_system_message(format!("failed to reload plugin `{target}`: {reason}"));
     }
 
     pub(crate) fn begin_service_restart(&mut self, plugin: String, service: String) {
-        _ = self.restarting_services.insert((plugin, service));
+        _ = self.plugins.restarting_services.insert((plugin, service));
         self.sync_plugin_inspector();
     }
 
     pub(crate) fn finish_service_restart(&mut self, plugin: &str, service: &str) {
-        self.restarting_services
+        self.plugins
+            .restarting_services
             .retain(|(p, s)| !(p == plugin && s == service));
         self.sync_plugin_inspector();
     }
@@ -297,10 +299,13 @@ impl App {
         error: Option<&str>,
         retain_existing_on_error: bool,
     ) {
-        _ = self.reloading_plugins.remove(target);
-        self.restarting_plugins
+        _ = self.plugins.reloading.remove(target);
+        self.plugins
+            .restarting
             .retain(|entry| entry.plugin != target);
-        self.restarting_services.retain(|(p, _)| p != target);
+        self.plugins
+            .restarting_services
+            .retain(|(p, _)| p != target);
         self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{target}"));
 
         if let Some(new_client) = client {
@@ -313,11 +318,9 @@ impl App {
             } else {
                 self.session.plugins.push(new_client);
             }
-            _ = self.reloading_plugins.remove(&new_name);
-            _ = self.unavailable_plugins.remove(target);
-            _ = self.unavailable_plugins.remove(&new_name);
-            _ = self.unavailable_plugin_reasons.remove(target);
-            _ = self.unavailable_plugin_reasons.remove(&new_name);
+            _ = self.plugins.reloading.remove(&new_name);
+            _ = self.plugins.unavailable.remove(target);
+            _ = self.plugins.unavailable.remove(&new_name);
         } else if error.is_some() && !retain_existing_on_error {
             self.session
                 .plugins
@@ -338,7 +341,8 @@ impl App {
     /// Refreshes plugin commands, service notices, and an open `/plugin` inspector after an
     /// out-of-process `service/restart` completes.
     pub fn refresh_plugin_after_service_restart(&mut self, plugin: &str, service: &str) {
-        self.restarting_services
+        self.plugins
+            .restarting_services
             .retain(|(p, s)| !(p == plugin && s == service));
         let plugins = self.session.plugins.clone();
         self.reregister_plugin_commands_and_hints(&plugins);
@@ -348,27 +352,43 @@ impl App {
 
     #[must_use]
     pub fn unavailable_plugin_count(&self) -> usize {
-        self.unavailable_plugins.len()
+        self.plugins.unavailable.len()
     }
 
     #[must_use]
-    pub const fn unavailable_plugins(&self) -> &BTreeSet<String> {
-        &self.unavailable_plugins
+    pub const fn unavailable_plugins(&self) -> &BTreeMap<String, Option<String>> {
+        &self.plugins.unavailable
+    }
+
+    #[must_use]
+    pub(crate) fn is_plugin_unavailable(&self, plugin: &str) -> bool {
+        self.plugins.unavailable.contains_key(plugin)
+    }
+
+    #[must_use]
+    pub(crate) fn is_client_unavailable(&self, client: &PluginClient) -> bool {
+        client.is_unavailable() || self.is_plugin_unavailable(&client.manifest().name)
     }
 
     pub(crate) fn unavailable_plugin_reason(&self, plugin: &str) -> Option<&str> {
-        self.unavailable_plugin_reasons
+        self.plugins
+            .unavailable
             .get(plugin)
-            .map(String::as_str)
+            .and_then(Option::as_deref)
+    }
+
+    pub(crate) fn plugin_unavailable_reason(&self, client: &PluginClient) -> Option<Cow<'_, str>> {
+        let manifest = client.manifest();
+        self.unavailable_plugin_reason(&manifest.name)
+            .map(Cow::Borrowed)
+            .or_else(|| client.unavailable_reason().map(Cow::Owned))
     }
 
     /// Marks `plugin` as unavailable without appending a transcript notice.
     pub fn mark_plugin_unavailable(&mut self, plugin: impl Into<String>) {
         let name = plugin.into();
-        self.restarting_plugins.retain(|entry| entry.plugin != name);
-        self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{name}"));
-        self.remove_notice_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{name}."));
-        _ = self.unavailable_plugins.insert(name);
+        self.clear_plugin_active_notices(&name);
+        _ = self.plugins.unavailable.entry(name).or_insert(None);
         self.sync_unavailable_plugins_notice();
         self.sync_plugin_inspector();
     }
@@ -379,17 +399,24 @@ impl App {
         reason: &str,
     ) {
         let name = plugin.into();
+        self.clear_plugin_active_notices(&name);
         let trimmed = reason.trim();
+        let entry = self.plugins.unavailable.entry(name).or_insert(None);
         if !trimmed.is_empty() {
-            _ = self
-                .unavailable_plugin_reasons
-                .insert(name.clone(), trimmed.to_owned());
+            *entry = Some(trimmed.to_owned());
         }
-        self.mark_plugin_unavailable(name);
+        self.sync_unavailable_plugins_notice();
+        self.sync_plugin_inspector();
+    }
+
+    fn clear_plugin_active_notices(&mut self, name: &str) {
+        self.plugins.restarting.retain(|entry| entry.plugin != name);
+        self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{name}"));
+        self.remove_notice_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{name}."));
     }
 
     pub fn clear_restarting_plugins(&mut self) {
-        self.restarting_plugins.clear();
+        self.plugins.restarting.clear();
         self.remove_notice_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
         self.sync_plugin_inspector();
     }
@@ -402,14 +429,15 @@ impl App {
                 max_attempts,
             } => {
                 if let Some(existing) = self
-                    .restarting_plugins
+                    .plugins
+                    .restarting
                     .iter_mut()
                     .find(|entry| entry.plugin == plugin)
                 {
                     existing.attempt = attempt;
                     existing.max_attempts = max_attempts;
                 } else {
-                    self.restarting_plugins.push(PluginRestartStatus {
+                    self.plugins.restarting.push(PluginRestartStatus {
                         plugin: plugin.clone(),
                         attempt,
                         max_attempts,
@@ -427,37 +455,37 @@ impl App {
             }
 
             PluginLifecycleEvent::Restarted { plugin } => {
-                self.restarting_plugins
+                self.plugins
+                    .restarting
                     .retain(|entry| entry.plugin != plugin);
                 self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
-                _ = self.unavailable_plugins.remove(&plugin);
-                _ = self.unavailable_plugin_reasons.remove(&plugin);
+                _ = self.plugins.unavailable.remove(&plugin);
                 self.sync_unavailable_plugins_notice();
                 self.sync_plugin_service_notices();
             }
 
             PluginLifecycleEvent::RestartCancelled { plugin } => {
-                self.restarting_plugins
+                self.plugins
+                    .restarting
                     .retain(|entry| entry.plugin != plugin);
                 self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
             }
 
             PluginLifecycleEvent::Unavailable { plugin, reason } => {
-                self.restarting_plugins
-                    .retain(|entry| entry.plugin != plugin);
-                self.remove_notice(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
-                self.remove_notice_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{plugin}."));
+                self.clear_plugin_active_notices(&plugin);
                 let summary = summarize_plugin_error(&reason);
                 let full_reason = reason.trim();
-                _ = self.unavailable_plugin_reasons.insert(
-                    plugin.clone(),
-                    if full_reason.is_empty() {
-                        summary.clone()
-                    } else {
-                        full_reason.to_owned()
-                    },
-                );
-                if self.unavailable_plugins.insert(plugin.clone()) {
+                let stored_reason = if full_reason.is_empty() {
+                    summary.clone()
+                } else {
+                    full_reason.to_owned()
+                };
+                let was_new = self
+                    .plugins
+                    .unavailable
+                    .insert(plugin.clone(), Some(stored_reason))
+                    .is_none();
+                if was_new {
                     let prefix = self.command_prefix();
                     self.transcript.push_system_message(format!(
                         "Plugin `{plugin}` is unavailable ({summary}). Run `{prefix}plugin reload` to restart it, check `ox.log`, run `{prefix}doctor`, or use `{prefix}feedback` to report a bug."
@@ -470,7 +498,7 @@ impl App {
     }
 
     fn sync_unavailable_plugins_notice(&mut self) {
-        let count = self.unavailable_plugins.len();
+        let count = self.plugins.unavailable.len();
         if count == 0 {
             self.remove_notice(PLUGIN_UNAVAILABLE_NOTICE_KEY);
             return;
@@ -492,10 +520,10 @@ impl App {
         self.remove_notice_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
         let mut pending = Vec::new();
         for client in &self.session.plugins {
-            let manifest = client.manifest();
-            if client.is_unavailable() || self.unavailable_plugins.contains(&manifest.name) {
+            if self.is_client_unavailable(client) {
                 continue;
             }
+            let manifest = client.manifest();
             for service in &manifest.services {
                 let (severity, state_label) = match service.state {
                     PluginServiceState::Ready => continue,

@@ -5,8 +5,8 @@ use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use ox_core::sqlite::now_millis;
 use ox_sys::{fs as ox_fs, xdg};
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -190,7 +190,7 @@ impl HistoryStore {
         let record = HistoryRecord {
             cwd: normalized_cwd.to_owned(),
             text: text.to_owned(),
-            ts: now_unix_secs(),
+            ts: now_millis() / 1_000,
         };
 
         let Some(path) = self.path.as_deref() else {
@@ -409,14 +409,6 @@ fn serialize_records(records: &[HistoryRecord]) -> io::Result<Vec<u8>> {
         out.push(b'\n');
     }
     Ok(out)
-}
-
-fn now_unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

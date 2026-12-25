@@ -1,5 +1,6 @@
 //! Pure parent-child session hierarchy builder for tree rendering in TUI and CLI.
 
+use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -36,21 +37,23 @@ pub struct SessionTreeNode {
 /// `(subtree_updated_at DESC, id ASC)`, where `subtree_updated_at` is the maximum `updated_at`
 /// across a node and all of its descendants.
 #[must_use]
-pub fn build_session_tree(sessions: &[SessionSummary]) -> Vec<SessionTreeNode> {
+pub fn build_session_tree<S: Borrow<SessionSummary>>(sessions: &[S]) -> Vec<SessionTreeNode> {
     if sessions.is_empty() {
         return Vec::new();
     }
 
     let mut id_to_index = HashMap::with_capacity(sessions.len());
     for (idx, session) in sessions.iter().enumerate() {
-        id_to_index.entry(session.id.as_str()).or_insert(idx);
+        id_to_index
+            .entry(session.borrow().id.as_str())
+            .or_insert(idx);
     }
 
     let mut raw_children: Vec<Vec<usize>> = vec![Vec::new(); sessions.len()];
     let mut parent_of: Vec<Option<usize>> = vec![None; sessions.len()];
     let mut candidate_roots = Vec::new();
     for (idx, session) in sessions.iter().enumerate() {
-        if let Some(parent_id) = session.parent_session_id.as_deref()
+        if let Some(parent_id) = session.borrow().parent_session_id.as_deref()
             && let Some(&parent_idx) = id_to_index.get(parent_id)
             && parent_idx != idx
         {
@@ -101,7 +104,7 @@ pub fn build_session_tree(sessions: &[SessionSummary]) -> Vec<SessionTreeNode> {
     let cmp_nodes = |&a: &usize, &b: &usize| {
         Reverse(subtree_updated_at[a])
             .cmp(&Reverse(subtree_updated_at[b]))
-            .then_with(|| sessions[a].id.cmp(&sessions[b].id))
+            .then_with(|| sessions[a].borrow().id.cmp(&sessions[b].borrow().id))
     };
     roots.sort_by(cmp_nodes);
     for children in &mut forest_children {
@@ -190,10 +193,10 @@ struct PreorderCtx<'a> {
     descendant_count: &'a [usize],
 }
 
-fn find_cycle_root(
+fn find_cycle_root<S: Borrow<SessionSummary>>(
     start: usize,
     parent_of: &[Option<usize>],
-    sessions: &[SessionSummary],
+    sessions: &[S],
 ) -> usize {
     let mut path = Vec::new();
     let mut pos_in_path = HashMap::new();
@@ -215,9 +218,11 @@ fn find_cycle_root(
         .iter()
         .copied()
         .min_by(|&a, &b| {
-            Reverse(sessions[a].updated_at)
-                .cmp(&Reverse(sessions[b].updated_at))
-                .then_with(|| sessions[a].id.cmp(&sessions[b].id))
+            let sa = sessions[a].borrow();
+            let sb = sessions[b].borrow();
+            Reverse(sa.updated_at)
+                .cmp(&Reverse(sb.updated_at))
+                .then_with(|| sa.id.cmp(&sb.id))
         })
         .unwrap_or(start)
 }
@@ -237,14 +242,14 @@ fn build_spanning_tree(
     }
 }
 
-fn compute_subtree_metrics(
+fn compute_subtree_metrics<S: Borrow<SessionSummary>>(
     node: usize,
-    sessions: &[SessionSummary],
+    sessions: &[S],
     forest_children: &[Vec<usize>],
     subtree_updated_at: &mut [i64],
     descendant_count: &mut [usize],
 ) {
-    let mut max_updated = sessions[node].updated_at;
+    let mut max_updated = sessions[node].borrow().updated_at;
     let mut descendants = 0usize;
     for &child in &forest_children[node] {
         compute_subtree_metrics(
@@ -419,7 +424,8 @@ mod tests {
 
     #[test]
     fn empty_input_returns_empty_tree() {
-        assert_eq!(build_session_tree(&[]), Vec::<SessionTreeNode>::new());
+        let empty: &[SessionSummary] = &[];
+        assert_eq!(build_session_tree(empty), Vec::<SessionTreeNode>::new());
     }
 
     #[test]

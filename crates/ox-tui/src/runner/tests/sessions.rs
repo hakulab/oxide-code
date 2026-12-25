@@ -23,10 +23,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::super::{
-    ActiveBackgroundOp, ActiveTurn, AgentHost, CompactOutcome, CompactPrepared, EditorOutcome,
-    RunnerHost as _, TurnPersistence, ensure_agent_session, handle_agent_event,
-    persist_agent_turn_messages, rewind_agent_session, run_loop, start_mailbox_turn,
-    switch_agent_session,
+    ActiveTurn, AgentHost, CompactOutcome, CompactPrepared, EditorOutcome, RunnerHost as _,
+    TurnPersistence, ensure_agent_session, handle_agent_event, persist_agent_turn_messages,
+    rewind_agent_session, run_loop, start_mailbox_turn, switch_agent_session,
 };
 use super::{
     TestHost, fork_from_store, run_loop_with_noop_handlers, run_test_loop, test_forked_session,
@@ -2430,15 +2429,13 @@ fn compaction_after_failed_ensure_session_does_not_advance_turn_persistence() {
         let mut app = test_app()
             .with_session_store(Arc::clone(&store))
             .with_messages(initial.clone());
-        let mut turn_persistence = TurnPersistence::new(0);
-        let mut active_turn = ActiveTurn::default();
-        let mut active_manual = ActiveBackgroundOp::default();
-        let mut active_idle = ActiveBackgroundOp::default();
+        let mut state = super::super::LoopState::new((80, 16), &mut app, &host);
+        state.turn_persistence.reset(0);
         let (generation, _) = if manual {
             app.begin_manual_compaction();
-            active_manual.start()
+            state.active_manual_compact.start()
         } else {
-            active_idle.start()
+            state.active_idle_compact.start()
         };
         let prepared = CompactPrepared::Mock {
             original_messages: initial.clone(),
@@ -2452,14 +2449,11 @@ fn compaction_after_failed_ensure_session_does_not_advance_turn_persistence() {
                 manual,
                 result: Ok(prepared),
             },
-            &mut turn_persistence,
-            &mut active_turn,
-            &mut active_manual,
-            &mut active_idle,
+            &mut state,
             &mut host,
         );
         assert_eq!(
-            turn_persistence.prefix_len(),
+            state.turn_persistence.prefix_len(),
             0,
             "apply_compact_outcome(manual={manual}) on an unpersisted draft must not advance prefix_len"
         );

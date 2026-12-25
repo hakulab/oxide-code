@@ -27,22 +27,6 @@ impl EntryViewerState {
         }
     }
 
-    pub(crate) fn scroll_by(&self, lines: u16, up: bool) {
-        self.scroll.scroll_by(lines, up);
-    }
-
-    pub(crate) fn page_step(&self) -> u16 {
-        self.scroll.page_scroll_step()
-    }
-
-    pub(crate) fn scroll_to_top(&self) {
-        self.scroll.scroll_to_top();
-    }
-
-    pub(crate) fn scroll_to_bottom(&self) {
-        self.scroll.scroll_to_bottom();
-    }
-
     #[must_use]
     pub fn copy_text(&self) -> Option<String> {
         entry_viewer_copy_text(&self.entry)
@@ -167,7 +151,7 @@ fn notification_copy_text(notifications: &[BackgroundNotification]) -> Option<St
 
 impl App {
     pub fn open_entry_viewer(&mut self, source: EntryViewerSource, entry_idx: usize) -> bool {
-        if self.active_permission.is_some() || !self.queued_permissions.is_empty() {
+        if self.permissions.active.is_some() || !self.permissions.queued.is_empty() {
             return false;
         }
         let entry = match source {
@@ -231,7 +215,7 @@ impl App {
             if restored_task_preview {
                 self.sync_task_preview_target(None);
             }
-        } else if self.overlay.is_none() && self.active_permission.is_none() {
+        } else if self.overlay.is_none() && self.permissions.active.is_none() {
             self.promote_next_permission();
         }
     }
@@ -241,59 +225,14 @@ impl App {
             self.close_entry_viewer();
             return None;
         }
+        let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() else {
+            return None;
+        };
+        if state.scroll.handle_scroll_key(key, true) {
+            return None;
+        }
         match (key.code, key.modifiers) {
-            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    state.scroll_by(1, false);
-                }
-                None
-            }
-
-            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    state.scroll_by(1, true);
-                }
-                None
-            }
-
-            (KeyCode::PageDown, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    let step = state.page_step();
-                    state.scroll_by(step, false);
-                }
-                None
-            }
-
-            (KeyCode::PageUp, KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    let step = state.page_step();
-                    state.scroll_by(step, true);
-                }
-                None
-            }
-
-            (KeyCode::Home | KeyCode::Char('g'), KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    state.scroll_to_top();
-                }
-                None
-            }
-
-            (KeyCode::End, KeyModifiers::NONE)
-            | (KeyCode::Char('G'), KeyModifiers::SHIFT | KeyModifiers::NONE) => {
-                if let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() {
-                    state.scroll_to_bottom();
-                }
-                None
-            }
-
-            (KeyCode::Char('c' | 'y'), KeyModifiers::NONE) => {
-                let Some(FullscreenMode::EntryViewer(state)) = self.fullscreen.as_ref() else {
-                    return None;
-                };
-                state.copy_action()
-            }
-
+            (KeyCode::Char('c' | 'y'), KeyModifiers::NONE) => state.copy_action(),
             _ => None,
         }
     }

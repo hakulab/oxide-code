@@ -52,6 +52,12 @@ impl App {
         had_quit || removed_notice
     }
 
+    pub(super) fn take_pending_quit_at(&mut self, now: Instant) -> Option<PendingQuit> {
+        let pending = self.pending_quit.take();
+        _ = self.notices.remove_at(QUIT_PENDING_NOTICE_KEY, now);
+        pending.filter(|p| now.saturating_duration_since(p.armed_at) < QUIT_CONFIRM_WINDOW)
+    }
+
     #[must_use]
     pub fn unfinished_work_summary(&self) -> Option<String> {
         let mut parts = Vec::new();
@@ -76,11 +82,13 @@ impl App {
             parts.push(format!("{tasks} background {noun}"));
         }
         let perms = usize::from(
-            self.active_permission
+            self.permissions
+                .active
                 .as_ref()
                 .is_some_and(|(_, req)| !req.is_cancelled()),
         ) + self
-            .queued_permissions
+            .permissions
+            .queued
             .iter()
             .filter(|req| !req.is_cancelled())
             .count();
@@ -304,7 +312,6 @@ impl App {
                 .map(|remaining| now + remaining),
             self.pending_chord
                 .as_ref()
-                .filter(|pending| pending.fallback.is_none())
                 .map(|pending| pending.started_at + pending.timeout),
             self.copied_code_block_expiry(),
             self.permission_guard_expiry(),
@@ -316,7 +323,10 @@ impl App {
 
     pub(crate) fn expire_transients(&mut self, now: Instant) -> bool {
         let expired_quit = self.expire_pending_quit(now);
-        let expired_chord = self.expire_pending_detach_chord(now);
+        let (expired_chord, chord_action) = self.expire_pending_chord_at(now);
+        if let Some(action) = chord_action {
+            self.pending_actions.push_back(action);
+        }
         let expired_notices = self.prune_expired_notices(now);
         let expired_copied = self.expire_copied_code_block(now);
         let expired_permission_guard = self.expire_permission_guard(now);
@@ -325,17 +335,6 @@ impl App {
             || expired_notices
             || expired_copied
             || expired_permission_guard
-    }
-
-    fn expire_pending_detach_chord(&mut self, now: Instant) -> bool {
-        let expired = self.pending_chord.as_ref().is_some_and(|pending| {
-            pending.fallback.is_none()
-                && now.saturating_duration_since(pending.started_at) >= pending.timeout
-        });
-        if expired {
-            self.clear_pending_chord_at(now);
-        }
-        expired
     }
 
     pub(super) fn handle_notice_bar_click(&mut self, now: Instant) {

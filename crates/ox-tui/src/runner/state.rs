@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use ox_core::agent::{AgentEventStream, CancellationToken, DetachHandle, SteeringSender};
 use ox_core::compaction::CompactionError;
+use ox_core::doctor::DoctorReport;
 use ox_core::hooks::{HookInput, PromptWaitKind};
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginLifecycleEvent,
@@ -24,7 +25,6 @@ use super::host::{CompactPrepared, PluginReloadOutcome, PreparedPlugins, RunnerH
 use super::statusline::StatuslineRefresher;
 use crate::app::{App, PluginLoadKind};
 use crate::diff::DiffSnapshot;
-use crate::doctor::DoctorReport;
 use crate::permissions::PermissionRequestReceiver;
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::WIDE_SPLIT_MIN_WIDTH;
@@ -34,7 +34,7 @@ pub(super) enum LoopControl {
     Break,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct TurnPersistence {
     persisted_prefix_len: usize,
     unsaved_turn_compacted: Option<bool>,
@@ -250,6 +250,11 @@ impl CancelOnDrop {
     pub(super) fn cancel(&self) {
         self.0.cancel();
     }
+
+    pub(super) fn reset(&mut self) {
+        self.0.cancel();
+        self.0 = CancellationToken::new();
+    }
 }
 
 impl Drop for CancelOnDrop {
@@ -274,6 +279,7 @@ pub(super) struct ShellCommandOutcome {
     pub(super) output: String,
     pub(super) exit_code: Option<i32>,
     pub(super) inject: bool,
+    pub(super) session_generation: u64,
 }
 
 pub(super) enum PreparedPluginPayload {
@@ -364,12 +370,14 @@ impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
         self.state.active_idle_compact.cancel_and_clear();
         cancel_active_recap(self.app, &mut self.state.active_recap);
         self.state.shell_cancel.cancel();
+        self.state.pending_injected_shells.clear();
     }
 }
 
 pub(super) struct LoopState {
     pub(super) terminal_size: (u16, u16),
     pub(super) plugin_view_resize_deadline: Option<Instant>,
+    pub(super) session_generation: u64,
     pub(super) turn_persistence: TurnPersistence,
     pub(super) active_turn: ActiveTurn,
     pub(super) active_btw: ActiveBtw,
@@ -379,6 +387,7 @@ pub(super) struct LoopState {
     pub(super) active_idle_compact: ActiveBackgroundOp,
     pub(super) active_recap: ActiveBackgroundOp,
     pub(super) shell_cancel: CancelOnDrop,
+    pub(super) pending_injected_shells: Vec<ShellCommandOutcome>,
     pub(super) refresher: StatuslineRefresher,
     pub(super) background_tx: mpsc::UnboundedSender<BackgroundEvent>,
     pub(super) background_rx: mpsc::UnboundedReceiver<BackgroundEvent>,
@@ -426,6 +435,7 @@ impl LoopState {
         Self {
             terminal_size: initial_size,
             plugin_view_resize_deadline: None,
+            session_generation: 0,
             turn_persistence: TurnPersistence::new(app.messages().len()),
             active_turn: ActiveTurn::default(),
             active_btw: ActiveBtw::default(),
@@ -435,6 +445,7 @@ impl LoopState {
             active_idle_compact: ActiveBackgroundOp::default(),
             active_recap: ActiveBackgroundOp::default(),
             shell_cancel: CancelOnDrop::new(),
+            pending_injected_shells: Vec::new(),
             refresher: StatuslineRefresher::new(),
             background_tx,
             background_rx,
@@ -449,6 +460,12 @@ impl LoopState {
             signals_closed: false,
             redraw: RedrawState::default(),
         }
+    }
+
+    pub(super) fn advance_session_generation(&mut self) {
+        self.session_generation = self.session_generation.wrapping_add(1);
+        self.shell_cancel.reset();
+        self.pending_injected_shells.clear();
     }
 
     pub(super) fn context<'a, B: Backend, H: RunnerHost<B>>(

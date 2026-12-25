@@ -163,6 +163,58 @@ fn shell_prefix_dispatches_commands_and_records_results() {
 }
 
 #[test]
+fn injected_shell_rejected_while_busy_or_compacting_but_non_injected_allowed() {
+    for (label, begin_busy) in [
+        (
+            "active turn",
+            (|app: &mut App| {
+                _ = app.submit_user_message("working".into(), Vec::new());
+            }) as fn(&mut App),
+        ),
+        (
+            "manual compaction",
+            (|app: &mut App| {
+                app.begin_manual_compaction();
+            }) as fn(&mut App),
+        ),
+    ] {
+        let mut app = test_app();
+        begin_busy(&mut app);
+
+        app.set_input("!echo blocked".into());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            None,
+            "{label}: injected !cmd must be rejected while busy"
+        );
+        assert_eq!(
+            app.input(),
+            "!echo blocked",
+            "{label}: rejected !cmd should leave composer text intact"
+        );
+        let notice = app
+            .notices()
+            .get(crate::app::BUSY_COMMAND_NOTICE_KEY)
+            .expect("busy warning notice");
+        assert!(
+            notice.message.contains("!!cmd"),
+            "{label}: notice should suggest non-injected !!cmd, got: {}",
+            notice.message
+        );
+
+        app.set_input("!!echo allowed".into());
+        assert_eq!(
+            app.handle_key(key(KeyCode::Enter)),
+            Some(AppAction::RunShell {
+                command: "echo allowed".into(),
+                inject: false,
+            }),
+            "{label}: non-injected !!cmd must still run while busy"
+        );
+    }
+}
+
+#[test]
 fn completion_popup_navigation_and_set_input_clear_trigger() {
     let mut popup_app = test_app();
     type_text(&mut popup_app, "/");

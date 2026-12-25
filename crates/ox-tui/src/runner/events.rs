@@ -246,10 +246,28 @@ where
         }
         ctx.app.record_activity(now);
     }
-    let Some(action) = action else {
-        return Ok(LoopControl::Continue);
-    };
-    handle_app_action(ctx, action).await
+    if let Some(action) = action
+        && matches!(handle_app_action(ctx, action).await?, LoopControl::Break)
+    {
+        return Ok(LoopControl::Break);
+    }
+    drain_pending_app_actions(ctx).await
+}
+
+pub(super) async fn drain_pending_app_actions<B, H>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> Result<LoopControl>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    while let Some(action) = ctx.app.take_pending_action() {
+        if matches!(handle_app_action(ctx, action).await?, LoopControl::Break) {
+            return Ok(LoopControl::Break);
+        }
+    }
+    Ok(LoopControl::Continue)
 }
 
 fn maybe_spawn_return_recap<B: Backend, H: RunnerHost<B>>(
@@ -311,6 +329,7 @@ where
         host,
         &state.background_tx,
     );
+    let flushed_shells = flush_pending_injected_shells(app, state, host);
     if !app.is_busy()
         && state.active_turn.stream.is_none()
         && let Some(pending) = app.take_pending_compact()
@@ -320,7 +339,7 @@ where
         _ = handle_app_action(&mut ctx, AppAction::Compact(pending.focus)).await?;
         state.redraw.needs_redraw = true;
     } else {
-        schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
+        schedule_agent_redraw(immediate || flushed_shells, &mut state.redraw, redraw_timer);
     }
     Ok(())
 }
@@ -777,10 +796,22 @@ pub(super) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             apply_service_restart_outcome(app, outcome, host, &state.background_tx);
         }
         BackgroundEvent::ShellCommand(outcome) => {
-            if outcome.inject {
-                state.active_idle_compact.cancel_and_clear();
+            if outcome.session_generation != state.session_generation {
+                return;
             }
-            apply_shell_command_outcome(app, outcome);
+            if outcome.inject {
+                if app.is_busy()
+                    || state.active_turn.stream.is_some()
+                    || state.active_manual_compact.is_active()
+                {
+                    state.pending_injected_shells.push(outcome);
+                } else {
+                    state.active_idle_compact.cancel_and_clear();
+                    apply_injected_shell_outcome(app, &mut state.turn_persistence, host, outcome);
+                }
+            } else {
+                apply_shell_command_outcome(app, outcome);
+            }
             if app.is_diff_pane_open() {
                 let action = app.request_diff_refresh(false);
                 maybe_spawn_diff_refresh(app, &action, &state.background_tx);
@@ -799,19 +830,53 @@ pub(super) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
             app.apply_doctor_result(outcome.generation, outcome.result);
         }
         BackgroundEvent::Compact(outcome) => {
-            apply_compact_outcome(
-                app,
-                *outcome,
-                &mut state.turn_persistence,
-                &mut state.active_turn,
-                &mut state.active_manual_compact,
-                &mut state.active_idle_compact,
-                host,
-            );
+            apply_compact_outcome(app, *outcome, state, host);
         }
         BackgroundEvent::Recap(outcome) => {
             apply_recap_outcome(app, outcome, &mut state.active_recap);
         }
+    }
+}
+
+pub(super) fn flush_pending_injected_shells<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+) -> bool {
+    if state.pending_injected_shells.is_empty()
+        || app.is_busy()
+        || state.active_turn.stream.is_some()
+        || state.active_manual_compact.is_active()
+    {
+        return false;
+    }
+    let current_gen = state.session_generation;
+    let pending = std::mem::take(&mut state.pending_injected_shells);
+    let mut applied = false;
+    for outcome in pending {
+        if outcome.session_generation != current_gen {
+            continue;
+        }
+        if !applied {
+            state.active_idle_compact.cancel_and_clear();
+        }
+        apply_injected_shell_outcome(app, &mut state.turn_persistence, host, outcome);
+        applied = true;
+    }
+    applied
+}
+
+fn apply_injected_shell_outcome<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    turn_persistence: &mut TurnPersistence,
+    host: &mut H,
+    outcome: ShellCommandOutcome,
+) {
+    app.record_shell_result(outcome.command, outcome.output, outcome.exit_code, true);
+    if app.session_id().is_some() {
+        persist_completed_turn(app, turn_persistence, host, false);
+    } else {
+        turn_persistence.mark_unsaved(false);
     }
 }
 
@@ -1002,6 +1067,61 @@ pub(super) fn flush_plugin_view_resize_debounce(
         return;
     };
     spawn_plugin_view_resize_refresh(app, tx, plugin, command, args, terminal_size, generation);
+}
+
+pub(super) async fn prepare_loop_iteration<B, H>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+) -> Result<LoopControl>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    if app.expire_transients(app.task_clock_now()) {
+        state.redraw.needs_redraw = true;
+    }
+    {
+        let mut ctx = state.context(terminal, app, host);
+        if matches!(
+            drain_pending_app_actions(&mut ctx).await?,
+            LoopControl::Break
+        ) {
+            return Ok(LoopControl::Break);
+        }
+    }
+    prepare_and_render(
+        terminal,
+        app,
+        &mut state.refresher,
+        state.terminal_size.0,
+        &mut state.spinner_tick,
+        &mut state.redraw,
+    )?;
+    if app.should_quit() {
+        return Ok(LoopControl::Break);
+    }
+    state.prompt_wait.sync(app, host);
+    Ok(LoopControl::Continue)
+}
+
+pub(super) async fn handle_notice_expiry_select<B, H>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+    notice_deadline: Option<(Instant, std::time::Instant)>,
+) -> Result<LoopControl>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    handle_notice_expiry(app, notice_deadline, &mut state.redraw);
+    let mut ctx = state.context(terminal, app, host);
+    drain_pending_app_actions(&mut ctx).await
 }
 
 pub(super) fn handle_notice_expiry(

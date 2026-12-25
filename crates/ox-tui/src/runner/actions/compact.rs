@@ -6,10 +6,11 @@ use tokio::sync::mpsc;
 use super::turns::start_agent_turn;
 use crate::app::{App, FullscreenMode};
 use crate::notices::{Notice, NoticeSeverity};
+use crate::runner::events::flush_pending_injected_shells;
 use crate::runner::recap::{RECAP_NOTICE_KEY, build_recap_params};
 use crate::runner::{
-    ActiveBackgroundOp, ActiveTurn, BackgroundEvent, CompactOutcome, CompactResult, LoopContext,
-    RecapOutcome, RunnerHost, TurnPersistence,
+    ActiveBackgroundOp, BackgroundEvent, CompactOutcome, CompactResult, LoopContext, LoopState,
+    RecapOutcome, RunnerHost,
 };
 
 pub(super) fn handle_compact_action<B: Backend, H: RunnerHost<B>>(
@@ -124,14 +125,14 @@ fn spawn_detached_compact<B: Backend, H: RunnerHost<B>>(
 pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     outcome: CompactOutcome,
-    turn_persistence: &mut TurnPersistence,
-    active_turn: &mut ActiveTurn,
-    active_manual_compact: &mut ActiveBackgroundOp,
-    active_idle_compact: &mut ActiveBackgroundOp,
+    state: &mut LoopState,
     host: &mut H,
 ) {
     if outcome.manual {
-        if !active_manual_compact.take_if_matching(outcome.generation) {
+        if !state
+            .active_manual_compact
+            .take_if_matching(outcome.generation)
+        {
             return;
         }
         let pending_submit = match outcome.result {
@@ -146,7 +147,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                     let pending = app.finish_manual_compaction();
                     if compacted {
                         if app.session_store().is_none() || app.session_id().is_some() {
-                            turn_persistence.reset(app.messages().len());
+                            state.turn_persistence.reset(app.messages().len());
                         }
                         host.sync_context_metadata(app);
                     }
@@ -160,6 +161,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                 app.finish_manual_compaction()
             }
         };
+        _ = flush_pending_injected_shells(app, state, host);
         if let Some(pending) = pending_submit
             && !app.is_busy()
         {
@@ -168,12 +170,14 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                 pending.loaded_skills,
                 pending.display_content,
             );
-            start_agent_turn(app, messages, active_turn, host);
+            start_agent_turn(app, messages, &mut state.active_turn, host);
         }
         return;
     }
 
-    if !active_idle_compact.take_if_matching(outcome.generation)
+    if !state
+        .active_idle_compact
+        .take_if_matching(outcome.generation)
         || app.is_busy()
         || app
             .fullscreen()
@@ -195,7 +199,7 @@ pub(in crate::runner) fn apply_compact_outcome<B: Backend, H: RunnerHost<B>>(
                         host.compaction_keep_recent_tokens(),
                     );
                     if app.session_store().is_none() || app.session_id().is_some() {
-                        turn_persistence.reset(app.messages().len());
+                        state.turn_persistence.reset(app.messages().len());
                     }
                     host.sync_context_metadata(app);
                 }

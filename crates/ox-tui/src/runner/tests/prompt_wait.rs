@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -412,14 +413,29 @@ async fn auto_resolved_permissions_never_open_dialog_or_fire_permission_prompt_w
 
 #[tokio::test]
 async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
-    let mut app = test_app().with_cwd("/workspace");
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let pid_file = dir.path().join("hook.pid");
+    let done_file = dir.path().join("hook.done");
+    let pid_arg = pid_file.display().to_string();
+    let done_arg = done_file.display().to_string();
+    let hook_calls = Arc::new(AtomicUsize::new(0));
+    let hook_calls_clone = Arc::clone(&hook_calls);
+
+    let mut app = test_app().with_cwd(dir.path().to_str().expect("utf8 path"));
     let agent = AgentTestBuilder::new(".")
         .turns([text_turn("fast")])
         .build();
     let hooks = HookRunner::new(vec![command_hook(
         HookEvent::PromptWait,
         None,
-        &["sleep", "2"],
+        &[
+            "sh",
+            "-c",
+            r#"echo "$$" > "$1"; sleep 3; touch "$2""#,
+            "_",
+            &pid_arg,
+            &done_arg,
+        ],
     )]);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
@@ -444,6 +460,7 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
             )
         }),
         on_prompt_wait: Box::new(move |input| {
+            hook_calls_clone.fetch_add(1, Ordering::SeqCst);
             spawn_prompt_wait_hooks(&hooks, input);
         }),
         ..TestHost::default()
@@ -459,10 +476,34 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
     .expect("run_loop failed");
 
     assert!(
-        started.elapsed() < Duration::from_secs(1),
+        hook_calls.load(Ordering::SeqCst) >= 1,
+        "on_prompt_wait must run before run_loop exits"
+    );
+    assert!(
+        !done_file.exists(),
+        "run_loop must exit before the slow PromptWait hook finishes"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
         "slow PromptWait hook must not delay run_loop exit (elapsed: {:?})",
         started.elapsed()
     );
+
+    let pid = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = raw.trim().parse::<i32>()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("PromptWait hook process must actually start in the background");
+    if let Some(pid) = rustix::process::Pid::from_raw(pid) {
+        _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+    }
 }
 
 #[tokio::test]
