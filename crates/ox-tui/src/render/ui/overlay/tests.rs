@@ -11,13 +11,13 @@ use ratatui::style::Style;
 use serde_json::json;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::lists::fit_palette_row;
+use super::lists::{TwoColumnLayout, TwoColumnRow, TwoColumnStyle, fit_two_column_row};
 use super::scrollable::{StatusRow, fit_status_row};
 use super::{OverlayChrome, list_position_indicator, overlay_height, render_overlay};
 use crate::app::{App, PluginLoadKind};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{
-    HelpAction, HelpEntry, HelpEntryKind, Overlay, PaletteEntry, PaletteTarget, PermissionChoice,
+    HelpAction, HelpEntry, HelpSource, Overlay, PaletteEntry, PaletteTarget, PermissionChoice,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::parse_ansi_lines;
@@ -33,14 +33,22 @@ fn fit_palette_row_hides_shortcut_then_description_then_truncates_name() {
         target: PaletteTarget::SlashCommand("clear".into()),
     };
     let render = |width: usize| -> String {
-        let line = fit_palette_row(
-            &entry,
+        let line = fit_two_column_row(
+            TwoColumnRow {
+                name: &entry.name,
+                description: &entry.description,
+                tag: entry.shortcut.as_deref(),
+            },
             ">  ",
-            12,
-            width,
-            Style::default(),
-            Style::default(),
-            false,
+            TwoColumnLayout {
+                name_col_width: 12,
+                inner_width: width,
+                ascii: false,
+            },
+            TwoColumnStyle {
+                name: Style::default(),
+                detail: Style::default(),
+            },
         );
         let text = line_text(&line);
         assert!(
@@ -697,8 +705,7 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
     let entries = vec![
         HelpEntry {
             name: "/model".into(),
-            source: "built-in".into(),
-            kind: HelpEntryKind::BuiltIn,
+            source: HelpSource::BuiltIn,
             description:
                 "Switch the active model or open the searchable model picker for this session."
                     .into(),
@@ -709,9 +716,18 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
             action: Some(HelpAction::Prefill("/model ".into())),
         },
         HelpEntry {
+            name: "/palette".into(),
+            source: HelpSource::BuiltIn,
+            description: "Open searchable command palette".into(),
+            usage: None,
+            aliases: Vec::new(),
+            shortcut: None,
+            meta: Vec::new(),
+            action: Some(HelpAction::RunCommand("palette".into())),
+        },
+        HelpEntry {
             name: "quit".into(),
-            source: "keybinding".into(),
-            kind: HelpEntryKind::Keybinding,
+            source: HelpSource::Keybinding,
             description: "Exit the TUI".into(),
             usage: None,
             aliases: Vec::new(),
@@ -720,7 +736,7 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
             action: None,
         },
     ];
-    let overlay = Overlay::help("Help", entries, None);
+    let mut overlay = Overlay::help("Help", entries, None, '/');
     let theme = Theme::default();
     let ctx = RenderCtx {
         width: 64,
@@ -743,15 +759,46 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
         text.contains("↑/↓ select · Enter prefill · Esc close"),
         "missing prefill footer hint:\n{text}"
     );
-    assert!(text.contains("1/2"), "missing position counter:\n{text}");
+    assert!(text.contains("1/3"), "missing position counter:\n{text}");
+
+    overlay.move_selection(1);
+    let run_text = draw_overlay_text(&app, &overlay, ctx, 64, h);
+    assert!(
+        run_text.contains("↑/↓ select · Enter run · Esc close"),
+        "missing run footer hint:\n{run_text}"
+    );
+    assert!(
+        run_text.contains("2/3"),
+        "missing updated position:\n{run_text}"
+    );
+
+    overlay.move_selection(1);
+    let noop_text = draw_overlay_text(&app, &overlay, ctx, 64, h);
+    assert!(
+        noop_text.contains("↑/↓ select · Esc close"),
+        "non-actionable entry should omit Enter hint:\n{noop_text}"
+    );
+    assert!(
+        !noop_text.contains("Enter "),
+        "non-actionable entry must not show Enter hint:\n{noop_text}"
+    );
+    assert!(
+        noop_text.contains("3/3"),
+        "missing final position:\n{noop_text}"
+    );
 
     // Short viewport drops vertical padding and caps detail rows cleanly.
+    overlay.move_selection(-2);
     let short_h = overlay_height(&app, &overlay, ctx, 6, false);
     assert_eq!(short_h, 6);
     let short_text = draw_overlay_text(&app, &overlay, ctx, 64, short_h);
     assert!(
         short_text.contains("/model"),
         "missing item row:\n{short_text}"
+    );
+    assert!(
+        !short_text.contains("Usage:"),
+        "short viewport must omit detail rows:\n{short_text}"
     );
 }
 

@@ -126,7 +126,7 @@ fn render_confirm_overlay_renders_markdown_inline_code_and_wraps() {
 }
 
 #[test]
-fn render_palette_overlay_and_markdown_help_entry() {
+fn render_palette_and_help_overlays() {
     let mut app = test_app();
     type_text(&mut app, "/help");
     app.handle_key(key(KeyCode::Enter));

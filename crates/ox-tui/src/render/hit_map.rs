@@ -54,12 +54,8 @@ pub(crate) enum EntryViewerFooterAction {
 pub(crate) enum StatuslineSlashCommand {
     Context,
     Diff,
-    Doctor,
     Effort,
-    Help,
-    HelpSkills,
     Model,
-    Plugin,
     Resume,
     Stats,
 }
@@ -81,14 +77,38 @@ impl StatuslineSlashCommand {
         match self {
             Self::Context => "context",
             Self::Diff => "diff",
-            Self::Doctor => "doctor",
             Self::Effort => "effort",
-            Self::Help => "help",
-            Self::HelpSkills => "help skill",
             Self::Model => "model",
-            Self::Plugin => "plugin",
             Self::Resume => "resume",
             Self::Stats => "stats",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WelcomeAction {
+    Model,
+    Effort,
+    Doctor,
+    Plugin,
+    Help,
+    HelpSkills,
+    Resume,
+    Mode,
+    ShellHint,
+}
+
+impl WelcomeAction {
+    pub(crate) const fn slash_command(self) -> Option<&'static str> {
+        match self {
+            Self::Model => Some("model"),
+            Self::Effort => Some("effort"),
+            Self::Doctor => Some("doctor"),
+            Self::Plugin => Some("plugin"),
+            Self::Help => Some("help"),
+            Self::HelpSkills => Some("help skill"),
+            Self::Resume => Some("resume"),
+            Self::Mode | Self::ShellHint => None,
         }
     }
 }
@@ -117,7 +137,7 @@ pub(crate) enum HitTarget {
     TranscriptPane,
     JumpToBottom,
     WelcomeSession(usize),
-    WelcomeShellHint,
+    WelcomeAction(WelcomeAction),
     SideChatPane,
     SideChatJumpToBottom,
     DiffPane,

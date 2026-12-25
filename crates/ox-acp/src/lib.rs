@@ -267,7 +267,7 @@ impl AcpSession {
         self
     }
 
-    /// Sets the active provider name shown in `/context` and plugin command contexts.
+    /// Sets the active provider name passed to plugin command contexts.
     #[must_use]
     pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
         self.provider = Some(provider.into());

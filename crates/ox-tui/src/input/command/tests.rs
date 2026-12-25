@@ -11,7 +11,6 @@ use super::{
     SideChatCmd,
 };
 use crate::app::TranscriptEntry;
-use crate::input::keymap::Keymap;
 use crate::input::overlay::Overlay;
 use crate::test_support::{mock_plugin, plugin_cmd, write_test_skill};
 
@@ -325,7 +324,6 @@ fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_pr
 #[test]
 fn copy_slash_command_parses_message_and_code_block_variants() {
     let registry = CommandRegistry::with_builtins();
-    let keymap = Keymap::default();
     let entries = vec![TranscriptEntry::Assistant(
         indoc! {"
             ```rust
@@ -343,8 +341,6 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
         model: TEST_MODEL,
         session_id: None,
         cwd: None,
-        keymap: &keymap,
-        registry: &registry,
         now_secs: 0,
     };
 
@@ -373,14 +369,11 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
 #[test]
 fn export_slash_command_handles_empty_default_and_explicit_paths() {
     let registry = CommandRegistry::with_builtins();
-    let keymap = Keymap::default();
     let empty_ctx = CommandContext {
         entries: &[],
         model: TEST_MODEL,
         session_id: None,
         cwd: None,
-        keymap: &keymap,
-        registry: &registry,
         now_secs: 1_700_000_000,
     };
     assert_eq!(
@@ -397,8 +390,6 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
         model: TEST_MODEL,
         session_id: Some("session-1234567890"),
         cwd: Some(Path::new("/work")),
-        keymap: &keymap,
-        registry: &registry,
         now_secs: 1_700_000_000,
     };
 

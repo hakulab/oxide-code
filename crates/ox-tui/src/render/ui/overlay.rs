@@ -227,7 +227,7 @@ pub(super) fn render_overlay(
             render_palette_overlay(view, ctx, chrome, frame, area, hits);
         }
 
-        Overlay::Help { title, list } => {
+        Overlay::Help { title, list, .. } => {
             let entries = overlay.filtered_help_entries();
             let view = ListView {
                 title,
@@ -320,7 +320,7 @@ fn render_prompt_overlay(
     }
 }
 
-pub(super) fn list_position_indicator(
+fn list_position_indicator(
     selected: usize,
     range: Range<usize>,
     total: usize,
@@ -362,7 +362,7 @@ pub(super) fn list_position_indicator(
     Some(format!(" {arrows} {pos}/{total} "))
 }
 
-pub(super) fn apply_overlay_footer<'a>(
+fn apply_overlay_footer<'a>(
     mut block: Block<'a>,
     hint_body: &str,
     indicator: Option<&str>,

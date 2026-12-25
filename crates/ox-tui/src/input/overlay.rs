@@ -1,5 +1,7 @@
 //! Non-blocking floating overlay primitives rendered above the input box.
 
+use std::borrow::Cow;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::hooks::PermissionDecision;
 use ox_core::permissions::PermissionDecisionScope;
@@ -29,12 +31,24 @@ pub struct PaletteEntry {
     pub target: PaletteTarget,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HelpEntryKind {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelpSource {
     BuiltIn,
-    Plugin,
+    Plugin(String),
     Skill,
     Keybinding,
+}
+
+impl HelpSource {
+    #[must_use]
+    pub fn label(&self) -> Cow<'_, str> {
+        match self {
+            Self::BuiltIn => Cow::Borrowed("built-in"),
+            Self::Plugin(plugin) => Cow::Owned(format!("plugin:{plugin}")),
+            Self::Skill => Cow::Borrowed("skill"),
+            Self::Keybinding => Cow::Borrowed("keybinding"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +60,7 @@ pub enum HelpAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpEntry {
     pub name: String,
-    pub source: String,
-    pub kind: HelpEntryKind,
+    pub source: HelpSource,
     pub description: String,
     pub usage: Option<String>,
     pub aliases: Vec<String>,
@@ -249,6 +262,7 @@ pub enum Overlay {
     Help {
         title: String,
         list: FilterableList<HelpEntry>,
+        command_prefix: char,
     },
     Info {
         title: String,
@@ -419,6 +433,7 @@ impl Overlay {
         title: impl Into<String>,
         entries: Vec<HelpEntry>,
         initial_query: Option<&str>,
+        command_prefix: char,
     ) -> Self {
         let mut list = FilterableList::new(entries);
         if let Some(query) = initial_query {
@@ -431,6 +446,7 @@ impl Overlay {
         Self::Help {
             title: title.into(),
             list,
+            command_prefix,
         }
     }
 
@@ -473,10 +489,15 @@ impl Overlay {
     }
 
     pub fn filtered_help_entries(&self) -> Vec<&HelpEntry> {
-        let Self::Help { list, .. } = self else {
+        let Self::Help {
+            list,
+            command_prefix,
+            ..
+        } = self
+        else {
             return Vec::new();
         };
-        filter_help_entries(&list.items, &list.query)
+        filter_help_entries(&list.items, &list.query, *command_prefix)
     }
 
     #[must_use]
@@ -526,7 +547,11 @@ impl Overlay {
 
             Self::Palette { list, .. } => handle_palette_key(list, key),
 
-            Self::Help { list, .. } => handle_help_key(list, key),
+            Self::Help {
+                list,
+                command_prefix,
+                ..
+            } => handle_help_key(list, *command_prefix, key),
 
             Self::Info { body, scroll, .. } => handle_info_key(body, scroll, key),
 
@@ -593,8 +618,12 @@ impl Overlay {
                 Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
-            Self::Help { list, .. } => {
-                let filtered = filter_help_entries(&list.items, &list.query);
+            Self::Help {
+                list,
+                command_prefix,
+                ..
+            } => {
+                let filtered = filter_help_entries(&list.items, &list.query, *command_prefix);
                 let entry = filtered.get(filtered_idx)?;
                 list.selected = filtered_idx;
                 entry.action.clone().map(OverlayOutcome::HelpSelected)
@@ -620,8 +649,12 @@ impl Overlay {
                 list.move_selection(delta, len);
             }
 
-            Self::Help { list, .. } => {
-                let len = filter_help_entries(&list.items, &list.query).len();
+            Self::Help {
+                list,
+                command_prefix,
+                ..
+            } => {
+                let len = filter_help_entries(&list.items, &list.query, *command_prefix).len();
                 list.move_selection(delta, len);
             }
 
@@ -890,25 +923,37 @@ fn handle_palette_key(
     Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
 }
 
-fn handle_help_key(list: &mut FilterableList<HelpEntry>, key: KeyEvent) -> Option<OverlayOutcome> {
-    let chosen = list.handle_key(key, |l| filter_help_entries(&l.items, &l.query).len())?;
-    let filtered = filter_help_entries(&list.items, &list.query);
+fn handle_help_key(
+    list: &mut FilterableList<HelpEntry>,
+    command_prefix: char,
+    key: KeyEvent,
+) -> Option<OverlayOutcome> {
+    let chosen = list.handle_key(key, |l| {
+        filter_help_entries(&l.items, &l.query, command_prefix).len()
+    })?;
+    let filtered = filter_help_entries(&list.items, &list.query, command_prefix);
     let entry = filtered.get(chosen)?;
     entry.action.clone().map(OverlayOutcome::HelpSelected)
 }
 
-fn filter_help_entries<'a>(entries: &'a [HelpEntry], query: &str) -> Vec<&'a HelpEntry> {
+fn filter_help_entries<'a>(
+    entries: &'a [HelpEntry],
+    query: &str,
+    command_prefix: char,
+) -> Vec<&'a HelpEntry> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return entries.iter().collect();
     }
     let needle = trimmed.to_lowercase();
-    let query_bare = needle.strip_prefix('/').unwrap_or(&needle);
-    let slash_prefixed = needle.starts_with('/');
+    let prefix_lower = command_prefix.to_lowercase().to_string();
+    let query_bare = needle.strip_prefix(&prefix_lower).unwrap_or(&needle);
+    let has_prefix = needle.starts_with(&prefix_lower);
     let mut matched: Vec<(u8, &'a HelpEntry)> = entries
         .iter()
         .filter_map(|entry| {
-            help_match_tier(entry, &needle, query_bare, slash_prefixed).map(|tier| (tier, entry))
+            help_match_tier(entry, &needle, query_bare, &prefix_lower, has_prefix)
+                .map(|tier| (tier, entry))
         })
         .collect();
     matched.sort_by_key(|&(tier, _)| tier);
@@ -919,39 +964,40 @@ fn help_match_tier(
     entry: &HelpEntry,
     needle: &str,
     query_bare: &str,
-    slash_prefixed: bool,
+    prefix_lower: &str,
+    has_prefix: bool,
 ) -> Option<u8> {
     let name_lower = entry.name.to_lowercase();
-    let name_bare = name_lower.strip_prefix('/').unwrap_or(&name_lower);
+    let name_bare = name_lower.strip_prefix(prefix_lower).unwrap_or(&name_lower);
 
     if name_lower == needle
         || (!query_bare.is_empty()
-            && (!slash_prefixed || name_lower.starts_with('/'))
+            && (!has_prefix || name_lower.starts_with(prefix_lower))
             && name_bare == query_bare)
         || entry.aliases.iter().any(|alias| {
             let alias_lower = alias.to_lowercase();
-            let alias_bare = alias_lower.strip_prefix('/').unwrap_or(&alias_lower);
+            let alias_bare = alias_lower
+                .strip_prefix(prefix_lower)
+                .unwrap_or(&alias_lower);
             alias_lower == needle || (!query_bare.is_empty() && alias_bare == query_bare)
         })
     {
         return Some(0);
     }
 
-    if !slash_prefixed {
-        let source_lower = entry.source.to_lowercase();
-        let source_exact = source_lower == needle
-            || source_lower
-                .strip_prefix("plugin:")
-                .is_some_and(|plugin| plugin == needle);
+    let source_label_lower = entry.source.label().to_lowercase();
+    if !has_prefix {
+        let source_exact = source_label_lower == needle
+            || matches!(&entry.source, HelpSource::Plugin(plugin) if plugin.eq_ignore_ascii_case(needle));
         let kind_exact = matches!(
-            (entry.kind, needle),
+            (&entry.source, needle),
             (
-                HelpEntryKind::BuiltIn,
+                HelpSource::BuiltIn,
                 "builtin" | "built-in" | "builtins" | "command" | "commands"
-            ) | (HelpEntryKind::Plugin, "plugin" | "plugins")
-                | (HelpEntryKind::Skill, "skill" | "skills")
+            ) | (HelpSource::Plugin(_), "plugin" | "plugins")
+                | (HelpSource::Skill, "skill" | "skills")
                 | (
-                    HelpEntryKind::Keybinding,
+                    HelpSource::Keybinding,
                     "key"
                         | "keys"
                         | "keybind"
@@ -969,7 +1015,7 @@ fn help_match_tier(
 
     if name_lower.starts_with(needle)
         || (!query_bare.is_empty()
-            && (!slash_prefixed || name_lower.starts_with('/'))
+            && (!has_prefix || name_lower.starts_with(prefix_lower))
             && (name_bare.starts_with(query_bare) || is_subsequence(name_bare, query_bare)))
     {
         return Some(2);
@@ -980,7 +1026,7 @@ fn help_match_tier(
             .aliases
             .iter()
             .any(|alias| alias.to_lowercase().contains(needle))
-        || entry.source.to_lowercase().contains(needle)
+        || source_label_lower.contains(needle)
         || entry
             .shortcut
             .as_deref()
@@ -1104,8 +1150,8 @@ mod tests {
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{
-        InspectorAction, InspectorItem, InspectorState, InspectorStatus, Overlay, OverlayOutcome,
-        PaletteEntry, PaletteTarget, PermissionChoice,
+        HelpAction, HelpEntry, HelpSource, InspectorAction, InspectorItem, InspectorState,
+        InspectorStatus, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice,
     };
     use crate::input::dismiss::DismissPolicy;
     use crate::input::keymap::CommandId;
@@ -1820,5 +1866,86 @@ mod tests {
             empty_picker.handle_key(key('q')),
             Some(OverlayOutcome::Dismissed)
         );
+    }
+
+    #[test]
+    fn help_overlay_tiered_matching_handles_prefixes_aliases_sources_and_secondary_fields() {
+        let sample_entries = |prefix: char| {
+            vec![
+                HelpEntry {
+                    name: format!("{prefix}quit"),
+                    source: HelpSource::BuiltIn,
+                    description: "Exit the TUI".into(),
+                    usage: None,
+                    aliases: vec![format!("{prefix}exit"), format!("{prefix}q")],
+                    shortcut: None,
+                    meta: Vec::new(),
+                    action: Some(HelpAction::RunCommand("quit".into())),
+                },
+                HelpEntry {
+                    name: format!("{prefix}skill-helper"),
+                    source: HelpSource::BuiltIn,
+                    description: "Inspect skill cache".into(),
+                    usage: Some("[--refresh]".into()),
+                    aliases: Vec::new(),
+                    shortcut: None,
+                    meta: Vec::new(),
+                    action: Some(HelpAction::Prefill(format!("{prefix}skill-helper "))),
+                },
+                HelpEntry {
+                    name: format!("{prefix}stats:report"),
+                    source: HelpSource::Plugin("stats".into()),
+                    description: "Render usage report".into(),
+                    usage: Some("[range]".into()),
+                    aliases: Vec::new(),
+                    shortcut: None,
+                    meta: Vec::new(),
+                    action: Some(HelpAction::Prefill(format!("{prefix}stats:report "))),
+                },
+                HelpEntry {
+                    name: format!("{prefix}review"),
+                    source: HelpSource::Skill,
+                    description: "Review changes".into(),
+                    usage: None,
+                    aliases: Vec::new(),
+                    shortcut: None,
+                    meta: Vec::new(),
+                    action: Some(HelpAction::Prefill(format!("{prefix}review "))),
+                },
+                HelpEntry {
+                    name: "open-editor".into(),
+                    source: HelpSource::Keybinding,
+                    description: "Open input in external editor".into(),
+                    usage: None,
+                    aliases: Vec::new(),
+                    shortcut: Some("Ctrl+G".into()),
+                    meta: Vec::new(),
+                    action: None,
+                },
+            ]
+        };
+
+        let cases = [
+            ('/', "q", vec!["/quit"]),
+            ('/', "/exit", vec!["/quit"]),
+            ('/', "skill", vec!["/review", "/skill-helper"]),
+            ('/', "stats", vec!["/stats:report"]),
+            ('/', "plugin:stats", vec!["/stats:report"]),
+            ('/', "Ctrl+G", vec!["open-editor"]),
+            ('/', "--refresh", vec!["/skill-helper"]),
+            (':', ":exit", vec![":quit"]),
+            (':', "quit", vec![":quit"]),
+            (':', ":skill", vec![":skill-helper"]),
+        ];
+
+        for (prefix, query, expected) in cases {
+            let overlay = Overlay::help("Help", sample_entries(prefix), Some(query), prefix);
+            let names: Vec<&str> = overlay
+                .filtered_help_entries()
+                .into_iter()
+                .map(|entry| entry.name.as_str())
+                .collect();
+            assert_eq!(names, expected, "prefix={prefix:?} query={query:?}");
+        }
     }
 }

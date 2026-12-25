@@ -12,7 +12,7 @@ use super::primitives::format_relative_age;
 use super::transcript::EMPTY_TRANSCRIPT_PROMPT;
 use crate::app::App;
 use crate::input::keymap::CommandId;
-use crate::render::hit_map::{HitMap, HitTarget, StatuslineSlashCommand};
+use crate::render::hit_map::{HitMap, HitTarget, WelcomeAction};
 use crate::render::wrapping::{ellipsis_str, truncate_spans_to_width, truncate_to_width};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
@@ -209,43 +209,31 @@ fn fit_welcome_line(
     } else {
         (0, max_width)
     };
-    let raw_hits: Vec<(usize, Option<HitTarget>)> = spans
-        .iter()
-        .map(|item| (item.span.width(), item.hit))
-        .collect();
-    let raw_spans: Vec<Span<'static>> = spans.into_iter().map(|item| item.span).collect();
-    let total_width: usize = raw_hits.iter().map(|(w, _)| *w).sum();
+    let mut raw_spans = Vec::with_capacity(spans.len());
+    let mut raw_targets = Vec::with_capacity(spans.len());
+    let mut total_width = 0usize;
+    for item in spans {
+        total_width += item.span.width();
+        raw_spans.push(item.span);
+        raw_targets.push(item.hit);
+    }
     let fitted = truncate_spans_to_width(raw_spans, content_budget, ascii, ellipsis_style);
-    let visible_limit = if total_width <= content_budget {
-        content_budget
+    let content_span_count = if total_width <= content_budget {
+        fitted.len()
     } else {
-        let ellipsis_w = if ascii {
-            if content_budget >= 3 {
-                3
-            } else {
-                content_budget
-            }
-        } else {
-            usize::from(content_budget > 0)
-        };
-        content_budget.saturating_sub(ellipsis_w)
+        fitted.len().saturating_sub(1)
     };
 
     let mut hit_spans = Vec::new();
     let mut col = prefix_width;
-    let mut used = 0usize;
-    for (span_w, target) in raw_hits {
-        if used >= visible_limit {
-            break;
-        }
-        let clipped_w = span_w.min(visible_limit - used);
-        if clipped_w > 0
+    for (span, target) in fitted[..content_span_count].iter().zip(raw_targets) {
+        let span_w = span.width();
+        if span_w > 0
             && let Some(target) = target
         {
-            hit_spans.push((col, clipped_w, target));
+            hit_spans.push((col, span_w, target));
         }
-        col += clipped_w;
-        used += clipped_w;
+        col += span_w;
     }
 
     let mut out = Vec::with_capacity(fitted.len() + usize::from(prefix_width > 0));
@@ -275,14 +263,14 @@ fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Ve
     let model_name = crate::sanitize_single_line_text(app.model_display_name()).unwrap_or_default();
     spans.push(WelcomeSpan::interactive(
         Span::styled(model_name, model_style),
-        HitTarget::StatuslineCommand(StatuslineSlashCommand::Model),
+        HitTarget::WelcomeAction(WelcomeAction::Model),
     ));
 
     if let Some(effort) = app.reasoning_effort() {
         spans.push(WelcomeSpan::plain(Span::styled(" ", muted)));
         spans.push(WelcomeSpan::interactive(
             Span::styled(format!("({effort})"), muted),
-            HitTarget::StatuslineCommand(StatuslineSlashCommand::Effort),
+            HitTarget::WelcomeAction(WelcomeAction::Effort),
         ));
     }
 
@@ -308,7 +296,7 @@ fn build_identity_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> Ve
     };
     spans.push(WelcomeSpan::interactive(
         Span::styled(sandbox_text, sandbox_style),
-        HitTarget::StatuslineCommand(StatuslineSlashCommand::Doctor),
+        HitTarget::WelcomeAction(WelcomeAction::Doctor),
     ));
 
     spans
@@ -333,19 +321,19 @@ fn build_workspace_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> V
         spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
         spans.push(WelcomeSpan::interactive(
             Span::styled(format!("{skill_count} {skill_word}"), muted),
-            HitTarget::StatuslineCommand(StatuslineSlashCommand::HelpSkills),
+            HitTarget::WelcomeAction(WelcomeAction::HelpSkills),
         ));
     } else {
         let plugin_count = app.plugin_count();
         let plugin_word = crate::pluralize(plugin_count, "plugin", "plugins");
         spans.push(WelcomeSpan::interactive(
             Span::styled(format!("{plugin_count} {plugin_word}"), muted),
-            HitTarget::StatuslineCommand(StatuslineSlashCommand::Plugin),
+            HitTarget::WelcomeAction(WelcomeAction::Plugin),
         ));
         spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
         spans.push(WelcomeSpan::interactive(
             Span::styled(format!("{skill_count} {skill_word}"), muted),
-            HitTarget::StatuslineCommand(StatuslineSlashCommand::HelpSkills),
+            HitTarget::WelcomeAction(WelcomeAction::HelpSkills),
         ));
     }
 
@@ -359,7 +347,7 @@ fn build_workspace_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> V
         )));
         spans.push(WelcomeSpan::interactive(
             Span::styled(format!("{cmd}doctor"), theme.tool.error),
-            HitTarget::StatuslineCommand(StatuslineSlashCommand::Doctor),
+            HitTarget::WelcomeAction(WelcomeAction::Doctor),
         ));
         spans.push(WelcomeSpan::plain(Span::styled(
             sep.to_owned(),
@@ -367,7 +355,7 @@ fn build_workspace_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> V
         )));
         spans.push(WelcomeSpan::interactive(
             Span::styled(format!("{cmd}plugin"), theme.tool.error),
-            HitTarget::StatuslineCommand(StatuslineSlashCommand::Plugin),
+            HitTarget::WelcomeAction(WelcomeAction::Plugin),
         ));
         spans.push(WelcomeSpan::plain(Span::styled(")", theme.tool.error)));
     }
@@ -418,9 +406,11 @@ fn build_entry_points_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -
     let cmd = config.input.triggers.command;
     let shell = config.input.triggers.shell;
 
-    let help_hit = HitTarget::StatuslineCommand(StatuslineSlashCommand::Help);
-    let resume_hit = HitTarget::StatuslineCommand(StatuslineSlashCommand::Resume);
-    let model_hit = HitTarget::StatuslineCommand(StatuslineSlashCommand::Model);
+    let help_hit = HitTarget::WelcomeAction(WelcomeAction::Help);
+    let resume_hit = HitTarget::WelcomeAction(WelcomeAction::Resume);
+    let model_hit = HitTarget::WelcomeAction(WelcomeAction::Model);
+    let session_mode_hit = HitTarget::WelcomeAction(WelcomeAction::Mode);
+    let shell_hit = HitTarget::WelcomeAction(WelcomeAction::ShellHint);
 
     let mut spans = vec![
         WelcomeSpan::interactive(Span::styled(format!("{cmd}help"), accent), help_hit),
@@ -441,22 +431,22 @@ fn build_entry_points_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -
         spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
         spans.push(WelcomeSpan::interactive(
             Span::styled(seq.to_string(), accent),
-            HitTarget::SessionModeBadge,
+            session_mode_hit,
         ));
         spans.push(WelcomeSpan::interactive(
             Span::styled(" mode", muted),
-            HitTarget::SessionModeBadge,
+            session_mode_hit,
         ));
     }
 
     spans.push(WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)));
     spans.push(WelcomeSpan::interactive(
         Span::styled(format!("{shell}cmd"), accent),
-        HitTarget::WelcomeShellHint,
+        shell_hit,
     ));
     spans.push(WelcomeSpan::interactive(
         Span::styled(" shell", muted),
-        HitTarget::WelcomeShellHint,
+        shell_hit,
     ));
 
     spans

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::client::ReasoningEffort;
@@ -148,82 +148,123 @@ fn welcome_screen_click_recent_session_emits_switch_session_and_guards_stale_hit
 
 #[test]
 fn welcome_screen_interactive_targets_dispatch_in_wide_and_compact_layouts() {
-    fn click_text(app: &mut App, width: u16, height: u16, needle: &str) -> Option<AppAction> {
-        let buf = render_buffer(app, width, height);
-        let (col, row) = find_text(&buf, needle);
-        let down = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::NONE,
-        };
-        let up = MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::NONE,
-        };
-        assert_eq!(app.handle_mouse(down), None);
-        app.handle_mouse(up)
-    }
-
-    // External statusline parser stays strictly limited to the 6 external commands.
+    // External statusline parser stays restricted to external statusline plugin commands.
     for internal in ["/doctor", "/help", "/help skill", "/plugin"] {
         assert_eq!(StatuslineSlashCommand::parse(internal), None, "{internal}");
     }
 
     let mut app = welcome_app();
-    assert_eq!(click_text(&mut app, 100, 18, "(medium)"), None);
+    assert_eq!(click_welcome_text(&mut app, 100, 18, "(medium)"), None);
     assert!(
         matches!(app.overlay(), Some(Overlay::Select { title, .. }) if title == "Reasoning effort")
     );
-    app.handle_key(crossterm::event::KeyEvent::from(
-        crossterm::event::KeyCode::Esc,
-    ));
+    app.handle_key(KeyEvent::from(KeyCode::Esc));
 
-    assert_eq!(click_text(&mut app, 100, 18, "2 plugins"), None);
+    assert!(matches!(
+        click_welcome_text(&mut app, 100, 18, "● sandbox"),
+        Some(AppAction::RunDoctor { .. })
+    ));
     assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
-    app.handle_key(crossterm::event::KeyEvent::from(
-        crossterm::event::KeyCode::Esc,
-    ));
+    app.handle_key(KeyEvent::from(KeyCode::Esc));
 
-    assert_eq!(click_text(&mut app, 100, 18, "3 skills"), None);
+    assert_eq!(click_welcome_text(&mut app, 100, 18, "2 plugins"), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Inspector(_))));
+    app.handle_key(KeyEvent::from(KeyCode::Esc));
+
+    assert_eq!(click_welcome_text(&mut app, 100, 18, "3 skills"), None);
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Help { list, .. }) if list.query == "skill"
     ));
-    app.handle_key(crossterm::event::KeyEvent::from(
-        crossterm::event::KeyCode::Esc,
-    ));
+    app.handle_key(KeyEvent::from(KeyCode::Esc));
 
-    assert_eq!(click_text(&mut app, 100, 18, "/help"), None);
+    assert_eq!(click_welcome_text(&mut app, 100, 18, "/help"), None);
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Help { list, .. }) if list.query.is_empty()
     ));
-    app.handle_key(crossterm::event::KeyEvent::from(
-        crossterm::event::KeyCode::Esc,
-    ));
+    app.handle_key(KeyEvent::from(KeyCode::Esc));
 
     assert!(matches!(
-        click_text(&mut app, 100, 18, "Shift+Tab"),
+        click_welcome_text(&mut app, 100, 18, "Shift+Tab"),
         Some(AppAction::SetSessionMode(_))
     ));
 
     // Clicking `!cmd` prefills `!` only when the composer is empty.
-    assert_eq!(click_text(&mut app, 100, 18, "!cmd"), None);
+    assert_eq!(click_welcome_text(&mut app, 100, 18, "!cmd"), None);
     assert_eq!(app.input(), "!");
     app.set_input("existing draft".to_owned());
-    assert_eq!(click_text(&mut app, 100, 18, "!cmd"), None);
+    assert_eq!(click_welcome_text(&mut app, 100, 18, "!cmd"), None);
     assert_eq!(app.input(), "existing draft");
+
+    // Unavailable plugin links dispatch `/doctor` and `/plugin`.
+    let mut unavailable_app = welcome_app();
+    unavailable_app.mark_plugin_unavailable("broken-mcp".to_owned());
+    assert!(matches!(
+        click_welcome_text(&mut unavailable_app, 100, 18, "/doctor"),
+        Some(AppAction::RunDoctor { .. })
+    ));
+    assert!(matches!(
+        unavailable_app.overlay(),
+        Some(Overlay::Inspector(_))
+    ));
+    unavailable_app.handle_key(KeyEvent::from(KeyCode::Esc));
+    assert_eq!(
+        click_welcome_text(&mut unavailable_app, 100, 18, "/plugin"),
+        None
+    );
+    assert!(matches!(
+        unavailable_app.overlay(),
+        Some(Overlay::Inspector(_))
+    ));
 
     // Compact layout preserves clickable identity and workspace spans.
     let mut compact_app = welcome_app();
-    assert_eq!(click_text(&mut compact_app, 64, 12, "3 skills"), None);
+    assert_eq!(
+        click_welcome_text(&mut compact_app, 64, 12, "3 skills"),
+        None
+    );
     assert!(matches!(
         compact_app.overlay(),
         Some(Overlay::Help { list, .. }) if list.query == "skill"
     ));
+
+    // Clicking a truncated ellipsis (Unicode or ASCII, including wide 2-column graphemes) must
+    // not dispatch a clipped span's command.
+    let mut wide_name_app = App::new("测试模型名称很长用于测试截断边界宽度验证测试模型名称很长")
+        .with_app_version("0.3.0")
+        .with_reasoning_effort(ReasoningEffort::Medium);
+    assert_eq!(click_welcome_text(&mut wide_name_app, 54, 8, "…"), None);
+    assert!(wide_name_app.overlay().is_none());
+
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
+        .expect("resolve ascii config");
+    let mut ascii_wide_app = App::new("测试模型名称很长用于测试截断边界宽度验证测试模型名称很长")
+        .with_app_version("0.3.0")
+        .with_reasoning_effort(ReasoningEffort::Medium)
+        .with_tui_config(ascii_cfg);
+    assert_eq!(click_welcome_text(&mut ascii_wide_app, 54, 8, "..."), None);
+    assert!(ascii_wide_app.overlay().is_none());
+}
+
+fn click_welcome_text(app: &mut App, width: u16, height: u16, needle: &str) -> Option<AppAction> {
+    let buf = render_buffer(app, width, height);
+    let (col, row) = find_text(&buf, needle);
+    let down = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    let up = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(app.handle_mouse(down), None);
+    app.handle_mouse(up)
 }
 
 #[test]

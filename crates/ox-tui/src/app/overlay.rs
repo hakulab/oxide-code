@@ -25,7 +25,7 @@ use crate::input::keymap::{CommandId, Keymap};
 #[cfg(test)]
 use crate::input::overlay::OverlayOutcome;
 use crate::input::overlay::{
-    HelpAction, HelpEntry, HelpEntryKind, Overlay, PaletteEntry, PaletteTarget,
+    HelpAction, HelpEntry, HelpSource, Overlay, PaletteEntry, PaletteTarget,
     is_text_cursor_edit_key,
 };
 use crate::input::plain_char;
@@ -298,18 +298,10 @@ impl App {
         }
 
         for &action in CommandId::ALL {
-            let sequences = self.keymap.sequences_for(action);
-            let shortcut = (!sequences.is_empty()).then(|| {
-                sequences
-                    .into_iter()
-                    .map(|seq| seq.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            });
             entries.push(PaletteEntry {
                 name: action.name().to_owned(),
                 description: action.description().to_owned(),
-                shortcut,
+                shortcut: self.format_key_sequences(action),
                 target: PaletteTarget::KeyAction(action),
             });
         }
@@ -324,22 +316,16 @@ impl App {
         let mut seen_skills = HashSet::new();
 
         for spec in self.commands.specs() {
-            let (kind, source, meta) = match &spec.source {
-                CommandSource::BuiltIn => {
-                    (HelpEntryKind::BuiltIn, "built-in".to_owned(), Vec::new())
-                }
-                CommandSource::Plugin(plugin) => (
-                    HelpEntryKind::Plugin,
-                    format!("plugin:{plugin}"),
-                    Vec::new(),
-                ),
+            let (source, meta) = match &spec.source {
+                CommandSource::BuiltIn => (HelpSource::BuiltIn, Vec::new()),
+                CommandSource::Plugin(plugin) => (HelpSource::Plugin(plugin.clone()), Vec::new()),
                 CommandSource::Skill => {
                     _ = seen_skills.insert(spec.name.clone());
                     let meta = skills_registry
                         .and_then(|registry| registry.get(&spec.name))
                         .map(format_skill_help_meta)
                         .unwrap_or_default();
-                    (HelpEntryKind::Skill, "skill".to_owned(), meta)
+                    (HelpSource::Skill, meta)
                 }
             };
             let aliases = self
@@ -360,7 +346,6 @@ impl App {
             entries.push(HelpEntry {
                 name: format!("{prefix}{}", spec.name),
                 source,
-                kind,
                 description: spec.description.clone(),
                 usage: spec.usage.clone(),
                 aliases,
@@ -377,8 +362,7 @@ impl App {
                 }
                 entries.push(HelpEntry {
                     name: skill.name.clone(),
-                    source: "skill".to_owned(),
-                    kind: HelpEntryKind::Skill,
+                    source: HelpSource::Skill,
                     description: skill.description.clone(),
                     usage: None,
                     aliases: Vec::new(),
@@ -390,20 +374,12 @@ impl App {
         }
 
         for &action in CommandId::ALL {
-            let sequences = self.keymap.sequences_for(action);
-            let shortcut = if sequences.is_empty() {
-                "(unbound)".to_owned()
-            } else {
-                sequences
-                    .into_iter()
-                    .map(|seq| seq.to_string())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
+            let shortcut = self
+                .format_key_sequences(action)
+                .unwrap_or_else(|| "(unbound)".to_owned());
             entries.push(HelpEntry {
                 name: action.name().to_owned(),
-                source: "keybinding".to_owned(),
-                kind: HelpEntryKind::Keybinding,
+                source: HelpSource::Keybinding,
                 description: action.description().to_owned(),
                 usage: None,
                 aliases: Vec::new(),
@@ -413,7 +389,18 @@ impl App {
             });
         }
 
-        self.open_overlay(Overlay::help("Help", entries, initial_query));
+        self.open_overlay(Overlay::help("Help", entries, initial_query, prefix));
+    }
+
+    fn format_key_sequences(&self, action: CommandId) -> Option<String> {
+        let sequences = self.keymap.sequences_for(action);
+        (!sequences.is_empty()).then(|| {
+            sequences
+                .into_iter()
+                .map(|seq| seq.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
     }
 
     #[cfg(test)]

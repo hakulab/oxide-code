@@ -24,20 +24,25 @@ const MAX_OVERLAY_DETAIL_LINES: usize = 6;
 const LIST_VERTICAL_PADDING: u16 = 1;
 const SEARCH_PLACEHOLDER: &str = "Type to filter...";
 
-const fn list_vertical_padding(content_rows: u16, area_height: u16) -> u16 {
-    if area_height >= content_rows.saturating_add(4) {
-        LIST_VERTICAL_PADDING
-    } else {
-        0
-    }
-}
-
 pub(super) fn searchable_list_height(
     count: usize,
     detail_count: usize,
     filterable: bool,
     max_height: u16,
 ) -> u16 {
+    let content_rows = list_content_rows(count, detail_count, filterable);
+    let pad_y = list_vertical_padding(content_rows, max_height);
+    let height = content_rows
+        .saturating_add(2)
+        .saturating_add(pad_y.saturating_mul(2));
+    if max_height > 0 {
+        height.min(max_height)
+    } else {
+        height
+    }
+}
+
+fn list_content_rows(count: usize, detail_count: usize, filterable: bool) -> u16 {
     let rows = u16::try_from(count)
         .unwrap_or(MAX_OVERLAY_ITEMS)
         .clamp(1, MAX_OVERLAY_ITEMS);
@@ -47,15 +52,14 @@ pub(super) fn searchable_list_height(
     } else {
         u16::try_from(detail_count.min(MAX_OVERLAY_DETAIL_LINES) + 1).unwrap_or(u16::MAX)
     };
-    let content_rows = header_rows.saturating_add(rows).saturating_add(detail_rows);
-    let pad_y = list_vertical_padding(content_rows, max_height);
-    let height = content_rows
-        .saturating_add(2)
-        .saturating_add(pad_y.saturating_mul(2));
-    if max_height > 0 {
-        height.min(max_height)
+    header_rows.saturating_add(rows).saturating_add(detail_rows)
+}
+
+const fn list_vertical_padding(content_rows: u16, area_height: u16) -> u16 {
+    if area_height >= content_rows.saturating_add(4) {
+        LIST_VERTICAL_PADDING
     } else {
-        height
+        0
     }
 }
 
@@ -209,38 +213,19 @@ pub(super) fn render_palette_overlay(
         },
         ctx,
         |visible, local_selected, inner_width, gutter_width| {
-            let name_col_width = visible
-                .iter()
-                .map(|entry| crate::sanitize_body_line(&entry.name).width())
-                .max()
-                .unwrap_or(0);
-            visible
-                .iter()
-                .enumerate()
-                .map(|(offset, entry)| {
-                    let is_selected = offset == local_selected;
-                    let prefix = list_item_prefix(is_selected, gutter_width, chrome.ascii);
-                    let name_style = if is_selected {
-                        ctx.theme.overlay.selected
-                    } else {
-                        ctx.theme.overlay.item
-                    };
-                    let detail_style = if is_selected {
-                        ctx.theme.overlay.selected
-                    } else {
-                        ctx.theme.chrome.muted
-                    };
-                    fit_palette_row(
-                        entry,
-                        &prefix,
-                        name_col_width,
-                        inner_width,
-                        name_style,
-                        detail_style,
-                        chrome.ascii,
-                    )
-                })
-                .collect()
+            render_two_column_rows(
+                visible,
+                |entry| TwoColumnRow {
+                    name: &entry.name,
+                    description: &entry.description,
+                    tag: entry.shortcut.as_deref(),
+                },
+                local_selected,
+                inner_width,
+                gutter_width,
+                ctx,
+                chrome.ascii,
+            )
         },
         frame,
         area,
@@ -297,41 +282,21 @@ pub(super) fn render_help_overlay(
         },
         ctx,
         |visible, local_selected, inner_width, gutter_width| {
-            let name_col_width = visible
-                .iter()
-                .map(|entry| crate::sanitize_body_line(&entry.name).width())
-                .max()
-                .unwrap_or(0);
-            visible
-                .iter()
-                .enumerate()
-                .map(|(offset, entry)| {
-                    let is_selected = offset == local_selected;
-                    let prefix = list_item_prefix(is_selected, gutter_width, chrome.ascii);
-                    let name_style = if is_selected {
-                        ctx.theme.overlay.selected
-                    } else {
-                        ctx.theme.overlay.item
-                    };
-                    let detail_style = if is_selected {
-                        ctx.theme.overlay.selected
-                    } else {
-                        ctx.theme.chrome.muted
-                    };
-                    let tag = entry.shortcut.as_deref().unwrap_or(&entry.source);
-                    fit_two_column_row(
-                        &entry.name,
-                        &entry.description,
-                        Some(tag),
-                        &prefix,
-                        name_col_width,
-                        inner_width,
-                        name_style,
-                        detail_style,
-                        chrome.ascii,
-                    )
-                })
-                .collect()
+            let source_labels: Vec<_> = visible.iter().map(|entry| entry.source.label()).collect();
+            let paired: Vec<_> = visible.iter().zip(source_labels.iter()).collect();
+            render_two_column_rows(
+                &paired,
+                |&(entry, label)| TwoColumnRow {
+                    name: &entry.name,
+                    description: &entry.description,
+                    tag: Some(entry.shortcut.as_deref().unwrap_or(label.as_ref())),
+                },
+                local_selected,
+                inner_width,
+                gutter_width,
+                ctx,
+                chrome.ascii,
+            )
         },
         frame,
         area,
@@ -363,7 +328,7 @@ pub(super) fn help_detail_lines(
     if let Some(shortcut) = entry.shortcut.as_deref() {
         header_parts.push(format!("Keys: {shortcut}"));
     }
-    header_parts.push(format!("Source: {}", entry.source));
+    header_parts.push(format!("Source: {}", entry.source.label()));
     raw_lines.push(Line::from(Span::styled(
         crate::sanitize_body_line(&header_parts.join(sep)).into_owned(),
         ctx.theme.overlay.item,
@@ -390,80 +355,118 @@ pub(super) fn help_detail_lines(
     wrapped
 }
 
-pub(super) fn fit_palette_row(
-    entry: &PaletteEntry,
-    prefix: &str,
-    name_col_width: usize,
-    inner_width: usize,
-    name_style: Style,
-    detail_style: Style,
-    ascii: bool,
-) -> Line<'static> {
-    fit_two_column_row(
-        &entry.name,
-        &entry.description,
-        entry.shortcut.as_deref(),
-        prefix,
-        name_col_width,
-        inner_width,
-        name_style,
-        detail_style,
-        ascii,
-    )
+#[derive(Clone, Copy)]
+pub(super) struct TwoColumnRow<'a> {
+    pub(super) name: &'a str,
+    pub(super) description: &'a str,
+    pub(super) tag: Option<&'a str>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared row formatter keeps palette and help columns aligned without intermediate wrapper allocations"
-)]
-fn fit_two_column_row(
-    raw_name: &str,
-    raw_description: &str,
-    raw_tag: Option<&str>,
-    prefix: &str,
-    name_col_width: usize,
+#[derive(Clone, Copy)]
+pub(super) struct TwoColumnStyle {
+    pub(super) name: Style,
+    pub(super) detail: Style,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TwoColumnLayout {
+    pub(super) name_col_width: usize,
+    pub(super) inner_width: usize,
+    pub(super) ascii: bool,
+}
+
+fn render_two_column_rows<T>(
+    visible: &[T],
+    project: impl Fn(&T) -> TwoColumnRow<'_>,
+    local_selected: usize,
     inner_width: usize,
-    name_style: Style,
-    detail_style: Style,
+    gutter_width: usize,
+    ctx: RenderCtx<'_>,
     ascii: bool,
+) -> Vec<Line<'static>> {
+    let name_col_width = visible
+        .iter()
+        .map(|item| crate::sanitize_body_line(project(item).name).width())
+        .max()
+        .unwrap_or(0);
+    let layout = TwoColumnLayout {
+        name_col_width,
+        inner_width,
+        ascii,
+    };
+    visible
+        .iter()
+        .enumerate()
+        .map(|(offset, item)| {
+            let is_selected = offset == local_selected;
+            let prefix = list_item_prefix(is_selected, gutter_width, ascii);
+            let style = TwoColumnStyle {
+                name: if is_selected {
+                    ctx.theme.overlay.selected
+                } else {
+                    ctx.theme.overlay.item
+                },
+                detail: if is_selected {
+                    ctx.theme.overlay.selected
+                } else {
+                    ctx.theme.chrome.muted
+                },
+            };
+            fit_two_column_row(project(item), &prefix, layout, style)
+        })
+        .collect()
+}
+
+pub(super) fn fit_two_column_row(
+    row: TwoColumnRow<'_>,
+    prefix: &str,
+    layout: TwoColumnLayout,
+    style: TwoColumnStyle,
 ) -> Line<'static> {
-    if inner_width == 0 {
+    if layout.inner_width == 0 {
         return Line::default();
     }
     let prefix_w = prefix.width();
-    if prefix_w >= inner_width {
+    if prefix_w >= layout.inner_width {
         return Line::from(Span::styled(
-            truncate_to_width(prefix, inner_width, ascii),
-            name_style,
+            truncate_to_width(prefix, layout.inner_width, layout.ascii),
+            style.name,
         ));
     }
 
-    let name = crate::sanitize_body_line(raw_name);
-    let description = crate::sanitize_body_line(raw_description);
-    let tag_text = raw_tag.map(|s| format!("  [{}]", crate::sanitize_body_line(s)));
+    let name = crate::sanitize_body_line(row.name);
+    let description = crate::sanitize_body_line(row.description);
+    let tag_text = row
+        .tag
+        .map(|s| format!("  [{}]", crate::sanitize_body_line(s)));
     let tag_w = tag_text.as_deref().map_or(0, str::width);
-    let pad = " ".repeat(name_col_width.saturating_sub(name.width()));
+    let pad = " ".repeat(layout.name_col_width.saturating_sub(name.width()));
 
-    if let Some(desc_budget) = inner_width.checked_sub(prefix_w + name_col_width + 2)
+    if let Some(desc_budget) = layout
+        .inner_width
+        .checked_sub(prefix_w + layout.name_col_width + 2)
         && desc_budget > 0
     {
         let fits_tag = description.width() + tag_w <= desc_budget;
         let mut spans = vec![
-            Span::styled(format!("{prefix}{name}{pad}"), name_style),
+            Span::styled(format!("{prefix}{name}{pad}"), style.name),
             Span::styled(
-                format!("  {}", truncate_to_width(&description, desc_budget, ascii)),
-                detail_style,
+                format!(
+                    "  {}",
+                    truncate_to_width(&description, desc_budget, layout.ascii)
+                ),
+                style.detail,
             ),
         ];
         if fits_tag && let Some(tag) = tag_text {
-            spans.push(Span::styled(tag, detail_style));
+            spans.push(Span::styled(tag, style.detail));
         }
         return Line::from(spans);
     }
 
-    let name_budget = inner_width - prefix_w;
-    let name = truncate_to_width(&name, name_budget, ascii);
-    Line::from(Span::styled(format!("{prefix}{name}"), name_style))
+    let name_budget = layout.inner_width - prefix_w;
+    let name = truncate_to_width(&name, name_budget, layout.ascii);
+    Line::from(Span::styled(format!("{prefix}{name}"), style.name))
 }
 
 struct SearchableListSpec<'a, T> {
@@ -496,16 +499,7 @@ fn render_searchable_list_overlay<T>(
     } else {
         visible_window(total_items, clamped_selected, max_visible)
     };
-    let header_count: usize = if spec.filterable { 2 } else { 0 };
-    let visible_item_rows = total_items.clamp(1, max_visible);
-    let detail_count = spec.details.len().min(MAX_OVERLAY_DETAIL_LINES);
-    let detail_section_rows = if detail_count == 0 {
-        0
-    } else {
-        detail_count + 1
-    };
-    let content_rows =
-        u16::try_from(header_count + visible_item_rows + detail_section_rows).unwrap_or(u16::MAX);
+    let content_rows = list_content_rows(total_items, spec.details.len(), spec.filterable);
     let pad_y = list_vertical_padding(content_rows, area.height);
     let border_budget = usize::from(area.width.saturating_sub(2));
     let title = format_overlay_title(spec.title, "", border_budget, spec.ascii);

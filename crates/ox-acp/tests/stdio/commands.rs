@@ -15,7 +15,8 @@ use ox_core::message::ContentBlock;
 use ox_core::plugin::{PluginLifecycleEvent, PluginManager, PluginManifest};
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, text_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT,
+    text_turn,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -390,7 +391,11 @@ async fn model_switch_updates_provider_in_context() -> Result<()> {
 
     let session_id = harness.new_session(1).await?;
     let before = send_prompt_and_read_reply(&mut harness, 2, &session_id, "/context", &[]).await?;
-    assert!(before.contains("(test-provider)"), "{before}");
+    assert!(
+        before.contains(&format!("**Model**: {TEST_MODEL}")),
+        "{before}"
+    );
+    assert!(!before.contains("(test-provider)"), "{before}");
 
     let switched = send_prompt_and_read_reply(
         &mut harness,
@@ -403,7 +408,11 @@ async fn model_switch_updates_provider_in_context() -> Result<()> {
     assert_eq!(switched, "Active model set to `secondary`.");
 
     let after = send_prompt_and_read_reply(&mut harness, 4, &session_id, "/context", &[]).await?;
-    assert!(after.contains("(alt-provider)"), "{after}");
+    assert!(
+        after.contains(&format!("**Model**: {TEST_MODEL_ALT}")),
+        "{after}"
+    );
+    assert!(!after.contains("(alt-provider)"), "{after}");
 
     harness.send_rpc(5, "shutdown", None).await?;
     assert_eq!(harness.read().await?["id"], 5);

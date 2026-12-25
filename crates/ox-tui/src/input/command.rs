@@ -18,7 +18,6 @@ use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 
 use crate::app::TranscriptEntry;
-use crate::input::keymap::Keymap;
 use crate::input::overlay::Overlay;
 use crate::render::markdown::CodeBlockSnippet;
 
@@ -27,8 +26,6 @@ pub struct CommandContext<'a> {
     pub model: &'a str,
     pub session_id: Option<&'a str>,
     pub cwd: Option<&'a Path>,
-    pub keymap: &'a Keymap,
-    pub registry: &'a CommandRegistry,
     /// Current Unix timestamp in seconds.
     pub now_secs: u64,
 }
@@ -341,14 +338,11 @@ impl CommandRegistry {
 
     #[cfg(test)]
     fn dispatch_stateless(&self, input: &str) -> Option<CommandEffect> {
-        let keymap = Keymap::default();
         let ctx = CommandContext {
             entries: &[],
             model: "",
             session_id: None,
             cwd: None,
-            keymap: &keymap,
-            registry: self,
             now_secs: 0,
         };
         self.dispatch(input, '/', &ctx)

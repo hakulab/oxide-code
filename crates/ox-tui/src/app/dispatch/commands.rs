@@ -41,8 +41,6 @@ impl App {
             model: self.model_display_name(),
             session_id: self.session.session_id.as_deref(),
             cwd: self.session.cwd.as_deref().map(Path::new),
-            keymap: &self.keymap,
-            registry: &self.commands,
             now_secs,
         }
     }

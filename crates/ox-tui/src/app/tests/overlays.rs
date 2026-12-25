@@ -25,7 +25,7 @@ use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport};
 use crate::input::command::CommandEffect;
 use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, KeyChord, KeybindingsConfig, Keymap};
-use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
+use crate::input::overlay::{HelpSource, Overlay, OverlayOutcome, PermissionChoice};
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::NoticeSeverity;
 use crate::permissions::permission_channel;
@@ -2092,6 +2092,11 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
             description: Rust editing conventions
             activation: always
             user-invocable: false
+            on-files:
+              - \"**/*.rs\"
+            on-tools:
+              - edit
+            on-match: any
             ---
             Follow Rust rules.
         "},
@@ -2107,20 +2112,56 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
     };
     let filtered = overlay.filtered_help_entries();
     assert!(filtered.len() >= 2);
-    assert_eq!(filtered[0].source, "skill");
+    assert_eq!(filtered[0].source, HelpSource::Skill);
     assert!(
         filtered
             .iter()
             .any(|e| e.name == "/review" && e.action.is_some())
     );
-    assert!(
-        filtered
-            .iter()
-            .any(|e| e.name == "rust-rules" && e.action.is_none() && !e.meta.is_empty())
+    let rust_rules = filtered
+        .iter()
+        .find(|e| e.name == "rust-rules")
+        .expect("non-user-invocable skill entry");
+    assert!(rust_rules.action.is_none());
+    assert_eq!(
+        rust_rules.meta,
+        vec![
+            "Activation: always (model-invocable only)",
+            "On files: **/*.rs",
+            "On tools: edit",
+            "Match mode: any",
+        ]
     );
 
-    // Selecting a user-invocable skill prefills `/<skill> `.
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    // Mouse wheel moves selection and clicking a non-actionable skill row keeps the overlay open.
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Help { list, .. }) if list.selected == 1
+    ));
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 24)).expect("terminal");
+    terminal
+        .draw(|frame| crate::render::ui::render(&app, frame))
+        .expect("draw help overlay");
+    let now = Instant::now();
+    let (rust_col, rust_row) =
+        crate::test_support::find_text(terminal.backend().buffer(), "rust-rules");
+    assert_eq!(left_click_at(&mut app, rust_col, rust_row, now), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
+
+    // Clicking an actionable skill row prefills `/<skill> `.
+    let (review_col, review_row) =
+        crate::test_support::find_text(terminal.backend().buffer(), "/review");
+    assert_eq!(left_click_at(&mut app, review_col, review_row, now), None);
     assert!(app.overlay().is_none());
     assert_eq!(app.input(), "/review ");
 
@@ -2138,6 +2179,9 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
 
     // Selecting `/help` itself or a keybinding is a no-op and keeps the overlay open.
     app.open_help_overlay(Some("/help"));
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
+    app.open_help_overlay(Some("open-editor"));
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
 }

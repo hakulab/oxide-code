@@ -244,12 +244,7 @@ impl App {
 
     fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {
         match target {
-            PaletteTarget::SlashCommand(name) => {
-                let ctx = self.command_context();
-                self.commands
-                    .dispatch_by_name(&name, "", &ctx)
-                    .and_then(|effect| self.apply_command_effect(effect))
-            }
+            PaletteTarget::SlashCommand(name) => self.dispatch_slash_command_by_name(&name),
 
             PaletteTarget::KeyAction(action) => self.execute_command_id(action, now),
         }
@@ -261,12 +256,14 @@ impl App {
                 self.set_input(text);
                 None
             }
-            HelpAction::RunCommand(name) => {
-                let ctx = self.command_context();
-                self.commands
-                    .dispatch_by_name(&name, "", &ctx)
-                    .and_then(|effect| self.apply_command_effect(effect))
-            }
+            HelpAction::RunCommand(name) => self.dispatch_slash_command_by_name(&name),
         }
+    }
+
+    fn dispatch_slash_command_by_name(&mut self, name: &str) -> Option<AppAction> {
+        let ctx = self.command_context();
+        self.commands
+            .dispatch_by_name(name, "", &ctx)
+            .and_then(|effect| self.apply_command_effect(effect))
     }
 }

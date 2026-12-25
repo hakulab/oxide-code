@@ -68,7 +68,8 @@ pub struct CommandInvokeParams {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCommandOutputMode {
-    /// Render the output as a Markdown message in the transcript.
+    /// Render the output as host-presented Markdown (a scrollable inline info overlay in the
+    /// interactive TUI without modifying the transcript, or Markdown output in headless hosts).
     #[default]
     Markdown,
     /// Render the output as a plain system notice in the transcript.

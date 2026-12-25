@@ -204,7 +204,7 @@ Response:
 
 `mode` controls how the host handles `content`:
 
-- `"markdown"` (default): Renders a Markdown transcript entry.
+- `"markdown"` (default): Presents Markdown output in the host (a scrollable inline info overlay without modifying the transcript in the interactive TUI, or Markdown output in headless hosts).
 - `"system"`: Appends a plain system notice.
 - `"prompt"`: Submits `content` as a user prompt to the agent.
 
