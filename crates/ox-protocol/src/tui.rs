@@ -369,10 +369,10 @@ pub enum TranscriptViewMode {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct TranscriptViewHintsInput {
     /// Compact keybinding label for toggling expanded transcript view (for example `"Ctrl+O"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expand: Option<String>,
     /// Compact keybinding label for toggling focus transcript view (for example `"Alt+O"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub focus: Option<String>,
 }
 
@@ -422,7 +422,7 @@ pub struct StatusLineInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript_view: Option<TranscriptViewMode>,
     /// Keybinding labels for toggling transcript verbosity modes, omitted when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub view_hints: Option<TranscriptViewHintsInput>,
     /// Semantic theme palette and optional statusline overrides.
     #[serde(default)]

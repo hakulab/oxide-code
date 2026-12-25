@@ -143,13 +143,35 @@ struct InputPromptBody<'a> {
 }
 
 struct ComposerChrome<'a> {
-    prompt: Cow<'a, str>,
-    body: &'a str,
-    body_offset: usize,
+    input: InputPromptBody<'a>,
     placeholder: &'a str,
     border_style: Style,
     prompt_style: Style,
     shell_badge: Option<(&'static str, Style)>,
+}
+
+pub(super) fn compute_input_height(input: &str, cfg: &TuiInputConfig, area_width: u16) -> u16 {
+    let min_rows = cfg.min_height.max(1);
+    let max_rows = cfg.max_height.max(min_rows);
+    let content_width = input_content_width(cfg, area_width);
+    let resolved = resolve_input_prompt_and_body(input, cfg);
+    let visual_lines = count_prompted_visual_lines(resolved.body, &resolved.prompt, content_width);
+    let content_lines = u16::try_from(visual_lines)
+        .unwrap_or(max_rows)
+        .clamp(min_rows, max_rows);
+    let border_rows = match cfg.border {
+        InputBorderStyle::TopBottom | InputBorderStyle::Rounded => 2,
+        InputBorderStyle::None => 0,
+    };
+    content_lines.saturating_add(border_rows)
+}
+
+fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
+    let border_chrome = match cfg.border {
+        InputBorderStyle::Rounded => 4,
+        InputBorderStyle::TopBottom | InputBorderStyle::None => 0,
+    };
+    usize::from(area_width.saturating_sub(border_chrome))
 }
 
 fn resolve_input_prompt_and_body<'a>(
@@ -178,18 +200,52 @@ fn resolve_input_prompt_and_body<'a>(
     }
 }
 
+pub(super) fn render_input(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let cfg = &config.input;
+    let ascii = config.glyphs.is_ascii();
+    let composer_focused = app.focus_target() == FocusTarget::Normal(NormalFocus::Composer);
+    let chrome = resolve_composer_chrome(app, ctx, config, composer_focused);
+
+    let mode_badge = app
+        .visible_session_mode()
+        .map(|mode| format_session_mode_badge(mode, ctx, ascii));
+    let content_area =
+        render_input_border(cfg.border, &chrome, mode_badge, ascii, frame, area, hits);
+    hits.push_selectable(content_area);
+
+    let (lines, scroll_y, cursor_pos) =
+        build_input_lines_and_scroll(app, ctx, &chrome, content_area);
+    let visible_lines: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(scroll_y)
+        .take(usize::from(content_area.height))
+        .collect();
+    frame.render_widget(Paragraph::new(visible_lines), content_area);
+
+    if composer_focused && content_area.width > 0 && content_area.height > 0 {
+        place_input_cursor(content_area, cursor_pos.0, cursor_pos.1, scroll_y, frame);
+    }
+}
+
 fn resolve_composer_chrome<'a>(
     app: &'a App,
     ctx: RenderCtx<'_>,
     config: &'a TuiConfig,
+    composer_focused: bool,
 ) -> ComposerChrome<'a> {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
-    let composer_focused = app.focus_target() == FocusTarget::Normal(NormalFocus::Composer);
     let active_chrome = !app.is_busy() && composer_focused;
-    let resolved = resolve_input_prompt_and_body(app.input(), cfg);
+    let input = resolve_input_prompt_and_body(app.input(), cfg);
 
-    if let Some(shell) = resolved.shell {
+    if let Some(shell) = input.shell {
         let accent = if shell.inject {
             ctx.theme.tool.running
         } else {
@@ -223,9 +279,7 @@ fn resolve_composer_chrome<'a>(
             "Run local shell command (not added to context)..."
         };
         return ComposerChrome {
-            prompt: resolved.prompt,
-            body: resolved.body,
-            body_offset: resolved.body_offset,
+            input,
             placeholder,
             border_style,
             prompt_style,
@@ -249,9 +303,7 @@ fn resolve_composer_chrome<'a>(
         cfg.placeholder.as_str()
     };
     ComposerChrome {
-        prompt: resolved.prompt,
-        body: resolved.body,
-        body_offset: resolved.body_offset,
+        input,
         placeholder,
         border_style,
         prompt_style,
@@ -259,80 +311,9 @@ fn resolve_composer_chrome<'a>(
     }
 }
 
-pub(super) fn compute_input_height(input: &str, cfg: &TuiInputConfig, area_width: u16) -> u16 {
-    let min_rows = cfg.min_height.max(1);
-    let max_rows = cfg.max_height.max(min_rows);
-    let content_width = input_content_width(cfg, area_width);
-    let resolved = resolve_input_prompt_and_body(input, cfg);
-    let visual_lines = count_prompted_visual_lines(resolved.body, &resolved.prompt, content_width);
-    let content_lines = u16::try_from(visual_lines)
-        .unwrap_or(max_rows)
-        .clamp(min_rows, max_rows);
-    let border_rows = match cfg.border {
-        InputBorderStyle::TopBottom | InputBorderStyle::Rounded => 2,
-        InputBorderStyle::None => 0,
-    };
-    content_lines.saturating_add(border_rows)
-}
-
-fn input_content_width(cfg: &TuiInputConfig, area_width: u16) -> usize {
-    let border_chrome = match cfg.border {
-        InputBorderStyle::Rounded => 4,
-        InputBorderStyle::TopBottom | InputBorderStyle::None => 0,
-    };
-    usize::from(area_width.saturating_sub(border_chrome))
-}
-
-pub(super) fn render_input(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let cfg = &config.input;
-    let ascii = config.glyphs.is_ascii();
-    let composer_focused = app.focus_target() == FocusTarget::Normal(NormalFocus::Composer);
-    let chrome = resolve_composer_chrome(app, ctx, config);
-
-    let mode_badge = app
-        .visible_session_mode()
-        .map(|mode| format_session_mode_badge(mode, ctx, ascii));
-    let content_area = render_input_border(
-        cfg.border,
-        chrome.border_style,
-        chrome.shell_badge,
-        mode_badge,
-        ascii,
-        frame,
-        area,
-        hits,
-    );
-    hits.push_selectable(content_area);
-
-    let (lines, scroll_y, cursor_pos) =
-        build_input_lines_and_scroll(app, ctx, &chrome, content_area);
-    let visible_lines: Vec<Line<'static>> = lines
-        .into_iter()
-        .skip(scroll_y)
-        .take(usize::from(content_area.height))
-        .collect();
-    frame.render_widget(Paragraph::new(visible_lines), content_area);
-
-    if composer_focused && content_area.width > 0 && content_area.height > 0 {
-        place_input_cursor(content_area, cursor_pos.0, cursor_pos.1, scroll_y, frame);
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal border renderer takes left/right badges alongside layout and frame state"
-)]
 fn render_input_border(
     border: InputBorderStyle,
-    border_style: Style,
-    shell_badge: Option<(&'static str, Style)>,
+    chrome: &ComposerChrome<'_>,
     mode_badge: Option<(&'static str, Style)>,
     ascii: bool,
     frame: &mut Frame,
@@ -344,7 +325,7 @@ fn render_input_border(
             bordered_block(
                 Borders::TOP | Borders::BOTTOM,
                 false,
-                border_style,
+                chrome.border_style,
                 ascii,
                 0,
             ),
@@ -352,13 +333,13 @@ fn render_input_border(
             usize::from(area.width),
         ),
         InputBorderStyle::Rounded => (
-            bordered_block(Borders::ALL, true, border_style, ascii, 1),
+            bordered_block(Borders::ALL, true, chrome.border_style, ascii, 1),
             1usize,
             usize::from(area.width.saturating_sub(2)),
         ),
         InputBorderStyle::None => return area,
     };
-    if let Some((label, style)) = shell_badge {
+    if let Some((label, style)) = chrome.shell_badge {
         block = block.title_top(Line::from(Span::styled(label, style)).left_aligned());
     }
     if let Some((label, style)) = mode_badge {
@@ -380,14 +361,15 @@ fn build_input_lines_and_scroll(
     chrome: &ComposerChrome<'_>,
     content_area: Rect,
 ) -> (Vec<Line<'static>>, usize, (usize, usize)) {
-    let prompt_width = u16::try_from(chrome.prompt.width()).unwrap_or(0);
+    let prompt_width = u16::try_from(chrome.input.prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
     let content_width = usize::from(content_area.width);
+    let body_offset = chrome.input.body_offset;
 
     let layout = CursorLayout {
-        input: chrome.body,
-        raw_cursor: app.cursor().saturating_sub(chrome.body_offset),
-        prompt: &chrome.prompt,
+        input: chrome.input.body,
+        raw_cursor: app.cursor().saturating_sub(body_offset),
+        prompt: &chrome.input.prompt,
         continuation_pad: &continuation_pad,
         prompt_width,
         content_area,
@@ -399,21 +381,21 @@ fn build_input_lines_and_scroll(
         0
     };
 
-    let inline_tokens: Vec<InlineTokenSpan> = if chrome.body_offset == 0 {
+    let inline_tokens: Vec<InlineTokenSpan> = if body_offset == 0 {
         app.inline_token_spans()
     } else {
         app.inline_token_spans()
             .into_iter()
-            .filter(|tok| tok.end > chrome.body_offset)
+            .filter(|tok| tok.end > body_offset)
             .map(|tok| InlineTokenSpan {
-                start: tok.start.saturating_sub(chrome.body_offset),
-                end: tok.end - chrome.body_offset,
+                start: tok.start.saturating_sub(body_offset),
+                end: tok.end - body_offset,
             })
             .collect()
     };
     let raw_input_lines = build_prompted_input_lines(
-        chrome.body,
-        &chrome.prompt,
+        chrome.input.body,
+        &chrome.input.prompt,
         &continuation_pad,
         chrome.placeholder,
         &inline_tokens,

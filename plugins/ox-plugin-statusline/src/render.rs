@@ -788,23 +788,15 @@ fn format_view_hint(config: ExpandedConfig, ctx: &RenderContext<'_>) -> Option<S
     }
     let hints = ctx.view_hints?;
     let mut parts = Vec::with_capacity(2);
-    if let Some(expand) = hints
-        .expand
-        .as_deref()
-        .map(sanitize_plain_text)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(format!("{expand} expand"));
-    }
-    if let Some(focus) = hints
-        .focus
-        .as_deref()
-        .map(sanitize_plain_text)
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-    {
-        parts.push(format!("{focus} focus"));
+    for (raw, verb) in [(&hints.expand, "expand"), (&hints.focus, "focus")] {
+        if let Some(key) = raw
+            .as_deref()
+            .map(sanitize_plain_text)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("{key} {verb}"));
+        }
     }
     if parts.is_empty() {
         return None;

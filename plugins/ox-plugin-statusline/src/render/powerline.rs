@@ -62,10 +62,7 @@ fn build_powerline_side(
     let mut bar = RenderedBar::default();
     for (idx, slot) in slots.iter().enumerate() {
         if slot.payload.is_plain {
-            let plain_style = match slot.payload.override_style {
-                Some(ov) => theme.status_bar.patch(slot.payload.style).patch(ov),
-                None => theme.status_bar.patch(slot.payload.style),
-            };
+            let plain_style = theme.status_bar.patch(slot.payload.style);
             let content_spans = render_label_spans(
                 &slot.label,
                 &slot.payload.ansi_spans,

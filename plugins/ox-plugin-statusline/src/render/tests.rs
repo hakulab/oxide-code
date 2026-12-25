@@ -17,7 +17,8 @@ use crate::config::{
 use crate::git::GitInfo;
 use crate::protocol::{
     ContextInput, GlyphsInput, HitRegionAction, ModelInput, ResolvedTheme, SessionMode,
-    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode, resolve_theme,
+    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewHintsInput,
+    TranscriptViewMode, resolve_theme,
 };
 
 pub(super) fn sample_input() -> StatusLineInput {
@@ -1405,7 +1406,7 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     let mut input = sample_input();
     input.expanded = false;
     input.transcript_view = Some(TranscriptViewMode::Normal);
-    input.view_hints = Some(crate::protocol::TranscriptViewHintsInput {
+    input.view_hints = Some(TranscriptViewHintsInput {
         expand: Some("Ctrl+O".to_owned()),
         focus: Some("Alt+O".to_owned()),
     });
@@ -1473,8 +1474,8 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     assert!(strip_ansi(&focus_line).contains("FOCUS"));
 
     // ANSI and control sequences in view_hints are sanitized.
-    let mut dirty = input;
-    dirty.view_hints = Some(crate::protocol::TranscriptViewHintsInput {
+    let mut dirty = input.clone();
+    dirty.view_hints = Some(TranscriptViewHintsInput {
         expand: Some("\x1b[31mCtrl+O\x1b[0m".to_owned()),
         focus: Some("Alt+O\x07".to_owned()),
     });
@@ -1485,6 +1486,34 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     ));
     assert!(clean.contains("Ctrl+O expand · Alt+O focus"));
     assert!(!clean.contains('\x07'));
+
+    // Single-hint bound renders without a dangling separator, and whitespace-only hints omit.
+    let mut single_hint = input.clone();
+    single_hint.view_hints = Some(TranscriptViewHintsInput {
+        expand: Some("Ctrl+O".to_owned()),
+        focus: None,
+    });
+    let single_plain = strip_ansi(&render_statusline_line(
+        &StatusLineConfig::default(),
+        &single_hint,
+        &BTreeMap::new(),
+    ));
+    assert!(single_plain.contains("Ctrl+O expand"));
+    assert!(!single_plain.contains("·"));
+    assert!(!single_plain.contains("focus"));
+
+    let mut blank_hints = input;
+    blank_hints.view_hints = Some(TranscriptViewHintsInput {
+        expand: Some("   ".to_owned()),
+        focus: Some("\t\x1b[31m\x1b[0m".to_owned()),
+    });
+    let blank_plain = strip_ansi(&render_statusline_line(
+        &StatusLineConfig::default(),
+        &blank_hints,
+        &BTreeMap::new(),
+    ));
+    assert!(!blank_plain.contains("expand"));
+    assert!(!blank_plain.contains("focus"));
 }
 
 fn assert_context_region(

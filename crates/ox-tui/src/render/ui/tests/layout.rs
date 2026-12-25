@@ -3031,6 +3031,56 @@ fn shell_composer_mode_renders_badges_accents_placeholders_cursor_and_esc_clears
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert_eq!(app.input(), "!ls");
 
+    // Navigation commands (Home, Ctrl+A, Left, WordLeft) clamp to body_offset so cursor
+    // never enters the hidden trigger prefix; Backspace at body_offset steps `!!` -> `!` -> "".
+    app.set_input("!!ls".to_owned());
+    app.handle_key(key(KeyCode::Home));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(ctrl('a'));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(key(KeyCode::Char('x')));
+    assert_eq!(app.input(), "!!xls");
+    app.handle_key(key(KeyCode::Home));
+    assert_eq!(app.cursor(), 2);
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.input(), "!xls");
+    assert_eq!(app.cursor(), 1);
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(app.input(), "xls");
+    assert_eq!(app.cursor(), 0);
+
+    // Cursor placement inside a non-empty shell body with leading whitespace.
+    app.set_input("  !git".to_owned());
+    app.handle_key(key(KeyCode::Left));
+    let (buf, cursor) = render_frame(&app, 80, 12);
+    let screen = buffer_text(&buf);
+    assert!(screen.contains("! git"), "screen:\n{screen}");
+    assert_eq!(
+        cursor.x, 4,
+        "cursor before `t` in `  !git` should sit at col 4 (`! gi|t`)"
+    );
+
+    // Inline attachment tokens inside shell mode rebase spans by body_offset.
+    app.set_input("!".to_owned());
+    app.attach_bytes(&[1, 2, 3], "image/png", Some("shot.png".into()));
+    let (att_buf, _) = render_frame(&app, 80, 12);
+    let (tok_x, tok_y) = find_text(&att_buf, "Image #1: shot.png");
+    assert_eq!(
+        att_buf[(tok_x, tok_y)].style().fg,
+        theme.message.user_prefix.fg,
+        "inline attachment token in shell mode must keep attachment styling after offset rebase"
+    );
+
+    // Pressing Esc while busy with `!` does not swallow turn handling or clear the draft.
+    app.submit_user_message("busy".into(), Vec::new());
+    app.set_input("!".to_owned());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert_eq!(app.input(), "!");
+
     // ASCII preset uses ` SHELL | LOCAL ` separator.
     let ascii_table = load_builtin_tui_preset("ascii").expect("ascii preset");
     let ascii_cfg =
@@ -3046,9 +3096,14 @@ fn shell_composer_mode_renders_badges_accents_placeholders_cursor_and_esc_clears
 
 #[test]
 fn system_status_gap_breathes_in_normal_density_without_jumping_between_idle_and_busy() {
+    let overflow_body = (1..=12)
+        .map(|i| format!("transcript-line-{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
     let mut app = test_app();
     app.submit_user_message("hello".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::TextDelta("world".into()));
+    app.apply_agent_event(AgentEvent::TextDelta(overflow_body.clone()));
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
@@ -3056,10 +3111,10 @@ fn system_status_gap_breathes_in_normal_density_without_jumping_between_idle_and
     });
 
     let idle_buf = render_buffer(&app, 80, 14);
-    let (_, idle_world_y) = find_text(&idle_buf, "world");
+    let (_, idle_last_y) = find_text(&idle_buf, "transcript-line-12");
     let (_, idle_prompt_y) = find_text(&idle_buf, "❯ Ask anything");
 
-    // Start a new turn (busy) without adding new entries by emitting a spinner state.
+    // Transition to busy without adding new entries by emitting a tool spinner state.
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "t1".into(),
         name: "read".into(),
@@ -3067,13 +3122,13 @@ fn system_status_gap_breathes_in_normal_density_without_jumping_between_idle_and
         summary: None,
     });
     let busy_buf = render_buffer(&app, 80, 14);
-    let (_, busy_world_y) = find_text(&busy_buf, "world");
     let (_, busy_activity_y) = find_text(&busy_buf, "Running read...");
     let (_, busy_prompt_y) = find_text(&busy_buf, "❯ Working...");
 
     assert_eq!(
-        idle_world_y, busy_world_y,
-        "transcript must not jump vertically between idle and busy"
+        idle_last_y,
+        busy_activity_y - 2,
+        "last transcript line should sit 1 breathing row above SystemStatusRow in Normal density"
     );
     assert_eq!(idle_prompt_y, busy_prompt_y);
     assert!(
@@ -3081,21 +3136,23 @@ fn system_status_gap_breathes_in_normal_density_without_jumping_between_idle_and
         "1-row breathing gap should sit immediately above SystemStatusRow in Normal density"
     );
 
-    // Compact density omits the breathing gap.
+    // Compact density omits the breathing gap, placing the last transcript line directly above
+    // SystemStatusRow.
     let mut compact_cfg = TuiConfig::default();
     compact_cfg.chrome.density = Density::Compact;
     let mut compact_app = test_app().with_tui_config(compact_cfg);
     compact_app.submit_user_message("hello".into(), Vec::new());
-    compact_app.apply_agent_event(AgentEvent::TextDelta("world".into()));
+    compact_app.apply_agent_event(AgentEvent::TextDelta(overflow_body));
     compact_app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
         messages: Vec::new(),
     });
     let compact_buf = render_buffer(&compact_app, 80, 14);
-    let (_, compact_prompt_y) = find_text(&compact_buf, "❯ Ask anything");
+    let (_, compact_last_y) = find_text(&compact_buf, "transcript-line-12");
     assert_eq!(
-        compact_prompt_y, idle_prompt_y,
-        "composer remains anchored at bottom in Compact density"
+        compact_last_y,
+        busy_activity_y - 1,
+        "Compact density must omit the breathing gap and place the last transcript line directly above SystemStatusRow"
     );
 }

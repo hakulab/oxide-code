@@ -10,7 +10,8 @@ use super::{
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{
-    ContextThresholds, StatusLineConfig, StatusLineRow, StatusSegment, StatusSegmentKind,
+    ContextThresholds, ExpandedConfig, StatusLineConfig, StatusLineRow, StatusSegment,
+    StatusSegmentKind,
 };
 use crate::protocol::{HitRegionAction, ResolvedTheme, SessionMode, TranscriptViewMode};
 
@@ -27,7 +28,7 @@ struct PillPayload {
     ansi_spans: Vec<StyledSpan>,
     override_style: Option<Style>,
     secondary: Option<PillSecondaryPart>,
-    plain: bool,
+    is_plain: bool,
 }
 
 pub(super) fn render_pill_bar(
@@ -78,7 +79,7 @@ fn collect_pill_slot(
 }
 
 fn pill_slot_overhead(ascii: bool, payload: &PillPayload) -> usize {
-    if payload.plain {
+    if payload.is_plain {
         return 0;
     }
     let Some(secondary) = &payload.secondary else {
@@ -105,7 +106,7 @@ fn render_pill_segment(
     theme: &ResolvedTheme,
 ) -> Option<(String, PillPayload)> {
     let override_style = resolved_segment_override(segment, theme);
-    let (label, default_bg, default_style, ansi_spans) = match &segment.kind {
+    let (label, default_bg, default_style, ansi_spans, is_plain) = match &segment.kind {
         StatusSegmentKind::Model => {
             let (bg, style) = pill_body_style(
                 theme.selected.bg,
@@ -113,7 +114,7 @@ fn render_pill_segment(
                 true,
                 transparent_bar_style(theme),
             );
-            (ctx.model_display.to_owned(), bg, style, Vec::new())
+            (ctx.model_display.to_owned(), bg, style, Vec::new(), false)
         }
         StatusSegmentKind::Mode => {
             let mode = ctx.session_mode?;
@@ -122,12 +123,12 @@ fn render_pill_segment(
                 Some(accent) => accent_pill_style(accent, mode == SessionMode::Yolo, theme),
                 None => neutral_pill_style(theme),
             };
-            (label, bg, style, Vec::new())
+            (label, bg, style, Vec::new(), false)
         }
         StatusSegmentKind::Dir => {
             let label = format_dir_label(ctx, config.dir)?;
             let (bg, style) = neutral_pill_style(theme);
-            (label, bg, style, Vec::new())
+            (label, bg, style, Vec::new(), false)
         }
         StatusSegmentKind::Git => {
             let formatted = format_git_parts(ctx.env.git_info?, config.git, ctx)?;
@@ -138,32 +139,34 @@ fn render_pill_segment(
             } else {
                 formatted.into_styled_spans(theme, bg)
             };
-            (label, bg, style, spans)
+            (label, bg, style, spans, false)
         }
         StatusSegmentKind::Context => {
             let (label, bg, style) = render_pill_context(config.context_thresholds, ctx, theme);
-            (label, bg, style, Vec::new())
+            (label, bg, style, Vec::new(), false)
         }
         StatusSegmentKind::Cost => {
             let label = format_cost_label(ctx.cost_usd)?;
             let (bg, style) = neutral_pill_style(theme);
-            (label, bg, style, Vec::new())
+            (label, bg, style, Vec::new(), false)
         }
         StatusSegmentKind::Expanded => {
-            return render_pill_expanded(config.expanded, ctx, theme, override_style);
+            let (label, bg, style, is_plain) = render_pill_expanded(config.expanded, ctx, theme)?;
+            (label, bg, style, Vec::new(), is_plain)
         }
         StatusSegmentKind::Status => {
             let (label, bg, style) = render_pill_status(ctx, theme)?;
-            (label, bg, style, Vec::new())
+            (label, bg, style, Vec::new(), false)
         }
         StatusSegmentKind::Command(cmd) => {
             let (plain, ansi_spans) = resolve_command_segment(cmd, ctx, override_style)?;
             let (bg, style) = neutral_pill_style(theme);
-            (plain, bg, style, ansi_spans)
+            (plain, bg, style, ansi_spans, false)
         }
     };
 
     let (pill_bg, body_style) = match override_style {
+        Some(ov) if is_plain => (None, default_style.patch(ov)),
         Some(ov) => {
             let patched = match (ov.bg, ov.fg) {
                 (Some(bg), None) => ov.fg(contrast_fg_for(bg, None)),
@@ -184,52 +187,7 @@ fn render_pill_segment(
             ansi_spans,
             override_style,
             secondary,
-            plain: false,
-        },
-    ))
-}
-
-fn render_pill_expanded(
-    expanded_cfg: crate::config::ExpandedConfig,
-    ctx: &RenderContext<'_>,
-    theme: &ResolvedTheme,
-    override_style: Option<Style>,
-) -> Option<(String, PillPayload)> {
-    let (label, default_bg, default_style, plain) = match ctx.transcript_view {
-        TranscriptViewMode::Normal => {
-            let label = format_view_hint(expanded_cfg, ctx)?;
-            let style = transparent_bar_style(theme).patch(theme.muted);
-            (label, None, style, true)
-        }
-        TranscriptViewMode::Expanded => {
-            let (bg, style) = neutral_pill_style(theme);
-            ("EXPANDED".to_owned(), bg, style, false)
-        }
-        TranscriptViewMode::Focus => {
-            let (bg, style) = accent_pill_style(theme.border_focused, false, theme);
-            ("FOCUS".to_owned(), bg, style, false)
-        }
-    };
-    let (pill_bg, body_style) = match override_style {
-        Some(ov) if plain => (None, default_style.patch(ov)),
-        Some(ov) => {
-            let patched = match (ov.bg, ov.fg) {
-                (Some(bg), None) => ov.fg(contrast_fg_for(bg, None)),
-                _ => ov,
-            };
-            (ov.bg.or(default_bg), default_style.patch(patched))
-        }
-        None => (default_bg, default_style),
-    };
-    Some((
-        label,
-        PillPayload {
-            pill_bg,
-            body_style,
-            ansi_spans: Vec::new(),
-            override_style,
-            secondary: None,
-            plain,
+            is_plain,
         },
     ))
 }
@@ -282,6 +240,28 @@ const fn context_usage_icon(pct: u64, nerd: bool) -> &'static str {
             37..62 => "◑",
             62..87 => "◕",
             87.. => "●",
+        }
+    }
+}
+
+fn render_pill_expanded(
+    expanded_cfg: ExpandedConfig,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) -> Option<(String, Option<Color>, Style, bool)> {
+    match ctx.transcript_view {
+        TranscriptViewMode::Normal => {
+            let label = format_view_hint(expanded_cfg, ctx)?;
+            let style = transparent_bar_style(theme).patch(theme.muted);
+            Some((label, None, style, true))
+        }
+        TranscriptViewMode::Expanded => {
+            let (bg, style) = neutral_pill_style(theme);
+            Some(("EXPANDED".to_owned(), bg, style, false))
+        }
+        TranscriptViewMode::Focus => {
+            let (bg, style) = accent_pill_style(theme.border_focused, false, theme);
+            Some(("FOCUS".to_owned(), bg, style, false))
         }
     }
 }
@@ -482,7 +462,7 @@ fn push_single_pill(
     theme: &ResolvedTheme,
 ) {
     bar.push_region(slot.action.as_ref(), |bar| {
-        if slot.payload.plain {
+        if slot.payload.is_plain {
             bar.extend_spans(body_spans);
         } else if ctx.ascii {
             let cap_style = bar_style.patch(theme.muted);

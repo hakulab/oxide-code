@@ -7,7 +7,6 @@ use crate::app::{App, AppAction};
 use crate::hints::HINT_ID_SHELL_PREFIX;
 use crate::input::command::CommandEffect;
 use crate::input::trigger::{TriggerRouter, parse_shell_prefix};
-use crate::style::config::TuiTriggerConfig;
 
 impl App {
     pub(super) fn handle_submit(&mut self) -> Option<AppAction> {
@@ -17,8 +16,11 @@ impl App {
         }
 
         let triggers = self.tui_config.input.triggers;
-        if parse_shell_prefix(self.composer.input.as_str(), triggers).is_some() {
-            return self.handle_shell_submit(triggers);
+        if let Some(parsed) = parse_shell_prefix(self.composer.input.as_str(), triggers) {
+            if parsed.body.trim().is_empty() {
+                return None;
+            }
+            return Some(self.take_shell_submission(parsed.body_offset, parsed.inject));
         }
 
         let trimmed_start = self.composer.input.as_str().trim_start();
@@ -54,20 +56,13 @@ impl App {
         })
     }
 
-    fn handle_shell_submit(&mut self, triggers: TuiTriggerConfig) -> Option<AppAction> {
-        let parsed = parse_shell_prefix(self.composer.input.as_str(), triggers)?;
-        if parsed.body.trim().is_empty() {
-            return None;
-        }
-        let inject = parsed.inject;
+    fn take_shell_submission(&mut self, body_offset: usize, inject: bool) -> AppAction {
         self.activity.clear_typing();
         self.mark_hint_feature_used(HINT_ID_SHELL_PREFIX);
         let text = self.composer.take_input();
         self.record_prompt_history(&text, text.starts_with(' '));
-        let command = parse_shell_prefix(&text, triggers)
-            .map(|prefix| prefix.body.trim().to_owned())
-            .unwrap_or_default();
-        Some(AppAction::RunShell { command, inject })
+        let command = text[body_offset..].trim().to_owned();
+        AppAction::RunShell { command, inject }
     }
 
     fn handle_command_submit(&mut self, command_prefix: char) -> Option<AppAction> {

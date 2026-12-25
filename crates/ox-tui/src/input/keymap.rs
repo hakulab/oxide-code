@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use thiserror::Error;
+use unicode_width::UnicodeWidthStr as _;
 
 pub use config::{KeybindingsConfig, parse_keybindings_table};
 
@@ -704,6 +705,29 @@ impl Keymap {
             (seq.len(), first_rank, seq.to_string())
         });
         sequences
+    }
+
+    /// Returns the most compact keybinding label for `command`, preferring single-chord bindings
+    /// with the fewest modifiers and shortest display width.
+    #[must_use]
+    pub fn compact_label(&self, command: CommandId) -> Option<String> {
+        self.sequences_for(command)
+            .into_iter()
+            .map(|seq| {
+                let chord_count = seq.len();
+                let modifier_count: u32 = seq
+                    .chords()
+                    .iter()
+                    .map(|chord| chord.modifiers.bits().count_ones())
+                    .sum();
+                let label = seq.to_string();
+                let width = label.width();
+                ((chord_count, modifier_count, width), label)
+            })
+            .min_by(|(a_key, a_label), (b_key, b_label)| {
+                a_key.cmp(b_key).then_with(|| a_label.cmp(b_label))
+            })
+            .map(|(_, label)| label)
     }
 
     pub fn resolve(&self, key: &KeyEvent) -> Option<CommandId> {
