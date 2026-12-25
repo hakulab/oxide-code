@@ -964,6 +964,41 @@ fn auto_classifier_composes_declarative_policy_and_expands_defaults() {
         soft_deny_custom_pos < soft_deny_default_pos,
         "$defaults must expand in place after leading custom entries"
     );
+
+    // Omitted allow / soft_deny fall back to built-in defaults without an Environment section.
+    let defaults_only = GuardConfig::from_toml_str(indoc! {"
+        [auto_classifier]
+        enabled = true
+    "})
+    .expect("valid default auto_classifier");
+    let default_rules = defaults_only.effective_rules();
+    let default_system = default_rules[0]
+        .system
+        .as_deref()
+        .expect("default composed system prompt");
+    assert!(!default_system.contains("## Environment"));
+    assert!(default_system.contains("## Allow"));
+    assert!(default_system.contains(default_allow));
+    assert!(default_system.contains("## Soft Deny (Ask)"));
+    assert!(default_system.contains(default_soft_deny));
+
+    // Explicit lists without "$defaults" replace built-in defaults, and empty lists omit sections.
+    let replaced = GuardConfig::from_toml_str(indoc! {r#"
+        [auto_classifier]
+        enabled = true
+        allow = ["Only cargo test."]
+        soft_deny = []
+    "#})
+    .expect("valid replaced auto_classifier");
+    let replaced_rules = replaced.effective_rules();
+    let replaced_system = replaced_rules[0]
+        .system
+        .as_deref()
+        .expect("replaced composed system prompt");
+    assert!(replaced_system.contains("- Only cargo test.\n"));
+    assert!(!replaced_system.contains(default_allow));
+    assert!(!replaced_system.contains("## Soft Deny (Ask)"));
+    assert!(!replaced_system.contains(default_soft_deny));
 }
 
 #[test]

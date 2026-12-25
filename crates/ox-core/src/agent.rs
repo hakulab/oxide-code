@@ -483,6 +483,7 @@ pub(super) struct AgentRuntime {
     session_start_state: Arc<Mutex<SessionStartState>>,
     telemetry_session_id: Option<String>,
     ephemeral_cache_key: String,
+    pub(super) tool_output_spill_root: Option<std::path::PathBuf>,
 }
 
 struct ActiveToolSpecs {
@@ -605,6 +606,7 @@ impl Agent {
                 session_start_state: Arc::default(),
                 telemetry_session_id: None,
                 ephemeral_cache_key: generate_session_id(),
+                tool_output_spill_root: None,
             },
             config,
         }
@@ -804,6 +806,12 @@ impl Agent {
 
     pub(crate) fn with_telemetry_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.runtime.telemetry_session_id = Some(session_id.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_tool_output_spill_root(mut self, dir: std::path::PathBuf) -> Self {
+        self.runtime.tool_output_spill_root = Some(dir);
         self
     }
 

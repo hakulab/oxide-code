@@ -150,7 +150,7 @@ Enable `[auto_classifier]` in global `guard.toml`, `[guard.auto_classifier]` in 
 
 The built-in prompt forwards the latest user-authored prompt inside `<user_intent>` before `<tool_call>` (neutralizing `<user_intent>` and `<tool_call>` tags inside interpolated fields) so the classifier can judge whether a mutating tool call matches what the user requested.
 
-To customize the classifier policy declaratively without rewriting the full system prompt, set `environment`, `allow`, and `soft_deny`. Inside `allow` and `soft_deny`, the literal `"$defaults"` expands in place to the built-in default rules. Raw `system` overrides remain mutually exclusive with `environment`, `allow`, and `soft_deny`.
+To customize the classifier policy declaratively without rewriting the full system prompt, set `environment`, `allow`, and `soft_deny`. Inside `allow` and `soft_deny`, the literal `"$defaults"` expands in place to the built-in default rules. Raw `system` overrides are mutually exclusive with `environment`, `allow`, and `soft_deny`.
 
 ```toml title="guard.toml"
 [auto_classifier]

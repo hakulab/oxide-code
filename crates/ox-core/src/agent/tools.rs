@@ -378,8 +378,7 @@ async fn run_single_tool(
         ingest_and_cleanup_file_snapshots(ctx, tool_call_id, &mut out).await;
         out
     };
-    let session_id = ctx.session_id();
-    cap_tool_output(session_id.as_deref(), name, tool_call_id, &mut out).await;
+    cap_tool_output(ctx, name, tool_call_id, &mut out).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let post_context = run_post_tool_hooks(
         ctx,

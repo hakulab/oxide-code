@@ -4,6 +4,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::RunContext;
 use crate::tools::ToolOutput;
 
 /// Maximum byte length allowed in a tool result before capping and spilling to disk.
@@ -21,19 +22,24 @@ const MAX_SEGMENT_LEN: usize = 64;
 static SPILL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Caps oversized [`ToolOutput::content`] in place while leaving [`ToolOutput::display`] untouched,
-/// spilling the full text to a private file under XDG state storage when possible.
+/// spilling the full text to a private file under XDG state storage when available.
 pub(super) async fn cap_tool_output(
-    session_id: Option<&str>,
+    ctx: &RunContext,
     tool_name: &str,
     call_id: &str,
     out: &mut ToolOutput,
 ) {
-    let base_dir = default_spill_root();
-    cap_tool_output_in(base_dir, session_id, tool_name, call_id, out).await;
+    let base_dir = ctx
+        .runtime
+        .tool_output_spill_root
+        .clone()
+        .or_else(default_spill_root);
+    let session_id = ctx.session_id();
+    cap_tool_output_in(base_dir, session_id.as_deref(), tool_name, call_id, out).await;
 }
 
 async fn cap_tool_output_in(
-    base_dir: PathBuf,
+    base_dir: Option<PathBuf>,
     session_id: Option<&str>,
     tool_name: &str,
     call_id: &str,
@@ -45,63 +51,66 @@ async fn cap_tool_output_in(
         return;
     }
 
-    let spill_path = spill_output_file(
-        base_dir,
-        session_id.map(str::to_owned),
-        tool_name.to_owned(),
-        call_id.to_owned(),
-        out.content.clone(),
-    )
-    .await;
-
-    let (head, tail) = preview_slices(&out.content);
+    let (head, tail) = {
+        let (head, tail) = preview_slices(&out.content);
+        (head.to_owned(), tail.to_owned())
+    };
     let omitted_bytes = total_bytes.saturating_sub(head.len() + tail.len());
+    let full_content = std::mem::take(&mut out.content);
+
+    let spill_path = match base_dir {
+        Some(dir) => {
+            match spill_output_file(dir, session_id, tool_name, call_id, full_content).await {
+                Ok(path) => Some(path),
+                Err(err) => {
+                    tracing::warn!(
+                        tool = tool_name,
+                        call_id,
+                        error = %err,
+                        "failed to spill oversized tool output to disk"
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
 
     let notice = match spill_path {
-        Ok(path) => {
+        Some(path) => {
             let display_path = path.display();
             format!(
                 "[tool output truncated: {total_bytes} bytes, {total_lines} lines total, {omitted_bytes} bytes omitted. Full output saved to {display_path}]"
             )
         }
-        Err(err) => {
-            tracing::warn!(
-                tool = tool_name,
-                call_id,
-                error = %err,
-                "failed to spill oversized tool output to disk"
-            );
-            format!(
-                "[tool output truncated: {total_bytes} bytes, {total_lines} lines total, {omitted_bytes} bytes omitted. Full output could not be saved to disk.]"
-            )
-        }
+        None => format!(
+            "[tool output truncated: {total_bytes} bytes, {total_lines} lines total, {omitted_bytes} bytes omitted. Full output could not be saved to disk]"
+        ),
     };
 
     out.content = format!("{head}\n\n{notice}\n\n{tail}");
 }
 
-fn default_spill_root() -> PathBuf {
-    ox_sys::xdg::state_home().map_or_else(
-        || std::env::temp_dir().join("ox-tool-outputs"),
-        |dir| dir.join("ox").join("tool-outputs"),
-    )
+fn default_spill_root() -> Option<PathBuf> {
+    ox_sys::xdg::state_home().map(|dir| dir.join("ox").join("tool-outputs"))
 }
 
 async fn spill_output_file(
     base_dir: PathBuf,
-    session_id: Option<String>,
-    tool_name: String,
-    call_id: String,
+    session_id: Option<&str>,
+    tool_name: &str,
+    call_id: &str,
     content: String,
 ) -> io::Result<PathBuf> {
     let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let session_dir_name = session_id.as_deref().map_or_else(
+    let pid = std::process::id();
+    let session_dir_name = session_id.map_or_else(
         || "ephemeral".to_owned(),
         |id| sanitize_segment(id, "ephemeral"),
     );
-    let tool_seg = sanitize_segment(&tool_name, "tool");
-    let call_seg = sanitize_segment(&call_id, "call");
-    let filename = format!("{tool_seg}-{call_seg}-{seq}.txt");
+    let tool_seg = sanitize_segment(tool_name, "tool");
+    let call_seg = sanitize_segment(call_id, "call");
+    let filename = format!("{tool_seg}-{call_seg}-{pid}-{seq}.txt");
 
     tokio::task::spawn_blocking(move || {
         ox_sys::fs::ensure_private_dir(&base_dir)?;
@@ -169,7 +178,7 @@ mod tests {
         let mut out = ToolOutput::ok(sixty_four_kib.clone());
 
         cap_tool_output_in(
-            dir.path().to_path_buf(),
+            Some(dir.path().to_path_buf()),
             Some("session-1"),
             "bash",
             "c1",
@@ -192,7 +201,7 @@ mod tests {
         let mut out = ToolOutput::ok(original.clone()).with_display(display.clone());
 
         cap_tool_output_in(
-            dir.path().to_path_buf(),
+            Some(dir.path().to_path_buf()),
             Some("../session/1"),
             "mcp__server/tool",
             "call:99",
@@ -247,7 +256,7 @@ mod tests {
         assert!(original.len() <= PREVIEW_HEAD_BYTES + PREVIEW_TAIL_BYTES);
         let mut out = ToolOutput::ok(original.clone());
 
-        cap_tool_output_in(dir.path().to_path_buf(), None, "grep", "c2", &mut out).await;
+        cap_tool_output_in(Some(dir.path().to_path_buf()), None, "grep", "c2", &mut out).await;
 
         assert!(out.content.contains("[tool output truncated:"));
         assert!(out.content.len() < original.len());
@@ -262,7 +271,7 @@ mod tests {
         let mut out = ToolOutput::ok(original.clone());
 
         cap_tool_output_in(
-            dir.path().to_path_buf(),
+            Some(dir.path().to_path_buf()),
             Some("utf8"),
             "read",
             "c3",
@@ -284,13 +293,22 @@ mod tests {
         let original = "z".repeat(TOOL_OUTPUT_MAX_BYTES + 1_024);
         let mut out = ToolOutput::ok(original.clone());
 
-        cap_tool_output_in(blocker, Some("s"), "bash", "c4", &mut out).await;
+        cap_tool_output_in(Some(blocker), Some("s"), "bash", "c4", &mut out).await;
 
         assert!(
             out.content
-                .contains("Full output could not be saved to disk.")
+                .contains("Full output could not be saved to disk]")
         );
         assert!(out.content.len() < original.len());
+
+        let mut no_root_out = ToolOutput::ok(original.clone());
+        cap_tool_output_in(None, Some("s"), "bash", "c5", &mut no_root_out).await;
+        assert!(
+            no_root_out
+                .content
+                .contains("Full output could not be saved to disk]")
+        );
+        assert!(no_root_out.content.len() < original.len());
     }
 
     #[test]

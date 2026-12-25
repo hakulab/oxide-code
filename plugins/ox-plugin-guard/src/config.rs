@@ -329,21 +329,29 @@ pub struct AutoClassifierConfig {
     pub enabled: bool,
     /// Optional named model profile resolved from host `[profiles]` (mutually exclusive with
     /// `model`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Optional model key or wire model identifier override (mutually exclusive with `profile`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Optional reasoning effort override. Defaults to [`ReasoningEffort::Low`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional maximum output token limit. Defaults to [`DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     /// Optional timeout in milliseconds. Defaults to [`DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Failure handling policy. Defaults to [`GuardErrorPolicy::Ask`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<GuardErrorPolicy>,
     /// Optional system prompt override supporting `{{field}}` placeholders (mutually exclusive
     /// with `environment`, `allow`, and `soft_deny`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// Optional user prompt template override supporting `{{field}}` placeholders.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// Declarative environment context bullets injected into the composed classifier system prompt
     /// (mutually exclusive with `system`).
@@ -702,11 +710,8 @@ impl GuardConfig {
             }
             _ => {}
         }
-        if overlay.auto_classifier.is_some() {
-            eprintln!(
-                "ox-plugin-guard: ignoring [auto_classifier] in project guard overlay because global config is authoritative"
-            );
-        }
+        // Project overlays ignore `[auto_classifier]` so global config remains authoritative.
+        _ = overlay.auto_classifier;
     }
 
     /// Parses and validates guard rules from a TOML string.

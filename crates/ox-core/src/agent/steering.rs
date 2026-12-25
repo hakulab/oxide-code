@@ -309,12 +309,8 @@ impl LoopState {
         for (steering_msg, mode) in queued {
             let origin = steering_msg.origin;
             let mut message = steering_msg.into_message();
-            let steered_prompt = if origin == SteeringOrigin::User {
-                extract_user_prompt(&message)
-            } else {
-                None
-            };
             if origin == SteeringOrigin::User {
+                let steered_prompt = extract_user_prompt(&message);
                 let outcome = tokio::select! {
                     biased;
                     () = crate::cancelled_or_pending(self.external_cancel.as_ref()) => return Err(()),

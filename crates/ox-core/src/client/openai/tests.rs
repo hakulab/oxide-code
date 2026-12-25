@@ -672,6 +672,15 @@ async fn typeless_error_envelopes_surface_provider_message_without_eof_error() {
             "#},
             "gateway timeout",
         ),
+        (
+            "event message with typeless error envelope",
+            indoc! {r#"
+                event: message
+                data: {"error":{"message":"proxy error under default event"}}
+
+            "#},
+            "proxy error under default event",
+        ),
     ];
 
     for (label, chunk, expected) in cases {

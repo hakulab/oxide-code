@@ -81,7 +81,7 @@ enabled = true
 
 `[file_edits]` evaluates `edit` and `write` with `deny_paths` → `ask_paths` → `allow_paths` precedence across built-in defaults, global config, and non-weakening project overlays, canonicalizing target paths across `..` and symlinks. See [ox-plugin-guard][ox-plugin-guard-file-edits] for defaults, `*_append` fields, and layering rules.
 
-To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in global `$XDG_CONFIG_HOME/ox/guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or configured `[models.<key>]` alias. Project overlays (`<workdir>/.ox/guard.toml`) always ignore `[auto_classifier]` so global classifier policy remains authoritative:
+To pair deterministic file edits with an LLM classifier for other mutating tools (such as `bash`), enable `[auto_classifier]` in global `$XDG_CONFIG_HOME/ox/guard.toml` (or `[guard.auto_classifier]` in `config.toml`) and point it at a fast profile or configured `[models.<key>]` alias:
 
 ```toml title="guard.toml"
 [auto_classifier]
@@ -93,7 +93,7 @@ profile = "fast" # or model = "<models-key>" (a [models.<key>] alias)
 # soft_deny = ["$defaults", "Any command targeting production clusters."]
 ```
 
-`ox` forwards the latest user-authored prompt (capped at 2 KiB, captured before `UserPromptSubmit` hook injection and updated only on user turns or user steering) to `PermissionRequest` hooks in `prompt`, which `[auto_classifier]` renders inside `<user_intent>` ahead of `<tool_call>`.
+Project overlays (`<workdir>/.ox/guard.toml`) always ignore `[auto_classifier]` so global classifier policy remains authoritative. `ox` forwards the latest user-authored prompt (capped at 2 KiB, captured before `UserPromptSubmit` hook injection and updated only on user turns or user steering) to `PermissionRequest` hooks in `prompt`, which `[auto_classifier]` renders inside `<user_intent>` ahead of `<tool_call>`.
 
 Use a configured `[models.<key>]` alias for `model` so `ox` routes to that alias's provider even when the active session switches providers. An unrecognized `model` string is sent as a raw wire model ID to the active session's current provider. See [ox-plugin-guard] for all `[file_edits]`, `[auto_classifier]`, and custom `PermissionRequest` options.
 

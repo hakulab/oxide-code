@@ -95,6 +95,7 @@ impl SseParser for OpenAiSseParser {
         let effective_kind = event
             .kind
             .as_deref()
+            .map(str::trim)
             .filter(|s| !s.is_empty())
             .or(event_name);
         match effective_kind {
@@ -121,7 +122,7 @@ impl SseParser for OpenAiSseParser {
                 self.saw_terminal = true;
                 Self::handle_error(event.error, event.message.as_deref(), pending);
             }
-            None if event.error.is_some() => {
+            _ if event.error.is_some() => {
                 self.saw_terminal = true;
                 Self::handle_error(event.error, event.message.as_deref(), pending);
             }
