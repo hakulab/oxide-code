@@ -330,6 +330,7 @@ impl AgentSpawner {
             mut stream,
             session_id,
             model,
+            pricing: _,
             provider,
             resolution,
         } = self.spawn_stream(spec, options)?;
@@ -510,6 +511,20 @@ impl AgentSpawner {
                 .without_steering_persistence();
         } else if persisted_session_id.is_none() {
             agent = agent.with_telemetry_session_id(format!("subagent-{}", generate_session_id()));
+        }
+        let parent_cost_session_id = match &spec.persistence {
+            SpawnPersistence::PersistNew {
+                parent_session_id: Some(parent_id),
+                ..
+            } => Some(parent_id.as_str()),
+            _ => None,
+        }
+        .or(spec.session_id.as_deref())
+        .or(self.session_id.as_deref());
+        if let (Some(store), Some(parent_id)) = (&self.session_store, parent_cost_session_id)
+            && persisted_session_id.as_deref() != Some(parent_id)
+        {
+            agent = agent.with_parent_cost_session(Arc::clone(store), parent_id.to_owned());
         }
         agent.set_attachment_resolver(self.attachment_resolver_for(&target));
         if let Some(handler) = &self.permission_handler {
@@ -858,6 +873,7 @@ impl SpawnRun {
             stream: agent.run(messages, options),
             session_id: agent.session().map(|(_, id)| id.to_owned()),
             model: target.display_model().to_owned(),
+            pricing: target.pricing,
             provider: target.provider,
             resolution: target.resolution,
         }

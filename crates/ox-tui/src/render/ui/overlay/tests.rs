@@ -4,7 +4,6 @@ use indoc::indoc;
 use ox_core::plugin::{PluginClient, PluginLifecycleEvent, PluginManifest, ToolDefinition};
 use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
-use ox_protocol::tui::TranscriptViewMode;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
@@ -69,7 +68,6 @@ fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
         width: 60,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
 
     let streaming = Overlay::info("btw: quick", "", true);
@@ -121,7 +119,6 @@ fn info_overlay_omits_scroll_indicator_and_hint_when_content_fits() {
         width: 60,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
     let short = Overlay::info("btw: quick", "Short answer", false);
     let h = overlay_height(&app, &short, ctx, 16, false);
@@ -140,7 +137,6 @@ fn scrollable_overlay_balances_internal_padding() {
         width: 60,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
     let info = Overlay::info(
         "Context",
@@ -230,7 +226,6 @@ fn scrollable_overlay_degrades_padding_on_tight_heights() {
         width: 60,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
     let long_body = (1..=29)
         .map(|n| format!("Line {n}"))
@@ -306,7 +301,6 @@ fn inspector_overlay_pads_and_aligns_row_hits_across_normal_and_tight_heights() 
         width: 60,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
     let overlay = Overlay::inspector(InspectorState::new(
         "Inspector",
@@ -408,13 +402,11 @@ fn confirm_overlay_renders_custom_labels_and_wraps_buttons_when_narrow() {
         width: 40,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
     let narrow_ctx = RenderCtx {
         width: 24,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
     let chrome = OverlayChrome {
         search_icon: "?",
@@ -536,7 +528,6 @@ async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_s
         width: 84,
         theme: &theme,
         expanded: false,
-        transcript_view: TranscriptViewMode::Normal,
     };
     let overlay = app.overlay().expect("inspector overlay").clone();
     let h = overlay_height(&app, &overlay, ctx, 16, false);

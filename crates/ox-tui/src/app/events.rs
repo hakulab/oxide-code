@@ -83,9 +83,7 @@ impl App {
             }
             Ok(StreamEntryUpdate::Unchanged) => {}
             Err(AgentEvent::TurnUsage(turn)) => {
-                if let Some(delta) = self.usage.record_turn(turn) {
-                    self.persist_session_cost_delta(delta);
-                }
+                self.usage.record_turn(turn);
                 self.sync_live_overlay();
             }
             Err(AgentEvent::SteeringInjected { message, .. }) => {

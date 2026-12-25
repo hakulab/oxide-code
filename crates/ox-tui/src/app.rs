@@ -1063,10 +1063,12 @@ impl App {
     }
 
     pub fn toggle_focus(&mut self) {
-        self.transcript.expand.toggle_focus();
-        if let Some(side) = self.side_chat.as_mut() {
-            side.clear_expand_overrides();
-        }
+        let next = if self.transcript_view() == TranscriptViewMode::Focus {
+            TranscriptViewMode::Normal
+        } else {
+            TranscriptViewMode::Focus
+        };
+        self.set_transcript_view(next);
     }
 
     pub(crate) fn toggle_focus_group(&mut self, anchor: usize) {
@@ -1080,10 +1082,12 @@ impl App {
     }
 
     pub fn set_expanded(&mut self, expanded: bool) {
-        self.transcript.expand.set_default(expanded);
-        if let Some(side) = self.side_chat.as_mut() {
-            side.clear_expand_overrides();
-        }
+        let next = if expanded {
+            TranscriptViewMode::Expanded
+        } else {
+            TranscriptViewMode::Normal
+        };
+        self.set_transcript_view(next);
     }
 
     #[cfg(test)]
@@ -1172,24 +1176,6 @@ impl App {
 
     pub const fn set_session_cost_micros(&mut self, cost_micros: Option<i64>) {
         self.usage.session_cost_micros = cost_micros;
-    }
-
-    pub(super) fn persist_session_cost_delta(&self, delta_micros: i64) {
-        let (Some(store), Some(session_id)) = (
-            self.session.session_store.as_ref(),
-            self.session.session_id.as_deref(),
-        ) else {
-            return;
-        };
-        if let Err(err) = with_session_store(store, |guard| {
-            guard.add_session_cost_micros(session_id, delta_micros)
-        }) {
-            tracing::warn!(
-                session_id = %session_id,
-                error = %err,
-                "failed to persist session cost delta"
-            );
-        }
     }
 
     #[expect(

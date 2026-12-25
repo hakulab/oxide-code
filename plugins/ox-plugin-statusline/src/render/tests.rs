@@ -940,13 +940,13 @@ fn transcript_view_badge_renders_focus_expanded_and_hidden_with_legacy_fallback(
             .with_style(style);
 
         let mut normal = sample_input();
-        normal.expanded = false;
+        normal.expanded = true;
         normal.transcript_view = Some(TranscriptViewMode::Normal);
         assert!(
             render_statusline_output(&cfg, &normal, &BTreeMap::new())
                 .lines
                 .is_empty(),
-            "{style:?} normal hides badge"
+            "{style:?} explicit Normal transcript_view overrides legacy expanded=true"
         );
 
         let mut legacy_expanded = sample_input();
@@ -1112,7 +1112,10 @@ fn git_and_dir_options_control_visibility_and_formatting() {
     let plain = strip_ansi(&out.lines[0]);
     assert!(plain.contains("repo/crates/ox-tui"), "plain={plain:?}");
     assert!(plain.contains("feature/v… [wt]"), "plain={plain:?}");
-    assert!(!plain.contains("+!"), "show_status=false: {plain:?}");
+    assert!(
+        !plain.contains('+') && !plain.contains('!') && !plain.contains('?'),
+        "show_status=false: {plain:?}"
+    );
     assert!(!plain.contains("↑3"), "show_ahead_behind=false: {plain:?}");
 
     cfg.git = GitConfig {

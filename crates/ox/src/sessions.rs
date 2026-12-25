@@ -115,23 +115,11 @@ pub(crate) fn prepare_session(
                 .get_session(id)
                 .with_context(|| format!("failed to load session {id}"))?
                 .ok_or_else(|| SessionError::NotFound { id: id.clone() })?;
-            resume_session(
-                store,
-                session.id,
-                session.title,
-                session.cost_micros,
-                &mut stderr,
-            )
+            resume_session(store, session, &mut stderr)
         }
         SessionMode::Continue => {
             let session = latest_session(store, "no sessions found to continue")?;
-            resume_session(
-                store,
-                session.id,
-                session.title,
-                session.cost_micros,
-                &mut stderr,
-            )
+            resume_session(store, session, &mut stderr)
         }
         SessionMode::Fork(source_id) => fork_session(store, source_id, &mut stderr),
         SessionMode::ForkLatest => {
@@ -164,19 +152,18 @@ fn create_session(
 
 fn resume_session(
     store: &SessionStore,
-    id: String,
-    title: String,
-    cost_micros: Option<i64>,
+    session: SessionRecord,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
-    let (prior_messages, has_compaction_summary) = load_hydrated_active_history(store, &id)?;
-    writeln!(stderr, "[session] resumed {id}")?;
+    let (prior_messages, has_compaction_summary) =
+        load_hydrated_active_history(store, &session.id)?;
+    writeln!(stderr, "[session] resumed {}", session.id)?;
     Ok(ActiveSession {
-        id,
-        title,
+        id: session.id,
+        title: session.title,
         prior_messages,
         has_compaction_summary,
-        cost_micros,
+        cost_micros: session.cost_micros,
     })
 }
 

@@ -797,29 +797,32 @@ fn format_dir_label(ctx: &RenderContext<'_>, config: DirConfig) -> Option<String
     }
 }
 
+#[derive(Clone, Copy)]
+enum GitPartKind {
+    Branch,
+    Conflict,
+    Changes,
+    AheadBehind,
+}
+
+struct GitPart {
+    text: String,
+    kind: GitPartKind,
+    leading_space: bool,
+}
+
 struct FormattedGit {
-    branch_part: String,
-    conflicts_part: String,
-    changes_part: String,
-    ab: String,
-    show_counts: bool,
+    parts: Vec<GitPart>,
 }
 
 impl FormattedGit {
     fn label(&self) -> String {
-        let mut label = self.branch_part.clone();
-        if !self.conflicts_part.is_empty() || !self.changes_part.is_empty() {
-            label.push(' ');
-            label.push_str(&self.conflicts_part);
-            if !self.conflicts_part.is_empty() && !self.changes_part.is_empty() && self.show_counts
-            {
+        let mut label = String::new();
+        for part in &self.parts {
+            if part.leading_space {
                 label.push(' ');
             }
-            label.push_str(&self.changes_part);
-        }
-        if !self.ab.is_empty() {
-            label.push(' ');
-            label.push_str(&self.ab);
+            label.push_str(&part.text);
         }
         label
     }
@@ -830,35 +833,19 @@ impl FormattedGit {
             None => style,
         };
         let space_style = with_bg(Style::default());
-        let mut spans = vec![StyledSpan::styled(self.branch_part, with_bg(theme.success))];
-
-        if !self.conflicts_part.is_empty() || !self.changes_part.is_empty() {
-            spans.push(StyledSpan::styled(" ", space_style));
-            if !self.conflicts_part.is_empty() {
-                spans.push(StyledSpan::styled(
-                    self.conflicts_part,
-                    with_bg(theme.tool_error),
-                ));
-                if !self.changes_part.is_empty() && self.show_counts {
-                    spans.push(StyledSpan::styled(" ", space_style));
-                }
+        let mut spans = Vec::with_capacity(self.parts.len() * 2);
+        for part in self.parts {
+            if part.leading_space {
+                spans.push(StyledSpan::styled(" ", space_style));
             }
-            if !self.changes_part.is_empty() {
-                spans.push(StyledSpan::styled(
-                    self.changes_part,
-                    with_bg(theme.tool_running),
-                ));
-            }
+            let style = match part.kind {
+                GitPartKind::Branch => theme.success,
+                GitPartKind::Conflict => theme.tool_error,
+                GitPartKind::Changes => theme.tool_running,
+                GitPartKind::AheadBehind => theme.border_focused,
+            };
+            spans.push(StyledSpan::styled(part.text, with_bg(style)));
         }
-
-        if !self.ab.is_empty() {
-            let ab = self.ab;
-            spans.push(StyledSpan::styled(
-                format!(" {ab}"),
-                with_bg(theme.border_focused),
-            ));
-        }
-
         spans
     }
 }
@@ -885,57 +872,70 @@ fn format_git_parts(
         branch_part.push_str(" [wt]");
     }
 
-    let conflicts_part = if config.show_status && info.conflicts > 0 {
-        if config.show_counts {
-            let conflicts = info.conflicts;
-            format!("={conflicts}")
-        } else {
-            "=".to_owned()
-        }
-    } else {
-        String::new()
-    };
+    let mut parts = vec![GitPart {
+        text: branch_part,
+        kind: GitPartKind::Branch,
+        leading_space: false,
+    }];
 
-    let changes_part = if config.show_status {
-        if config.show_counts {
-            let mut parts = Vec::new();
-            if info.staged > 0 {
-                let staged = info.staged;
-                parts.push(format!("+{staged}"));
-            }
-            if info.modified > 0 {
-                let modified = info.modified;
-                parts.push(format!("!{modified}"));
-            }
-            if config.show_untracked && info.untracked > 0 {
-                let untracked = info.untracked;
-                parts.push(format!("?{untracked}"));
-            }
-            parts.join(" ")
-        } else {
-            let mut markers = String::new();
-            if info.staged > 0 {
-                markers.push('+');
-            }
-            if info.modified > 0 {
-                markers.push('!');
-            }
-            if config.show_untracked && info.untracked > 0 {
-                markers.push('?');
-            }
-            markers
+    if config.show_status {
+        let has_conflicts = info.conflicts > 0;
+        if has_conflicts {
+            let conflicts = if config.show_counts {
+                let count = info.conflicts;
+                format!("={count}")
+            } else {
+                "=".to_owned()
+            };
+            parts.push(GitPart {
+                text: conflicts,
+                kind: GitPartKind::Conflict,
+                leading_space: true,
+            });
         }
-    } else {
-        String::new()
-    };
 
-    let mut ab = String::new();
+        let change_counts = [
+            ('+', info.staged),
+            ('!', info.modified),
+            (
+                '?',
+                if config.show_untracked {
+                    info.untracked
+                } else {
+                    0
+                },
+            ),
+        ];
+        let mut changes = String::new();
+        for (symbol, count) in change_counts {
+            if count == 0 {
+                continue;
+            }
+            if config.show_counts {
+                if !changes.is_empty() {
+                    changes.push(' ');
+                }
+                _ = write!(changes, "{symbol}{count}");
+            } else {
+                changes.push(symbol);
+            }
+        }
+        if !changes.is_empty() {
+            parts.push(GitPart {
+                text: changes,
+                kind: GitPartKind::Changes,
+                leading_space: !has_conflicts || config.show_counts,
+            });
+        }
+    }
+
     if config.show_ahead_behind {
         let (up, down) = if ctx.ascii {
             (">", "<")
         } else {
             ("↑", "↓")
         };
+        let mut ab = String::new();
         let ahead = info.ahead;
         if ahead > 0 {
             _ = write!(ab, "{up}{ahead}");
@@ -944,15 +944,16 @@ fn format_git_parts(
         if behind > 0 {
             _ = write!(ab, "{down}{behind}");
         }
+        if !ab.is_empty() {
+            parts.push(GitPart {
+                text: ab,
+                kind: GitPartKind::AheadBehind,
+                leading_space: true,
+            });
+        }
     }
 
-    Some(FormattedGit {
-        branch_part,
-        conflicts_part,
-        changes_part,
-        ab,
-        show_counts: config.show_counts,
-    })
+    Some(FormattedGit { parts })
 }
 
 fn resolve_context_usage(

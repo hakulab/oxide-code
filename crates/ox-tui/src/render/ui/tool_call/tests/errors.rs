@@ -2,7 +2,6 @@ use std::time::Instant;
 
 use indoc::indoc;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
-use ox_protocol::tui::TranscriptViewMode;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::super::{ToolCallCtx, ToolCallView, render_tool_call};
@@ -38,7 +37,6 @@ fn collapsed_error_excerpt_aligns_under_icon_col_in_unicode_and_ascii() {
                     width: 60,
                     theme: &theme,
                     expanded: false,
-                    transcript_view: TranscriptViewMode::Normal,
                 },
                 glyphs: &glyphs,
                 running_glyph: "*",
@@ -63,7 +61,6 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
             width: 80,
             theme: &theme,
             expanded: false,
-            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "*",
@@ -158,7 +155,6 @@ fn collapsed_summary_only_error_display_overrides_header_and_renders_excerpt() {
             width: 80,
             theme: &theme,
             expanded: false,
-            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "*",
@@ -230,7 +226,6 @@ fn collapsed_error_covers_markdown_fallback_and_tiny_width() {
             width: 60,
             theme: &theme,
             expanded: false,
-            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "⠋",
@@ -271,7 +266,6 @@ fn collapsed_error_covers_markdown_fallback_and_tiny_width() {
             width: 4,
             theme: &theme,
             expanded: false,
-            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "⠋",

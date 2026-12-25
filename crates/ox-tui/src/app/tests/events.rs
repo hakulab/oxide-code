@@ -1857,7 +1857,7 @@ fn subagent_spend_and_session_cost_persist_across_compaction_and_reset_on_clear(
         .with_session_id("s-cost-1")
         .with_model_pricing(pricing);
 
-    // Root turn: 1_000 input ($1/M -> 1_000 micros) + 500 output ($2/M -> 1_000 micros) = 2_000 micros.
+    // 1_000 input ($1/M = 1_000 micros) + 500 output ($2/M = 1_000 micros) = 2_000 micros.
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 1_000,
         output_tokens: 500,
@@ -1866,14 +1866,13 @@ fn subagent_spend_and_session_cost_persist_across_compaction_and_reset_on_clear(
     assert_eq!(app.latest_context_tokens(), 1_500);
     assert_eq!(app.session_cost_micros(), Some(2_000));
 
-    // Subagent turn using same model adds spend without mutating root latest_context_tokens.
     let now = Instant::now();
     app.apply_team_event_at(
         TeamEvent::Spawned(TeammateSnapshot {
             name: "researcher".into(),
             description: "Inspect code".into(),
             profile: None,
-            model: TEST_MODEL.into(),
+            model: "other-model".into(),
             lifecycle: SpawnLifecycle::OneShot,
             state: TeammateState::Running,
             turns: 0,
@@ -1892,21 +1891,20 @@ fn subagent_spend_and_session_cost_persist_across_compaction_and_reset_on_clear(
         },
         now,
     );
+    app.apply_team_event_at(
+        TeamEvent::TurnCost {
+            name: "researcher".into(),
+            cost_micros: 15_000,
+        },
+        now,
+    );
     assert_eq!(
         app.latest_context_tokens(),
         1_500,
         "subagent turn must not overwrite root context fill"
     );
-    assert_eq!(app.session_cost_micros(), Some(6_000));
-    let persisted = store
-        .lock()
-        .expect("lock store")
-        .get_session("s-cost-1")
-        .expect("get session")
-        .expect("session exists");
-    assert_eq!(persisted.cost_micros, Some(6_000));
+    assert_eq!(app.session_cost_micros(), Some(17_000));
 
-    // Compaction resets latest_context_tokens but preserves session cost.
     app.apply_agent_event(AgentEvent::Compacted {
         before_messages: 4,
         after_messages: 1,
@@ -1915,9 +1913,8 @@ fn subagent_spend_and_session_cost_persist_across_compaction_and_reset_on_clear(
         messages: vec![Message::user("summary")],
     });
     assert_eq!(app.latest_context_tokens(), 0);
-    assert_eq!(app.session_cost_micros(), Some(6_000));
+    assert_eq!(app.session_cost_micros(), Some(17_000));
 
-    // /clear resets in-memory session cost to None.
     app.clear_transcript();
     assert_eq!(app.session_cost_micros(), None);
 }

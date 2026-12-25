@@ -190,6 +190,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
                     session_id,
                     model: ox_core::test_support::TEST_MODEL.to_owned(),
                     provider: None,
+                    pricing: None,
                     resolution: ox_core::subagent::ModelResolution::Inherited,
                 })
             }),

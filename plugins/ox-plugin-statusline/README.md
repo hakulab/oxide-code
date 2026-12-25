@@ -79,7 +79,7 @@ Top-level `left` and `right` provide a single-row shorthand and are mutually exc
 | `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                  |
 | `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`, clickable in the TUI to open `/stats`)                               |
 | `command`  | `40`                    | First stdout line from an external command as one segment                                                                                         |
-| `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded or `FOCUS` when Focus transcript view is active                                           |
+| `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded or `FOCUS` when focus transcript view is active                                           |
 
 Each entry in `left` or `right` (at top level or inside `[[statusline.rows]]`) is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 
@@ -95,7 +95,7 @@ Segment styles resolve from highest to lowest priority:
 
 In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
 
-The `git` segment renders multi-span colors across `pill`, `plain`, and `powerline` styles (`diff.added` for the branch, `tool.error` for conflicts, `tool.running` for working-tree changes, and `chrome.border_focused` for ahead / behind counts), using neutral backgrounds in `pill` and `powerline` styles when no explicit color override is configured. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
+The `git` segment renders multi-span colors across `pill`, `plain`, and `powerline` styles, styling the branch with `diff.added`, conflicts with `tool.error`, working-tree changes with `tool.running`, and ahead / behind counts with `chrome.border_focused`, on neutral backgrounds in `pill` and `powerline` styles when no explicit color override is configured. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
 
 ### Narrow-Terminal Priority
 

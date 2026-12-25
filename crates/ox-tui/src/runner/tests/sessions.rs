@@ -863,8 +863,10 @@ fn switch_session_and_replacing_fork_reset_usage_context() {
     let (mut fork_app, store) =
         test_app_with_sessions([SessionSeed::new("s-src").messages([Message::user("hello")])]);
     fork_app = fork_app.with_session_id("s-src");
+    fork_app.set_session_cost_micros(Some(42_000));
     fork_app.apply_agent_event(AgentEvent::TurnUsage(usage));
     assert!(fork_app.latest_context_tokens() > 0);
+    assert_eq!(fork_app.session_cost_micros(), Some(42_000));
 
     let store_fork = Arc::clone(&store);
     let mut host = TestHost::<TestBackend> {
@@ -879,6 +881,41 @@ fn switch_session_and_replacing_fork_reset_usage_context() {
         fork_app.latest_context_tokens(),
         0,
         "replacing fork must reset stale usage context"
+    );
+    assert_eq!(
+        fork_app.session_cost_micros(),
+        None,
+        "replacing fork must reset stale parent session cost"
+    );
+
+    let (mut in_place_fork_app, in_place_store) =
+        test_app_with_sessions([SessionSeed::new("s-head").messages([Message::user("hello")])]);
+    in_place_fork_app = in_place_fork_app.with_session_id("s-head");
+    in_place_fork_app.set_session_cost_micros(Some(55_000));
+    let in_place_store_fork = Arc::clone(&in_place_store);
+    let mut in_place_host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |source_id, at, title| {
+            fork_from_store(
+                &in_place_store_fork,
+                source_id.unwrap_or("s-head"),
+                at,
+                title,
+            )
+        }),
+        switch_session: Box::new(|_| Ok((vec![Message::user("hello")], true))),
+        ..TestHost::default()
+    };
+    super::super::handle_fork_session(
+        &mut in_place_fork_app,
+        "s-head",
+        ForkPoint::Head,
+        None,
+        &mut in_place_host,
+    );
+    assert_eq!(
+        in_place_fork_app.session_cost_micros(),
+        None,
+        "in-place fork at HEAD must sync session cost to the new forked session"
     );
 }
 

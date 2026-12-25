@@ -648,7 +648,7 @@ impl ExpandState {
         self.overrides.bump_revision();
     }
 
-    pub fn toggle_expand(&mut self) {
+    pub fn toggle_all(&mut self) {
         let next = if self.view == TranscriptViewMode::Expanded {
             TranscriptViewMode::Normal
         } else {
@@ -676,10 +676,6 @@ impl ExpandState {
         } else {
             TranscriptViewMode::Normal
         });
-    }
-
-    pub fn toggle_all(&mut self) {
-        self.toggle_expand();
     }
 
     #[must_use]
@@ -1261,7 +1257,7 @@ pub(super) struct UsageState {
 }
 
 impl UsageState {
-    pub(super) fn record_turn(&mut self, turn: Usage) -> Option<i64> {
+    pub(super) fn record_turn(&mut self, turn: Usage) {
         self.usage.input_tokens = self.usage.input_tokens.saturating_add(turn.input_tokens);
         self.usage.output_tokens = self.usage.output_tokens.saturating_add(turn.output_tokens);
         self.usage.reasoning_tokens = self
@@ -1277,29 +1273,20 @@ impl UsageState {
             .cache_write_tokens
             .saturating_add(turn.cache_write_tokens);
         self.latest_context_tokens = turn.context_fill();
-        let turn_cost = self
+        if let Some(turn_cost) = self
             .model_pricing
-            .and_then(|pricing| pricing.estimate_cost_micros(&turn))?;
-        self.session_cost_micros = Some(
-            self.session_cost_micros
-                .unwrap_or(0)
-                .saturating_add(turn_cost),
-        );
-        Some(turn_cost)
+            .and_then(|pricing| pricing.estimate_cost_micros(&turn))
+        {
+            self.add_cost_micros(turn_cost);
+        }
     }
 
-    pub(super) fn record_subagent_turn(
-        &mut self,
-        turn: &Usage,
-        pricing: Option<ModelPricing>,
-    ) -> Option<i64> {
-        let turn_cost = pricing?.estimate_cost_micros(turn)?;
-        self.session_cost_micros = Some(
-            self.session_cost_micros
-                .unwrap_or(0)
-                .saturating_add(turn_cost),
-        );
-        Some(turn_cost)
+    pub(super) const fn add_cost_micros(&mut self, delta: i64) {
+        let current = match self.session_cost_micros {
+            Some(existing) => existing,
+            None => 0,
+        };
+        self.session_cost_micros = Some(current.saturating_add(delta));
     }
 
     #[expect(
@@ -1571,5 +1558,33 @@ mod tests {
         assert!(!expand.default_expanded());
         assert!(!expand.is_expanded(0));
         assert!(!expand.is_expanded(1));
+
+        // Focus group overrides maintain the same index invariants and clear on view transitions.
+        expand.toggle_focus();
+        assert_eq!(expand.view(), super::TranscriptViewMode::Focus);
+        expand.toggle_group(1);
+        expand.toggle_group(3);
+        expand.toggle_group(5);
+        assert!(expand.overrides().is_group_expanded(1));
+        assert!(expand.overrides().is_group_expanded(3));
+        assert!(expand.overrides().is_group_expanded(5));
+
+        expand.remove_at(3);
+        assert!(expand.overrides().is_group_expanded(1));
+        assert!(!expand.overrides().is_group_expanded(3));
+        assert!(expand.overrides().is_group_expanded(4));
+
+        expand.truncate(4);
+        assert!(expand.overrides().is_group_expanded(1));
+        assert!(!expand.overrides().is_group_expanded(4));
+
+        expand.prune_before(2);
+        assert!(!expand.overrides().is_group_expanded(1));
+
+        expand.toggle_group(2);
+        assert!(expand.overrides().is_group_expanded(2));
+        expand.toggle_focus();
+        assert_eq!(expand.view(), super::TranscriptViewMode::Normal);
+        assert!(!expand.overrides().is_group_expanded(2));
     }
 }

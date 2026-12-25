@@ -208,6 +208,7 @@ fn render_body(
             entry_offset: record.evicted_entries(),
             hidden_turns: 0,
             scroll: &view.state.scroll,
+            transcript_view: view.state.expand.view(),
             expand_overrides: view.state.expand.overrides(),
             markdown_caches: view.app.task_preview_markdown_caches(),
             render_cache: view.app.task_preview_render_cache(),
@@ -220,7 +221,6 @@ fn render_body(
         },
         RenderCtx {
             expanded: view.state.expand.default_expanded(),
-            transcript_view: view.state.expand.view(),
             ..view.render
         },
         view.config,

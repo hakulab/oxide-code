@@ -5301,7 +5301,7 @@
             "type": "null"
           }
         ],
-        "description": "Active transcript verbosity mode (`focus`, `normal`, `expanded`), omitted when unset."
+        "description": "Active transcript verbosity mode, omitted when unset."
       },
       "width": {
         "default": 80,

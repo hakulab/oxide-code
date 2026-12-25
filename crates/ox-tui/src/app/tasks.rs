@@ -680,6 +680,7 @@ impl BackgroundTaskStripState {
                 }
                 None
             }
+            TeamEvent::TurnCost { .. } => None,
         }
     }
 
@@ -969,54 +970,14 @@ impl App {
     }
 
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
-        if let TeamEvent::AgentEvent {
-            name,
-            event: AgentEvent::TurnUsage(turn),
-        } = &event
-        {
-            let target = TaskId::Subagent(name.clone());
-            let model = self
-                .tasks
-                .records()
-                .iter()
-                .find(|record| record.id == target)
-                .and_then(|record| record.model());
-            let pricing = self.resolve_subagent_pricing(model);
-            if let Some(delta) = self.usage.record_subagent_turn(turn, pricing) {
-                self.persist_session_cost_delta(delta);
-            }
+        if let TeamEvent::TurnCost { cost_micros, .. } = &event {
+            self.usage.add_cost_micros(*cost_micros);
         }
         let replaced = self.tasks.apply_team_event_at(event, now);
         if self.tasks.records().is_empty() {
             self.unfocus_task_strip();
         }
         self.sync_task_preview_target(replaced.as_ref());
-    }
-
-    fn resolve_subagent_pricing(
-        &self,
-        model: Option<&str>,
-    ) -> Option<ox_core::catalog::ModelPricing> {
-        let model = model?;
-        if let Some(resolver) = self.model_resolver() {
-            let configured = resolver
-                .models()
-                .get(model)
-                .or_else(|| resolver.models().values().find(|cfg| cfg.model == model));
-            if let Some(pricing) = configured.and_then(|cfg| cfg.pricing) {
-                return Some(pricing);
-            }
-            if let Some(pricing) = resolver
-                .catalog_model_for(Some(model), model)
-                .and_then(|entry| entry.pricing)
-            {
-                return Some(pricing);
-            }
-        }
-        if model == self.model() || model == self.model_display_name() {
-            return self.usage.model_pricing;
-        }
-        None
     }
 
     pub fn apply_plugin_task_event(&mut self, event: PluginTaskEvent) {

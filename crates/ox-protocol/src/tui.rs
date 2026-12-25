@@ -398,8 +398,8 @@ pub struct StatusLineInput {
     /// Whether collapsible tool outputs are currently expanded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expanded: bool,
-    /// Active transcript verbosity mode (`focus`, `normal`, `expanded`), omitted when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Active transcript verbosity mode, omitted when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript_view: Option<TranscriptViewMode>,
     /// Semantic theme palette and optional statusline overrides.
     #[serde(default)]

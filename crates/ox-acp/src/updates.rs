@@ -233,6 +233,7 @@ fn build_structured_team_update(event: &TeamEvent) -> Option<Value> {
         }
 
         TeamEvent::AgentEvent { name, event } => build_structured_team_agent_event(name, event),
+        TeamEvent::TurnCost { .. } => None,
     }
 }
 
@@ -330,7 +331,7 @@ fn build_fallback_team_update(event: &TeamEvent) -> Option<Value> {
             TeammateState::Failed(err) => format!("[team] {name} failed: {err}"),
         },
 
-        TeamEvent::AgentEvent { .. } => return None,
+        TeamEvent::AgentEvent { .. } | TeamEvent::TurnCost { .. } => return None,
     };
 
     Some(json!({

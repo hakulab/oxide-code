@@ -19,8 +19,6 @@ pub(crate) mod tool_call;
 mod transcript;
 mod welcome;
 
-pub(crate) use self::transcript::is_focus_collapsible;
-
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Clear;
@@ -38,6 +36,7 @@ use self::primitives::render_fullscreen_notice_footer;
 pub(in crate::render) use self::primitives::{CHROME_LEFT_RAIL, inset_left};
 pub(crate) use self::side_pane::statusline_slot_width;
 use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
+pub(crate) use self::transcript::is_focus_collapsible;
 use crate::app::{App, FullscreenMode, RewindState};
 use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
@@ -100,7 +99,6 @@ pub fn render(app: &App, frame: &mut Frame) {
         width: frame_area.width,
         theme: app.theme(),
         expanded: app.expanded(),
-        transcript_view: app.transcript_view(),
     };
     let config = app.tui_config();
     if let Some(mode) = app.fullscreen() {
@@ -274,7 +272,6 @@ fn render_main_layout(
         width: root_area.width,
         theme: app.theme(),
         expanded: app.expanded(),
-        transcript_view: app.transcript_view(),
     };
     let ascii = config.glyphs.is_ascii();
     let pending_steering = app.pending_steering();

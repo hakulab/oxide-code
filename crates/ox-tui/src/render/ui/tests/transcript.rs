@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use insta::assert_snapshot;
@@ -1952,22 +1954,6 @@ fn background_task_and_mixed_notifications_render_collapsed_expanded_and_viewer(
     );
 }
 
-fn push_focus_tool_result(app: &mut App, id: &str, name: &str, content: &str, is_error: bool) {
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: id.into(),
-        name: name.into(),
-        arguments: "{}".into(),
-        summary: None,
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: id.into(),
-        name: name.into(),
-        content: content.into(),
-        is_error,
-        display: None,
-    });
-}
-
 #[test]
 fn focus_view_collapses_completed_tools_expands_single_group_and_keeps_running_and_errors_visible()
 {
@@ -2018,18 +2004,7 @@ fn focus_view_collapses_completed_tools_expands_single_group_and_keeps_running_a
         .position(|line| line.contains("▸ ✓ 6 tool calls"))
         .expect("summary row present");
     let row = u16::try_from(summary_row).expect("row fits u16");
-    _ = app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: 2,
-        row,
-        modifiers: KeyModifiers::NONE,
-    });
-    _ = app.handle_mouse(MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Left),
-        column: 2,
-        row,
-        modifiers: KeyModifiers::NONE,
-    });
+    click_at(&mut app, 2, row);
 
     let expanded_group = render_to_string(&app, 100, 30);
     assert!(
@@ -2037,6 +2012,21 @@ fn focus_view_collapses_completed_tools_expands_single_group_and_keeps_running_a
             && expanded_group.contains("read")
             && expanded_group.contains("grep"),
         "expanded group should show collapse chevron and individual entries:\n{expanded_group}"
+    );
+
+    let expanded_header_row = expanded_group
+        .lines()
+        .position(|line| line.contains("▾ ✓ 6 tool calls"))
+        .expect("expanded header row present");
+    click_at(
+        &mut app,
+        2,
+        u16::try_from(expanded_header_row).expect("row fits u16"),
+    );
+    let collapsed_again = render_to_string(&app, 100, 24);
+    assert!(
+        collapsed_again.contains("▸ ✓ 6 tool calls"),
+        "clicking expanded summary header must collapse group again:\n{collapsed_again}"
     );
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
@@ -2055,4 +2045,76 @@ fn focus_view_collapses_completed_tools_expands_single_group_and_keeps_running_a
     ));
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
     assert_eq!(app.transcript_view(), TranscriptViewMode::Focus);
+}
+
+#[test]
+fn focus_view_formats_thinking_only_ascii_and_nonzero_duration() {
+    let preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let mut cfg =
+        resolve_tui_config(None, Some(&preset), &toml::Table::new()).expect("resolve ascii preset");
+    cfg.transcript_view = TranscriptViewMode::Focus;
+    let tool_ok = cfg.glyphs.tool_ok.clone();
+    let mut app = test_app().with_tui_config(cfg);
+
+    app.submit_user_message("think first".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta("step one".into()));
+    let thinking_only = render_to_string(&app, 100, 16);
+    assert!(
+        thinking_only.contains("> 1 thinking block"),
+        "expected ASCII thinking-only focus summary:\n{thinking_only}"
+    );
+
+    app.apply_agent_event(AgentEvent::TextDelta("middle".into()));
+    let started = app.task_clock_now();
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t-dur".into(),
+        name: "read".into(),
+        arguments: "{}".into(),
+        summary: None,
+    });
+    app.set_task_clock_override(Some(started + Duration::from_millis(1_500)));
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "t-dur".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    let with_duration = render_to_string(&app, 100, 18);
+    let expected = format!("> {tool_ok} 1 tool call (read) | 1.5s");
+    assert!(
+        with_duration.contains(&expected),
+        "expected ASCII separator and aggregated duration `{expected}` in focus summary:\n{with_duration}"
+    );
+}
+
+fn push_focus_tool_result(app: &mut App, id: &str, name: &str, content: &str, is_error: bool) {
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: id.into(),
+        name: name.into(),
+        arguments: "{}".into(),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: id.into(),
+        name: name.into(),
+        content: content.into(),
+        is_error,
+        display: None,
+    });
+}
+
+fn click_at(app: &mut App, column: u16, row: u16) {
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
 }

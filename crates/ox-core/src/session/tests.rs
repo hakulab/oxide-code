@@ -2907,6 +2907,21 @@ fn open_readonly_reads_legacy_v2_database_without_display_column() {
     seed_legacy_v2_db_without_display(&db_path);
 
     let ro = SessionStore::open_readonly(&db_path).expect("open readonly");
+    let session = ro
+        .get_session("s1")
+        .expect("get_session")
+        .expect("legacy session exists");
+    assert_eq!(session.cost_micros, None);
+    let listed = ro
+        .list_sessions(SessionArchiveFilter::All)
+        .expect("list_sessions");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].cost_micros, None);
+    let page = ro
+        .list_sessions_page(None, None, 10, SessionArchiveFilter::All)
+        .expect("list_sessions_page");
+    assert_eq!(page.sessions.len(), 1);
+    assert_eq!(page.sessions[0].cost_micros, None);
     let loaded = ro.load_messages("s1").expect("load_messages");
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].message.display, None);

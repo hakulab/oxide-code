@@ -236,6 +236,11 @@ fn render_side_transcript(
             entry_offset: 0,
             hidden_turns: 0,
             scroll: &side.scroll,
+            transcript_view: if ctx.expanded {
+                TranscriptViewMode::Expanded
+            } else {
+                TranscriptViewMode::Normal
+            },
             expand_overrides: side.expand_overrides(),
             markdown_caches: side.markdown_caches(),
             render_cache: side.render_cache(),
@@ -246,14 +251,7 @@ fn render_side_transcript(
             pause_auto_follow: app.is_selecting_text(),
             now: app.task_clock_now(),
         },
-        RenderCtx {
-            transcript_view: if ctx.expanded {
-                TranscriptViewMode::Expanded
-            } else {
-                TranscriptViewMode::Normal
-            },
-            ..ctx
-        },
+        ctx,
         config,
         frame,
         area,

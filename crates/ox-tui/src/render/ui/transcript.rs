@@ -75,6 +75,7 @@ pub(super) struct EntriesView<'a> {
     pub(super) entry_offset: usize,
     pub(super) hidden_turns: usize,
     pub(super) scroll: &'a ScrollState,
+    pub(super) transcript_view: TranscriptViewMode,
     pub(super) expand_overrides: &'a ExpandOverrides,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     pub(super) render_cache: &'a RefCell<TranscriptRenderCache>,
@@ -92,7 +93,6 @@ struct CachedSurfaceSpec<'a> {
     slice_start: usize,
     entry_offset: usize,
     hidden_turns: usize,
-    default_expanded: bool,
     transcript_view: TranscriptViewMode,
     expand_overrides: &'a ExpandOverrides,
     markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
@@ -127,8 +127,7 @@ pub(super) fn render_entries(
             slice_start: view.slice_start,
             entry_offset: view.entry_offset,
             hidden_turns: view.hidden_turns,
-            default_expanded: ctx.expanded,
-            transcript_view: ctx.transcript_view,
+            transcript_view: view.transcript_view,
             expand_overrides: view.expand_overrides,
             markdown_caches: view.markdown_caches,
             render_cache: view.render_cache,
@@ -181,6 +180,7 @@ pub(super) fn render_transcript(
             entry_offset: slice_start,
             hidden_turns: app.hidden_turns(),
             scroll: app.scroll_state(),
+            transcript_view: app.transcript_view(),
             expand_overrides: app.expand_overrides(),
             markdown_caches: app.markdown_caches(),
             render_cache: app.transcript_render_cache(),
@@ -217,7 +217,6 @@ pub(super) fn render_rewind_transcript(
             slice_start: 0,
             entry_offset: 0,
             hidden_turns: 0,
-            default_expanded: state.expand.default_expanded(),
             transcript_view: state.expand.view(),
             expand_overrides: state.expand.overrides(),
             markdown_caches: app.markdown_caches(),
@@ -269,7 +268,7 @@ fn sync_transcript_cache<'a>(
     let base_ctx = TranscriptCtx {
         render: RenderCtx {
             width,
-            expanded: spec.default_expanded,
+            expanded: spec.transcript_view == TranscriptViewMode::Expanded,
             ..ctx
         },
         config,
@@ -307,7 +306,6 @@ fn sync_transcript_cache<'a>(
             slice_start: spec.slice_start,
             entry_offset: spec.entry_offset,
             hidden_turns: spec.hidden_turns,
-            default_expanded: spec.default_expanded,
             transcript_view: spec.transcript_view,
             expand_overrides: spec.expand_overrides,
             surface_copied_block: spec.copied_block,
@@ -352,11 +350,20 @@ fn build_focus_summary_lines(
 ) -> Vec<Line<'static>> {
     const MAX_BREAKDOWN_CATEGORIES: usize = 4;
 
-    let chevron = match (ctx.ascii, expanded) {
-        (true, false) => ">",
-        (true, true) => "v",
-        (false, false) => "▸",
-        (false, true) => "▾",
+    let chevron = if expanded {
+        ctx.config.glyphs.tool_expanded.trim()
+    } else {
+        ctx.config.glyphs.tool_collapsed.trim()
+    };
+    let chevron = if chevron.is_empty() {
+        match (ctx.ascii, expanded) {
+            (true, false) => ">",
+            (true, true) => "v",
+            (false, false) => "▸",
+            (false, true) => "▾",
+        }
+    } else {
+        chevron
     };
     let sep = if ctx.ascii { " | " } else { " · " };
     let times = if ctx.ascii { "x" } else { "×" };
@@ -1907,6 +1914,7 @@ fn push_prefixed_wrapped_lines<'a>(
 mod tests {
     use std::time::Instant;
 
+    use ox_protocol::tui::TranscriptViewMode;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
@@ -1945,8 +1953,7 @@ mod tests {
                 slice_start: 0,
                 entry_offset: 0,
                 hidden_turns: 0,
-                default_expanded: false,
-                transcript_view: super::TranscriptViewMode::Normal,
+                transcript_view: TranscriptViewMode::Normal,
                 expand_overrides: &overrides,
                 surface_copied_block: None,
                 highlight_user_turn: None,

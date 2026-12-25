@@ -473,6 +473,7 @@ pub(super) struct AgentRuntime {
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) attachments_config: Option<AttachmentsConfig>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
+    pub(super) parent_cost_session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) session_lease: Option<Arc<SessionLease>>,
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
@@ -596,6 +597,7 @@ impl Agent {
                 attachment_resolver: None,
                 attachments_config: None,
                 session: None,
+                parent_cost_session: None,
                 session_lease: None,
                 persist_steering_messages: true,
                 shared_session_id: None,
@@ -801,6 +803,17 @@ impl Agent {
 
     pub(crate) const fn without_steering_persistence(mut self) -> Self {
         self.runtime.persist_steering_messages = false;
+        self
+    }
+
+    /// Attaches a parent session to receive rolled-up turn cost deltas for subagent runs.
+    #[must_use]
+    pub(crate) fn with_parent_cost_session(
+        mut self,
+        store: Arc<Mutex<SessionStore>>,
+        session_id: impl Into<String>,
+    ) -> Self {
+        self.runtime.parent_cost_session = Some((store, session_id.into()));
         self
     }
 
@@ -1286,6 +1299,12 @@ impl LoopState {
         ttft_ms: Option<u64>,
         is_error: bool,
     ) {
+        if let Some(cost_micros) = usage
+            .as_ref()
+            .and_then(|u| self.config.pricing?.estimate_cost_micros(u))
+        {
+            self.persist_turn_cost_micros(cost_micros);
+        }
         let hook_usage = usage.map(|usage| build_hook_usage(usage, self.config.pricing));
         run_turn_end_hook(
             &self.ctx,
@@ -1300,6 +1319,22 @@ impl LoopState {
             },
         )
         .await;
+    }
+
+    fn persist_turn_cost_micros(&self, cost_micros: i64) {
+        if let Some((store, session_id)) = &self.ctx.runtime.session {
+            persist_session_cost(store, session_id, cost_micros);
+        }
+        if let Some((store, parent_id)) = &self.ctx.runtime.parent_cost_session
+            && self
+                .ctx
+                .runtime
+                .session
+                .as_ref()
+                .is_none_or(|(_, id)| id != parent_id)
+        {
+            persist_session_cost(store, parent_id, cost_micros);
+        }
     }
 
     async fn finish_no_tools(&mut self, stop_reason: StopReason) -> StepOutcome {
@@ -1446,6 +1481,20 @@ fn cap_user_prompt(text: &str) -> String {
     let cut = text.floor_char_boundary(budget);
     let prefix = text[..cut].trim_end();
     format!("{prefix}{USER_PROMPT_TRUNCATED_SUFFIX}")
+}
+
+fn persist_session_cost(store: &Arc<Mutex<SessionStore>>, session_id: &str, cost_micros: i64) {
+    let guard = lock_unpoisoned(store);
+    match guard.add_session_cost_micros(session_id, cost_micros) {
+        Ok(()) | Err(crate::session::SessionError::NotFound { .. }) => {}
+        Err(err) => {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to persist turn cost delta"
+            );
+        }
+    }
 }
 
 fn is_cancelled(token: Option<&CancellationToken>) -> bool {

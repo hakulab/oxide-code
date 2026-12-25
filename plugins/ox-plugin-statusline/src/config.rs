@@ -40,7 +40,7 @@ pub struct DirConfig {
 /// Configuration for the built-in `git` segment.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "TOML configuration struct exposes five independent boolean display flags"
+    reason = "TOML configuration struct exposes independent boolean display flags"
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitConfig {
