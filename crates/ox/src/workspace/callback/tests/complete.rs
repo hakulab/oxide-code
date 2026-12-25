@@ -287,6 +287,7 @@ async fn host_complete_uses_updated_wire_model_and_resolver() {
         SessionContextUpdate {
             workdir: dir.path().to_path_buf(),
             trusted: Some(true),
+            hooks: ox_core::hooks::HookRunner::default(),
             tools: Arc::clone(&empty_tools),
             base_spawner: AgentSpawner::new(
                 Arc::clone(&session_wire),
@@ -294,6 +295,7 @@ async fn host_complete_uses_updated_wire_model_and_resolver() {
                 "switched-c-model".to_owned(),
             ),
             team: None,
+            mailbox: None,
             subagent_permission_handler: None,
             session_mode: Arc::new(RwLock::new(SessionMode::Plan)),
             wire: session_wire,
@@ -374,6 +376,7 @@ async fn workspace_host_callback_drives_ox_plugin_compaction_end_to_end() {
             prompt_file: None,
             prompt_override: None,
             prompt_append: None,
+            session_id: None,
         })
         .await
         .expect("compaction/compact should succeed via host/complete");

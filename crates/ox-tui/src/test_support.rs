@@ -142,6 +142,7 @@ pub(crate) fn plugin_task_started(
             description: description.map(str::to_owned),
             output_path: None,
             agent_id: None,
+            session_id: None,
         },
     }
 }

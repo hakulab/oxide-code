@@ -190,6 +190,7 @@ fn initial_compaction_case() -> CompactionServeCase {
         params: CompactionRpcParams {
             focus: Some("Keep file paths".to_owned()),
             prompt_append: Some("Preserve subagent findings for {{model}}.".to_owned()),
+            session_id: Some("session-42".to_owned()),
             ..sample_compaction_params(
                 vec![
                     Message::user("Implement stats plugin"),
@@ -295,6 +296,7 @@ fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> Compaction
         prompt_file: None,
         prompt_override: None,
         prompt_append: None,
+        session_id: None,
     }
 }
 
@@ -319,6 +321,10 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
     let complete_params: HostCompleteParams =
         serde_json::from_value(host_req.params.expect("host/complete params should exist"))
             .expect("host/complete params should deserialize");
+    assert_eq!(
+        complete_params.session_id, case.params.session_id,
+        "case `{case_name}`"
+    );
     assert_eq!(
         complete_params.max_tokens, case.max_tokens,
         "case `{case_name}`"

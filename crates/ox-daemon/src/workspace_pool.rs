@@ -25,21 +25,26 @@ pub struct WorkspacePoolKey {
     pub sandbox_hash: String,
     /// Stable SHA-256 hex digest of the effective workspace plugin configurations.
     pub plugin_config_hash: String,
+    /// Stable SHA-256 hex digest of the effective workspace hook configurations.
+    pub hook_config_hash: String,
 }
 
 impl WorkspacePoolKey {
-    /// Builds a [`WorkspacePoolKey`] by hashing `sandbox` and `plugin_configs` deterministically.
-    pub fn new<S: Serialize, P: Serialize>(
+    /// Builds a [`WorkspacePoolKey`] by hashing `sandbox`, `plugin_configs`, and `hook_configs`
+    /// deterministically.
+    pub fn new<S: Serialize, P: Serialize, H: Serialize>(
         canonical_workdir: PathBuf,
         trust: TrustDecision,
         sandbox: &S,
         plugin_configs: &P,
+        hook_configs: &H,
     ) -> Result<Self> {
         Ok(Self {
             canonical_workdir,
             trust,
             sandbox_hash: hash_serializable(sandbox)?,
             plugin_config_hash: hash_serializable(plugin_configs)?,
+            hook_config_hash: hash_serializable(hook_configs)?,
         })
     }
 }
@@ -257,6 +262,7 @@ mod tests {
             TrustDecision::Allowed,
             &"sandbox-v1",
             &"plugins-v1",
+            &"hooks-v1",
         )
         .expect("key_a");
         let key_untrusted = WorkspacePoolKey::new(
@@ -264,6 +270,7 @@ mod tests {
             TrustDecision::Untrusted,
             &"sandbox-v1",
             &"plugins-v1",
+            &"hooks-v1",
         )
         .expect("key_untrusted");
         let key_sandbox_v2 = WorkspacePoolKey::new(
@@ -271,8 +278,18 @@ mod tests {
             TrustDecision::Allowed,
             &"sandbox-v2",
             &"plugins-v1",
+            &"hooks-v1",
         )
         .expect("key_sandbox_v2");
+        let key_hooks_v2 = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/a"),
+            TrustDecision::Allowed,
+            &"sandbox-v1",
+            &"plugins-v1",
+            &"hooks-v2",
+        )
+        .expect("key_hooks_v2");
+        assert_ne!(key_a, key_hooks_v2);
 
         let lease1 = pool
             .acquire(key_a.clone(), || async {

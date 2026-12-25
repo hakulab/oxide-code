@@ -212,7 +212,8 @@ Request:
     "to": "reviewer",
     "body": "Diff is ready for inspection.",
     // Optional (omitted when unset)
-    "from": "worker" // defaults to the calling plugin's name
+    "from": "worker", // defaults to the calling plugin's name
+    "session_id": "session-1" // routes to a specific session mailbox in multi-session hosts
   }
 }
 ```
@@ -238,12 +239,15 @@ Lists all peer identifiers currently registered in the active agent mailbox toge
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 107,
   "method": "host/list_peers",
-  "params": {}
+  "params": {
+    // Optional (omitted when unset)
+    "session_id": "session-1" // routes to a specific session mailbox in multi-session hosts
+  }
 }
 ```
 
@@ -288,7 +292,8 @@ Notification:
     // Optional (omitted when unset)
     "description": "Run workspace test suite",
     "output_path": "/tmp/ox-task-1.log",
-    "agent_id": "root"
+    "agent_id": "root",
+    "session_id": "session-1" // routes completion notifications to a specific session in multi-session hosts
   }
 }
 ```

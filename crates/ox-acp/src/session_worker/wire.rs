@@ -298,7 +298,7 @@ impl SessionWorker {
             SteeringMode::Interrupt => "interrupt",
         };
         let content: Vec<Value> = message
-            .content
+            .display_content()
             .iter()
             .filter_map(encode_user_content_block)
             .collect();
@@ -663,7 +663,9 @@ pub(crate) async fn write_tool_call_result(
     .await
 }
 
-pub(crate) fn encode_user_attachment_content(
+/// Encodes an inline base64 user attachment into its ACP `session/prompt` content block JSON.
+#[must_use]
+pub fn encode_user_attachment_content(
     media_type: &str,
     filename: Option<&str>,
     source: &AttachmentSource,

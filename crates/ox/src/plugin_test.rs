@@ -653,6 +653,7 @@ async fn check_compaction(client: &PluginClient) -> CheckResult {
         prompt_file: None,
         prompt_override: None,
         prompt_append: None,
+        session_id: None,
     };
     match client.compact(&params).await {
         Ok(res) if !res.summary.trim().is_empty() => CheckResult {

@@ -39,6 +39,9 @@ pub struct TaskStartedParams {
     /// Optional identifier of the agent that started the task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Output stream identifier for `task/output` notifications.

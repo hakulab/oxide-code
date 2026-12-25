@@ -714,6 +714,7 @@ async fn background_bash_emits_task_notifications_writes_output_path_and_reads_v
                     "description": "emit sample streams"
                 },
                 "cwd": dir.path(),
+                "session_id": "session-bg-1",
                 "agent_id": "root",
             }),
         ),
@@ -730,6 +731,7 @@ async fn background_bash_emits_task_notifications_writes_output_path_and_reads_v
         run.started.description.as_deref(),
         Some("emit sample streams")
     );
+    assert_eq!(run.started.session_id.as_deref(), Some("session-bg-1"));
     assert_eq!(run.started.agent_id.as_deref(), Some("root"));
     let output_path = run.started.output_path.expect("output_path present");
     assert!(

@@ -19,12 +19,13 @@ pub(super) struct ActivePluginTask {
     label: String,
     output_path: Option<PathBuf>,
     peer: String,
+    session_id: Option<String>,
     started_at: Instant,
 }
 
 impl WorkspaceHostCallback {
     pub(crate) fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
-        let (orphaned, mailbox) = {
+        let orphaned = {
             let mut state = self.write_state();
             let keys: Vec<(String, String)> = state
                 .active_tasks
@@ -32,24 +33,21 @@ impl WorkspaceHostCallback {
                 .filter(|(plugin, _)| plugin == plugin_name)
                 .cloned()
                 .collect();
-            let orphaned = keys
-                .into_iter()
+            keys.into_iter()
                 .filter_map(|key| state.active_tasks.remove(&key).map(|task| (key, task)))
-                .collect();
-            (orphaned, state.mailbox.clone())
+                .collect()
         };
-        self.fail_orphaned_tasks(orphaned, mailbox.as_deref(), reason);
+        self.fail_orphaned_tasks(orphaned, reason);
     }
 
     pub(crate) fn fail_all_tasks(&self, reason: &str) {
-        let (orphaned, mailbox) = {
+        let orphaned = {
             let mut state = self.write_state();
-            let orphaned = std::mem::take(&mut state.active_tasks)
+            std::mem::take(&mut state.active_tasks)
                 .into_iter()
-                .collect();
-            (orphaned, state.mailbox.clone())
+                .collect()
         };
-        self.fail_orphaned_tasks(orphaned, mailbox.as_deref(), reason);
+        self.fail_orphaned_tasks(orphaned, reason);
     }
 
     pub(super) fn handle_notification_for(&self, plugin_name: &str, method: &str, params: Value) {
@@ -100,7 +98,6 @@ impl WorkspaceHostCallback {
     fn fail_orphaned_tasks(
         &self,
         orphaned: Vec<((String, String), ActivePluginTask)>,
-        mailbox: Option<&AgentMailbox>,
         reason: &str,
     ) {
         for ((plugin_name, task_id), task) in orphaned {
@@ -110,8 +107,8 @@ impl WorkspaceHostCallback {
                 exit_code: None,
                 summary: Some(reason.to_owned()),
             };
-            if let Some(mailbox) = mailbox {
-                deliver_task_completion(mailbox, &plugin_name, Some(&task), &params);
+            if let Some(mailbox) = self.resolve_mailbox(task.session_id.as_deref()) {
+                deliver_task_completion(&mailbox, &plugin_name, Some(&task), &params);
             }
             self.emit_task_event(PluginTaskEvent::Finished {
                 plugin_name,
@@ -147,6 +144,7 @@ impl WorkspaceHostCallback {
             peer: peer_name_from_agent_id(agent_id)
                 .unwrap_or(agent_id)
                 .to_owned(),
+            session_id: params.session_id.clone(),
             started_at: Instant::now(),
         };
         _ = self
@@ -181,13 +179,11 @@ impl WorkspaceHostCallback {
             );
             return;
         }
-        let (task, mailbox) = {
-            let mut state = self.write_state();
-            let task = state
-                .active_tasks
-                .remove(&(plugin_name.to_owned(), params.task_id.clone()));
-            (task, state.mailbox.clone())
-        };
+        let task = self
+            .write_state()
+            .active_tasks
+            .remove(&(plugin_name.to_owned(), params.task_id.clone()));
+        let mailbox = self.resolve_mailbox(task.as_ref().and_then(|t| t.session_id.as_deref()));
         if let Some(mailbox) = &mailbox {
             deliver_task_completion(mailbox, plugin_name, task.as_ref(), &params);
         }

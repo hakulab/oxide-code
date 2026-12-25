@@ -13,8 +13,8 @@ use ox_core::permissions::{
 };
 use ox_core::plugin::{
     HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostInvokeToolParams,
-    HostInvokeToolResult, HostListPeersResult, HostSendMessageParams, HostSendMessageResult,
-    RpcError,
+    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostSendMessageParams,
+    HostSendMessageResult, RpcError,
 };
 use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, TeamHandle};
 use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
@@ -48,32 +48,30 @@ impl WorkspaceHostCallback {
         perm: HostAskPermissionParams,
     ) -> Result<Value, RpcError> {
         let session_ctx = self.session_context(perm.session_id.as_deref());
-        let (workdir, trusted, hooks, handler, session_mode) = {
+        let (workdir, trusted, hooks, handler, session_mode) = if let Some(ctx) = session_ctx {
+            let mode = *read_unpoisoned(&ctx.context.session_mode);
+            (
+                ctx.context.workdir,
+                ctx.context.trusted,
+                ctx.context.hooks.without_plugin(plugin_name),
+                Some(ctx.permission_handler),
+                mode,
+            )
+        } else {
             let state = self.read_state();
             let hooks = state
                 .hooks
                 .as_ref()
                 .map(|runner| runner.without_plugin(plugin_name))
                 .unwrap_or_default();
-            if let Some(ctx) = session_ctx {
-                let mode = *read_unpoisoned(&ctx.context.session_mode);
-                (
-                    ctx.context.workdir,
-                    ctx.context.trusted,
-                    hooks,
-                    Some(ctx.permission_handler),
-                    mode,
-                )
-            } else {
-                let mode = *read_unpoisoned(&state.session_mode);
-                (
-                    state.workdir.clone(),
-                    state.trusted,
-                    hooks,
-                    state.permission_handler.clone(),
-                    mode,
-                )
-            }
+            let mode = *read_unpoisoned(&state.session_mode);
+            (
+                state.workdir.clone(),
+                state.trusted,
+                hooks,
+                state.permission_handler.clone(),
+                mode,
+            )
         };
         let session_id = perm.session_id.or_else(|| self.current_session_id());
         let gate_ctx = PermissionGateContext {
@@ -270,7 +268,7 @@ impl WorkspaceHostCallback {
             None => plugin_name,
         };
 
-        let mailbox = self.read_state().mailbox.clone();
+        let mailbox = self.resolve_mailbox(params.session_id.as_deref());
         let Some(mailbox) = mailbox else {
             return Err(RpcError::invalid_params("no active agent mailbox"));
         };
@@ -293,8 +291,11 @@ impl WorkspaceHostCallback {
         })
     }
 
-    pub(super) async fn handle_list_peers(&self) -> Result<Value, RpcError> {
-        let mailbox = self.read_state().mailbox.clone();
+    pub(super) async fn handle_list_peers(
+        &self,
+        params: HostListPeersParams,
+    ) -> Result<Value, RpcError> {
+        let mailbox = self.resolve_mailbox(params.session_id.as_deref());
         let (peers, sessions) = match mailbox {
             Some(mailbox) => {
                 let peer_list = mailbox.list_all_peers().await;
@@ -320,13 +321,8 @@ impl WorkspaceHostCallback {
         is_subagent: bool,
     ) -> ResolvedInvokeToolContext {
         let session_ctx = self.session_context(session_id);
-        let state = self.read_state();
-        let hooks = state
-            .hooks
-            .as_ref()
-            .map(|runner| runner.without_plugin(plugin_name))
-            .unwrap_or_default();
         if let Some(ctx) = session_ctx {
+            let hooks = ctx.context.hooks.without_plugin(plugin_name);
             let subagent_allowed =
                 is_subagent && ctx.context.tools.get(INVOKE_SUBAGENT_TOOL_NAME).is_some();
             let base_spawner = subagent_allowed.then_some(ctx.context.base_spawner);
@@ -344,6 +340,12 @@ impl WorkspaceHostCallback {
                 session_mode: ctx.context.session_mode,
             }
         } else {
+            let state = self.read_state();
+            let hooks = state
+                .hooks
+                .as_ref()
+                .map(|runner| runner.without_plugin(plugin_name))
+                .unwrap_or_default();
             let subagent_allowed = is_subagent
                 && state
                     .tools

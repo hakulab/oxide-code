@@ -162,6 +162,9 @@ pub struct HostSendMessageParams {
     /// Optional sender identifier override. Defaults to the calling plugin's name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Result returned by the host for a `host/send_message` callback request.
@@ -175,7 +178,11 @@ pub struct HostSendMessageResult {
 /// Parameters for the standardized `host/list_peers` callback request.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct HostListPeersParams {}
+pub struct HostListPeersParams {
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
 
 /// Live external `ox` session peer metadata returned by `host/list_peers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -77,6 +77,7 @@ pub(crate) struct AdoptTaskRequest<'a> {
     pub(crate) command: &'a str,
     pub(crate) description: Option<String>,
     pub(crate) timeout_secs: Option<u64>,
+    pub(crate) session_id: Option<String>,
     pub(crate) agent_id: Option<String>,
     pub(crate) sandbox: Option<Arc<SandboxRuntime>>,
     pub(crate) notifications: Option<NotificationSender>,
@@ -188,6 +189,7 @@ impl BackgroundTaskStore {
                 command: req.command,
                 description: req.description,
                 timeout_secs: req.timeout_secs,
+                session_id: req.session_id,
                 agent_id: req.agent_id,
                 sandbox: req.sandbox,
                 notifications: req.notifications,
@@ -262,6 +264,7 @@ impl BackgroundTaskStore {
                 command: req.command,
                 description: req.description,
                 timeout_secs: req.timeout_secs,
+                session_id: req.session_id,
                 agent_id: req.agent_id,
                 sandbox: req.sandbox,
                 notifications: req.notifications,
@@ -290,6 +293,7 @@ impl BackgroundTaskStore {
             command,
             description,
             timeout_secs,
+            session_id,
             agent_id,
             sandbox,
             notifications,
@@ -330,6 +334,7 @@ impl BackgroundTaskStore {
             description,
             output_path: Some(output_path.clone()),
             agent_id,
+            session_id,
         };
 
         let run = BackgroundTaskRun {
@@ -499,6 +504,7 @@ struct RegisterProcessParams<'a> {
     command: &'a str,
     description: Option<String>,
     timeout_secs: Option<u64>,
+    session_id: Option<String>,
     agent_id: Option<String>,
     sandbox: Option<Arc<SandboxRuntime>>,
     notifications: Option<NotificationSender>,

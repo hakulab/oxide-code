@@ -6,7 +6,7 @@ use std::sync::Arc;
 use ox_core::client::format_reasoning_effort_unsupported;
 use ox_core::commands::{HeadlessCommandCatalog, collect_plugin_commands};
 use ox_core::context::SessionContextSnapshot;
-use ox_core::message::{ContentBlock, Message};
+use ox_core::message::{ContentBlock, Message, MessageDisplay};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginCommandContext;
 use serde::Serialize;
@@ -82,6 +82,11 @@ pub(crate) fn leading_prompt_text(message: &Message) -> Option<&str> {
 /// Replaces the leading text block of `message` with `replacement` while preserving any trailing
 /// attachment or resource blocks intact.
 pub(crate) fn replace_leading_text(message: &mut Message, replacement: String) {
+    if message.display.is_none() {
+        message.display = Some(Box::new(MessageDisplay::UserPrompt {
+            content: message.content.clone(),
+        }));
+    }
     if let Some(ContentBlock::Text { text }) = message.content.first_mut() {
         *text = replacement;
     } else {
@@ -190,7 +195,7 @@ pub(crate) fn build_plugin_command_context(
 #[cfg(test)]
 mod tests {
     use ox_core::commands::HeadlessCommandCatalog;
-    use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+    use ox_core::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
     use ox_core::plugin::{PluginCommand, PluginCommandArg};
     use serde_json::json;
 
@@ -259,9 +264,17 @@ mod tests {
             ],
         );
 
+        let original_content = message.content.clone();
         assert_eq!(leading_prompt_text(&message), Some("/review check this"));
         replace_leading_text(&mut message, "Expanded skill prompt".to_owned());
 
+        assert_eq!(
+            message.display,
+            Some(Box::new(MessageDisplay::UserPrompt {
+                content: original_content.clone(),
+            }))
+        );
+        assert_eq!(message.display_content(), original_content.as_slice());
         assert_eq!(
             message.content,
             vec![
@@ -277,5 +290,8 @@ mod tests {
                 },
             ]
         );
+
+        replace_leading_text(&mut message, "Re-expanded".to_owned());
+        assert_eq!(message.display_content(), original_content.as_slice());
     }
 }

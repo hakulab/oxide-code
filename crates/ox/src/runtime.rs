@@ -17,6 +17,7 @@ use ox_core::hooks::HookConfig;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginConfig;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+use tokio::signal::unix::{SignalKind, signal};
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
@@ -659,6 +660,22 @@ pub(crate) fn user_catalog_path_from_config(config_path: Option<&Path>) -> Optio
 
 pub(crate) fn project_catalog_path(project_root: Option<&Path>) -> Option<PathBuf> {
     project_root.map(|root| root.join(".ox").join(MODELS_FILENAME))
+}
+
+pub(crate) async fn wait_for_shutdown_signal() {
+    let mut sigterm = signal(SignalKind::terminate()).ok();
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::select! {
+        _ = ctrl_c => {}
+        () = async {
+            match sigterm.as_mut() {
+                Some(stream) => {
+                    _ = stream.recv().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        } => {}
+    }
 }
 
 #[cfg(test)]

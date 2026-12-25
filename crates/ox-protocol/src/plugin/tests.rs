@@ -29,6 +29,7 @@ fn host_request_parse_handles_mailbox_methods_and_invalid_params() {
             to: "reviewer".into(),
             body: "ready".into(),
             from: Some("worker".into()),
+            session_id: None,
         }))
     );
 

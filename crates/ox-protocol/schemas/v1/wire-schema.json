@@ -554,6 +554,10 @@
         "description": "Optional inline compaction prompt override from `[compaction].prompt`.",
         "type": ["string", "null"]
       },
+      "session_id": {
+        "description": "Optional active session identifier forwarded by the host for multi-session callback routing.",
+        "type": ["string", "null"]
+      },
       "trigger": {
         "default": "",
         "description": "Compaction trigger (`\"manual\"` or `\"auto\"`).",
@@ -1637,6 +1641,12 @@
   "HostListPeersParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the standardized `host/list_peers` callback request.",
+    "properties": {
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      }
+    },
     "title": "HostListPeersParams",
     "type": "object"
   },
@@ -1793,6 +1803,10 @@
       },
       "from": {
         "description": "Optional sender identifier override. Defaults to the calling plugin's name.",
+        "type": ["string", "null"]
+      },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
         "type": ["string", "null"]
       },
       "to": {
@@ -5618,6 +5632,10 @@
       },
       "output_path": {
         "description": "Optional path to the task's log or output file on disk.",
+        "type": ["string", "null"]
+      },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
         "type": ["string", "null"]
       },
       "task_id": {

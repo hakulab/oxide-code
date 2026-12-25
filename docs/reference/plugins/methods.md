@@ -371,7 +371,8 @@ Request:
     "hook_guidance": "Keep open test failures and file paths.",
     "prompt_file": "/workspace/prompts/compact.md",
     "prompt_override": "Summarize key decisions and remaining tasks.",
-    "prompt_append": "List modified files at the end."
+    "prompt_append": "List modified files at the end.",
+    "session_id": "session-1" // forwarded so plugins echo it on host/complete in multi-session hosts
   }
 }
 ```

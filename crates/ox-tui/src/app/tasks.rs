@@ -1570,6 +1570,7 @@ mod tests {
                 description: None,
                 agent_id: None,
                 output_path: None,
+                session_id: None,
             },
             now,
         );
@@ -1584,6 +1585,7 @@ mod tests {
                 description: None,
                 agent_id: None,
                 output_path: None,
+                session_id: None,
             },
             now,
         );
@@ -1633,6 +1635,7 @@ mod tests {
                 description: None,
                 agent_id: None,
                 output_path: None,
+                session_id: None,
             },
         });
         assert!(app.open_task_preview(0));
@@ -1667,6 +1670,7 @@ mod tests {
                 kind: "shell".into(),
                 label: "run-1".into(),
                 description: None,
+                session_id: None,
                 agent_id: None,
                 output_path: None,
             },
@@ -1695,6 +1699,7 @@ mod tests {
                 kind: "shell".into(),
                 label: "run-2".into(),
                 description: None,
+                session_id: None,
                 agent_id: None,
                 output_path: None,
             },
@@ -1726,6 +1731,7 @@ mod tests {
                     kind: "shell".into(),
                     label: id.into(),
                     description: None,
+                    session_id: None,
                     agent_id: None,
                     output_path: None,
                 },

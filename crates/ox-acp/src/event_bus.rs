@@ -3,6 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use ox_core::message::Message;
 use ox_jsonrpc::Notification as RpcNotification;
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
@@ -52,8 +53,10 @@ pub enum ReplayStrategy {
         frames: Vec<(u64, Arc<String>)>,
     },
     /// Ring buffer was evicted past `after_seq` (or no `after_seq` was given), so caller must
-    /// replay persisted SQLite history followed by `in_flight_frames`.
+    /// replay `committed_messages` followed by `in_flight_frames`.
     Snapshot {
+        /// Committed conversation history snapshot captured atomically at subscription time.
+        committed_messages: Arc<Vec<Message>>,
         /// Ring frames from the currently active turn (`seq >= turn_start_seq`), if any.
         in_flight_frames: Vec<(u64, Arc<String>)>,
     },
@@ -75,6 +78,7 @@ enum SubscriberSink {
 struct EventBusState {
     next_seq: u64,
     turn_start_seq: Option<u64>,
+    committed_messages: Arc<Vec<Message>>,
     ring: VecDeque<(u64, Arc<String>)>,
     ring_bytes: usize,
     subscribers: HashMap<ClientId, SubscriberSink>,
@@ -120,6 +124,7 @@ impl SessionEventBus {
             state: Mutex::new(EventBusState {
                 next_seq: 1,
                 turn_start_seq: None,
+                committed_messages: Arc::new(Vec::new()),
                 ring: VecDeque::new(),
                 ring_bytes: 0,
                 subscribers: HashMap::new(),
@@ -139,9 +144,17 @@ impl SessionEventBus {
         guard.turn_start_seq = Some(guard.next_seq);
     }
 
-    /// Clears the active turn marker once a prompt turn finishes and its messages are persisted.
-    pub fn clear_turn_start(&self) {
-        lock_unpoisoned(&self.state).turn_start_seq = None;
+    /// Replaces the committed conversation history snapshot (used on initial load and `/compact`).
+    pub fn set_committed_messages(&self, messages: Vec<Message>) {
+        lock_unpoisoned(&self.state).committed_messages = Arc::new(messages);
+    }
+
+    /// Atomically publishes the committed turn history and clears the active turn marker so
+    /// snapshot attachers never observe an uncommitted or duplicated turn.
+    pub fn finish_turn(&self, committed_messages: Vec<Message>) {
+        let mut guard = lock_unpoisoned(&self.state);
+        guard.committed_messages = Arc::new(committed_messages);
+        guard.turn_start_seq = None;
     }
 
     /// Subscribes `client_id` directly in live delivery mode (no replay needed).
@@ -194,7 +207,10 @@ impl SessionEventBus {
                         .collect(),
                     None => Vec::new(),
                 };
-                ReplayStrategy::Snapshot { in_flight_frames }
+                ReplayStrategy::Snapshot {
+                    committed_messages: Arc::clone(&guard.committed_messages),
+                    in_flight_frames,
+                }
             }
         };
 
@@ -409,6 +425,7 @@ struct PublishFanout {
 
 #[cfg(test)]
 mod tests {
+    use ox_core::message::Message;
     use serde_json::{Value, json};
 
     use super::{ReplayMode, ReplayStrategy, SessionEventBus};
@@ -464,7 +481,9 @@ mod tests {
         let snapshot_plan = bus.subscribe_and_plan_replay(3, ReplayMode::AfterSeq(1));
         assert_eq!(snapshot_plan.latest_seq, 6);
         match snapshot_plan.strategy {
-            ReplayStrategy::Snapshot { in_flight_frames } => {
+            ReplayStrategy::Snapshot {
+                in_flight_frames, ..
+            } => {
                 assert_eq!(in_flight_frames.len(), 1);
                 assert_eq!(in_flight_frames[0].0, 6);
             }
@@ -538,5 +557,64 @@ mod tests {
             received_sequences.push(val["params"]["_meta"]["seq"].as_u64().expect("seq"));
         }
         assert_eq!(received_sequences, vec![1, 2, 3, 4]);
+    }
+
+    #[tokio::test]
+    async fn snapshot_replay_tracks_committed_messages_atomically_across_turn_and_compaction() {
+        let bus = SessionEventBus::new(true, false);
+        let turn1 = vec![Message::user("turn 1"), Message::assistant("reply 1")];
+        bus.set_committed_messages(turn1.clone());
+
+        bus.mark_turn_start();
+        _ = bus
+            .publish_update("session-1", json!({ "sessionUpdate": "in_flight_turn_2" }))
+            .await;
+
+        let mid_turn = bus.subscribe_and_plan_replay(1, ReplayMode::Snapshot);
+        match mid_turn.strategy {
+            ReplayStrategy::Snapshot {
+                committed_messages,
+                in_flight_frames,
+            } => {
+                assert_eq!(*committed_messages, turn1);
+                let sequences: Vec<u64> = in_flight_frames.iter().map(|(seq, _)| *seq).collect();
+                assert_eq!(sequences, vec![1]);
+                assert!(in_flight_frames[0].1.contains("in_flight_turn_2"));
+            }
+            ReplayStrategy::Delta { .. } => panic!("expected snapshot strategy"),
+        }
+
+        let after_turn2 = vec![
+            Message::user("turn 1"),
+            Message::assistant("reply 1"),
+            Message::user("turn 2"),
+            Message::assistant("reply 2"),
+        ];
+        bus.finish_turn(after_turn2.clone());
+        let post_turn = bus.subscribe_and_plan_replay(2, ReplayMode::Snapshot);
+        match post_turn.strategy {
+            ReplayStrategy::Snapshot {
+                committed_messages,
+                in_flight_frames,
+            } => {
+                assert_eq!(*committed_messages, after_turn2);
+                assert_eq!(in_flight_frames, Vec::new());
+            }
+            ReplayStrategy::Delta { .. } => panic!("expected snapshot strategy"),
+        }
+
+        let compacted = vec![Message::user("compacted summary")];
+        bus.set_committed_messages(compacted.clone());
+        let post_compact = bus.subscribe_and_plan_replay(3, ReplayMode::Snapshot);
+        match post_compact.strategy {
+            ReplayStrategy::Snapshot {
+                committed_messages,
+                in_flight_frames,
+            } => {
+                assert_eq!(*committed_messages, compacted);
+                assert_eq!(in_flight_frames, Vec::new());
+            }
+            ReplayStrategy::Delta { .. } => panic!("expected snapshot strategy"),
+        }
     }
 }

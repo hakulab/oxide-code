@@ -5,6 +5,7 @@ mod tasks;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use async_trait::async_trait;
@@ -44,14 +45,96 @@ struct WorkspaceState {
 pub(crate) struct SessionContextUpdate {
     pub(crate) workdir: PathBuf,
     pub(crate) trusted: Option<bool>,
+    pub(crate) hooks: HookRunner,
     pub(crate) tools: Arc<ToolRegistry>,
     pub(crate) base_spawner: AgentSpawner,
     pub(crate) team: Option<Arc<TeamHandle>>,
+    pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) subagent_permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) session_mode: Arc<RwLock<SessionMode>>,
     pub(crate) wire: Arc<dyn Wire>,
     pub(crate) model: String,
     pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SessionCallbackSet {
+    callbacks: Vec<Arc<WorkspaceHostCallback>>,
+}
+
+impl SessionCallbackSet {
+    pub(crate) fn single(callback: Arc<WorkspaceHostCallback>) -> Self {
+        Self {
+            callbacks: vec![callback],
+        }
+    }
+
+    pub(crate) fn from_callbacks(
+        callbacks: impl IntoIterator<Item = Arc<WorkspaceHostCallback>>,
+    ) -> Self {
+        let mut unique: Vec<Arc<WorkspaceHostCallback>> = Vec::new();
+        for callback in callbacks {
+            if !unique
+                .iter()
+                .any(|existing| Arc::ptr_eq(existing, &callback))
+            {
+                unique.push(callback);
+            }
+        }
+        Self { callbacks: unique }
+    }
+
+    pub(crate) fn register_session(
+        &self,
+        session_id: &str,
+        context: &SessionContextUpdate,
+        permission_handler: &Arc<dyn PermissionHandler>,
+    ) -> Vec<u64> {
+        self.callbacks
+            .iter()
+            .map(|callback| {
+                callback.register_session(
+                    session_id.to_owned(),
+                    context.clone(),
+                    Arc::clone(permission_handler),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn unregister_session(&self, session_id: &str, tokens: &[u64]) {
+        for (callback, &token) in self.callbacks.iter().zip(tokens) {
+            callback.unregister_session(session_id, token);
+        }
+    }
+
+    pub(crate) fn set_model_for_session(
+        &self,
+        session_id: &str,
+        wire: &Arc<dyn Wire>,
+        model: &str,
+    ) {
+        for callback in &self.callbacks {
+            callback.set_model_for_session(session_id, Arc::clone(wire), model.to_owned());
+        }
+    }
+
+    pub(crate) fn set_tools_for_session(
+        &self,
+        session_id: &str,
+        hooks: &HookRunner,
+        tools: &Arc<ToolRegistry>,
+        base_spawner: &AgentSpawner,
+    ) {
+        for callback in &self.callbacks {
+            callback.set_tools_for_session(
+                session_id,
+                hooks.clone(),
+                Arc::clone(tools),
+                base_spawner.clone(),
+            );
+        }
+    }
 }
 
 pub(super) struct ReloadedRuntimeUpdate {
@@ -67,6 +150,7 @@ pub(super) struct ReloadedRuntimeUpdate {
 
 #[derive(Clone)]
 struct SessionCallbackContext {
+    registration_token: u64,
     context: SessionContextUpdate,
     permission_handler: Arc<dyn PermissionHandler>,
 }
@@ -74,6 +158,7 @@ struct SessionCallbackContext {
 pub(crate) struct WorkspaceHostCallback {
     state: RwLock<WorkspaceState>,
     sessions: RwLock<HashMap<String, SessionCallbackContext>>,
+    next_registration_token: AtomicU64,
     session_id: Arc<RwLock<Option<String>>>,
     hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
@@ -104,6 +189,7 @@ impl WorkspaceHostCallback {
                 active_tasks: BTreeMap::new(),
             }),
             sessions: RwLock::new(HashMap::new()),
+            next_registration_token: AtomicU64::new(1),
             session_id: Arc::new(RwLock::new(None)),
             hint_tx,
             task_event_tx: None,
@@ -124,18 +210,27 @@ impl WorkspaceHostCallback {
         session_id: String,
         context: SessionContextUpdate,
         permission_handler: Arc<dyn PermissionHandler>,
-    ) {
+    ) -> u64 {
+        let registration_token = self.next_registration_token.fetch_add(1, Ordering::Relaxed);
         self.write_sessions().insert(
             session_id,
             SessionCallbackContext {
+                registration_token,
                 context,
                 permission_handler,
             },
         );
+        registration_token
     }
 
-    pub(crate) fn unregister_session(&self, session_id: &str) {
-        self.write_sessions().remove(session_id);
+    pub(crate) fn unregister_session(&self, session_id: &str, token: u64) {
+        let mut sessions = self.write_sessions();
+        if sessions
+            .get(session_id)
+            .is_some_and(|entry| entry.registration_token == token)
+        {
+            sessions.remove(session_id);
+        }
     }
 
     pub(crate) fn set_trusted(&self, trusted: Option<bool>) {
@@ -204,6 +299,7 @@ impl WorkspaceHostCallback {
         base_spawner: AgentSpawner,
     ) {
         if let Some(entry) = self.write_sessions().get_mut(session_id) {
+            entry.context.hooks = hooks.clone();
             entry.context.tools = Arc::clone(&tools);
             entry.context.base_spawner = base_spawner.clone();
         }
@@ -260,7 +356,7 @@ impl WorkspaceHostCallback {
             Some(HostRequest::Complete(complete)) => self.handle_complete(complete, cancel).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
             Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg).await,
-            Some(HostRequest::ListPeers(_)) => self.handle_list_peers().await,
+            Some(HostRequest::ListPeers(params)) => self.handle_list_peers(params).await,
             None => Err(RpcError::method_not_found(method)),
         }
     }
@@ -305,6 +401,14 @@ impl WorkspaceHostCallback {
     fn session_context(&self, session_id: Option<&str>) -> Option<SessionCallbackContext> {
         let session_id = session_id?;
         self.read_sessions().get(session_id).cloned()
+    }
+
+    pub(super) fn resolve_mailbox(&self, session_id: Option<&str>) -> Option<Arc<AgentMailbox>> {
+        if let Some(ctx) = self.session_context(session_id) {
+            ctx.context.mailbox
+        } else {
+            self.read_state().mailbox.clone()
+        }
     }
 
     fn current_session_id(&self) -> Option<String> {

@@ -2150,6 +2150,7 @@ async fn quit_with_running_background_tasks_appends_cancellation_record_to_paren
             description: None,
             output_path: Some(std::path::PathBuf::from("/tmp/ox-bash-7.log")),
             agent_id: Some("root".to_owned()),
+            session_id: None,
         },
     });
 

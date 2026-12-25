@@ -11,10 +11,9 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use ox_acp::{
     AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
+    parse_required_params,
 };
-use ox_jsonrpc::RpcError;
 use ox_jsonrpc::unix::{bind_private_unix_listener, is_transient_accept_error, verify_peer_uid};
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -102,16 +101,8 @@ impl DaemonServer {
 
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let shutdown_force = Arc::new(AtomicBool::new(false));
-        let extra_handler: Arc<dyn ExtraMethodHandler> = Arc::new(DaemonExtraMethodHandler {
-            socket_path: self.config.socket_path.display().to_string(),
-            auto_started: self.config.auto_started,
-            started_instant: self.started_instant,
-            started_at: self.started_at,
-            attached_clients: Arc::clone(&self.attached_clients),
-            active_standing_hooks: Arc::clone(&self.active_standing_hooks),
-            shutdown_requested: Arc::clone(&shutdown_requested),
-            shutdown_force: Arc::clone(&shutdown_force),
-        });
+        let extra_handler =
+            self.build_extra_handler(Arc::clone(&shutdown_requested), Arc::clone(&shutdown_force));
 
         let session_closed = self.host.session_closed_notify();
         let mut client_tasks = JoinSet::new();
@@ -196,6 +187,23 @@ impl DaemonServer {
         Ok(())
     }
 
+    fn build_extra_handler(
+        &self,
+        shutdown_requested: Arc<AtomicBool>,
+        shutdown_force: Arc<AtomicBool>,
+    ) -> Arc<dyn ExtraMethodHandler> {
+        Arc::new(DaemonExtraMethodHandler {
+            socket_path: self.config.socket_path.display().to_string(),
+            auto_started: self.config.auto_started,
+            started_instant: self.started_instant,
+            started_at: self.started_at,
+            attached_clients: Arc::clone(&self.attached_clients),
+            active_standing_hooks: Arc::clone(&self.active_standing_hooks),
+            shutdown_requested,
+            shutdown_force,
+        })
+    }
+
     fn spawn_client_connection(
         &self,
         client_tasks: &mut JoinSet<()>,
@@ -213,7 +221,7 @@ impl DaemonServer {
             let (read_half, write_half) = stream.into_split();
             tokio::select! {
                 biased;
-                res = host.serve_connection(read_half, write_half, Some(handler), None) => {
+                res = host.serve_connection(read_half, write_half, Some(handler)) => {
                     if let Err(err) = res {
                         tracing::debug!(error = %format_args!("{err:#}"), "daemon client connection ended with error");
                     }
@@ -330,7 +338,7 @@ impl DaemonExtraMethodHandler {
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
         let Some(parsed) =
-            parse_required_params::<DaemonAttachParams>(ctx, id.as_ref(), params).await?
+            parse_required_params::<DaemonAttachParams>(ctx.writer, id.as_ref(), params).await?
         else {
             return Ok(ExtraMethodOutcome::Handled);
         };
@@ -377,7 +385,7 @@ impl DaemonExtraMethodHandler {
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
         let Some(parsed) =
-            parse_required_params::<DaemonDetachParams>(ctx, id.as_ref(), params).await?
+            parse_required_params::<DaemonDetachParams>(ctx.writer, id.as_ref(), params).await?
         else {
             return Ok(ExtraMethodOutcome::Handled);
         };
@@ -418,33 +426,6 @@ impl DaemonExtraMethodHandler {
             _ = ctx.writer.send_result(id, json!({ "ok": true })).await;
         }
         Ok(ExtraMethodOutcome::CloseConnection(None))
-    }
-}
-
-async fn parse_required_params<T: DeserializeOwned>(
-    ctx: &ConnectionContext<'_>,
-    id: Option<&Value>,
-    params: Option<Value>,
-) -> Result<Option<T>> {
-    let Some(raw) = params else {
-        _ = ctx
-            .writer
-            .send_error(id.cloned(), RpcError::invalid_params("missing params"))
-            .await?;
-        return Ok(None);
-    };
-    match serde_json::from_value(raw) {
-        Ok(parsed) => Ok(Some(parsed)),
-        Err(err) => {
-            _ = ctx
-                .writer
-                .send_error(
-                    id.cloned(),
-                    RpcError::invalid_params(format!("invalid params: {err}")),
-                )
-                .await?;
-            Ok(None)
-        }
     }
 }
 
