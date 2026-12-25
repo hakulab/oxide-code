@@ -18,6 +18,7 @@ pub(super) struct TurnEndTelemetry<'a> {
     pub(super) duration_ms: u64,
     pub(super) ttft_ms: Option<u64>,
     pub(super) is_error: bool,
+    pub(super) agent_profile: Option<&'a str>,
 }
 
 pub(super) enum UserPromptHookOutcome {
@@ -172,7 +173,9 @@ pub(super) async fn run_turn_end_hook(ctx: &RunContext, telemetry: TurnEndTeleme
                     .with_usage(telemetry.usage)
                     .with_duration_ms(telemetry.duration_ms)
                     .with_ttft_ms(telemetry.ttft_ms)
-                    .with_is_error(telemetry.is_error),
+                    .with_is_error(telemetry.is_error)
+                    .with_is_subagent(!ctx.runtime.is_root_agent())
+                    .with_agent_profile(telemetry.agent_profile.map(str::to_owned)),
             )
             .await;
     }

@@ -2,13 +2,14 @@
 
 mod queries;
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indoc::indoc;
 use ox_sys::{fs as ox_fs, xdg};
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
 pub use self::queries::query_stats_report;
@@ -75,6 +76,12 @@ pub struct UsageEvent {
     pub ttft_ms: Option<i64>,
     /// Whether the turn ended in an error.
     pub is_error: bool,
+    /// Optional resolved project root directory associated with the turn.
+    pub project_root: Option<String>,
+    /// Whether the turn ran inside a spawned subagent or teammate.
+    pub is_subagent: bool,
+    /// Optional active agent profile name for the turn.
+    pub agent_profile: Option<String>,
 }
 
 /// A single recorded tool execution event.
@@ -149,9 +156,10 @@ impl StatsStore {
                 INSERT INTO usage_events (
                     ts_ms, session_id, provider, model,
                     input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, cost_micros, duration_ms, ttft_ms, is_error
+                    reasoning_tokens, cost_micros, duration_ms, ttft_ms, is_error,
+                    project_root, is_subagent, agent_profile
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             "},
             params![
                 event.ts_ms,
@@ -167,6 +175,9 @@ impl StatsStore {
                 event.duration_ms,
                 event.ttft_ms,
                 i64::from(event.is_error),
+                event.project_root,
+                i64::from(event.is_subagent),
+                event.agent_profile,
             ],
         )?;
 
@@ -221,12 +232,17 @@ impl StatsStore {
                     cost_micros INTEGER,
                     duration_ms INTEGER,
                     ttft_ms INTEGER,
-                    is_error INTEGER NOT NULL DEFAULT 0
+                    is_error INTEGER NOT NULL DEFAULT 0,
+                    project_root TEXT,
+                    is_subagent INTEGER NOT NULL DEFAULT 0,
+                    agent_profile TEXT
                 );
                 CREATE INDEX IF NOT EXISTS idx_usage_events_ts_ms
                     ON usage_events (ts_ms);
                 CREATE INDEX IF NOT EXISTS idx_usage_events_model_ts_ms
                     ON usage_events (model, ts_ms);
+                CREATE INDEX IF NOT EXISTS idx_usage_events_project_root_ts_ms
+                    ON usage_events (project_root, ts_ms);
                 CREATE TABLE IF NOT EXISTS tool_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts_ms INTEGER NOT NULL,
@@ -242,11 +258,46 @@ impl StatsStore {
                     ON tool_events (tool_name, ts_ms);
                 PRAGMA user_version = 1;
             "})?;
+        } else {
+            ensure_usage_event_columns(&tx)?;
         }
 
         tx.commit()?;
         Ok(Self { conn })
     }
+}
+
+fn ensure_usage_event_columns(tx: &Transaction<'_>) -> Result<(), StatsDbError> {
+    let mut stmt = tx.prepare("PRAGMA table_info(usage_events)")?;
+    let existing: HashSet<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    drop(stmt);
+
+    for (column, ddl) in [
+        (
+            "project_root",
+            "ALTER TABLE usage_events ADD COLUMN project_root TEXT",
+        ),
+        (
+            "is_subagent",
+            "ALTER TABLE usage_events ADD COLUMN is_subagent INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "agent_profile",
+            "ALTER TABLE usage_events ADD COLUMN agent_profile TEXT",
+        ),
+    ] {
+        if !existing.contains(column) {
+            tx.execute(ddl, [])?;
+        }
+    }
+
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS idx_usage_events_project_root_ts_ms ON usage_events (project_root, ts_ms)",
+        [],
+    )?;
+    Ok(())
 }
 
 /// Supported time windows for `/stats`.

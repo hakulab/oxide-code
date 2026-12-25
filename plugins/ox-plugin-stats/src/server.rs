@@ -354,6 +354,14 @@ fn handle_hook_invoke(
                     .ttft_ms
                     .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
                 is_error: input.is_error.unwrap_or(false),
+                project_root: derive_project_root(&input.cwd),
+                is_subagent: input.is_subagent.unwrap_or(false),
+                agent_profile: input
+                    .agent_profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
             };
             db.record_usage(&event).map_err(|err| {
                 RpcError::internal_error(format!("failed to record usage event: {err}"))
@@ -419,6 +427,18 @@ fn usd_to_micros(usd: f64) -> Option<i64> {
     } else {
         Some(rounded as i64)
     }
+}
+
+fn derive_project_root(cwd: &Path) -> Option<String> {
+    if cwd.as_os_str().is_empty() {
+        return None;
+    }
+    let normalized = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let root = normalized
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(&normalized);
+    Some(root.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

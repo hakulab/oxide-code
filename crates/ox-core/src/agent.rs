@@ -82,9 +82,14 @@ pub const ROOT_AGENT_ID: &str = "root";
 pub struct AgentConfig {
     /// Wire model identifier passed in each completion request.
     pub model: String,
-    /// Optional provider identifier reported in [`HookEvent::TurnEnd`](crate::hooks::HookEvent::TurnEnd)
-    /// telemetry payloads.
+    /// Optional provider identifier reported in [`HookEvent::TurnEnd`] telemetry payloads.
+    ///
+    /// [`HookEvent::TurnEnd`]: crate::hooks::HookEvent::TurnEnd
     pub provider: Option<String>,
+    /// Optional agent profile name reported in [`HookEvent::TurnEnd`] telemetry payloads.
+    ///
+    /// [`HookEvent::TurnEnd`]: crate::hooks::HookEvent::TurnEnd
+    pub agent_profile: Option<String>,
     /// Optional per-model token pricing rates used to compute estimated turn cost in USD.
     pub pricing: Option<ModelPricing>,
     /// Optional model context window in tokens used to compute the auto-compaction threshold.
@@ -117,6 +122,7 @@ impl AgentConfig {
         Self {
             model: model.into(),
             provider: None,
+            agent_profile: None,
             pricing: None,
             context_window: None,
             max_output_tokens: None,
@@ -1316,6 +1322,7 @@ impl LoopState {
                 duration_ms,
                 ttft_ms,
                 is_error,
+                agent_profile: self.config.agent_profile.as_deref(),
             },
         )
         .await;

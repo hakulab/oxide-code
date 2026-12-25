@@ -509,7 +509,7 @@ impl WorkspaceRuntime {
         let (tools, spawner) = build_tool_registry(
             &plugins.clients,
             &inputs.skills,
-            self.runtime.active_profile.as_ref(),
+            self.runtime.active_profile(),
             SubagentWiring {
                 wire: &self.wire,
                 wire_model: &inputs.agent_cfg.model,
@@ -675,7 +675,7 @@ impl WorkspaceRuntime {
         let (tools, spawner) = build_tool_registry(
             clients,
             inputs.skills,
-            self.runtime.active_profile.as_ref(),
+            self.runtime.active_profile(),
             SubagentWiring {
                 wire: &live_wire,
                 wire_model: &agent.config().model,
@@ -715,8 +715,7 @@ impl WorkspaceRuntime {
                     .explicit_system
                     .or_else(|| {
                         self.runtime
-                            .active_profile
-                            .as_ref()
+                            .active_profile()
                             .and_then(|profile| profile.system_prompt.as_deref())
                     })
                     .map(str::to_owned),
@@ -776,7 +775,7 @@ impl WorkspaceRuntime {
             instruction_files: self.runtime.extensions.instruction_files.clone(),
             prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
             attachments: self.runtime.extensions.attachments.clone(),
-            active_profile: self.runtime.active_profile.clone(),
+            active_profile: self.runtime.active_profile().cloned(),
             explicit_system: inputs.explicit_system,
         }
     }

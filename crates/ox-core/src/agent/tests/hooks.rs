@@ -971,6 +971,8 @@ async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_fail
     assert_eq!(turn_ok.is_error, Some(false));
     assert!(turn_ok.duration_ms.is_some());
     assert!(turn_ok.ttft_ms.is_some());
+    assert_eq!(turn_ok.is_subagent, Some(false));
+    assert_eq!(turn_ok.agent_profile, None);
     let usage = turn_ok.usage.as_ref().expect("usage on completed turn");
     assert_eq!(
         (
@@ -1004,6 +1006,54 @@ async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_fail
     assert_eq!(turn_err.is_error, Some(true));
     assert!(turn_err.duration_ms.is_some());
     assert_eq!(turn_err.ttft_ms, None);
+    assert_eq!(turn_err.is_subagent, Some(false));
+    assert_eq!(turn_err.agent_profile, None);
+}
+
+#[tokio::test]
+async fn turn_end_hook_reports_agent_profile_and_subagent_attribution() {
+    let dir = tempdir().unwrap();
+
+    let (client, recorded) = connect_telemetry_probe_plugin().await;
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("root profiled")]));
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.agent_profile = Some("reviewer".to_owned());
+
+    let root = Agent::new(
+        wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        cfg,
+    )
+    .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&client)]));
+    _ = root
+        .run(vec![Message::user("check")], RunOptions::default())
+        .collect::<Vec<_>>()
+        .await;
+
+    let teammate_wire = Arc::new(ScriptedWire::from_turns([text_turn("teammate reply")]));
+    let mut teammate_cfg = AgentConfig::new(TEST_MODEL);
+    teammate_cfg.agent_profile = Some("worker".to_owned());
+    let teammate = Agent::new(
+        teammate_wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()).with_agent_id("teammate:alpha"),
+        teammate_cfg,
+    )
+    .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![client]));
+    _ = teammate
+        .run(vec![Message::user("work")], RunOptions::default())
+        .collect::<Vec<_>>()
+        .await;
+
+    let hooks = recorded.lock().unwrap();
+    assert_eq!(hooks.len(), 2);
+    assert_eq!(hooks[0].event, HookEvent::TurnEnd);
+    assert_eq!(hooks[0].is_subagent, Some(false));
+    assert_eq!(hooks[0].agent_profile.as_deref(), Some("reviewer"));
+    assert_eq!(hooks[1].event, HookEvent::TurnEnd);
+    assert_eq!(hooks[1].is_subagent, Some(true));
+    assert_eq!(hooks[1].agent_profile.as_deref(), Some("worker"));
 }
 
 async fn connect_telemetry_probe_plugin() -> (

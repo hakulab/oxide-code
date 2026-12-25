@@ -478,7 +478,7 @@ impl AcpSessionFactory {
         let (tools, spawner) = build_tool_registry_with_overlay(
             &self.plugins.clients,
             &assembly.skills,
-            self.ws.runtime.active_profile.as_ref(),
+            self.ws.runtime.active_profile(),
             Some(session_overlay),
             SubagentWiring {
                 wire: &self.ws.wire,

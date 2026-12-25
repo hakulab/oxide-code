@@ -112,10 +112,16 @@ impl SubagentRuntimeConfig {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveProfile {
+    pub(crate) name: String,
+    pub(crate) profile: AgentProfile,
+}
+
 #[derive(Debug)]
 pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
-    pub(crate) active_profile: Option<AgentProfile>,
+    pub(crate) active_profile: Option<ActiveProfile>,
     pub(crate) extensions: WorkspaceExtensions,
     pub(crate) tui: RawTuiConfig,
     pub(crate) acp: toml::Table,
@@ -123,15 +129,30 @@ pub(crate) struct ResolvedRuntime {
 }
 
 impl ResolvedRuntime {
+    pub(crate) fn active_profile(&self) -> Option<&AgentProfile> {
+        self.active_profile.as_ref().map(|active| &active.profile)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_profile_name(&self) -> Option<&str> {
+        self.active_profile
+            .as_ref()
+            .map(|active| active.name.as_str())
+    }
+
     pub(crate) fn agent_config(
         &self,
         system: Option<String>,
         max_turns: Option<usize>,
     ) -> AgentConfig {
-        let profile = self.active_profile.as_ref();
+        let profile = self.active_profile();
         AgentConfig {
             model: self.model.wire_model.clone(),
             provider: Some(self.model.provider.wire.as_str().to_owned()),
+            agent_profile: self
+                .active_profile
+                .as_ref()
+                .map(|active| active.name.clone()),
             pricing: self.model.pricing,
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
@@ -322,13 +343,19 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
     let model = lookup
         .model_arg
-        .or_else(|| active_profile.as_ref().and_then(|p| p.model.as_deref()))
+        .or_else(|| {
+            active_profile
+                .as_ref()
+                .and_then(|active| active.profile.model.as_deref())
+        })
         .context("pass --model <id> (defaults to the google wire without config), --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
     let catalog_entry = catalog.get(&model);
-    let requested_effort = lookup
-        .reasoning_effort_arg
-        .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort));
+    let requested_effort = lookup.reasoning_effort_arg.or_else(|| {
+        active_profile
+            .as_ref()
+            .and_then(|active| active.profile.reasoning_effort)
+    });
     let reasoning_effort = catalog.clamp_reasoning_effort(&model, requested_effort);
 
     Ok(ResolvedRuntime {
@@ -416,7 +443,9 @@ fn resolve_runtime_from_config(
         cfg.default_model.as_deref(),
         path,
         lookup.model_arg,
-        active_profile.as_ref().and_then(|p| p.model.as_deref()),
+        active_profile
+            .as_ref()
+            .and_then(|active| active.profile.model.as_deref()),
     )?;
     let model_cfg = cfg
         .models
@@ -448,7 +477,11 @@ fn resolve_runtime_from_config(
         .or_else(|| catalog_entry.and_then(|entry| entry.pricing));
     let requested_effort = lookup
         .reasoning_effort_arg
-        .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort))
+        .or_else(|| {
+            active_profile
+                .as_ref()
+                .and_then(|active| active.profile.reasoning_effort)
+        })
         .or(model_cfg.reasoning_effort);
     let reasoning_effort = requested_effort.and_then(|effort| {
         catalog_entry.map_or(Some(effort), |entry| entry.clamp_reasoning_effort(effort))
@@ -527,7 +560,7 @@ fn overlay_project_profiles(
 fn resolve_active_profile(
     profile_arg: Option<&str>,
     profiles: &BTreeMap<String, AgentProfile>,
-) -> Result<Option<AgentProfile>> {
+) -> Result<Option<ActiveProfile>> {
     let Some(raw_name) = profile_arg else {
         return Ok(None);
     };
@@ -536,7 +569,10 @@ fn resolve_active_profile(
         bail!("--profile must not be empty");
     }
     if let Some(found) = profiles.get(name) {
-        return Ok(Some(found.clone()));
+        return Ok(Some(ActiveProfile {
+            name: name.to_owned(),
+            profile: found.clone(),
+        }));
     }
     if profiles.is_empty() {
         bail!("profile `{name}` not found (no profiles configured)");
@@ -1563,10 +1599,17 @@ mod tests {
         .expect("no-config fallback loads trusted project profile");
         assert_eq!(
             fallback_trusted
-                .active_profile
-                .as_ref()
+                .active_profile()
                 .and_then(|p| p.description.as_deref()),
             Some("Project reviewer")
+        );
+        assert_eq!(fallback_trusted.active_profile_name(), Some("reviewer"));
+        assert_eq!(
+            fallback_trusted
+                .agent_config(None, None)
+                .agent_profile
+                .as_deref(),
+            Some("reviewer")
         );
 
         let fallback_untrusted_err = resolve_provider(ProviderLookup {
@@ -1791,6 +1834,76 @@ mod tests {
         assert!(!Arc::ptr_eq(&fast.wire, &parent_wire));
         assert_eq!(fast.model, TEST_MODEL_ALT);
         assert_eq!(fast.max_output_tokens, Some(2048));
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_propagates_active_profile_name_to_agent_config() {
+        let temp = TempDir::new().expect("tempdir");
+        let (cfg_path, project_dir) = write_layered_profile_fixture(temp.path());
+
+        let without_profile = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path.clone()),
+            project_root: Some(&project_dir),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve without profile");
+        assert_eq!(without_profile.active_profile_name(), None);
+        assert_eq!(without_profile.agent_config(None, None).agent_profile, None);
+
+        let with_profile = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path),
+            project_root: Some(&project_dir),
+            profile_arg: Some(" reviewer "),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve with profile");
+        assert_eq!(with_profile.active_profile_name(), Some("reviewer"));
+        assert_eq!(
+            with_profile
+                .agent_config(None, None)
+                .agent_profile
+                .as_deref(),
+            Some("reviewer")
+        );
+
+        let fallback_without_profile = resolve_provider(ProviderLookup {
+            project_root: Some(&project_dir),
+            model_arg: Some(TEST_MODEL),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve fallback without profile");
+        assert_eq!(fallback_without_profile.active_profile_name(), None);
+        assert_eq!(
+            fallback_without_profile
+                .agent_config(None, None)
+                .agent_profile,
+            None
+        );
+
+        let fallback_with_profile = resolve_provider(ProviderLookup {
+            project_root: Some(&project_dir),
+            model_arg: Some(TEST_MODEL),
+            profile_arg: Some(" reviewer "),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve fallback with profile");
+        assert_eq!(
+            fallback_with_profile.active_profile_name(),
+            Some("reviewer")
+        );
+        assert_eq!(
+            fallback_with_profile
+                .agent_config(None, None)
+                .agent_profile
+                .as_deref(),
+            Some("reviewer")
+        );
     }
 
     fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {

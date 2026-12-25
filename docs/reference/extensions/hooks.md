@@ -112,6 +112,8 @@ Optional and event-specific fields are omitted when absent:
 - **`duration_ms`**: Elapsed wall-clock duration in milliseconds on `TurnEnd` and `PostToolUse`.
 - **`ttft_ms`**: Elapsed time to first streamed text or reasoning token in milliseconds on `TurnEnd`.
 - **`is_error`**: Whether the model turn ended in an error on `TurnEnd`.
+- **`is_subagent`**: Whether the turn ran inside a spawned subagent or teammate on `TurnEnd`.
+- **`agent_profile`**: Optional active agent profile name on `TurnEnd` (omitted when unset).
 - **`last_assistant_message`**: Latest assistant text blocks joined with `"\n"` on `PostToolUse`, `Stop`, and `SubagentStop` (omitted when empty).
 - **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.
 - **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).

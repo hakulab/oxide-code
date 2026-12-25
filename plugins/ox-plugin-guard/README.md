@@ -191,7 +191,7 @@ Any explicit `PermissionRequest` rule covering `auto` mode (`session_modes` empt
 | Session     | `event`, `cwd`, `trusted`, `session_id`, `session_mode`, `prompt`, `wait_kind`                            |
 | Tool        | `tool_name`, `tool_input`, `tool_read_only`, `tool_output`, `tool_is_error`, `reason`, `permission_stage` |
 | Turn / Stop | `turn`, `last_assistant_message`, `stop_block_count`, `trigger`, `custom_instructions`                    |
-| Metrics     | `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, `is_error`                                        |
+| Metrics     | `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, `is_error`, `is_subagent`, `agent_profile`        |
 
 ### Prompt Rule Example
 

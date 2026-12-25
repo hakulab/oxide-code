@@ -1173,6 +1173,10 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Structured JSON payload delivered to a command hook on stdin or a plugin via `hook/invoke`.",
     "properties": {
+      "agent_profile": {
+        "description": "Active agent profile name for the turn, when firing [`HookEvent::TurnEnd`].",
+        "type": ["string", "null"]
+      },
       "custom_instructions": {
         "description": "Optional user-supplied focus instructions, when firing [`HookEvent::PreCompact`].",
         "type": ["string", "null"]
@@ -1193,6 +1197,10 @@
       },
       "is_error": {
         "description": "Whether the turn ended in an error, when firing [`HookEvent::TurnEnd`].",
+        "type": ["boolean", "null"]
+      },
+      "is_subagent": {
+        "description": "Whether the turn ran inside a spawned subagent or teammate, when firing\n[`HookEvent::TurnEnd`].",
         "type": ["boolean", "null"]
       },
       "last_assistant_message": {
