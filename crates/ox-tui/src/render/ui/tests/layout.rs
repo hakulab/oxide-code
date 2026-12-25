@@ -2850,10 +2850,16 @@ fn pending_steering_right_aligns_interrupt_hint_and_empty_ctrl_enter_promotes_qu
     app.set_active_steering(Some(tx));
 
     let buf = render_buffer(&app, 80, 14);
-    let screen = buffer_text(&buf);
+    let (_, row_y) = find_text(&buf, "↳ Queued: follow up");
+    let queued_row = row_text(&buf, row_y);
     assert!(
-        screen.contains("↳ Queued: follow up") && screen.contains("Ctrl+Enter send now"),
-        "expected pending steering row with right-aligned hint:\n{screen}"
+        queued_row.ends_with("Ctrl+Enter send now"),
+        "expected right-aligned hint at end of queued row: {queued_row:?}"
+    );
+    assert_eq!(
+        queued_row.width(),
+        usize::from(buf.area.width),
+        "hint must end at the right edge of the viewport: {queued_row:?}"
     );
 
     assert_eq!(

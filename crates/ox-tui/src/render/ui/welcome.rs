@@ -23,7 +23,7 @@ const WIDE_MIN_WIDTH: u16 = 76;
 const WIDE_MIN_HEIGHT: u16 = 10;
 const CONTAINER_MAX_WIDTH: u16 = 80;
 const COMPACT_LEFT_INSET: usize = 1;
-const WIDE_LEFT_INSET: usize = 2;
+const WIDE_LEFT_INSET: u16 = 2;
 const RECENT_ROW_CAP: u16 = 76;
 const RECENT_AGE_GAP: usize = 2;
 
@@ -79,10 +79,9 @@ pub(super) fn render_welcome(
         return;
     }
 
-    let min_side = u16::try_from(WIDE_LEFT_INSET).unwrap_or(2);
     let container_w = area
         .width
-        .saturating_sub(min_side * 2)
+        .saturating_sub(WIDE_LEFT_INSET * 2)
         .min(CONTAINER_MAX_WIDTH);
     let left_pad = area.width.saturating_sub(container_w) / 2;
     let container_width = usize::from(container_w);
@@ -111,8 +110,7 @@ pub(super) fn render_welcome(
         let now_ms = app.wall_clock_now_ms();
         for (idx, session) in recent.iter().enumerate() {
             let row_offset = lines.len();
-            let (line, row_width) =
-                build_recent_session_line(session, "", now_ms, row_cap, ascii, ctx);
+            let (line, row_width) = build_recent_session_line(session, now_ms, row_cap, ascii, ctx);
             lines.push(line);
             recent_hits.push((row_offset, row_width, idx));
         }
@@ -266,7 +264,6 @@ fn build_workspace_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -> V
 
 fn build_recent_session_line(
     session: &SessionRecord,
-    indent: &str,
     now_ms: i64,
     row_cap: usize,
     ascii: bool,
@@ -292,17 +289,12 @@ fn build_recent_session_line(
         .max(RECENT_AGE_GAP);
     let row_width = prefix_w + fitted_w + pad + age_w;
 
-    let mut spans = Vec::with_capacity(5);
-    if !indent.is_empty() {
-        spans.push(Span::raw(indent.to_owned()));
-    }
-    spans.extend([
+    let line = Line::from(vec![
         Span::styled(prefix, muted),
         Span::styled(fitted_title, ctx.theme.overlay.item),
         Span::raw(" ".repeat(pad)),
         Span::styled(age, muted),
     ]);
-    let line = Line::from(spans);
     (line, row_width)
 }
 

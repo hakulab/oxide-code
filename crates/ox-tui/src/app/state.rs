@@ -84,8 +84,7 @@ impl ScrollState {
     }
 
     pub fn scroll_to_bottom(&self) {
-        self.scroll.set(0);
-        self.clear_unread();
+        self.set_offset(0);
     }
 
     #[must_use]
@@ -143,18 +142,12 @@ impl ScrollState {
         } else {
             current.saturating_sub(lines)
         };
-        self.scroll.set(next);
-        if next == 0 {
-            self.clear_unread();
-        }
+        self.set_offset(next);
     }
 
     pub fn clamp(&self, max_scroll: u16) -> u16 {
         let clamped = self.scroll.get().min(max_scroll);
-        self.scroll.set(clamped);
-        if clamped == 0 {
-            self.clear_unread();
-        }
+        self.set_offset(clamped);
         clamped
     }
 
@@ -173,9 +166,8 @@ impl ScrollState {
     }
 
     pub fn reset(&self) {
-        self.scroll.set(0);
+        self.set_offset(0);
         self.last_max_scroll.set(None);
-        self.clear_unread();
     }
 
     #[must_use]

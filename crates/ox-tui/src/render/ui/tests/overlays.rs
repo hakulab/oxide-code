@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -381,7 +382,7 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
             query: String::new(),
             candidates: case.candidates,
             selected: 0,
-            scroll_offset: 0,
+            scroll_offset: Cell::new(0),
         }));
 
         (case.name, render_snapshot(&app, 100, 24))
@@ -403,7 +404,7 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
             candidate("/review", "/review", "Code review skill", "[skill]"),
         ],
         selected: 0,
-        scroll_offset: 0,
+        scroll_offset: Cell::new(0),
     }));
 
     let buf = render_buffer(&app, 100, 24);
@@ -455,6 +456,112 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
     assert_ne!(
         unselected_cell_style.bg, selected_style.bg,
         "unselected row source_tag should not use overlay.selected bg"
+    );
+}
+
+#[test]
+fn render_completion_popup_scroll_indicator_and_stable_columns() {
+    let candidates = (0..10)
+        .map(|idx| {
+            let text = if idx == 9 {
+                "/very-long-command-name".to_owned()
+            } else {
+                format!("/c{idx}")
+            };
+            candidate(&text[1..], &text, &format!("Description {idx}"), "[cmd]")
+        })
+        .collect();
+    let mut trigger = ActiveTrigger {
+        prefix: '/',
+        start_byte: 0,
+        end_byte: 1,
+        query: String::new(),
+        candidates,
+        selected: 0,
+        scroll_offset: Cell::new(0),
+    };
+
+    let mut app = test_app();
+    app.set_active_trigger(Some(trigger.clone()));
+    let top_buf = render_buffer(&app, 80, 18);
+    let top_screen = buffer_text(&top_buf);
+    assert!(
+        top_screen.contains(" 1/10↓ ") && !top_screen.contains("↑1/10↓"),
+        "expected top-boundary indicator in:\n{top_screen}"
+    );
+    let (desc0_x, _) = find_text(&top_buf, "Description 0");
+
+    for _ in 0..7 {
+        trigger.select_next();
+        app.set_active_trigger(Some(trigger.clone()));
+        _ = render_buffer(&app, 80, 18);
+    }
+    let mid_buf = render_buffer(&app, 80, 18);
+    let mid_screen = buffer_text(&mid_buf);
+    assert!(
+        mid_screen.contains(" ↑8/10↓ "),
+        "expected middle indicator in:\n{mid_screen}"
+    );
+    let (desc7_x, _) = find_text(&mid_buf, "Description 7");
+    assert_eq!(
+        desc0_x, desc7_x,
+        "description column must stay stable across scroll positions"
+    );
+
+    trigger.select_next();
+    app.set_active_trigger(Some(trigger.clone()));
+    _ = render_buffer(&app, 80, 18);
+    trigger.select_next();
+    app.set_active_trigger(Some(trigger));
+    let end_buf = render_buffer(&app, 80, 18);
+    let end_screen = buffer_text(&end_buf);
+    assert!(
+        end_screen.contains(" ↑10/10 ") && !end_screen.contains("↑10/10↓"),
+        "expected end-boundary indicator in:\n{end_screen}"
+    );
+}
+
+#[test]
+fn render_completion_popup_clamps_visible_rows_on_short_viewport() {
+    let candidates = (0..6)
+        .map(|idx| candidate(&format!("c{idx}"), &format!("/c{idx}"), "Desc", "[cmd]"))
+        .collect();
+    let mut trigger = ActiveTrigger {
+        prefix: '/',
+        start_byte: 0,
+        end_byte: 1,
+        query: String::new(),
+        candidates,
+        selected: 5,
+        scroll_offset: Cell::new(0),
+    };
+
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input];
+    cfg.chrome.hints = false;
+    let mut app = test_app().with_tui_config(cfg);
+    app.set_active_trigger(Some(trigger.clone()));
+
+    // Total viewport height 7 leaves 4 rows above the 3-row input box (1 border + 3 visible rows),
+    // which is smaller than MAX_COMPLETION_ROWS (8) while still overflowing 6 candidates.
+    let buf = render_buffer(&app, 80, 7);
+    let screen = buffer_text(&buf);
+    assert!(
+        screen.contains("› /c5"),
+        "selected last candidate must stay visible on short viewport:\n{screen}"
+    );
+    assert!(
+        screen.contains(" ↑6/6 "),
+        "overflow indicator must render when viewport clamps visible rows:\n{screen}"
+    );
+
+    trigger.select_next();
+    app.set_active_trigger(Some(trigger));
+    let wrapped_buf = render_buffer(&app, 80, 7);
+    let wrapped_screen = buffer_text(&wrapped_buf);
+    assert!(
+        wrapped_screen.contains("› /c0") && wrapped_screen.contains(" 1/6↓ "),
+        "wrapping to first candidate on short viewport must reset to top boundary:\n{wrapped_screen}"
     );
 }
 
@@ -691,7 +798,7 @@ fn completion_and_overlays_sanitize_untrusted_entries() {
             "[cmd]",
         )],
         selected: 0,
-        scroll_offset: 0,
+        scroll_offset: Cell::new(0),
     }));
     let completion = render_to_string(&app, 100, 14);
     assert!(
@@ -1457,64 +1564,4 @@ fn app_with_filled_transcript() -> App {
         });
     }
     app
-}
-
-#[test]
-fn completion_popup_renders_scroll_indicator_and_keeps_columns_stable() {
-    let candidates = (0..10)
-        .map(|idx| {
-            let text = if idx == 9 {
-                "/very-long-command-name".to_owned()
-            } else {
-                format!("/c{idx}")
-            };
-            candidate(&text[1..], &text, &format!("Description {idx}"), "[cmd]")
-        })
-        .collect();
-    let mut trigger = ActiveTrigger {
-        prefix: '/',
-        start_byte: 0,
-        end_byte: 1,
-        query: String::new(),
-        candidates,
-        selected: 0,
-        scroll_offset: 0,
-    };
-
-    let mut app = test_app();
-    app.set_active_trigger(Some(trigger.clone()));
-    let top_buf = render_buffer(&app, 80, 18);
-    let top_screen = buffer_text(&top_buf);
-    assert!(
-        top_screen.contains("1/10↓"),
-        "expected top-boundary indicator in:\n{top_screen}"
-    );
-    let (desc0_x, _) = find_text(&top_buf, "Description 0");
-
-    for _ in 0..7 {
-        trigger.select_next();
-    }
-    app.set_active_trigger(Some(trigger.clone()));
-    let mid_buf = render_buffer(&app, 80, 18);
-    let mid_screen = buffer_text(&mid_buf);
-    assert!(
-        mid_screen.contains("↑8/10↓"),
-        "expected middle indicator in:\n{mid_screen}"
-    );
-    let (desc7_x, _) = find_text(&mid_buf, "Description 7");
-    assert_eq!(
-        desc0_x, desc7_x,
-        "description column must stay stable across scroll positions"
-    );
-
-    trigger.select_next();
-    trigger.select_next();
-    app.set_active_trigger(Some(trigger));
-    let end_buf = render_buffer(&app, 80, 18);
-    let end_screen = buffer_text(&end_buf);
-    assert!(
-        end_screen.contains("↑10/10"),
-        "expected end-boundary indicator in:\n{end_screen}"
-    );
-    assert!(!end_screen.contains("↑10/10↓"));
 }

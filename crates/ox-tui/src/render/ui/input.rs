@@ -215,30 +215,31 @@ fn render_input_border(
     area: Rect,
     hits: &mut HitMap,
 ) -> Rect {
-    let mut block = match border {
-        InputBorderStyle::TopBottom => bordered_block(
-            Borders::TOP | Borders::BOTTOM,
-            false,
-            border_style,
-            ascii,
-            0,
+    let (mut block, left_inset, avail) = match border {
+        InputBorderStyle::TopBottom => (
+            bordered_block(
+                Borders::TOP | Borders::BOTTOM,
+                false,
+                border_style,
+                ascii,
+                0,
+            ),
+            0usize,
+            usize::from(area.width),
         ),
-        InputBorderStyle::Rounded => bordered_block(Borders::ALL, true, border_style, ascii, 1),
+        InputBorderStyle::Rounded => (
+            bordered_block(Borders::ALL, true, border_style, ascii, 1),
+            1usize,
+            usize::from(area.width.saturating_sub(2)),
+        ),
         InputBorderStyle::None => return area,
     };
     if let Some((label, style)) = mode_badge {
         block = block.title_top(Line::from(Span::styled(label, style)).right_aligned());
-        if area.height > 0 && area.width > 0 {
-            let (left_inset, avail) = match border {
-                InputBorderStyle::TopBottom => (0usize, usize::from(area.width)),
-                InputBorderStyle::Rounded => (1usize, usize::from(area.width.saturating_sub(2))),
-                InputBorderStyle::None => (0usize, 0usize),
-            };
-            if avail > 0 {
-                let pill_w = label.width().min(avail);
-                let col_offset = left_inset + avail.saturating_sub(pill_w);
-                hits.push_row_span(area, 0, col_offset, pill_w, HitTarget::SessionModeBadge);
-            }
+        if area.height > 0 && avail > 0 {
+            let pill_w = label.width().min(avail);
+            let col_offset = left_inset + avail.saturating_sub(pill_w);
+            hits.push_row_span(area, 0, col_offset, pill_w, HitTarget::SessionModeBadge);
         }
     }
     let inner = block.inner(area);

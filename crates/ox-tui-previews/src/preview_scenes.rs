@@ -1,5 +1,6 @@
 //! Shared deterministic SVG scene generator for static `ox-tui` theme and feature WebP previews.
 
+use std::cell::Cell;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -1011,7 +1012,7 @@ fn build_trigger_completion_svg() -> String {
             },
         ],
         selected: 1,
-        scroll_offset: 0,
+        scroll_offset: Cell::new(0),
     }));
 
     render_app_svg(

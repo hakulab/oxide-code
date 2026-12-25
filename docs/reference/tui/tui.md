@@ -256,7 +256,7 @@ Interactive TUI sessions open immediately while configured plugins load in the b
 
 ## Inline Overlays
 
-Confirmations, pickers, the command palette, completion popups (with stateful scrolling, stable column widths, and a top-border position indicator when candidates overflow), and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them.
+Confirmations, pickers, the command palette, completion popups, and the `/plugin` and `/doctor` inspectors float above the input box without reflowing or shifting the transcript behind them.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

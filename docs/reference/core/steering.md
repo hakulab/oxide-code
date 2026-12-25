@@ -30,13 +30,13 @@ flowchart TD
 Each queued steering entry pairs ordered text and attachment content blocks with a delivery mode (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
 
 - **Queue mode**: Drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (when no tool calls remain and turns remain under `max_turns`, if set). In the TUI, `Enter` while busy queues a steering message with its [inline attachments][TUI].
-- **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, [`Ctrl+Enter`][Keybindings] (`steer-interrupt`) interrupts the active turn.
+- **Interrupt mode**: Cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, [`Ctrl+Enter`][Keybindings] (`steer-interrupt`) interrupts the active turn with the composer input, or promotes queued `SteeringOrigin::User` messages in place to `Interrupt` (preserving FIFO order and leaving peer mail untouched) when the composer is empty.
 
 ## Inspection and Atomic Recall
 
 Pending steering messages live in a single synchronized queue shared between the frontend and the active run:
 
-- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, the pending-steering strip above the input box filters to `SteeringOrigin::User`, displaying ordered user text and attachment labels inline until injected or cleared while leaving peer-mail entries hidden.
+- **Live inspection**: Frontends read queued messages in FIFO order to display pending steering. In the interactive TUI, the pending-steering strip above the input box filters to `SteeringOrigin::User`, displaying ordered user text and attachment labels inline (with a right-aligned `send now` hint for `steer-interrupt` on the first row when space allows) until injected or cleared while leaving peer-mail entries hidden.
 - **Atomic recall**: Popping the latest queued message happens atomically so it never races with the agent draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer pops the latest `SteeringOrigin::User` item back into the composer with its inline attachment tokens in place for editing, leaving queued peer-mail entries untouched in FIFO order. When a turn ends with unfinished steering messages still queued, the TUI restores user-originated items in their inline order ahead of any existing draft.
 
 ## Persistence and Events

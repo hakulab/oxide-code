@@ -88,6 +88,8 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 
 ### Completion Popup
 
+Overflowing completion lists scroll with a top-border position indicator.
+
 | Key     | Description                                                                |
 | ------- | -------------------------------------------------------------------------- |
 | `Up`    | Select the previous candidate                                              |

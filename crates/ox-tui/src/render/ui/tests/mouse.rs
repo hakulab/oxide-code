@@ -3211,71 +3211,6 @@ fn drag_to_select_pauses_transcript_auto_follow_while_streaming() {
     );
 }
 
-fn left_down(col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
-fn left_drag(col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind: MouseEventKind::Drag(MouseButton::Left),
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
-fn left_up(col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind: MouseEventKind::Up(MouseButton::Left),
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
-fn copy_block_action(
-    surface: CodeBlockSurface,
-    entry_idx: usize,
-    block_idx: usize,
-    text: &str,
-) -> AppAction {
-    AppAction::CopyCodeBlock {
-        block: CodeBlockId {
-            surface,
-            entry_idx,
-            block_idx,
-        },
-        text: text.into(),
-    }
-}
-
-fn label_width_u16(label: &str) -> u16 {
-    u16::try_from(label.chars().count()).expect("label width fits in u16")
-}
-
-fn tool_entry_idx(entries: &[TranscriptEntry], target: &str) -> usize {
-    entries
-        .iter()
-        .position(|e| matches!(e, TranscriptEntry::ToolCall { name, .. } if name == target))
-        .unwrap_or_else(|| panic!("expected `{target}` tool call entry"))
-}
-
-fn find_text_on_row(buf: &Buffer, row: u16, needle: &str) -> (u16, u16) {
-    let line: String = (0..buf.area.width)
-        .map(|col| buf[(col, row)].symbol())
-        .collect();
-    if let Some(byte_idx) = line.find(needle) {
-        let col = line[..byte_idx].chars().count();
-        return (u16::try_from(col).unwrap_or(u16::MAX), row);
-    }
-    panic!("text `{needle}` not found on row {row}:\n{line}");
-}
-
 #[test]
 fn jump_to_bottom_pill_tracks_unread_and_clicks_back_to_bottom_in_main_and_side_chat() {
     let mut app = test_app();
@@ -3360,4 +3295,69 @@ fn clicking_session_mode_badge_cycles_mode_across_border_styles_and_header() {
         Some(AppAction::SetSessionMode(SessionMode::Plan))
     );
     assert_eq!(header_app.session_mode(), SessionMode::Plan);
+}
+
+fn left_down(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn left_drag(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Drag(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn left_up(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn copy_block_action(
+    surface: CodeBlockSurface,
+    entry_idx: usize,
+    block_idx: usize,
+    text: &str,
+) -> AppAction {
+    AppAction::CopyCodeBlock {
+        block: CodeBlockId {
+            surface,
+            entry_idx,
+            block_idx,
+        },
+        text: text.into(),
+    }
+}
+
+fn label_width_u16(label: &str) -> u16 {
+    u16::try_from(label.chars().count()).expect("label width fits in u16")
+}
+
+fn tool_entry_idx(entries: &[TranscriptEntry], target: &str) -> usize {
+    entries
+        .iter()
+        .position(|e| matches!(e, TranscriptEntry::ToolCall { name, .. } if name == target))
+        .unwrap_or_else(|| panic!("expected `{target}` tool call entry"))
+}
+
+fn find_text_on_row(buf: &Buffer, row: u16, needle: &str) -> (u16, u16) {
+    let line: String = (0..buf.area.width)
+        .map(|col| buf[(col, row)].symbol())
+        .collect();
+    if let Some(byte_idx) = line.find(needle) {
+        let col = line[..byte_idx].chars().count();
+        return (u16::try_from(col).unwrap_or(u16::MAX), row);
+    }
+    panic!("text `{needle}` not found on row {row}:\n{line}");
 }

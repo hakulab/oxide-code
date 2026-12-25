@@ -751,8 +751,12 @@ fn promote_user_interrupt_upgrades_user_entries_in_fifo_order_and_skips_peer_mai
         ]
     );
 
+    tx.send(SteeringMessage::text("user-3"), SteeringMode::Queue)
+        .expect("queue user-3");
+    let token = rx.active_token();
     drop(rx);
     assert!(!tx.promote_user_interrupt());
+    assert!(!token.is_cancelled());
 }
 
 #[test]
