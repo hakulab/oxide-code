@@ -1836,69 +1836,6 @@ mod tests {
         assert_eq!(fast.max_output_tokens, Some(2048));
     }
 
-    fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {
-        ProviderConfig {
-            wire,
-            base_url: None,
-            api_key: None,
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        }
-    }
-
-    fn builtin_model_id(wire: ProviderWire) -> String {
-        ModelCatalog::builtin()
-            .models()
-            .find(|model| model.wire == wire)
-            .expect("builtin catalog should include provider wire")
-            .id
-            .clone()
-    }
-
-    async fn resolve_provider_from_toml(
-        toml: &str,
-        mut lookup: ProviderLookup<'_>,
-    ) -> anyhow::Result<ResolvedRuntime> {
-        let file = NamedTempFile::new().expect("create temp config");
-        tokio::fs::write(file.path(), toml)
-            .await
-            .expect("write config");
-        lookup.config_path = Some(file.path().to_path_buf());
-        resolve_provider(lookup).await
-    }
-
-    async fn assert_clamped_efforts(
-        default_cfg_path: &std::path::Path,
-        project_dir: &std::path::Path,
-        cases: &[(
-            Option<&str>,
-            Option<ReasoningEffort>,
-            Option<ReasoningEffort>,
-        )],
-    ) {
-        for &(model_arg, effort_arg, expected) in cases {
-            let runtime = resolve_provider(ProviderLookup {
-                default_config_path: Some(default_cfg_path.to_path_buf()),
-                project_root: Some(project_dir),
-                model_arg,
-                reasoning_effort_arg: effort_arg,
-                ..ProviderLookup::default()
-            })
-            .await
-            .expect("catalog clamp");
-            assert_eq!(
-                runtime.model.reasoning_effort, expected,
-                "{model_arg:?} / {effort_arg:?}"
-            );
-        }
-    }
-
     #[tokio::test]
     async fn resolve_provider_propagates_active_profile_name_to_agent_config() {
         let temp = TempDir::new().expect("tempdir");
@@ -1967,6 +1904,69 @@ mod tests {
                 .as_deref(),
             Some("reviewer")
         );
+    }
+
+    fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {
+        ProviderConfig {
+            wire,
+            base_url: None,
+            api_key: None,
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        }
+    }
+
+    fn builtin_model_id(wire: ProviderWire) -> String {
+        ModelCatalog::builtin()
+            .models()
+            .find(|model| model.wire == wire)
+            .expect("builtin catalog should include provider wire")
+            .id
+            .clone()
+    }
+
+    async fn resolve_provider_from_toml(
+        toml: &str,
+        mut lookup: ProviderLookup<'_>,
+    ) -> anyhow::Result<ResolvedRuntime> {
+        let file = NamedTempFile::new().expect("create temp config");
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+        lookup.config_path = Some(file.path().to_path_buf());
+        resolve_provider(lookup).await
+    }
+
+    async fn assert_clamped_efforts(
+        default_cfg_path: &std::path::Path,
+        project_dir: &std::path::Path,
+        cases: &[(
+            Option<&str>,
+            Option<ReasoningEffort>,
+            Option<ReasoningEffort>,
+        )],
+    ) {
+        for &(model_arg, effort_arg, expected) in cases {
+            let runtime = resolve_provider(ProviderLookup {
+                default_config_path: Some(default_cfg_path.to_path_buf()),
+                project_root: Some(project_dir),
+                model_arg,
+                reasoning_effort_arg: effort_arg,
+                ..ProviderLookup::default()
+            })
+            .await
+            .expect("catalog clamp");
+            assert_eq!(
+                runtime.model.reasoning_effort, expected,
+                "{model_arg:?} / {effort_arg:?}"
+            );
+        }
     }
 
     fn write_layered_profile_fixture(root: &std::path::Path) -> (PathBuf, PathBuf) {

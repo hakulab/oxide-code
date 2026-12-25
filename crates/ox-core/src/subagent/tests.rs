@@ -3365,6 +3365,71 @@ async fn raw_fallback_background_team_first_turn_error_enriches_state_event_and_
     _ = team.shutdown_all().await;
 }
 
+#[tokio::test]
+async fn subagent_turn_end_reports_is_subagent_and_does_not_inherit_parent_profile() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("plain child"),
+        text_turn("profiled child"),
+        text_turn("teammate child"),
+    ]));
+
+    let mut parent_cfg = AgentConfig::new(TEST_MODEL);
+    parent_cfg.agent_profile = Some("architect".to_owned());
+    let parent = Agent::new(
+        wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        parent_cfg,
+    );
+
+    let mut profiles = BTreeMap::new();
+    profiles.insert(
+        "reviewer".to_owned(),
+        AgentProfile {
+            model: Some(TEST_MODEL.to_owned()),
+            ..AgentProfile::default()
+        },
+    );
+    let profiles = Arc::new(profiles);
+
+    let cases = [
+        ("plain", None, None, None),
+        ("profiled", None, Some("reviewer"), Some("reviewer")),
+        (
+            "teammate",
+            Some("teammate:alpha"),
+            Some("reviewer"),
+            Some("reviewer"),
+        ),
+    ];
+
+    for (label, agent_id, spec_profile, expected_profile) in cases {
+        let turn_log = dir.path().join(format!("turn-{label}"));
+        let spawner = AgentSpawner::from_agent(&parent)
+            .with_profiles(Arc::clone(&profiles))
+            .with_hooks(HookRunner::new(vec![capture_hook(
+                HookEvent::TurnEnd,
+                &turn_log,
+            )]));
+        let mut spec = SpawnSpec::new(label, dir.path());
+        spec.agent_id = agent_id.map(str::to_owned);
+        spec.profile = spec_profile.map(str::to_owned);
+        _ = spawner
+            .spawn(spec)
+            .await
+            .unwrap_or_else(|err| panic!("case `{label}` spawn should succeed: {err}"));
+
+        let payload = recorded_hook(&turn_log);
+        assert_eq!(payload["is_subagent"], json!(true), "case `{label}`");
+        assert_eq!(
+            payload.get("agent_profile").and_then(Value::as_str),
+            expected_profile,
+            "case `{label}`"
+        );
+    }
+}
+
 fn capture_hook(event: HookEvent, path: &std::path::Path) -> HookConfig {
     command_hook(
         event,
@@ -4052,71 +4117,6 @@ async fn root_and_cross_model_subagent_persist_cost_without_double_counting() {
         Some(20_000),
         "subagent's own persisted session must record its own turn cost"
     );
-}
-
-#[tokio::test]
-async fn subagent_turn_end_reports_is_subagent_and_does_not_inherit_parent_profile() {
-    let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::from_turns([
-        text_turn("plain child"),
-        text_turn("profiled child"),
-        text_turn("teammate child"),
-    ]));
-
-    let mut parent_cfg = AgentConfig::new(TEST_MODEL);
-    parent_cfg.agent_profile = Some("architect".to_owned());
-    let parent = Agent::new(
-        wire,
-        Arc::new(ToolRegistry::new()),
-        ToolContext::new(dir.path()),
-        parent_cfg,
-    );
-
-    let mut profiles = BTreeMap::new();
-    profiles.insert(
-        "reviewer".to_owned(),
-        AgentProfile {
-            model: Some(TEST_MODEL.to_owned()),
-            ..AgentProfile::default()
-        },
-    );
-    let profiles = Arc::new(profiles);
-
-    let cases = [
-        ("plain", None, None, None),
-        ("profiled", None, Some("reviewer"), Some("reviewer")),
-        (
-            "teammate",
-            Some("teammate:alpha"),
-            Some("reviewer"),
-            Some("reviewer"),
-        ),
-    ];
-
-    for (label, agent_id, spec_profile, expected_profile) in cases {
-        let turn_log = dir.path().join(format!("turn-{label}"));
-        let spawner = AgentSpawner::from_agent(&parent)
-            .with_profiles(Arc::clone(&profiles))
-            .with_hooks(HookRunner::new(vec![capture_hook(
-                HookEvent::TurnEnd,
-                &turn_log,
-            )]));
-        let mut spec = SpawnSpec::new(label, dir.path());
-        spec.agent_id = agent_id.map(str::to_owned);
-        spec.profile = spec_profile.map(str::to_owned);
-        _ = spawner
-            .spawn(spec)
-            .await
-            .unwrap_or_else(|err| panic!("case `{label}` spawn should succeed: {err}"));
-
-        let payload = recorded_hook(&turn_log);
-        assert_eq!(payload["is_subagent"], json!(true), "case `{label}`");
-        assert_eq!(
-            payload.get("agent_profile").and_then(Value::as_str),
-            expected_profile,
-            "case `{label}`"
-        );
-    }
 }
 
 async fn collect_worker_turn_costs(

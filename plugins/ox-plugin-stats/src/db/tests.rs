@@ -98,6 +98,7 @@ fn stats_store_upgrades_legacy_v1_schema_in_place_without_losing_rows() {
         })
         .expect("record usage after upgrade");
     drop(store);
+    _ = StatsStore::open(&db_path).expect("reopen upgraded v1 store");
 
     assert_eq!(
         read_attribution_rows(&db_path),
@@ -472,6 +473,56 @@ fn civil_date_roundtrip_handles_leap_years_and_boundaries() {
     }
 }
 
+fn seed_legacy_v1_db(db_path: &Path, now_ms: i64) {
+    let conn = rusqlite::Connection::open(db_path).expect("open legacy sqlite");
+    conn.execute_batch(indoc! {"
+        CREATE TABLE usage_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts_ms INTEGER NOT NULL,
+            session_id TEXT,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+            reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_micros INTEGER,
+            duration_ms INTEGER,
+            ttft_ms INTEGER,
+            is_error INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE tool_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts_ms INTEGER NOT NULL,
+            session_id TEXT,
+            tool_name TEXT NOT NULL,
+            is_error INTEGER NOT NULL DEFAULT 0,
+            duration_ms INTEGER,
+            output_bytes INTEGER
+        );
+        PRAGMA user_version = 1;
+    "})
+        .expect("seed legacy schema");
+    conn.execute(
+        indoc! {"
+            INSERT INTO usage_events (
+                ts_ms, session_id, provider, model, input_tokens, output_tokens, is_error
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
+        "},
+        rusqlite::params![
+            now_ms - 2_000,
+            "legacy-session",
+            "test-provider",
+            "test-model",
+            300,
+            150
+        ],
+    )
+    .expect("insert legacy row");
+}
+
 fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
     let dir = TempDir::new().expect("tempdir should be created");
     let db_path = dir.path().join("stats.db");
@@ -537,54 +588,4 @@ fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
     }
 
     (dir, db_path)
-}
-
-fn seed_legacy_v1_db(db_path: &Path, now_ms: i64) {
-    let conn = rusqlite::Connection::open(db_path).expect("open legacy sqlite");
-    conn.execute_batch(indoc! {"
-        CREATE TABLE usage_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts_ms INTEGER NOT NULL,
-            session_id TEXT,
-            provider TEXT NOT NULL,
-            model TEXT NOT NULL,
-            input_tokens INTEGER NOT NULL DEFAULT 0,
-            output_tokens INTEGER NOT NULL DEFAULT 0,
-            cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-            cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-            reasoning_tokens INTEGER NOT NULL DEFAULT 0,
-            cost_micros INTEGER,
-            duration_ms INTEGER,
-            ttft_ms INTEGER,
-            is_error INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE tool_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ts_ms INTEGER NOT NULL,
-            session_id TEXT,
-            tool_name TEXT NOT NULL,
-            is_error INTEGER NOT NULL DEFAULT 0,
-            duration_ms INTEGER,
-            output_bytes INTEGER
-        );
-        PRAGMA user_version = 1;
-    "})
-        .expect("seed legacy schema");
-    conn.execute(
-        indoc! {"
-            INSERT INTO usage_events (
-                ts_ms, session_id, provider, model, input_tokens, output_tokens, is_error
-            )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)
-        "},
-        rusqlite::params![
-            now_ms - 2_000,
-            "legacy-session",
-            "test-provider",
-            "test-model",
-            300,
-            150
-        ],
-    )
-    .expect("insert legacy row");
 }
