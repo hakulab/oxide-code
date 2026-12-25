@@ -793,6 +793,9 @@ impl App {
             self.open_context_overlay();
             return None;
         }
+        if matches!(hit, Some(HitTarget::StatuslineStats)) {
+            return self.dispatch_statusline_stats();
+        }
         if matches!(hit, Some(HitTarget::TaskFinishedToggle)) {
             _ = self.toggle_finished_tasks_group();
             return None;
@@ -825,18 +828,34 @@ impl App {
             Some(HitTarget::TranscriptToggleEntry(idx))
                 if idx >= self.transcript.visible_start() =>
             {
-                let is_tool_call = matches!(
-                    self.transcript.entries.get(idx),
-                    Some(TranscriptEntry::ToolCall { .. })
-                );
-                self.toggle_entry_expanded(idx);
-                if is_tool_call {
-                    self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
-                }
+                self.toggle_transcript_entry_click(idx);
+            }
+            Some(HitTarget::TranscriptToggleFocusGroup(anchor))
+                if anchor >= self.transcript.visible_start() =>
+            {
+                self.toggle_focus_group(anchor);
             }
             _ => {}
         }
         None
+    }
+
+    fn dispatch_statusline_stats(&mut self) -> Option<AppAction> {
+        let prefix = self.command_prefix();
+        let command = format!("{prefix}stats");
+        let effect = self.dispatch_command(&command, prefix)?;
+        self.apply_command_effect(effect)
+    }
+
+    fn toggle_transcript_entry_click(&mut self, idx: usize) {
+        let is_tool_call = matches!(
+            self.transcript.entries.get(idx),
+            Some(TranscriptEntry::ToolCall { .. })
+        );
+        self.toggle_entry_expanded(idx);
+        if is_tool_call {
+            self.mark_hint_feature_used(HINT_ID_COLLAPSED_TOOLS);
+        }
     }
 
     fn copy_code_block_hit(&self, idx: usize) -> Option<AppAction> {

@@ -55,6 +55,8 @@ pub(crate) struct ActiveSession {
     /// Previously stored messages loaded for this session.
     pub(crate) prior_messages: Vec<Message>,
     pub(crate) has_compaction_summary: bool,
+    /// Cumulative estimated session cost in microdollars, or `None` when unset.
+    pub(crate) cost_micros: Option<i64>,
 }
 
 /// Opens the SQLite session store at `override_path` or the default XDG data location.
@@ -113,11 +115,11 @@ pub(crate) fn prepare_session(
                 .get_session(id)
                 .with_context(|| format!("failed to load session {id}"))?
                 .ok_or_else(|| SessionError::NotFound { id: id.clone() })?;
-            resume_session(store, session.id, session.title, &mut stderr)
+            resume_session(store, session, &mut stderr)
         }
         SessionMode::Continue => {
             let session = latest_session(store, "no sessions found to continue")?;
-            resume_session(store, session.id, session.title, &mut stderr)
+            resume_session(store, session, &mut stderr)
         }
         SessionMode::Fork(source_id) => fork_session(store, source_id, &mut stderr),
         SessionMode::ForkLatest => {
@@ -144,22 +146,24 @@ fn create_session(
         title,
         prior_messages: Vec::new(),
         has_compaction_summary: false,
+        cost_micros: None,
     })
 }
 
 fn resume_session(
     store: &SessionStore,
-    id: String,
-    title: String,
+    session: SessionRecord,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
-    let (prior_messages, has_compaction_summary) = load_hydrated_active_history(store, &id)?;
-    writeln!(stderr, "[session] resumed {id}")?;
+    let (prior_messages, has_compaction_summary) =
+        load_hydrated_active_history(store, &session.id)?;
+    writeln!(stderr, "[session] resumed {}", session.id)?;
     Ok(ActiveSession {
-        id,
-        title,
+        id: session.id,
+        title: session.title,
         prior_messages,
         has_compaction_summary,
+        cost_micros: session.cost_micros,
     })
 }
 
@@ -187,6 +191,7 @@ fn fork_session(
         title: forked.title,
         prior_messages,
         has_compaction_summary,
+        cost_micros: forked.cost_micros,
     })
 }
 

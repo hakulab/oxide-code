@@ -142,6 +142,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         active_tasks,
         width,
         expanded: app.expanded(),
+        transcript_view: Some(app.transcript_view()),
         theme: theme_input_from_theme(app.theme()),
         glyphs: glyphs_input_from_config(&app.tui_config().glyphs),
         config,
@@ -272,6 +273,9 @@ pub(crate) fn parse_statusline_regions(
             let target = match &region.action {
                 HitRegionAction::SlashCommand { command } if command.trim() == "/context" => {
                     HitTarget::StatuslineContext
+                }
+                HitRegionAction::SlashCommand { command } if command.trim() == "/stats" => {
+                    HitTarget::StatuslineStats
                 }
                 HitRegionAction::SlashCommand { .. } => return None,
             };

@@ -3,7 +3,7 @@
 pub use ox_protocol::plugin::SessionMode;
 pub use ox_protocol::tui::{
     ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, StatusLineOutput,
-    SurfaceHitRegion, ThemeInput, ThemeStyle,
+    SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode,
 };
 use serde::Deserialize as _;
 

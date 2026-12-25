@@ -426,6 +426,7 @@ pub(super) fn attach_chat_session(
         app =
             app.with_messages_and_compaction(active.prior_messages, active.has_compaction_summary);
     }
+    app.set_session_cost_micros(active.cost_micros);
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(store, active.id);
     Ok((app, agent, Some(active.title)))

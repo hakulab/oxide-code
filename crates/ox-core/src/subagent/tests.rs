@@ -3950,3 +3950,185 @@ fn raw_fallback_spawner(
         .with_model_resolver(resolver)
         .with_profiles(Arc::new(profiles))
 }
+
+#[tokio::test]
+async fn root_and_cross_model_subagent_persist_cost_without_double_counting() {
+    let dir = tempdir().expect("tempdir");
+    let db_path = dir.path().join("sessions.db");
+    let store = Arc::new(std::sync::Mutex::new(
+        crate::session::SessionStore::open(&db_path).expect("open session store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("s-root", "Root", TEST_MODEL, dir.path().to_str().unwrap())
+        .expect("create root session");
+
+    let root_pricing = crate::catalog::ModelPricing {
+        input: 1.0,
+        output: 2.0,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    };
+    let subagent_pricing = crate::catalog::ModelPricing {
+        input: 10.0,
+        output: 20.0,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    };
+
+    // Root turn: 1_000 input ($1/M = 1_000) + 500 output ($2/M = 1_000) = 2_000 micros.
+    let root_wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "root ok", 1_000, 500,
+    )]));
+    let mut root_config = crate::agent::AgentConfig::new(TEST_MODEL);
+    root_config.pricing = Some(root_pricing);
+    let root_agent = crate::agent::Agent::new(
+        root_wire,
+        Arc::new(ToolRegistry::new()),
+        crate::tools::ToolContext::new(dir.path()),
+        root_config,
+    )
+    .with_session(Arc::clone(&store), "s-root");
+    _ = root_agent
+        .run(
+            vec![Message::user("hi")],
+            crate::agent::RunOptions::default(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .get_session("s-root")
+            .expect("get root")
+            .expect("root exists")
+            .cost_micros,
+        Some(2_000)
+    );
+
+    // Subagent turn on TEST_MODEL_ALT: 1_000 input ($10/M = 10_000) + 500 output ($20/M = 10_000).
+    let spawner =
+        build_cross_model_cost_spawner(root_pricing, subagent_pricing, Arc::clone(&store));
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let team = TeamHandle::new(spawner).with_event_sender(tx);
+    let mut spec = SpawnSpec::new("work", dir.path());
+    spec.model = Some(TEST_MODEL_ALT.to_owned());
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("s-root".to_owned()),
+        title: Some("Worker".to_owned()),
+    };
+    let name = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("worker".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            spec,
+        )
+        .expect("spawn");
+    assert_eq!(name, "worker");
+
+    let (seen_turn_cost, sub_session_id) = collect_worker_turn_costs(&mut events, "worker").await;
+
+    assert_eq!(seen_turn_cost, vec![("worker".to_owned(), 20_000)]);
+    let guard = store.lock().expect("lock store");
+    assert_eq!(
+        guard
+            .get_session("s-root")
+            .expect("get root")
+            .expect("root exists")
+            .cost_micros,
+        Some(22_000),
+        "root session must include root + cross-model subagent spend without double-counting"
+    );
+    assert_eq!(
+        guard
+            .get_session(&sub_session_id)
+            .expect("get sub")
+            .expect("sub exists")
+            .cost_micros,
+        Some(20_000),
+        "subagent's own persisted session must record its own turn cost"
+    );
+}
+
+async fn collect_worker_turn_costs(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<TeamEvent>,
+    worker: &str,
+) -> (Vec<(String, i64)>, String) {
+    let mut seen_turn_cost = Vec::new();
+    let mut sub_session_id = None;
+    while let Some(ev) = events.recv().await {
+        match ev {
+            TeamEvent::Spawned(snap) if snap.name == worker => {
+                sub_session_id = snap.session_id;
+            }
+            TeamEvent::TurnCost { name, cost_micros } => {
+                seen_turn_cost.push((name, cost_micros));
+            }
+            TeamEvent::StateChanged {
+                name,
+                state: TeammateState::Completed,
+                session_id,
+                ..
+            } if name == worker => {
+                if sub_session_id.is_none() {
+                    sub_session_id = session_id;
+                }
+                break;
+            }
+            TeamEvent::StateChanged {
+                name,
+                state: TeammateState::Failed(err),
+                ..
+            } if name == worker => {
+                panic!("{worker} failed unexpectedly: {err}");
+            }
+            _ => {}
+        }
+    }
+    (seen_turn_cost, sub_session_id.expect("subagent session id"))
+}
+
+fn build_cross_model_cost_spawner(
+    root_pricing: crate::catalog::ModelPricing,
+    subagent_pricing: crate::catalog::ModelPricing,
+    store: Arc<std::sync::Mutex<crate::session::SessionStore>>,
+) -> AgentSpawner {
+    let sub_wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "sub ok", 1_000, 500,
+    )]));
+    let mut providers = BTreeMap::new();
+    providers.insert("primary".into(), test_provider_config(ProviderWire::OpenAi));
+    let mut alt_model = raw_fallback_model("primary", TEST_MODEL_ALT);
+    alt_model.pricing = Some(subagent_pricing);
+    let mut models = BTreeMap::new();
+    models.insert(TEST_MODEL_ALT.into(), alt_model);
+
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&sub_wire) as Arc<dyn Wire>,
+        model: TEST_MODEL.to_owned(),
+        provider: Some("primary".to_owned()),
+        pricing: Some(root_pricing),
+        display_name: None,
+        context_window: None,
+        max_output_tokens: None,
+        reasoning_effort: None,
+        catalog_model: None,
+        resolution: ModelResolution::Inherited,
+    };
+    let resolver = Arc::new(ConfigModelResolver::new(
+        Arc::clone(&sub_wire) as Arc<dyn Wire>,
+        Some("primary".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        ModelCatalog::default(),
+    ));
+    AgentSpawner::new(sub_wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_model_resolver(resolver)
+        .with_session_store(store)
+}

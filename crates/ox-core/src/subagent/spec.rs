@@ -10,6 +10,7 @@ use super::ModelResolution;
 #[cfg(doc)]
 use crate::agent::Agent;
 use crate::agent::{AgentEventStream, AgentStopReason};
+use crate::catalog::ModelPricing;
 use crate::client::{ReasoningEffort, Usage};
 use crate::message::Message;
 #[cfg(doc)]
@@ -250,6 +251,8 @@ pub struct SpawnRun {
     pub session_id: Option<String>,
     /// Resolved human-friendly model display name (falling back to wire model identifier).
     pub model: String,
+    /// Resolved token pricing for the spawned model, when available.
+    pub pricing: Option<ModelPricing>,
     /// Optional resolved provider wire name reported by the target.
     pub provider: Option<String>,
     /// How the target model was resolved for this run.

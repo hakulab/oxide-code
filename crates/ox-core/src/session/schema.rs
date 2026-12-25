@@ -121,6 +121,7 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
 
     ensure_compaction_columns(&tx)?;
     ensure_message_columns(&tx)?;
+    ensure_session_columns(&tx)?;
 
     tx.commit()?;
     Ok(())
@@ -136,6 +137,8 @@ const COMPACTION_V2_COLUMNS: &[(&str, &str)] = &[
 ];
 
 const MESSAGE_V2_COLUMNS: &[(&str, &str)] = &[("display", "TEXT")];
+
+const SESSION_V2_COLUMNS: &[(&str, &str)] = &[("cost_micros", "INTEGER")];
 
 fn unwrap_v1_compaction_summaries(tx: &Transaction<'_>) -> Result<(), SessionError> {
     let mut select = tx.prepare("SELECT id, summary FROM compactions")?;
@@ -163,6 +166,10 @@ fn ensure_compaction_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
 
 fn ensure_message_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
     ensure_table_columns(tx, "messages", MESSAGE_V2_COLUMNS)
+}
+
+fn ensure_session_columns(tx: &Transaction<'_>) -> Result<(), SessionError> {
+    ensure_table_columns(tx, "sessions", SESSION_V2_COLUMNS)
 }
 
 fn ensure_table_columns(
@@ -428,6 +435,10 @@ mod tests {
         assert_eq!(row.read_files, "[]");
         assert!(
             super::has_column(&conn, "messages", "display").expect("check messages.display column")
+        );
+        assert!(
+            super::has_column(&conn, "sessions", "cost_micros")
+                .expect("check sessions.cost_micros column")
         );
     }
 

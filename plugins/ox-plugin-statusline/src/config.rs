@@ -40,13 +40,16 @@ pub struct DirConfig {
 /// Configuration for the built-in `git` segment.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "TOML configuration struct exposes four independent boolean display flags"
+    reason = "TOML configuration struct exposes independent boolean display flags"
 )]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitConfig {
     /// Show working tree status markers (`+`, `!`, `?`, `=`).
     #[serde(default = "default_true")]
     pub show_status: bool,
+    /// Show numeric file counts beside working tree status markers (`+2 !3 ?1 =1`).
+    #[serde(default = "default_true")]
+    pub show_counts: bool,
     /// Show ahead / behind upstream commit counts.
     #[serde(default = "default_true")]
     pub show_ahead_behind: bool,
@@ -65,6 +68,7 @@ impl Default for GitConfig {
     fn default() -> Self {
         Self {
             show_status: true,
+            show_counts: true,
             show_ahead_behind: true,
             show_untracked: true,
             show_worktree: false,
@@ -772,6 +776,7 @@ mod tests {
             cfg.git,
             GitConfig {
                 show_status: true,
+                show_counts: true,
                 show_ahead_behind: false,
                 show_untracked: false,
                 show_worktree: true,

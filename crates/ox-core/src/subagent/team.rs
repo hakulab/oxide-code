@@ -96,6 +96,13 @@ pub enum TeamEvent {
         /// Underlying agent event.
         event: AgentEvent,
     },
+    /// Estimated cost delta in microdollars billed by a completed subagent model turn.
+    TurnCost {
+        /// Agent name.
+        name: String,
+        /// Estimated turn cost in microdollars.
+        cost_micros: i64,
+    },
 }
 
 /// Options controlling how [`TeamHandle::spawn_agent`] registers and runs an agent.
@@ -1162,6 +1169,7 @@ async fn drive_turn_stream(
             }
 
             AgentEvent::TurnUsage(turn_usage) => {
+                emit_turn_cost(ctx, run.pricing, &turn_usage);
                 usage += turn_usage;
                 has_completed_turn = true;
                 partial_turn_text.clear();
@@ -1199,20 +1207,12 @@ async fn drive_turn_stream(
                 );
             }
 
-            AgentEvent::PromptRejected { reason } => {
-                let outcome = finish_stream_failure(
-                    &mut run.stream,
-                    &ctx.cancel,
-                    cancelled_messages,
-                    partial_turn_text,
-                    compacted,
-                    format!("Blocked by hook: {reason}"),
-                )
-                .await;
-                return (outcome, steering_injected);
-            }
-
-            AgentEvent::Error(err) => {
+            event @ (AgentEvent::PromptRejected { .. } | AgentEvent::Error(_)) => {
+                let err = match event {
+                    AgentEvent::PromptRejected { reason } => format!("Blocked by hook: {reason}"),
+                    AgentEvent::Error(err) => err,
+                    _ => unreachable!(),
+                };
                 let outcome = finish_stream_failure(
                     &mut run.stream,
                     &ctx.cancel,
@@ -1244,6 +1244,22 @@ async fn drive_turn_stream(
         TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
     };
     (outcome, steering_injected)
+}
+
+fn emit_turn_cost(
+    ctx: &AgentTaskContext,
+    pricing: Option<crate::catalog::ModelPricing>,
+    usage: &Usage,
+) {
+    if let Some(cost_micros) = pricing.and_then(|p| p.estimate_cost_micros(usage)) {
+        emit_event(
+            ctx.event_tx.as_ref(),
+            TeamEvent::TurnCost {
+                name: ctx.name.clone(),
+                cost_micros,
+            },
+        );
+    }
 }
 
 async fn finish_stream_failure(

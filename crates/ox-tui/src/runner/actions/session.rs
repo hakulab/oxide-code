@@ -7,8 +7,8 @@ use ox_core::agent::Agent;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{
     ConflictPolicy, DEFAULT_SESSION_TITLE, FileRestoreOutcome, FileRestorePlan, FileRestoreReport,
-    ForkPoint, RewindTarget, SessionError, SessionStore, derive_session_title_from_message,
-    generate_session_id, is_user_turn,
+    ForkPoint, RewindTarget, SessionError, SessionRecord, SessionStore,
+    derive_session_title_from_message, generate_session_id, is_user_turn,
 };
 use ox_sys::sync::lock_unpoisoned;
 use ratatui::backend::Backend;
@@ -412,7 +412,8 @@ pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     }
     ctx.state.active_idle_compact.cancel_and_clear();
     cancel_active_recap(ctx.app, &mut ctx.state.active_recap);
-    let resumed_updated_at = session_updated_at(ctx.app, session_id);
+    let resumed_updated_at =
+        load_session_record(ctx.app, session_id).map(|record| record.updated_at);
     if !handle_switch_session(ctx.app, session_id, &mut |sid| ctx.host.switch_session(sid)) {
         return;
     }
@@ -437,13 +438,10 @@ pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn session_updated_at(app: &App, session_id: &str) -> Option<i64> {
+fn load_session_record(app: &App, session_id: &str) -> Option<SessionRecord> {
     let store = app.session_store()?;
     with_session_store(store, |guard| {
-        guard
-            .get_session(session_id)
-            .map_err(|err| err.to_string())
-            .map(|opt| opt.map(|record| record.updated_at))
+        guard.get_session(session_id).map_err(|err| err.to_string())
     })
     .ok()
     .flatten()
@@ -459,9 +457,12 @@ where
 {
     match switch_session(session_id) {
         Ok((messages, has_summary)) => {
+            let restored_cost =
+                load_session_record(app, session_id).and_then(|record| record.cost_micros);
             app.clear_pending_compact();
             app.clear_permission_cache();
             app.reset_usage_context();
+            app.set_session_cost_micros(restored_cost);
             app.set_session_id(session_id.to_owned());
             app.replace_transcript_from_messages_with_compaction(messages, has_summary);
             sync_peer_session_metadata(app, session_id, None);
@@ -566,6 +567,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                     app.clear_pending_compact();
                     app.clear_permission_cache();
                     app.set_session_id(&new_id);
+                    app.set_session_cost_micros(forked.record.cost_micros);
                     if replace_messages {
                         app.reset_usage_context();
                         app.replace_transcript_from_messages_with_compaction(messages, has_summary);

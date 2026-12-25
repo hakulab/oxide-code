@@ -680,6 +680,7 @@ impl BackgroundTaskStripState {
                 }
                 None
             }
+            TeamEvent::TurnCost { .. } => None,
         }
     }
 
@@ -969,6 +970,9 @@ impl App {
     }
 
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
+        if let TeamEvent::TurnCost { cost_micros, .. } = &event {
+            self.usage.add_cost_micros(*cost_micros);
+        }
         let replaced = self.tasks.apply_team_event_at(event, now);
         if self.tasks.records().is_empty() {
             self.unfocus_task_strip();

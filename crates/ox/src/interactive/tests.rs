@@ -1388,8 +1388,14 @@ fn attach_chat_session_resumes_by_flag_and_continues_latest() {
         .set_updated_at("session-a", 1_000)
         .expect("pin older timestamp");
     store
+        .add_session_cost_micros("session-a", 12_500)
+        .expect("seed older session cost");
+    store
         .set_updated_at("session-b", 2_000)
         .expect("pin newer timestamp");
+    store
+        .add_session_cost_micros("session-b", 34_000)
+        .expect("seed latest session cost");
     drop(store);
 
     let shared_store = Arc::new(std::sync::Mutex::new(
@@ -1417,6 +1423,7 @@ fn attach_chat_session_resumes_by_flag_and_continues_latest() {
     .expect("attach_chat_session should resume via --resume <id>");
     assert!(!resumed_app.is_resume_picker_open());
     assert_eq!(resumed_app.session_id(), Some("session-a"));
+    assert_eq!(resumed_app.session_cost_micros(), Some(12_500));
     assert_eq!(resumed_title.as_deref(), Some("First"));
     assert_eq!(resumed_app.messages(), &[Message::user("first prompt")]);
     assert_eq!(resumed_agent.session().map(|(_, id)| id), Some("session-a"));
@@ -1442,6 +1449,7 @@ fn attach_chat_session_resumes_by_flag_and_continues_latest() {
     .expect("attach_chat_session should continue latest via -c");
     assert!(!continued_app.is_resume_picker_open());
     assert_eq!(continued_app.session_id(), Some("session-b"));
+    assert_eq!(continued_app.session_cost_micros(), Some(34_000));
     assert_eq!(continued_title.as_deref(), Some("Latest"));
     assert_eq!(continued_app.messages(), &[Message::user("latest prompt")]);
     assert_eq!(

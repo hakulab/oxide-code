@@ -349,6 +349,20 @@ pub struct ThemeInput {
     pub command: Option<ThemeStyle>,
 }
 
+/// Transcript verbosity mode controlling tool-call and thinking visibility.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptViewMode {
+    /// Collapse completed tool calls and thinking blocks into summary rows.
+    Focus,
+    /// Default compact preview for tool calls and thinking blocks.
+    #[default]
+    Normal,
+    /// Expand all tool calls and thinking blocks.
+    Expanded,
+}
+
 /// JSON payload sent to `ox-plugin-statusline` `render` calls and `statusline.command` stdin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -384,6 +398,9 @@ pub struct StatusLineInput {
     /// Whether collapsible tool outputs are currently expanded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expanded: bool,
+    /// Active transcript verbosity mode, omitted when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_view: Option<TranscriptViewMode>,
     /// Semantic theme palette and optional statusline overrides.
     #[serde(default)]
     pub theme: ThemeInput,
@@ -504,7 +521,7 @@ mod tests {
 
     use super::{
         ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, StatusLineOutput,
-        SurfaceHitRegion, ThemeInput, ThemeStyle,
+        SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode,
     };
     use crate::plugin::SessionMode;
 
@@ -619,6 +636,7 @@ mod tests {
                 active_tasks: None,
                 width: 80,
                 expanded: false,
+                transcript_view: None,
                 theme: ThemeInput::default(),
                 glyphs: GlyphsInput::default(),
                 config: serde_json::Value::Null,
@@ -628,6 +646,36 @@ mod tests {
             let roundtrip: StatusLineInput =
                 serde_json::from_value(wire).expect("deserialize with session_mode");
             assert_eq!(roundtrip.session_mode, Some(mode));
+        }
+    }
+
+    #[test]
+    fn statusline_input_roundtrips_transcript_view_and_preserves_legacy_expanded() {
+        let legacy: StatusLineInput = serde_json::from_value(json!({
+            "model": { "id": "test-model" },
+            "context": { "used_tokens": 100 },
+            "expanded": true
+        }))
+        .expect("deserialize legacy expanded-only payload");
+        assert!(legacy.expanded);
+        assert_eq!(legacy.transcript_view, None);
+        let legacy_json = serde_json::to_value(&legacy).expect("serialize legacy payload");
+        assert_eq!(legacy_json["expanded"], json!(true));
+        assert!(legacy_json.get("transcript_view").is_none());
+
+        for (mode, expected_wire) in [
+            (TranscriptViewMode::Focus, "focus"),
+            (TranscriptViewMode::Normal, "normal"),
+            (TranscriptViewMode::Expanded, "expanded"),
+        ] {
+            let mut input = legacy.clone();
+            input.expanded = mode == TranscriptViewMode::Expanded;
+            input.transcript_view = Some(mode);
+            let wire = serde_json::to_value(&input).expect("serialize with transcript_view");
+            assert_eq!(wire["transcript_view"], json!(expected_wire));
+            let roundtrip: StatusLineInput =
+                serde_json::from_value(wire).expect("deserialize with transcript_view");
+            assert_eq!(roundtrip.transcript_view, Some(mode));
         }
     }
 }

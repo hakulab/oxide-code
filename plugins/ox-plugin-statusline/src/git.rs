@@ -31,14 +31,6 @@ const MAX_GIT_STDOUT_BYTES: usize = 256 * 1024;
 /// Maximum bytes read from a `.git` file when resolving `gitdir:`.
 const MAX_DOT_GIT_FILE_BYTES: u64 = 4096;
 
-/// Semantic working-tree cleanliness state for styling the `git` segment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GitState {
-    Clean,
-    Dirty,
-    Conflicts,
-}
-
 /// Parsed Git repository status summary for the `git` statusline segment.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct GitInfo {
@@ -58,19 +50,6 @@ pub struct GitInfo {
     pub conflicts: u32,
     /// Whether the checkout is a linked secondary worktree.
     pub is_worktree: bool,
-}
-
-impl GitInfo {
-    /// Returns the semantic cleanliness state used to color the segment.
-    pub(crate) const fn state(&self, show_untracked: bool) -> GitState {
-        if self.conflicts > 0 {
-            GitState::Conflicts
-        } else if self.staged > 0 || self.modified > 0 || (show_untracked && self.untracked > 0) {
-            GitState::Dirty
-        } else {
-            GitState::Clean
-        }
-    }
 }
 
 /// Resolved repository paths discovered by walking ancestors for `.git`.
@@ -419,7 +398,7 @@ pub(crate) mod tests {
     use indoc::indoc;
     use tempfile::tempdir;
 
-    use super::{GitCache, GitInfo, GitState, find_git_repo, parse_porcelain_v2};
+    use super::{GitCache, GitInfo, find_git_repo, parse_porcelain_v2};
 
     #[test]
     fn parse_porcelain_v2_extracts_branch_ahead_behind_and_working_tree_counts() {
@@ -451,7 +430,6 @@ pub(crate) mod tests {
                 is_worktree: true,
             }
         );
-        assert_eq!(info.state(true), GitState::Conflicts);
     }
 
     #[test]
@@ -462,7 +440,6 @@ pub(crate) mod tests {
         "};
         let detached_info = parse_porcelain_v2(detached, false).expect("detached info");
         assert_eq!(detached_info.branch, "@abcdef1");
-        assert_eq!(detached_info.state(true), GitState::Clean);
 
         let unborn = indoc! {"
             # branch.oid (initial)
@@ -574,7 +551,6 @@ pub(crate) mod tests {
         assert_eq!(clean.staged, 0);
         assert_eq!(clean.modified, 0);
         assert_eq!(clean.untracked, 0);
-        assert_eq!(clean.state(true), GitState::Clean);
 
         std::fs::write(repo.join("staged.txt"), "data\n").expect("write staged file");
         run_git(repo, &["add", "staged.txt"]);
@@ -585,7 +561,6 @@ pub(crate) mod tests {
             .await
             .expect("index-invalidated info");
         assert_eq!(staged.staged, 1);
-        assert_eq!(staged.state(true), GitState::Dirty);
 
         std::fs::write(repo.join("scratch.txt"), "temp\n").expect("write untracked");
         let no_untracked = cache
@@ -603,7 +578,6 @@ pub(crate) mod tests {
             .expect("switched branch info");
         assert_eq!(switched.branch, "feat/demo");
         assert_eq!(switched.untracked, 1);
-        assert_eq!(switched.state(true), GitState::Dirty);
     }
 
     #[tokio::test]

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use ox_jsonrpc::{Response, read_line, write_message};
 use ox_protocol::plugin::SessionMode;
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::layout::Rect;
 use serde_json::json;
 use tempfile::TempDir;
@@ -60,6 +61,11 @@ fn width_only_change_detects_pure_resize() {
     app.set_expanded(true);
     let c = app.statusline_input(100);
     assert!(!is_width_only_change(&a, &c));
+
+    app.set_transcript_view(TranscriptViewMode::Focus);
+    let focus_input = app.statusline_input(100);
+    assert!(!focus_input.expanded);
+    assert!(!is_width_only_change(&a, &focus_input));
 
     let mut cost_changed = b.clone();
     cost_changed.cost_usd = Some(0.01);

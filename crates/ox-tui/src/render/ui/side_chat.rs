@@ -1,5 +1,6 @@
 //! Rendering for the concurrent multi-turn Side Chat pane.
 
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -235,6 +236,11 @@ fn render_side_transcript(
             entry_offset: 0,
             hidden_turns: 0,
             scroll: &side.scroll,
+            transcript_view: if ctx.expanded {
+                TranscriptViewMode::Expanded
+            } else {
+                TranscriptViewMode::Normal
+            },
             expand_overrides: side.expand_overrides(),
             markdown_caches: side.markdown_caches(),
             render_cache: side.render_cache(),

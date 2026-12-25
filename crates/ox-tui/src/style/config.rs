@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use ox_core::attachments::media_type_matches;
 use ox_core::config::deep_merge_table;
+use ox_protocol::tui::TranscriptViewMode;
 use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr as _;
@@ -664,6 +665,8 @@ const fn default_show_welcome() -> bool {
 pub struct TuiConfig {
     #[serde(default = "default_show_welcome")]
     pub show_welcome: bool,
+    #[serde(default)]
+    pub transcript_view: TranscriptViewMode,
     pub layout: TuiLayoutConfig,
     pub input: TuiInputConfig,
     pub chrome: TuiChromeConfig,

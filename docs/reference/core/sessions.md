@@ -13,17 +13,18 @@ When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PR
 
 ### `sessions`
 
-| Column              | Type      | Description                                                        |
-| ------------------- | --------- | ------------------------------------------------------------------ |
-| `id`                | `TEXT PK` | Unique session identifier                                          |
-| `title`             | `TEXT`    | Human-readable session title                                       |
-| `model`             | `TEXT`    | Model alias or identifier                                          |
-| `working_dir`       | `TEXT`    | Working directory where the session was opened                     |
-| `parent_session_id` | `TEXT`    | Parent session identifier when forked (`ON DELETE SET NULL`)       |
-| `forked_from_seq`   | `INTEGER` | Inclusive sequence number in the parent session at the fork point  |
-| `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                      |
-| `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                        |
-| `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` when active) |
+| Column              | Type      | Description                                                           |
+| ------------------- | --------- | --------------------------------------------------------------------- |
+| `id`                | `TEXT PK` | Unique session identifier                                             |
+| `title`             | `TEXT`    | Human-readable session title                                          |
+| `model`             | `TEXT`    | Model alias or identifier                                             |
+| `working_dir`       | `TEXT`    | Working directory where the session was opened                        |
+| `parent_session_id` | `TEXT`    | Parent session identifier when forked (`ON DELETE SET NULL`)          |
+| `forked_from_seq`   | `INTEGER` | Inclusive sequence number in the parent session at the fork point     |
+| `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                         |
+| `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                           |
+| `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` when active)    |
+| `cost_micros`       | `INTEGER` | Cumulative estimated session cost in microdollars (`NULL` when unset) |
 
 Indexes on `sessions` back recency-ordered session listing, active / archived filtering, and child-session lookups. New interactive sessions opened at startup, via `/clear`, or via `/archive` defer inserting a `sessions` row until the first turn is submitted, so exiting or switching via `/resume` before submitting leaves no empty session row behind. When a user prompt is submitted, `ox` derives the session title as a whitespace-collapsed single-line summary of up to 60 characters from the first text prompt, matching `ox run` and `ox acp`. In interactive sessions, follow-up text prompts replace blank, `"Untitled"`, or `"Interactive session"` placeholder titles while preserving custom titles and manual `/resume` renames.
 

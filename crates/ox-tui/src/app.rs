@@ -41,6 +41,7 @@ use ox_core::plugin::{PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::session::{SessionArchiveFilter, SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -796,7 +797,9 @@ impl App {
 
     #[must_use]
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
+        let transcript_view = tui_config.transcript_view;
         self.apply_tui_config(tui_config);
+        self.transcript.expand.set_view(transcript_view);
         self.reload_prompt_history();
         self
     }
@@ -1048,15 +1051,43 @@ impl App {
         self.transcript.page_scroll_step()
     }
 
+    pub const fn transcript_view(&self) -> TranscriptViewMode {
+        self.transcript.expand.view()
+    }
+
+    pub fn set_transcript_view(&mut self, view: TranscriptViewMode) {
+        self.transcript.expand.set_view(view);
+        if let Some(side) = self.side_chat.as_mut() {
+            side.clear_expand_overrides();
+        }
+    }
+
+    pub fn toggle_focus(&mut self) {
+        let next = if self.transcript_view() == TranscriptViewMode::Focus {
+            TranscriptViewMode::Normal
+        } else {
+            TranscriptViewMode::Focus
+        };
+        self.set_transcript_view(next);
+    }
+
+    pub(crate) fn toggle_focus_group(&mut self, anchor: usize) {
+        if anchor < self.transcript.entries.len() {
+            self.transcript.expand.toggle_group(anchor);
+        }
+    }
+
     pub const fn expanded(&self) -> bool {
         self.transcript.expand.default_expanded()
     }
 
     pub fn set_expanded(&mut self, expanded: bool) {
-        self.transcript.expand.set_default(expanded);
-        if let Some(side) = self.side_chat.as_mut() {
-            side.clear_expand_overrides();
-        }
+        let next = if expanded {
+            TranscriptViewMode::Expanded
+        } else {
+            TranscriptViewMode::Normal
+        };
+        self.set_transcript_view(next);
     }
 
     #[cfg(test)]
@@ -1141,6 +1172,10 @@ impl App {
 
     pub const fn session_cost_micros(&self) -> Option<i64> {
         self.usage.session_cost_micros
+    }
+
+    pub const fn set_session_cost_micros(&mut self, cost_micros: Option<i64>) {
+        self.usage.session_cost_micros = cost_micros;
     }
 
     #[expect(

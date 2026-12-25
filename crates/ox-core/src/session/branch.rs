@@ -203,6 +203,7 @@ impl SessionStore {
             created_at: now,
             updated_at: now,
             archived_at: None,
+            cost_micros: None,
         })
     }
 }

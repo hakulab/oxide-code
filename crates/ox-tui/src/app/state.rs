@@ -20,6 +20,7 @@ use ox_core::plugin::PluginClient;
 use ox_core::session::{SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::now_millis;
+use ox_protocol::tui::TranscriptViewMode;
 
 use super::events::{
     compaction_summary_entry, format_blocks_inline, is_rewindable_user_turn,
@@ -293,16 +294,17 @@ impl SessionMeta {
     }
 }
 
-/// Per-entry expand overrides keyed by absolute transcript entry index.
+/// Per-entry expand overrides and Focus group overrides keyed by absolute transcript entry index.
 #[derive(Debug, Clone, Default)]
 pub struct ExpandOverrides {
     entries: HashSet<usize>,
+    expanded_groups: HashSet<usize>,
     revision: u64,
 }
 
 impl PartialEq for ExpandOverrides {
     fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries
+        self.entries == other.entries && self.expanded_groups == other.expanded_groups
     }
 }
 
@@ -316,7 +318,7 @@ impl ExpandOverrides {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.expanded_groups.is_empty()
     }
 
     #[must_use]
@@ -333,6 +335,11 @@ impl ExpandOverrides {
         default_expanded ^ self.entries.contains(&entry_idx)
     }
 
+    #[must_use]
+    pub fn is_group_expanded(&self, anchor: usize) -> bool {
+        self.expanded_groups.contains(&anchor)
+    }
+
     pub fn toggle(&mut self, entry_idx: usize) {
         if !self.entries.remove(&entry_idx) {
             _ = self.entries.insert(entry_idx);
@@ -340,43 +347,60 @@ impl ExpandOverrides {
         self.bump_revision();
     }
 
+    pub fn toggle_group(&mut self, anchor: usize) {
+        if !self.expanded_groups.remove(&anchor) {
+            _ = self.expanded_groups.insert(anchor);
+        }
+        self.bump_revision();
+    }
+
     pub fn clear(&mut self) {
-        if !self.entries.is_empty() {
+        if !self.entries.is_empty() || !self.expanded_groups.is_empty() {
             self.entries.clear();
+            self.expanded_groups.clear();
             self.bump_revision();
         }
     }
 
     pub fn truncate(&mut self, len: usize) {
-        let before = self.entries.len();
+        let before_entries = self.entries.len();
+        let before_groups = self.expanded_groups.len();
         self.entries.retain(|&idx| idx < len);
-        if self.entries.len() != before {
+        self.expanded_groups.retain(|&idx| idx < len);
+        if self.entries.len() != before_entries || self.expanded_groups.len() != before_groups {
             self.bump_revision();
         }
     }
 
     pub fn prune_before(&mut self, min_idx: usize) {
-        let before = self.entries.len();
+        let before_entries = self.entries.len();
+        let before_groups = self.expanded_groups.len();
         self.entries.retain(|&idx| idx >= min_idx);
-        if self.entries.len() != before {
+        self.expanded_groups.retain(|&idx| idx >= min_idx);
+        if self.entries.len() != before_entries || self.expanded_groups.len() != before_groups {
             self.bump_revision();
         }
     }
 
     pub fn remove_at(&mut self, pos: usize) {
-        if !self.entries.is_empty() {
-            self.entries = self
-                .entries
-                .drain()
-                .filter_map(|idx| match idx.cmp(&pos) {
-                    Ordering::Less => Some(idx),
-                    Ordering::Equal => None,
-                    Ordering::Greater => Some(idx - 1),
-                })
-                .collect();
-            self.bump_revision();
+        let changed = !self.entries.is_empty() || !self.expanded_groups.is_empty();
+        if !changed {
+            return;
         }
+        self.entries = shift_indices_after_remove(&mut self.entries, pos);
+        self.expanded_groups = shift_indices_after_remove(&mut self.expanded_groups, pos);
+        self.bump_revision();
     }
+}
+
+fn shift_indices_after_remove(set: &mut HashSet<usize>, pos: usize) -> HashSet<usize> {
+    set.drain()
+        .filter_map(|idx| match idx.cmp(&pos) {
+            Ordering::Less => Some(idx),
+            Ordering::Equal => None,
+            Ordering::Greater => Some(idx - 1),
+        })
+        .collect()
 }
 
 /// Transcript entry list paired with per-entry and collection revision counters so mutations
@@ -582,10 +606,11 @@ impl TrackedEntries {
     }
 }
 
-/// Default expand state with per-entry overrides keyed by absolute transcript entry index.
+/// Active transcript view mode with per-entry and Focus group overrides keyed by absolute entry
+/// index.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExpandState {
-    default_expanded: bool,
+    view: TranscriptViewMode,
     overrides: ExpandOverrides,
 }
 
@@ -593,14 +618,23 @@ impl ExpandState {
     #[must_use]
     pub fn new(default_expanded: bool) -> Self {
         Self {
-            default_expanded,
+            view: if default_expanded {
+                TranscriptViewMode::Expanded
+            } else {
+                TranscriptViewMode::Normal
+            },
             overrides: ExpandOverrides::new(),
         }
     }
 
     #[must_use]
+    pub const fn view(&self) -> TranscriptViewMode {
+        self.view
+    }
+
+    #[must_use]
     pub const fn default_expanded(&self) -> bool {
-        self.default_expanded
+        matches!(self.view, TranscriptViewMode::Expanded)
     }
 
     #[must_use]
@@ -608,21 +642,46 @@ impl ExpandState {
         &self.overrides
     }
 
-    pub fn set_default(&mut self, expanded: bool) {
-        self.default_expanded = expanded;
+    pub fn set_view(&mut self, view: TranscriptViewMode) {
+        self.view = view;
         self.overrides.clear();
         self.overrides.bump_revision();
     }
 
     pub fn toggle_all(&mut self) {
-        self.default_expanded = !self.default_expanded;
-        self.overrides.clear();
-        self.overrides.bump_revision();
+        let next = if self.view == TranscriptViewMode::Expanded {
+            TranscriptViewMode::Normal
+        } else {
+            TranscriptViewMode::Expanded
+        };
+        self.set_view(next);
+    }
+
+    pub fn toggle_focus(&mut self) {
+        let next = if self.view == TranscriptViewMode::Focus {
+            TranscriptViewMode::Normal
+        } else {
+            TranscriptViewMode::Focus
+        };
+        self.set_view(next);
+    }
+
+    pub fn toggle_group(&mut self, anchor: usize) {
+        self.overrides.toggle_group(anchor);
+    }
+
+    pub fn set_default(&mut self, expanded: bool) {
+        self.set_view(if expanded {
+            TranscriptViewMode::Expanded
+        } else {
+            TranscriptViewMode::Normal
+        });
     }
 
     #[must_use]
     pub fn is_expanded(&self, entry_idx: usize) -> bool {
-        self.overrides.is_expanded(self.default_expanded, entry_idx)
+        self.overrides
+            .is_expanded(self.default_expanded(), entry_idx)
     }
 
     pub fn toggle_entry(&mut self, entry_idx: usize) {
@@ -1218,12 +1277,16 @@ impl UsageState {
             .model_pricing
             .and_then(|pricing| pricing.estimate_cost_micros(&turn))
         {
-            self.session_cost_micros = Some(
-                self.session_cost_micros
-                    .unwrap_or(0)
-                    .saturating_add(turn_cost),
-            );
+            self.add_cost_micros(turn_cost);
         }
+    }
+
+    pub(super) const fn add_cost_micros(&mut self, delta: i64) {
+        let current = match self.session_cost_micros {
+            Some(existing) => existing,
+            None => 0,
+        };
+        self.session_cost_micros = Some(current.saturating_add(delta));
     }
 
     #[expect(
@@ -1495,5 +1558,33 @@ mod tests {
         assert!(!expand.default_expanded());
         assert!(!expand.is_expanded(0));
         assert!(!expand.is_expanded(1));
+
+        // Focus group overrides maintain the same index invariants and clear on view transitions.
+        expand.toggle_focus();
+        assert_eq!(expand.view(), super::TranscriptViewMode::Focus);
+        expand.toggle_group(1);
+        expand.toggle_group(3);
+        expand.toggle_group(5);
+        assert!(expand.overrides().is_group_expanded(1));
+        assert!(expand.overrides().is_group_expanded(3));
+        assert!(expand.overrides().is_group_expanded(5));
+
+        expand.remove_at(3);
+        assert!(expand.overrides().is_group_expanded(1));
+        assert!(!expand.overrides().is_group_expanded(3));
+        assert!(expand.overrides().is_group_expanded(4));
+
+        expand.truncate(4);
+        assert!(expand.overrides().is_group_expanded(1));
+        assert!(!expand.overrides().is_group_expanded(4));
+
+        expand.prune_before(2);
+        assert!(!expand.overrides().is_group_expanded(1));
+
+        expand.toggle_group(2);
+        assert!(expand.overrides().is_group_expanded(2));
+        expand.toggle_focus();
+        assert_eq!(expand.view(), super::TranscriptViewMode::Normal);
+        assert!(!expand.overrides().is_group_expanded(2));
     }
 }

@@ -22,12 +22,10 @@ use crate::config::{
     StatusLineStyle, StatusSegment, StatusSegmentKind,
 };
 use crate::dir::{current_home_dir, format_dir};
-use crate::git::{
-    DEFAULT_GIT_COLD_WAIT, GitCache, GitInfo, GitState, ONCE_GIT_COLD_WAIT, find_git_repo,
-};
+use crate::git::{DEFAULT_GIT_COLD_WAIT, GitCache, GitInfo, ONCE_GIT_COLD_WAIT, find_git_repo};
 use crate::protocol::{
     HitRegionAction, ResolvedTheme, SessionMode, StatusLineInput, StatusLineOutput,
-    SurfaceHitRegion,
+    SurfaceHitRegion, TranscriptViewMode,
 };
 
 const YOLO_MODE_PRIORITY: i32 = 110;
@@ -209,6 +207,11 @@ fn render_rows_with_env(
     let raw_status = sanitize_plain_text(&input.status);
     let status = ParsedStatus::parse(&raw_status);
     let separator = sanitize_plain_text(&input.glyphs.status_separator);
+    let transcript_view = input.transcript_view.unwrap_or(if input.expanded {
+        TranscriptViewMode::Expanded
+    } else {
+        TranscriptViewMode::Normal
+    });
     let ctx = RenderContext {
         cwd: &input.cwd,
         home,
@@ -220,7 +223,7 @@ fn render_rows_with_env(
         context_window: input.context.window_size,
         cost_usd: input.cost_usd,
         status,
-        expanded: input.expanded,
+        transcript_view,
         width: input.width,
         separator: &separator,
         ascii: input.glyphs.ascii,
@@ -283,7 +286,7 @@ struct RenderContext<'a> {
     context_window: Option<u64>,
     cost_usd: Option<f64>,
     status: ParsedStatus<'a>,
-    expanded: bool,
+    transcript_view: TranscriptViewMode,
     width: u16,
     separator: &'a str,
     ascii: bool,
@@ -490,11 +493,13 @@ fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
         StatusSegmentKind::Context => Some(HitRegionAction::SlashCommand {
             command: "/context".to_owned(),
         }),
+        StatusSegmentKind::Cost => Some(HitRegionAction::SlashCommand {
+            command: "/stats".to_owned(),
+        }),
         StatusSegmentKind::Model
         | StatusSegmentKind::Mode
         | StatusSegmentKind::Dir
         | StatusSegmentKind::Git
-        | StatusSegmentKind::Cost
         | StatusSegmentKind::Expanded
         | StatusSegmentKind::Status
         | StatusSegmentKind::Command(_) => None,
@@ -631,18 +636,11 @@ fn pad_to_width(bar: &mut RenderedBar, width: u16, fill_style: Style) {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TextGitMode {
-    MultiSpan,
-    SingleSpan,
-}
-
 fn render_text_segment(
     segment: &StatusSegment,
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-    git_mode: TextGitMode,
 ) -> Option<(String, RenderedSegment)> {
     let override_style = resolved_segment_override(segment, theme);
     let (label, default_style, ansi_spans, semantic_bg) = match &segment.kind {
@@ -679,15 +677,13 @@ fn render_text_segment(
 
         StatusSegmentKind::Git => {
             let formatted = format_git_parts(ctx.git_info?, config.git, ctx)?;
-            let style = git_state_style(formatted.state, theme);
             let label = formatted.label();
-            let spans = if git_mode == TextGitMode::MultiSpan && !has_explicit_color(override_style)
-            {
-                formatted.into_plain_spans(theme)
-            } else {
+            let spans = if has_explicit_color(override_style) {
                 Vec::new()
+            } else {
+                formatted.into_styled_spans(theme, None)
             };
-            (label, style, spans, style.fg)
+            (label, theme.success, spans, None)
         }
 
         StatusSegmentKind::Context => {
@@ -709,12 +705,16 @@ fn render_text_segment(
             (label, theme.muted, Vec::new(), None)
         }
 
-        StatusSegmentKind::Expanded => {
-            if !ctx.expanded {
-                return None;
-            }
-            ("expanded".to_owned(), theme.muted, Vec::new(), None)
-        }
+        StatusSegmentKind::Expanded => match ctx.transcript_view {
+            TranscriptViewMode::Normal => return None,
+            TranscriptViewMode::Expanded => ("EXPANDED".to_owned(), theme.muted, Vec::new(), None),
+            TranscriptViewMode::Focus => (
+                "FOCUS".to_owned(),
+                theme.border_focused,
+                Vec::new(),
+                theme.border_focused.fg,
+            ),
+        },
 
         StatusSegmentKind::Status => {
             let (label, style) = render_text_status(ctx.status, theme)?;
@@ -797,53 +797,55 @@ fn format_dir_label(ctx: &RenderContext<'_>, config: DirConfig) -> Option<String
     }
 }
 
+#[derive(Clone, Copy)]
+enum GitPartKind {
+    Branch,
+    Conflict,
+    Changes,
+    AheadBehind,
+}
+
+struct GitPart {
+    text: String,
+    kind: GitPartKind,
+    leading_space: bool,
+}
+
 struct FormattedGit {
-    branch_part: String,
-    has_conflicts: bool,
-    non_conflict_markers: String,
-    ab: String,
-    state: GitState,
+    parts: Vec<GitPart>,
 }
 
 impl FormattedGit {
     fn label(&self) -> String {
-        let mut label = self.branch_part.clone();
-        if self.has_conflicts || !self.non_conflict_markers.is_empty() {
-            label.push(' ');
-            if self.has_conflicts {
-                label.push('=');
+        let mut label = String::new();
+        for part in &self.parts {
+            if part.leading_space {
+                label.push(' ');
             }
-            label.push_str(&self.non_conflict_markers);
-        }
-        if !self.ab.is_empty() {
-            label.push(' ');
-            label.push_str(&self.ab);
+            label.push_str(&part.text);
         }
         label
     }
 
-    fn into_plain_spans(self, theme: &ResolvedTheme) -> Vec<StyledSpan> {
-        let branch_style = git_state_style(self.state, theme);
-        let mut spans = vec![StyledSpan::styled(self.branch_part, branch_style)];
-
-        if self.has_conflicts || !self.non_conflict_markers.is_empty() {
-            spans.push(StyledSpan::styled(" ", Style::default()));
-            if self.has_conflicts {
-                spans.push(StyledSpan::styled("=", theme.tool_error));
+    fn into_styled_spans(self, theme: &ResolvedTheme, bg: Option<Color>) -> Vec<StyledSpan> {
+        let with_bg = |style: Style| match bg {
+            Some(color) => style.bg(color),
+            None => style,
+        };
+        let space_style = with_bg(Style::default());
+        let mut spans = Vec::with_capacity(self.parts.len() * 2);
+        for part in self.parts {
+            if part.leading_space {
+                spans.push(StyledSpan::styled(" ", space_style));
             }
-            if !self.non_conflict_markers.is_empty() {
-                spans.push(StyledSpan::styled(
-                    self.non_conflict_markers,
-                    theme.tool_running,
-                ));
-            }
+            let style = match part.kind {
+                GitPartKind::Branch => theme.success,
+                GitPartKind::Conflict => theme.tool_error,
+                GitPartKind::Changes => theme.tool_running,
+                GitPartKind::AheadBehind => theme.border_focused,
+            };
+            spans.push(StyledSpan::styled(part.text, with_bg(style)));
         }
-
-        if !self.ab.is_empty() {
-            let ab = self.ab;
-            spans.push(StyledSpan::styled(format!(" {ab}"), theme.border_focused));
-        }
-
         spans
     }
 }
@@ -870,27 +872,70 @@ fn format_git_parts(
         branch_part.push_str(" [wt]");
     }
 
-    let mut non_conflict_markers = String::new();
-    let has_conflicts = config.show_status && info.conflicts > 0;
+    let mut parts = vec![GitPart {
+        text: branch_part,
+        kind: GitPartKind::Branch,
+        leading_space: false,
+    }];
+
     if config.show_status {
-        if info.staged > 0 {
-            non_conflict_markers.push('+');
+        let has_conflicts = info.conflicts > 0;
+        if has_conflicts {
+            let conflicts = if config.show_counts {
+                let count = info.conflicts;
+                format!("={count}")
+            } else {
+                "=".to_owned()
+            };
+            parts.push(GitPart {
+                text: conflicts,
+                kind: GitPartKind::Conflict,
+                leading_space: true,
+            });
         }
-        if info.modified > 0 {
-            non_conflict_markers.push('!');
+
+        let change_counts = [
+            ('+', info.staged),
+            ('!', info.modified),
+            (
+                '?',
+                if config.show_untracked {
+                    info.untracked
+                } else {
+                    0
+                },
+            ),
+        ];
+        let mut changes = String::new();
+        for (symbol, count) in change_counts {
+            if count == 0 {
+                continue;
+            }
+            if config.show_counts {
+                if !changes.is_empty() {
+                    changes.push(' ');
+                }
+                _ = write!(changes, "{symbol}{count}");
+            } else {
+                changes.push(symbol);
+            }
         }
-        if config.show_untracked && info.untracked > 0 {
-            non_conflict_markers.push('?');
+        if !changes.is_empty() {
+            parts.push(GitPart {
+                text: changes,
+                kind: GitPartKind::Changes,
+                leading_space: !has_conflicts || config.show_counts,
+            });
         }
     }
 
-    let mut ab = String::new();
     if config.show_ahead_behind {
         let (up, down) = if ctx.ascii {
             (">", "<")
         } else {
             ("↑", "↓")
         };
+        let mut ab = String::new();
         let ahead = info.ahead;
         if ahead > 0 {
             _ = write!(ab, "{up}{ahead}");
@@ -899,23 +944,16 @@ fn format_git_parts(
         if behind > 0 {
             _ = write!(ab, "{down}{behind}");
         }
+        if !ab.is_empty() {
+            parts.push(GitPart {
+                text: ab,
+                kind: GitPartKind::AheadBehind,
+                leading_space: true,
+            });
+        }
     }
 
-    Some(FormattedGit {
-        branch_part,
-        has_conflicts,
-        non_conflict_markers,
-        ab,
-        state: info.state(config.show_untracked),
-    })
-}
-
-const fn git_state_style(state: GitState, theme: &ResolvedTheme) -> Style {
-    match state {
-        GitState::Clean => theme.success,
-        GitState::Dirty => theme.tool_running,
-        GitState::Conflicts => theme.tool_error,
-    }
+    Some(FormattedGit { parts })
 }
 
 fn resolve_context_usage(

@@ -17,7 +17,7 @@ use crate::config::{
 use crate::git::GitInfo;
 use crate::protocol::{
     ContextInput, GlyphsInput, HitRegionAction, ModelInput, ResolvedTheme, SessionMode,
-    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, resolve_theme,
+    StatusLineInput, SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode, resolve_theme,
 };
 
 pub(super) fn sample_input() -> StatusLineInput {
@@ -39,6 +39,7 @@ pub(super) fn sample_input() -> StatusLineInput {
         active_tasks: None,
         width: 50,
         expanded: true,
+        transcript_view: None,
         theme: ThemeInput::default(),
         glyphs: GlyphsInput::default(),
         config: Value::Null,
@@ -363,7 +364,7 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     assert_snapshot!(
         matrix,
         @"
-    47: | Test Model · bash · Ctx: 21% · main  expanded|
+    47: | Test Model · bash · Ctx: 21% · main  EXPANDED|
     46: | Test Model · bash · Ctx: 21% · main|
     36: | Test Model · bash · Ctx: 21%|
     29: | Test Model · bash|
@@ -482,10 +483,10 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     assert_snapshot!(
         matrix,
         @"
-    36: | ModelA · Ctx: 21%  feat · expanded|
-    35: | ModelA            feat · expanded|
-    24: | ModelA        expanded|
-    17: |        expanded|
+    36: | ModelA · Ctx: 21%  feat · EXPANDED|
+    35: | ModelA            feat · EXPANDED|
+    24: | ModelA        EXPANDED|
+    17: |        EXPANDED|
     "
     );
 }
@@ -625,7 +626,7 @@ fn default_right_segments_omit_status_even_when_busy() {
 
     let busy = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
     assert!(
-        !busy.contains("bash") && busy.ends_with(" expanded"),
+        !busy.contains("bash") && busy.ends_with(" EXPANDED"),
         "expected default right segments to omit status while keeping expanded: {busy:?}"
     );
 }
@@ -643,14 +644,14 @@ fn explicit_status_segment_renders_before_expanded_when_busy() {
 
     let busy = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
     assert!(
-        busy.ends_with("bash · expanded"),
+        busy.ends_with("bash · EXPANDED"),
         "expected explicit right segments to render status before expanded: {busy:?}"
     );
 
     input.status = "idle".to_owned();
     let idle = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
     assert!(
-        !idle.contains("bash") && idle.ends_with(" expanded"),
+        !idle.contains("bash") && idle.ends_with(" EXPANDED"),
         "expected idle status to stay hidden while keeping expanded: {idle:?}"
     );
 }
@@ -835,8 +836,9 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
                 None,
             );
             assert_eq!(out.lines.len(), 1, "{style_label}/{glyph_label}");
-            assert_eq!(out.regions.len(), 1, "{style_label}/{glyph_label}");
+            assert_eq!(out.regions.len(), 2, "{style_label}/{glyph_label}");
             assert_eq!(out.regions[0].row, 0, "{style_label}/{glyph_label}");
+            assert_eq!(out.regions[1].row, 0, "{style_label}/{glyph_label}");
 
             let row0 = strip_ansi(&out.lines[0]);
             if ascii || !nerd {
@@ -849,15 +851,15 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
     assert_snapshot!(
         entries.join("\n"),
         @"
-    pill      unicode: | oxide-code   main +! ↑2↓1   Test Model   ◔ 21%   $0.42                            expanded |
-    pill      nerd   : |\u{e0b6}\u{f024b} oxide-code\u{e0b4} \u{e0b6}\u{e0a0} main +! ↑2↓1\u{e0b4} \u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4} \u{e0b6}$0.42\u{e0b4}                      \u{e0b6}expanded\u{e0b4}|
-    pill      ascii  : |[oxide-code] [main +! >2<1] [Test Model] [21%] [$0.42]                            [expanded]|
-    plain     unicode: | oxide-code · main +! ↑2↓1 · Test Model · Ctx: 21% · $0.42                         expanded|
-    plain     nerd   : | \u{f024b} oxide-code · \u{e0a0} main +! ↑2↓1 · Test Model · Ctx: 21% · $0.42                     expanded|
-    plain     ascii  : | oxide-code · main +! >2<1 · Test Model · Ctx: 21% · $0.42                         expanded|
-    powerline unicode: | oxide-code > main +! ↑2↓1 > Test Model > Ctx: 21% > $0.42 >                     < expanded |
-    powerline nerd   : | \u{f024b} oxide-code \u{e0b0} \u{e0a0} main +! ↑2↓1 \u{e0b0} Test Model \u{e0b0} Ctx: 21% \u{e0b0} $0.42 \u{e0b0}                 \u{e0b2} expanded |
-    powerline ascii  : | oxide-code > main +! >2<1 > Test Model > Ctx: 21% > $0.42 >                     < expanded |
+    pill      unicode: | oxide-code   main +1 !1 ↑2↓1   Test Model   ◔ 21%   $0.42                         EXPANDED |
+    pill      nerd   : |\u{e0b6}\u{f024b} oxide-code\u{e0b4} \u{e0b6}\u{e0a0} main +1 !1 ↑2↓1\u{e0b4} \u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4} \u{e0b6}$0.42\u{e0b4}                   \u{e0b6}EXPANDED\u{e0b4}|
+    pill      ascii  : |[oxide-code] [main +1 !1 >2<1] [Test Model] [21%] [$0.42]                         [EXPANDED]|
+    plain     unicode: | oxide-code · main +1 !1 ↑2↓1 · Test Model · Ctx: 21% · $0.42                      EXPANDED|
+    plain     nerd   : | \u{f024b} oxide-code · \u{e0a0} main +1 !1 ↑2↓1 · Test Model · Ctx: 21% · $0.42                  EXPANDED|
+    plain     ascii  : | oxide-code · main +1 !1 >2<1 · Test Model · Ctx: 21% · $0.42                      EXPANDED|
+    powerline unicode: | oxide-code > main +1 !1 ↑2↓1 > Test Model > Ctx: 21% > $0.42 >                  < EXPANDED |
+    powerline nerd   : | \u{f024b} oxide-code \u{e0b1} \u{e0a0} main +1 !1 ↑2↓1 \u{e0b0} Test Model \u{e0b0} Ctx: 21% \u{e0b0} $0.42 \u{e0b0}              \u{e0b2} EXPANDED |
+    powerline ascii  : | oxide-code > main +1 !1 >2<1 > Test Model > Ctx: 21% > $0.42 >                  < EXPANDED |
     "
     );
 }
@@ -869,101 +871,143 @@ fn git_segment_applies_semantic_colors_across_styles() {
         theme.success.fg, theme.tool_ok.fg,
         "clean git green must stay distinct from Catppuccin blue context_low"
     );
-    let states = [
-        (
-            "clean",
-            GitInfo {
-                branch: "main".to_owned(),
-                ..GitInfo::default()
-            },
-            theme.success.fg,
-        ),
-        (
-            "dirty",
-            GitInfo {
-                branch: "main".to_owned(),
-                modified: 1,
-                ..GitInfo::default()
-            },
-            theme.tool_running.fg,
-        ),
-        (
-            "conflicts",
-            GitInfo {
-                branch: "main".to_owned(),
-                conflicts: 1,
-                staged: 1,
-                ahead: 1,
-                ..GitInfo::default()
-            },
-            theme.tool_error.fg,
-        ),
-    ];
+    let info = GitInfo {
+        branch: "main".to_owned(),
+        conflicts: 1,
+        staged: 2,
+        modified: 3,
+        untracked: 4,
+        ahead: 1,
+        ..GitInfo::default()
+    };
 
-    let pill_cfg = StatusLineConfig::with_segments(vec![StatusSegment::git()], vec![]);
-    let plain_cfg = pill_cfg.clone().with_style(StatusLineStyle::Plain);
-    let powerline_cfg = pill_cfg.clone().with_style(StatusLineStyle::Powerline);
     let input = sample_input();
-
-    for (label, info, expected_color) in states {
-        let pill_out =
-            render_statusline_output_with_git(&pill_cfg, &input, &BTreeMap::new(), Some(&info));
-        let pill_spans = parse_ansi_spans(&pill_out.lines[0]);
-        let branch_span = pill_spans
-            .iter()
-            .find(|s| s.text.contains("main"))
-            .expect("pill git span");
-        assert_eq!(branch_span.style.bg, expected_color, "pill bg for {label}");
-
-        let powerline_out = render_statusline_output_with_git(
-            &powerline_cfg,
-            &input,
-            &BTreeMap::new(),
-            Some(&info),
-        );
-        let powerline_spans = parse_ansi_spans(&powerline_out.lines[0]);
-        let powerline_branch = powerline_spans
-            .iter()
-            .find(|s| s.text.contains("main"))
-            .expect("powerline git span");
-        assert_eq!(
-            powerline_branch.style.bg, expected_color,
-            "powerline bg for {label}"
-        );
-
-        let plain_out =
-            render_statusline_output_with_git(&plain_cfg, &input, &BTreeMap::new(), Some(&info));
-        let plain_spans = parse_ansi_spans(&plain_out.lines[0]);
-        assert!(
-            plain_spans.iter().all(|s| s.style.bg.is_none()),
-            "plain git spans must remain transparent for {label}: {plain_spans:?}"
-        );
-        let plain_branch = plain_spans
+    for (style_label, style, expected_bg) in [
+        ("pill", StatusLineStyle::Pill, theme.border.fg),
+        ("plain", StatusLineStyle::Plain, None),
+        ("powerline", StatusLineStyle::Powerline, theme.border.fg),
+    ] {
+        let cfg =
+            StatusLineConfig::with_segments(vec![StatusSegment::git()], vec![]).with_style(style);
+        let out = render_statusline_output_with_git(&cfg, &input, &BTreeMap::new(), Some(&info));
+        let spans = parse_ansi_spans(&out.lines[0]);
+        let branch = spans
             .iter()
             .find(|s| s.text == "main")
-            .expect("plain git branch span");
+            .expect("git branch span");
+        let conflicts = spans
+            .iter()
+            .find(|s| s.text == "=1")
+            .expect("conflict marker span");
+        let changes = spans
+            .iter()
+            .find(|s| s.text == "+2 !3 ?4")
+            .expect("changes marker span");
+        let ab = spans
+            .iter()
+            .find(|s| s.text.contains("↑1"))
+            .expect("ahead marker span");
+
+        assert_eq!(branch.style.fg, theme.success.fg, "{style_label} branch fg");
+        assert_eq!(branch.style.bg, expected_bg, "{style_label} branch bg");
         assert_eq!(
-            plain_branch.style.fg, expected_color,
-            "plain branch fg for {label}"
+            conflicts.style.fg, theme.tool_error.fg,
+            "{style_label} conflicts fg"
+        );
+        assert_eq!(
+            conflicts.style.bg, expected_bg,
+            "{style_label} conflicts bg"
+        );
+        assert_eq!(
+            changes.style.fg, theme.tool_running.fg,
+            "{style_label} changes fg"
+        );
+        assert_eq!(changes.style.bg, expected_bg, "{style_label} changes bg");
+        assert_eq!(ab.style.fg, theme.border_focused.fg, "{style_label} ab fg");
+        assert_eq!(ab.style.bg, expected_bg, "{style_label} ab bg");
+    }
+}
+
+#[test]
+fn transcript_view_badge_renders_focus_expanded_and_hidden_with_legacy_fallback() {
+    let theme = resolve_theme(&ThemeInput::default());
+    for style in [
+        StatusLineStyle::Pill,
+        StatusLineStyle::Plain,
+        StatusLineStyle::Powerline,
+    ] {
+        let cfg = StatusLineConfig::with_segments(vec![], vec![StatusSegment::expanded()])
+            .with_style(style);
+
+        let mut normal = sample_input();
+        normal.expanded = true;
+        normal.transcript_view = Some(TranscriptViewMode::Normal);
+        assert!(
+            render_statusline_output(&cfg, &normal, &BTreeMap::new())
+                .lines
+                .is_empty(),
+            "{style:?} explicit Normal transcript_view overrides legacy expanded=true"
         );
 
-        if label == "conflicts" {
-            let eq_span = plain_spans
-                .iter()
-                .find(|s| s.text == "=")
-                .expect("conflict marker span");
-            let staged_span = plain_spans
-                .iter()
-                .find(|s| s.text == "+")
-                .expect("staged marker span");
-            let ab_span = plain_spans
-                .iter()
-                .find(|s| s.text.contains("↑1"))
-                .expect("ahead marker span");
-            assert_eq!(eq_span.style.fg, theme.tool_error.fg);
-            assert_eq!(staged_span.style.fg, theme.tool_running.fg);
-            assert_eq!(ab_span.style.fg, theme.border_focused.fg);
+        let mut legacy_expanded = sample_input();
+        legacy_expanded.expanded = true;
+        legacy_expanded.transcript_view = None;
+        let legacy_out = render_statusline_output(&cfg, &legacy_expanded, &BTreeMap::new());
+        assert!(
+            strip_ansi(&legacy_out.lines[0]).contains("EXPANDED"),
+            "{style:?} legacy expanded=true renders EXPANDED"
+        );
+
+        let mut focus = sample_input();
+        focus.expanded = false;
+        focus.transcript_view = Some(TranscriptViewMode::Focus);
+        let focus_out = render_statusline_output(&cfg, &focus, &BTreeMap::new());
+        let focus_spans = parse_ansi_spans(&focus_out.lines[0]);
+        let focus_span = focus_spans
+            .iter()
+            .find(|s| s.text == "FOCUS")
+            .expect("FOCUS span");
+        match style {
+            StatusLineStyle::Plain => {
+                assert_eq!(focus_span.style.fg, theme.border_focused.fg);
+            }
+            StatusLineStyle::Pill | StatusLineStyle::Powerline => {
+                assert_eq!(focus_span.style.bg, theme.border_focused.fg);
+            }
         }
+    }
+}
+
+#[test]
+fn cost_segment_emits_stats_hit_region_aligned_across_styles() {
+    let mut input = sample_input();
+    input.cost_usd = Some(0.42);
+    for (style, expected_slice) in [
+        (StatusLineStyle::Pill, " $0.42 "),
+        (StatusLineStyle::Plain, "$0.42"),
+        (StatusLineStyle::Powerline, " $0.42 "),
+    ] {
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::model(), StatusSegment::cost()],
+            vec![],
+        )
+        .with_style(style);
+        let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
+        assert_eq!(out.regions.len(), 1, "{style:?}");
+        let region = &out.regions[0];
+        assert_eq!(
+            region.action,
+            HitRegionAction::SlashCommand {
+                command: "/stats".to_owned(),
+            },
+            "{style:?}"
+        );
+        let plain = strip_ansi(&out.lines[0]);
+        assert_eq!(
+            slice_display_cols(&plain, region.col, region.width),
+            expected_slice,
+            "{style:?} plain={plain:?} region={region:?}"
+        );
     }
 }
 
@@ -1037,6 +1081,7 @@ fn git_and_dir_options_control_visibility_and_formatting() {
     };
     cfg.git = GitConfig {
         show_status: false,
+        show_counts: true,
         show_ahead_behind: false,
         show_untracked: false,
         show_worktree: true,
@@ -1067,11 +1112,15 @@ fn git_and_dir_options_control_visibility_and_formatting() {
     let plain = strip_ansi(&out.lines[0]);
     assert!(plain.contains("repo/crates/ox-tui"), "plain={plain:?}");
     assert!(plain.contains("feature/v… [wt]"), "plain={plain:?}");
-    assert!(!plain.contains("+!"), "show_status=false: {plain:?}");
+    assert!(
+        !plain.contains('+') && !plain.contains('!') && !plain.contains('?'),
+        "show_status=false: {plain:?}"
+    );
     assert!(!plain.contains("↑3"), "show_ahead_behind=false: {plain:?}");
 
     cfg.git = GitConfig {
         show_status: true,
+        show_counts: false,
         show_ahead_behind: false,
         show_untracked: true,
         show_worktree: false,

@@ -177,6 +177,7 @@ fn welcome_screen_handles_blank_and_overlong_recent_session_titles() {
             created_at: now - 60_000,
             updated_at: now - 30_000,
             archived_at: None,
+            cost_micros: None,
         },
         SessionRecord {
             id: "s-long".to_owned(),
@@ -188,6 +189,7 @@ fn welcome_screen_handles_blank_and_overlong_recent_session_titles() {
             created_at: now - 120_000,
             updated_at: now - 60_000,
             archived_at: None,
+            cost_micros: None,
         },
     ];
     let mut app = App::new(TEST_MODEL)
@@ -382,6 +384,7 @@ fn sample_recent_sessions() -> Vec<SessionRecord> {
             created_at: now - 30 * 60_000,
             updated_at: now - 12 * 60_000,
             archived_at: None,
+            cost_micros: None,
         },
         SessionRecord {
             id: "s-2".to_owned(),
@@ -393,6 +396,7 @@ fn sample_recent_sessions() -> Vec<SessionRecord> {
             created_at: now - 4 * 3_600_000,
             updated_at: now - 2 * 3_600_000,
             archived_at: None,
+            cost_micros: None,
         },
         SessionRecord {
             id: "s-3".to_owned(),
@@ -404,6 +408,7 @@ fn sample_recent_sessions() -> Vec<SessionRecord> {
             created_at: now - 2 * 86_400_000,
             updated_at: now - 86_400_000,
             archived_at: None,
+            cost_micros: None,
         },
     ]
 }

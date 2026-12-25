@@ -69,6 +69,7 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
   "output_tokens_per_sec": 64.5,
   "active_tasks": 1, // omitted when zero
   "expanded": true, // omitted when false
+  "transcript_view": "expanded", // "focus", "normal", or "expanded" (omitted when unset)
 }
 ```
 
@@ -95,7 +96,7 @@ Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-co
 }
 ```
 
-The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists only `slash_command` actions targeting `"/context"`. Clicking the rendered `context` segment opens the Context Breakdown overlay (equivalent to [`/context`][Commands]), and clicking outside the overlay dismisses it. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
+The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists only `slash_command` actions targeting `"/context"` or `"/stats"`. Clicking the rendered `context` segment opens the Context Breakdown overlay (equivalent to [`/context`][Commands]), and clicking the `cost` segment invokes `/stats`. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
 
 [Commands]: commands.md
 [Configuration]: ../core/configuration.md#statusline

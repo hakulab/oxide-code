@@ -44,6 +44,7 @@ style = "basename" # "basename" | "fish" | "relative_to_git" | "full"
 
 [statusline.git]
 show_status = true
+show_counts = true
 show_ahead_behind = true
 show_untracked = true
 show_worktree = false
@@ -68,17 +69,17 @@ Top-level `left` and `right` provide a single-row shorthand and are mutually exc
 
 ### Segments
 
-| Segment    | Default priority        | Description                                                                                        |
-| ---------- | ----------------------- | -------------------------------------------------------------------------------------------------- |
-| `model`    | `100`                   | Active model display name (or wire model identifier)                                               |
-| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                    |
-| `dir`      | `80`                    | Working directory formatted per `[statusline.dir]`                                                 |
-| `git`      | `70`                    | Git branch, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`) via cached `git status` |
-| `status`   | `60`                    | Current agent activity (hidden when idle)                                                          |
-| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)   |
-| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`)                       |
-| `command`  | `40`                    | First stdout line from an external command as one segment                                          |
-| `expanded` | `10`                    | Shown as `expanded` when tool call details are expanded                                            |
+| Segment    | Default priority        | Description                                                                                                                                       |
+| ---------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`    | `100`                   | Active model display name (or wire model identifier)                                                                                              |
+| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                                                                   |
+| `dir`      | `80`                    | Working directory formatted per `[statusline.dir]`                                                                                                |
+| `git`      | `70`                    | Git branch, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`, with numeric counts when `show_counts = true`) via cached `git status` |
+| `status`   | `60`                    | Current agent activity (hidden when idle)                                                                                                         |
+| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                  |
+| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`, clickable in the TUI to open `/stats`)                               |
+| `command`  | `40`                    | First stdout line from an external command as one segment                                                                                         |
+| `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded or `FOCUS` when focus transcript view is active                                           |
 
 Each entry in `left` or `right` (at top level or inside `[[statusline.rows]]`) is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 
@@ -94,7 +95,7 @@ Segment styles resolve from highest to lowest priority:
 
 In `pill` and `powerline` styles, setting `bg` without `fg` automatically picks a contrasting foreground color, and `powerline` updates adjacent chevron transitions to match the custom background. Command segments without an explicit `fg` or `bg` override parse ANSI SGR escape sequences from their first stdout line.
 
-The `git` segment uses `diff.added` (falling back to `code.string`) when clean, `tool.running` when dirty, and `tool.error` when conflicts exist in `pill` and `powerline` styles, and renders multi-span colors for the branch, status markers, and ahead / behind counts in `plain` mode. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
+The `git` segment renders multi-span colors across `pill`, `plain`, and `powerline` styles, styling the branch with `diff.added`, conflicts with `tool.error`, working-tree changes with `tool.running`, and ahead / behind counts with `chrome.border_focused`, on neutral backgrounds in `pill` and `powerline` styles when no explicit color override is configured. The `mode` segment uses calm neutral styling for `Auto`, focused accent styling for `Plan`, warning styling for `Manual`, and bold error styling with `⚠ YOLO` (`! YOLO` in ASCII) for `YOLO`, including an error pill background and matching chevron transitions in `pill` and `powerline` styles.
 
 ### Narrow-Terminal Priority
 
