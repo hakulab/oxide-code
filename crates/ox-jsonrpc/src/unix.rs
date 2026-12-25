@@ -77,13 +77,13 @@ pub fn lock_path_for(socket_path: &Path) -> PathBuf {
 /// Returns `io::ErrorKind::AddrInUse` if another live listener holds the companion lock, and
 /// `io::ErrorKind::AlreadyExists` if `path` is a non-socket file.
 pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, SocketGuard)> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
+    if let Some(parent) = socket_parent_dir(path) {
+        if parent != Path::new(".") {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
         verify_private_parent_dir(parent)?;
     }
 
@@ -152,6 +152,16 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     Ok((listener, guard))
 }
 
+fn socket_parent_dir(path: &Path) -> Option<&Path> {
+    path.parent().map(|parent| {
+        if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        }
+    })
+}
+
 fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(parent)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -193,6 +203,16 @@ fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Connects to the Unix domain socket at `path` and verifies that the peer belongs to the current
+/// effective user ID via [`verify_peer_uid`].
+///
+/// Returns `io::ErrorKind::PermissionDenied` when the peer's UID does not match.
+pub async fn connect_verified(path: &Path) -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(path).await?;
+    verify_peer_uid(&stream)?;
+    Ok(stream)
 }
 
 /// Verifies that the peer connected to `stream` belongs to the current effective user ID.
@@ -274,7 +294,7 @@ where
                     token.cancelled().await;
                 }
             }, if shutdown.is_some() => break,
-            accepted = accept_verified(&mut accept, deadline) => accepted,
+            accepted = accept_verified_with(&mut accept, deadline) => accepted,
             () = async {
                 if let Some(timer) = idle_timer {
                     timer.await;
@@ -308,8 +328,26 @@ where
     result
 }
 
+/// Accepts the next Unix domain socket connection from `listener` whose peer UID matches the
+/// current effective user ID.
+///
+/// Connections failing [`verify_peer_uid`] are dropped without returning. Transient accept errors
+/// (see [`is_transient_accept_error`]) are retried after a short backoff clamped to `deadline`
+/// when provided, keeping retries inside the future so callers using `tokio::select!` do not
+/// reset an idle timer.
+pub async fn accept_verified(
+    listener: &UnixListener,
+    deadline: Option<Instant>,
+) -> io::Result<UnixStream> {
+    accept_verified_with(
+        || async { listener.accept().await.map(|(stream, _)| stream) },
+        deadline,
+    )
+    .await
+}
+
 // Keep retries inside the accept future so they cannot restart the idle timer.
-async fn accept_verified<A>(
+async fn accept_verified_with<A>(
     mut accept: impl FnMut() -> A,
     deadline: Option<Instant>,
 ) -> io::Result<UnixStream>
@@ -384,8 +422,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        bind_private_unix_listener, is_transient_accept_error, lock_path_for, serve_connections,
-        serve_unix_socket, verify_peer_uid, verify_peer_uid_expected, verify_private_parent_dir,
+        accept_verified, bind_private_unix_listener, connect_verified, is_transient_accept_error,
+        lock_path_for, serve_connections, serve_unix_socket, socket_parent_dir, verify_peer_uid,
+        verify_peer_uid_expected, verify_private_parent_dir,
     };
 
     #[test]
@@ -594,6 +633,49 @@ mod tests {
         accepted.expect("winner accepts client");
         drop(listener);
         drop(guard);
+    }
+
+    #[test]
+    fn socket_parent_dir_maps_bare_filename_to_current_dir() {
+        let cases = [
+            ("bare filename", "daemon.sock", Some(".")),
+            ("current-dir relative", "./daemon.sock", Some(".")),
+            ("nested relative", "sub/daemon.sock", Some("sub")),
+            ("absolute path", "/tmp/ox/daemon.sock", Some("/tmp/ox")),
+            ("root path", "/", None),
+        ];
+
+        for (label, input, expected) in cases {
+            assert_eq!(
+                socket_parent_dir(Path::new(input)),
+                expected.map(Path::new),
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_verified_and_accept_verified_roundtrip_over_private_socket() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("verified.sock");
+        let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind listener");
+
+        let (client_res, server_res) = tokio::join!(
+            connect_verified(&sock_path),
+            accept_verified(&listener, None)
+        );
+        let mut client = client_res.expect("connect_verified should succeed");
+        let mut server = server_res.expect("accept_verified should succeed");
+
+        client.write_all(b"ok").await.expect("write payload");
+        let mut buf = [0u8; 2];
+        server.read_exact(&mut buf).await.expect("read payload");
+        assert_eq!(&buf, b"ok");
+
+        let missing = connect_verified(&dir.path().join("missing.sock"))
+            .await
+            .expect_err("missing socket must fail");
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
     }
 
     #[test]

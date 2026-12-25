@@ -267,6 +267,30 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     let app = test_app();
     let input = app.statusline_input(80);
 
+    let live_sock = dir.path().join("live.sock");
+    let live_listener = UnixListener::bind(&live_sock).expect("bind live socket");
+    let live_server = tokio::spawn(async move {
+        let (stream, _) = live_listener.accept().await.expect("accept live client");
+        let (r, mut w) = stream.into_split();
+        let mut r = BufReader::new(r);
+        let line = read_line(&mut r).await.expect("read req").expect("eof");
+        let req: ox_jsonrpc::Request = serde_json::from_str(&line).expect("parse req");
+        write_message(
+            &mut w,
+            &Response::ok(req.id.expect("req id"), json!({ "lines": ["from-live"] })),
+        )
+        .await
+        .expect("write resp");
+    });
+    let mut live_missing = false;
+    let mut live_transport = connect_transport_with(&live_sock, || None, &mut live_missing)
+        .await
+        .expect("live verified socket connects");
+    assert!(!live_missing);
+    let live_output = live_transport.render(1, &input).await.expect("live render");
+    assert_eq!(live_output.lines, vec!["from-live"]);
+    live_server.await.expect("live server finished");
+
     let mut missing = false;
     let absent_sock = dir.path().join("absent.sock");
     let none = connect_transport_with(&absent_sock, || None, &mut missing).await;

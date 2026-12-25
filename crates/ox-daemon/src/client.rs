@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use ox_jsonrpc::unix::verify_peer_uid;
+use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{
     LineReader, Notification as RpcNotification, ParsedFrame, Request as RpcRequest,
     Response as RpcResponse, RpcError, write_message,
@@ -60,9 +60,7 @@ impl DaemonClient {
 
     /// Connects a raw [`UnixStream`] to `socket_path` and verifies peer UID ownership.
     pub async fn connect_stream(socket_path: &Path) -> std::io::Result<UnixStream> {
-        let stream = UnixStream::connect(socket_path).await?;
-        verify_peer_uid(&stream)?;
-        Ok(stream)
+        connect_verified(socket_path).await
     }
 
     /// Wraps an already-connected [`UnixStream`] in a [`DaemonClient`].

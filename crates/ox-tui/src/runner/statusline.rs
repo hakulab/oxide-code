@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_core::plugin::resolve_plugin_binary;
+use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::ProcessGroupChild;
 use serde::Deserialize;
@@ -393,7 +394,7 @@ async fn connect_transport_with<F>(
 where
     F: FnOnce() -> Option<PathBuf>,
 {
-    match UnixStream::connect(socket_path).await {
+    match connect_verified(socket_path).await {
         Ok(stream) => Some(unix_transport(stream)),
         Err(err)
             if matches!(
@@ -409,15 +410,31 @@ where
             if spawn_detached_daemon(&bin, socket_path).is_ok() {
                 for _ in 0..SOCKET_CONNECT_ATTEMPTS {
                     tokio::time::sleep(SOCKET_CONNECT_BACKOFF).await;
-                    if let Ok(stream) = UnixStream::connect(socket_path).await {
-                        return Some(unix_transport(stream));
+                    match connect_verified(socket_path).await {
+                        Ok(stream) => return Some(unix_transport(stream)),
+                        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                            tracing::warn!(
+                                socket = %socket_path.display(),
+                                error = %err,
+                                "statusline daemon peer UID verification failed, falling back to stdio"
+                            );
+                            break;
+                        }
+                        Err(_) => {}
                     }
                 }
             }
 
             spawn_stdio_transport(&bin)
         }
-        Err(_) => {
+        Err(err) => {
+            if err.kind() == ErrorKind::PermissionDenied {
+                tracing::warn!(
+                    socket = %socket_path.display(),
+                    error = %err,
+                    "statusline socket peer UID verification failed, falling back to stdio"
+                );
+            }
             let Some(bin) = discover() else {
                 *binary_missing = true;
                 return None;
@@ -495,7 +512,7 @@ fn resolve_socket_path_from(
 }
 
 fn current_uid() -> String {
-    rustix::process::getuid().as_raw().to_string()
+    rustix::process::geteuid().as_raw().to_string()
 }
 
 #[cfg(test)]

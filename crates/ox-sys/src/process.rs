@@ -404,7 +404,6 @@ fn spawn_detached(program: &str, target: &OsStr) -> io::Result<Child> {
 }
 
 fn reap_in_background(handle: &tokio::runtime::Handle, mut child: Child) {
-    // Reap the detached launcher in the background so it never becomes a zombie.
     _ = handle.spawn(async move {
         _ = child.wait().await;
     });

@@ -14,7 +14,10 @@ case "$1" in
     printf 'done'
     ;;
   large_stdout)
-    head -c 262144 /dev/zero | tr '\0' 'x' && head -c 16 /dev/zero | tr '\0' 'e' >&2
+    head -c 262144 /dev/zero \
+      | tr '\0' 'x'
+    head -c 16 /dev/zero \
+      | tr '\0' 'e' >&2
     ;;
   *)
     printf 'unknown process_io mode: %s\n' "$1" >&2

@@ -194,7 +194,10 @@ fn build_seatbelt_profile(spec: &SandboxSpec) -> (String, Vec<(String, OsString)
         );
     }
 
-    let ancestors = collect_protected_ancestors(&spec.writable_roots, &spec.read_only_subpaths);
+    let ancestors = collect_protected_ancestors(
+        &spec.writable_roots,
+        spec.read_only_subpaths.iter().chain(&spec.deny_read_paths),
+    );
     for (idx, ancestor) in ancestors.iter().enumerate() {
         let key = format!("RO_ANCESTOR_{idx}");
         params.push((key.clone(), ancestor.as_os_str().to_os_string()));
@@ -301,6 +304,47 @@ mod tests {
         assert_eq!(argv[argv.len() - 3], OsString::from("--"));
         assert_eq!(argv[argv.len() - 2], OsString::from("-D"));
         assert_eq!(argv[argv.len() - 1], OsString::from("hi"));
+    }
+
+    #[test]
+    fn seatbelt_profile_protects_ancestors_of_deny_read_paths_inside_writable_roots() {
+        let root = PathBuf::from("/tmp/work");
+        let spec = SandboxSpec {
+            workdir: root.clone(),
+            writable_roots: vec![root.clone()],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: vec![
+                root.join("nested/secrets/token"),
+                PathBuf::from("/Users/test/.ssh"),
+            ],
+            allow_network: false,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        };
+
+        let (profile, params) = build_seatbelt_profile(&spec);
+
+        assert!(profile.contains(r#"(deny file-write-unlink (literal (param "RO_ANCESTOR_0")))"#));
+        assert!(profile.contains(r#"(deny file-write-unlink (literal (param "RO_ANCESTOR_1")))"#));
+        assert_eq!(
+            params,
+            vec![
+                ("WRITABLE_ROOT_0".to_owned(), OsString::from("/tmp/work")),
+                (
+                    "RO_ANCESTOR_0".to_owned(),
+                    OsString::from("/tmp/work/nested")
+                ),
+                (
+                    "RO_ANCESTOR_1".to_owned(),
+                    OsString::from("/tmp/work/nested/secrets")
+                ),
+                (
+                    "DENY_READ_0".to_owned(),
+                    OsString::from("/tmp/work/nested/secrets/token")
+                ),
+                ("DENY_READ_1".to_owned(), OsString::from("/Users/test/.ssh")),
+            ]
+        );
     }
 
     #[test]

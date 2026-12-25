@@ -363,6 +363,21 @@ where
     read_line_into(reader, &mut buf).await
 }
 
+/// Reads the next non-empty NDJSON line from `reader` bounded to at most `max_bytes`, returning
+/// `Ok(None)` on EOF.
+///
+/// Frames larger than `max_bytes` are rejected with [`io::ErrorKind::InvalidData`]. Because the
+/// remainder of an oversized line up to the next `\n` is not drained before returning, callers
+/// must treat the stream as out of sync and close it after an oversized-frame error.
+#[cfg(feature = "tokio")]
+pub async fn read_line_capped<R>(reader: &mut R, max_bytes: usize) -> io::Result<Option<String>>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut buf = Vec::new();
+    read_line_into_capped(reader, &mut buf, max_bytes).await
+}
+
 /// Reads the next non-empty NDJSON line from `reader` using a caller-owned byte buffer, returning
 /// `Ok(None)` on EOF.
 ///
@@ -950,7 +965,7 @@ mod async_tests {
 
     use super::{
         INTERNAL_ERROR, INVALID_PARAMS, LineReader, Request, Response, call_peer, read_line,
-        read_line_into, read_line_into_capped, send_request, write_message,
+        read_line_capped, read_line_into, read_line_into_capped, send_request, write_message,
     };
 
     #[tokio::test]
@@ -966,6 +981,24 @@ mod async_tests {
 
         let eof = read_line(&mut reader).await.expect("read eof");
         assert_eq!(eof, None);
+    }
+
+    #[tokio::test]
+    async fn read_line_capped_enforces_limit_skips_blank_lines_and_handles_eof() {
+        let mut reader = BufReader::new(&b"\n  \r\n12345\n123456\n"[..]);
+
+        let ok = read_line_capped(&mut reader, 6)
+            .await
+            .expect("line within cap");
+        assert_eq!(ok.as_deref(), Some("12345"));
+
+        let err = read_line_capped(&mut reader, 6)
+            .await
+            .expect_err("line exceeding cap should fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let mut empty = BufReader::new(&b""[..]);
+        assert_eq!(read_line_capped(&mut empty, 6).await.expect("eof"), None);
     }
 
     #[tokio::test]

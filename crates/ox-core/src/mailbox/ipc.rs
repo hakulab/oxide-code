@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_jsonrpc::unix::{SocketGuard, bind_private_unix_listener, lock_path_for, serve_unix_socket};
+use ox_jsonrpc::unix::{
+    SocketGuard, bind_private_unix_listener, connect_verified, lock_path_for, serve_unix_socket,
+};
 use ox_jsonrpc::write_message;
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
@@ -714,7 +716,7 @@ async fn send_wire_request(
     timeout: Duration,
 ) -> io::Result<PeerWireResponse> {
     tokio::time::timeout(timeout, async {
-        let mut stream = UnixStream::connect(socket_path).await?;
+        let mut stream = connect_verified(socket_path).await?;
         write_message(&mut stream, request).await?;
 
         let (read_half, _write_half) = stream.split();

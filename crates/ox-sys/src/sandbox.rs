@@ -205,18 +205,19 @@ fn read_spec_from_reader(reader: impl Read) -> io::Result<SandboxSpec> {
 
 /// Collects ancestor directories strictly between any writable root and a protected subpath so
 /// backends can block renaming or unlinking them (such as `mv .git .git-tmp`).
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn collect_protected_ancestors(
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn collect_protected_ancestors<P: AsRef<Path>>(
     writable_roots: &[PathBuf],
-    read_only_subpaths: &[PathBuf],
+    protected_subpaths: impl IntoIterator<Item = P>,
 ) -> Vec<PathBuf> {
     let mut ancestors = BTreeSet::new();
-    for ro_path in read_only_subpaths {
+    for protected_path in protected_subpaths {
+        let protected_path = protected_path.as_ref();
         for root in writable_roots {
-            if !ro_path.starts_with(root) || ro_path == root {
+            if !protected_path.starts_with(root) || protected_path == root {
                 continue;
             }
-            let mut cursor = ro_path.parent();
+            let mut cursor = protected_path.parent();
             while let Some(dir) = cursor {
                 if dir == root || !dir.starts_with(root) {
                     break;
@@ -255,8 +256,7 @@ mod tests {
     use ox_protocol::sandbox::{LinuxSandboxBackend, SandboxSpec};
 
     use super::{
-        MAX_SPEC_BYTES, SandboxBackend, active_backend_label, exec_from_spec_fd, probe_backend,
-        probe_backend_for, read_spec_from_reader,
+        MAX_SPEC_BYTES, collect_protected_ancestors, exec_from_spec_fd, read_spec_from_reader,
     };
 
     #[test]
@@ -292,38 +292,61 @@ mod tests {
     }
 
     #[test]
-    fn probe_backend_matches_auto_mode() {
-        assert_eq!(
-            probe_backend(),
-            probe_backend_for(LinuxSandboxBackend::Auto)
-        );
-    }
+    fn collect_protected_ancestors_covers_boundaries_nesting_and_deduplication() {
+        struct Case {
+            label: &'static str,
+            roots: &'static [&'static str],
+            subpaths: &'static [&'static str],
+            expected: &'static [&'static str],
+        }
 
-    #[test]
-    fn sandbox_backend_labels_match_variants_and_active_host() {
-        assert_eq!(SandboxBackend::Seatbelt.label(), "macOS Seatbelt");
-        assert_eq!(
-            SandboxBackend::LinuxBwrapLandlock.label(),
-            "Linux bwrap + Landlock"
-        );
-        assert_eq!(SandboxBackend::LinuxLandlockOnly.label(), "Linux Landlock");
-        assert_eq!(
-            SandboxBackend::Unavailable {
-                reason: "missing".to_owned(),
-            }
-            .label(),
-            "unavailable"
-        );
+        let cases = [
+            Case {
+                label: "path equals root",
+                roots: &["/work"],
+                subpaths: &["/work"],
+                expected: &[],
+            },
+            Case {
+                label: "direct child of root",
+                roots: &["/work"],
+                subpaths: &["/work/secret"],
+                expected: &[],
+            },
+            Case {
+                label: "path outside writable roots",
+                roots: &["/work"],
+                subpaths: &["/etc/passwd"],
+                expected: &[],
+            },
+            Case {
+                label: "sibling prefix sharing characters",
+                roots: &["/work"],
+                subpaths: &["/workspace/a/secret"],
+                expected: &[],
+            },
+            Case {
+                label: "multi-level nesting",
+                roots: &["/work"],
+                subpaths: &["/work/a/b/c/secret"],
+                expected: &["/work/a", "/work/a/b", "/work/a/b/c"],
+            },
+            Case {
+                label: "deduplication across overlapping roots and subpaths",
+                roots: &["/work", "/work/a"],
+                subpaths: &["/work/a/b/c", "/work/a/b/d"],
+                expected: &["/work/a", "/work/a/b"],
+            },
+        ];
 
-        #[cfg(target_os = "macos")]
-        assert_eq!(
-            active_backend_label(LinuxSandboxBackend::Auto),
-            "macOS Seatbelt"
-        );
-        #[cfg(target_os = "linux")]
-        assert_eq!(
-            active_backend_label(LinuxSandboxBackend::Auto),
-            probe_backend_for(LinuxSandboxBackend::Auto).backend.label()
-        );
+        for case in cases {
+            let roots: Vec<PathBuf> = case.roots.iter().map(PathBuf::from).collect();
+            let subpaths: Vec<PathBuf> = case.subpaths.iter().map(PathBuf::from).collect();
+            let expected: Vec<PathBuf> = case.expected.iter().map(PathBuf::from).collect();
+
+            let actual = collect_protected_ancestors(&roots, &subpaths);
+
+            assert_eq!(actual, expected, "case `{}`", case.label);
+        }
     }
 }

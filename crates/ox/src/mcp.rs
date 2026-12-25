@@ -7,12 +7,12 @@ use std::process::Stdio;
 use anyhow::{Context as _, Result, anyhow, bail};
 use ox_core::plugin::PluginConfig;
 use ox_core::trust::TrustDecision;
+use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ox_sys::xdg;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-use tokio::net::UnixStream;
 use tokio::process::Command;
 
 use crate::runtime::{resolve_config_source, resolve_default_config_path, resolve_workdir};
@@ -319,9 +319,10 @@ fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value
     Ok(value)
 }
 
-/// Connects to the MCP Unix socket and invokes a single JSON-RPC 2.0 method.
+/// Connects to the MCP Unix socket, verifies peer UID ownership, and invokes a single
+/// JSON-RPC 2.0 method.
 async fn call_mcp(socket: &Path, method: &str, params: Value) -> Result<Value> {
-    let mut stream = UnixStream::connect(socket)
+    let mut stream = connect_verified(socket)
         .await
         .with_context(|| format!("failed to connect to MCP socket {}", socket.display()))?;
     send_rpc_request(&mut stream, method, params).await
