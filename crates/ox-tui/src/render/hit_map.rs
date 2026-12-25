@@ -53,22 +53,22 @@ pub(crate) enum EntryViewerFooterAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatuslineSlashCommand {
     Context,
-    Stats,
-    Model,
-    Effort,
-    Resume,
     Diff,
+    Effort,
+    Model,
+    Resume,
+    Stats,
 }
 
 impl StatuslineSlashCommand {
     pub(crate) fn parse(raw: &str) -> Option<Self> {
         match raw.trim() {
             "/context" => Some(Self::Context),
-            "/stats" => Some(Self::Stats),
-            "/model" => Some(Self::Model),
-            "/effort" => Some(Self::Effort),
-            "/resume" => Some(Self::Resume),
             "/diff" => Some(Self::Diff),
+            "/effort" => Some(Self::Effort),
+            "/model" => Some(Self::Model),
+            "/resume" => Some(Self::Resume),
+            "/stats" => Some(Self::Stats),
             _ => None,
         }
     }
@@ -76,11 +76,11 @@ impl StatuslineSlashCommand {
     pub(crate) const fn command_name(self) -> &'static str {
         match self {
             Self::Context => "context",
-            Self::Stats => "stats",
-            Self::Model => "model",
-            Self::Effort => "effort",
-            Self::Resume => "resume",
             Self::Diff => "diff",
+            Self::Effort => "effort",
+            Self::Model => "model",
+            Self::Resume => "resume",
+            Self::Stats => "stats",
         }
     }
 }

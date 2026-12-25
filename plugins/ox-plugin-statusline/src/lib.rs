@@ -12,3 +12,5 @@ pub mod git;
 pub mod protocol;
 pub mod render;
 pub mod server;
+#[cfg(test)]
+pub(crate) mod test_support;

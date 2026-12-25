@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use ox_sys::fs::normalize_lexical_path;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::time::Instant;
 
@@ -269,12 +270,7 @@ pub(crate) fn find_git_repo(cwd: &Path) -> Option<GitRepoLocation> {
                 continue;
             };
 
-            let git_dir_path = Path::new(raw_gitdir);
-            let git_dir = if git_dir_path.is_absolute() {
-                git_dir_path.to_path_buf()
-            } else {
-                ancestor.join(git_dir_path)
-            };
+            let git_dir = ancestor.join(raw_gitdir);
             let commondir_path = git_dir.join("commondir");
             let is_worktree = commondir_path.is_file();
             let main_repo_root = if is_worktree {
@@ -305,13 +301,7 @@ fn resolve_main_repo_root(git_dir: &Path, commondir_path: &Path) -> Option<PathB
     if raw.is_empty() {
         return None;
     }
-    let common_path = Path::new(raw);
-    let joined = if common_path.is_absolute() {
-        common_path.to_path_buf()
-    } else {
-        git_dir.join(common_path)
-    };
-    let common_dir = normalize_lexical_path(&joined);
+    let common_dir = normalize_lexical_path(&git_dir.join(raw));
     if common_dir.file_name() == Some(OsStr::new(".git")) {
         common_dir
             .parent()
@@ -320,28 +310,6 @@ fn resolve_main_repo_root(git_dir: &Path, commondir_path: &Path) -> Option<PathB
     } else {
         None
     }
-}
-
-fn normalize_lexical_path(path: &Path) -> PathBuf {
-    let mut parts: Vec<Component<'_>> = Vec::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => match parts.last() {
-                Some(Component::Normal(_)) => {
-                    _ = parts.pop();
-                }
-                Some(Component::RootDir) => {}
-                _ => parts.push(comp),
-            },
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => parts.push(comp),
-        }
-    }
-    let mut out = PathBuf::new();
-    for comp in parts {
-        out.push(comp.as_os_str());
-    }
-    out
 }
 
 fn probe_git_mtime(git_dir: &Path) -> GitMtimeStamp {
@@ -363,7 +331,7 @@ async fn query_git_status(
     timeout: Duration,
 ) -> Option<GitInfo> {
     let repo_root = loc.repo_root.as_os_str();
-    let mut argv: Vec<&std::ffi::OsStr> = vec![
+    let mut argv: Vec<&OsStr> = vec![
         "git".as_ref(),
         "-C".as_ref(),
         repo_root,
@@ -465,15 +433,15 @@ pub(crate) fn parse_porcelain_v2(
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use std::path::Path;
-    use std::process::Command;
     use std::time::{Duration, SystemTime};
 
     use indoc::indoc;
     use tempfile::tempdir;
 
     use super::{GitCache, GitInfo, find_git_repo, parse_porcelain_v2};
+    use crate::test_support::run_git;
 
     #[test]
     fn parse_porcelain_v2_extracts_branch_ahead_behind_and_working_tree_counts() {
@@ -754,18 +722,5 @@ pub(crate) mod tests {
             .open(path)
             .expect("open git metadata file for mtime update");
         file.set_modified(target).expect("set_modified");
-    }
-
-    pub(crate) fn run_git(cwd: &Path, args: &[&str]) {
-        let status = Command::new("git")
-            .current_dir(cwd)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .args(args)
-            .status()
-            .expect("spawn git");
-        assert!(status.success(), "git {args:?} failed with {status}");
     }
 }

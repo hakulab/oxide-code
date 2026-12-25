@@ -76,10 +76,6 @@ fn collect_pill_slot(
     })
 }
 
-const fn single_pill_overhead(ascii: bool, has_bg: bool) -> usize {
-    if ascii || has_bg { 2 } else { 0 }
-}
-
 fn pill_slot_overhead(ascii: bool, payload: &PillPayload) -> usize {
     let Some(secondary) = &payload.secondary else {
         return single_pill_overhead(ascii, payload.pill_bg.is_some());
@@ -92,6 +88,10 @@ fn pill_slot_overhead(ascii: bool, payload: &PillPayload) -> usize {
         1
     };
     extra + secondary.label.width()
+}
+
+const fn single_pill_overhead(ascii: bool, has_bg: bool) -> usize {
+    if ascii || has_bg { 2 } else { 0 }
 }
 
 fn render_pill_segment(
@@ -126,7 +126,7 @@ fn render_pill_segment(
             (label, bg, style, Vec::new())
         }
         StatusSegmentKind::Git => {
-            let formatted = format_git_parts(ctx.git_info?, config.git, ctx)?;
+            let formatted = format_git_parts(ctx.env.git_info?, config.git, ctx)?;
             let label = formatted.label();
             let (bg, style) = neutral_pill_style(theme);
             let spans = if has_explicit_color(override_style) {
@@ -190,34 +190,6 @@ fn render_pill_segment(
             secondary,
         },
     ))
-}
-
-fn render_pill_secondary(
-    kind: &StatusSegmentKind,
-    ctx: &RenderContext<'_>,
-    theme: &ResolvedTheme,
-) -> Option<PillSecondaryPart> {
-    match kind {
-        StatusSegmentKind::Model => ctx.reasoning_effort.map(|effort| {
-            let (sec_bg, sec_style) = neutral_pill_style(theme);
-            PillSecondaryPart {
-                label: effort.to_owned(),
-                pill_bg: sec_bg,
-                body_style: sec_style,
-                action: Some(HitRegionAction::SlashCommand {
-                    command: "/effort".to_owned(),
-                }),
-            }
-        }),
-        StatusSegmentKind::Mode
-        | StatusSegmentKind::Dir
-        | StatusSegmentKind::Git
-        | StatusSegmentKind::Context
-        | StatusSegmentKind::Cost
-        | StatusSegmentKind::Expanded
-        | StatusSegmentKind::Status
-        | StatusSegmentKind::Command(_) => None,
-    }
 }
 
 fn render_pill_context(
@@ -307,6 +279,34 @@ fn render_pill_status(
     Some((label, bg, style))
 }
 
+fn render_pill_secondary(
+    kind: &StatusSegmentKind,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) -> Option<PillSecondaryPart> {
+    match kind {
+        StatusSegmentKind::Model => ctx.reasoning_effort.map(|effort| {
+            let (sec_bg, sec_style) = neutral_pill_style(theme);
+            PillSecondaryPart {
+                label: effort.to_owned(),
+                pill_bg: sec_bg,
+                body_style: sec_style,
+                action: Some(HitRegionAction::SlashCommand {
+                    command: "/effort".to_owned(),
+                }),
+            }
+        }),
+        StatusSegmentKind::Mode
+        | StatusSegmentKind::Dir
+        | StatusSegmentKind::Git
+        | StatusSegmentKind::Context
+        | StatusSegmentKind::Cost
+        | StatusSegmentKind::Expanded
+        | StatusSegmentKind::Status
+        | StatusSegmentKind::Command(_) => None,
+    }
+}
+
 fn neutral_pill_style(theme: &ResolvedTheme) -> (Option<Color>, Style) {
     let bar_style = transparent_bar_style(theme);
     pill_body_style(theme.border.fg, bar_style.fg, false, bar_style)
@@ -393,37 +393,30 @@ fn push_composite_pill(
     {
         let primary_pad = Style::default().bg(primary_bg);
         let secondary_pad = Style::default().bg(secondary_bg);
-        if ctx.nerd {
-            let left_cap = bar_style.fg(primary_bg);
-            let right_cap = bar_style.fg(secondary_bg);
-            bar.push_region(slot.action.as_ref(), |bar| {
-                bar.push_span(StyledSpan::styled("\u{e0b6}", left_cap));
-                bar.extend_spans(body_spans);
-                bar.push_span(StyledSpan::styled(" ", primary_pad));
-            });
-            bar.push_region(secondary.action.as_ref(), |bar| {
-                bar.push_span(StyledSpan::styled(" ", secondary_pad));
-                bar.push_span(StyledSpan::styled(
-                    secondary.label.clone(),
-                    secondary.body_style,
-                ));
-                bar.push_span(StyledSpan::styled("\u{e0b4}", right_cap));
-            });
+        let (left_cap, right_cap) = if ctx.nerd {
+            (
+                StyledSpan::styled("\u{e0b6}", bar_style.fg(primary_bg)),
+                StyledSpan::styled("\u{e0b4}", bar_style.fg(secondary_bg)),
+            )
         } else {
-            bar.push_region(slot.action.as_ref(), |bar| {
-                bar.push_span(StyledSpan::styled(" ", primary_pad));
-                bar.extend_spans(body_spans);
-                bar.push_span(StyledSpan::styled(" ", primary_pad));
-            });
-            bar.push_region(secondary.action.as_ref(), |bar| {
-                bar.push_span(StyledSpan::styled(" ", secondary_pad));
-                bar.push_span(StyledSpan::styled(
-                    secondary.label.clone(),
-                    secondary.body_style,
-                ));
-                bar.push_span(StyledSpan::styled(" ", secondary_pad));
-            });
-        }
+            (
+                StyledSpan::styled(" ", primary_pad),
+                StyledSpan::styled(" ", secondary_pad),
+            )
+        };
+        bar.push_region(slot.action.as_ref(), |bar| {
+            bar.push_span(left_cap);
+            bar.extend_spans(body_spans);
+            bar.push_span(StyledSpan::styled(" ", primary_pad));
+        });
+        bar.push_region(secondary.action.as_ref(), |bar| {
+            bar.push_span(StyledSpan::styled(" ", secondary_pad));
+            bar.push_span(StyledSpan::styled(
+                secondary.label.clone(),
+                secondary.body_style,
+            ));
+            bar.push_span(right_cap);
+        });
     } else {
         bar.push_region(slot.action.as_ref(), |bar| {
             bar.extend_spans(body_spans);
@@ -453,17 +446,22 @@ fn push_single_pill(
             bar.extend_spans(body_spans);
             bar.push_span(StyledSpan::styled("]", cap_style));
         } else if let Some(bg) = slot.payload.pill_bg {
-            if ctx.nerd {
+            let (left_cap, right_cap) = if ctx.nerd {
                 let cap_style = bar_style.fg(bg);
-                bar.push_span(StyledSpan::styled("\u{e0b6}", cap_style));
-                bar.extend_spans(body_spans);
-                bar.push_span(StyledSpan::styled("\u{e0b4}", cap_style));
+                (
+                    StyledSpan::styled("\u{e0b6}", cap_style),
+                    StyledSpan::styled("\u{e0b4}", cap_style),
+                )
             } else {
                 let pad_style = Style::default().bg(bg);
-                bar.push_span(StyledSpan::styled(" ", pad_style));
-                bar.extend_spans(body_spans);
-                bar.push_span(StyledSpan::styled(" ", pad_style));
-            }
+                (
+                    StyledSpan::styled(" ", pad_style),
+                    StyledSpan::styled(" ", pad_style),
+                )
+            };
+            bar.push_span(left_cap);
+            bar.extend_spans(body_spans);
+            bar.push_span(right_cap);
         } else {
             bar.extend_spans(body_spans);
         }
@@ -641,8 +639,9 @@ mod tests {
     }
 
     #[test]
-    fn composite_model_effort_pill_renders_across_modes_and_drops_effort_when_narrow() {
+    fn composite_model_effort_pill_renders_across_modes_and_omits_blank_effort() {
         let cfg = StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]);
+        let theme = crate::protocol::resolve_theme(&sample_input().theme);
 
         // Missing or blank reasoning_effort emits only the single /model pill.
         for effort in [None, Some("   ")] {
@@ -740,6 +739,36 @@ mod tests {
                 expected_effort,
                 "case `{label}`"
             );
+
+            if matches!(label, "unicode" | "nerd") {
+                assert_composite_pill_styles(&out.lines[0], label, &theme);
+            }
+        }
+    }
+
+    fn assert_composite_pill_styles(
+        line: &str,
+        label: &str,
+        theme: &crate::protocol::ResolvedTheme,
+    ) {
+        let spans = parse_ansi_spans(line);
+        let model_span = spans
+            .iter()
+            .find(|s| s.text.contains("Test Model"))
+            .expect("model span");
+        let effort_span = spans
+            .iter()
+            .find(|s| s.text.contains("high"))
+            .expect("effort span");
+        assert_eq!(model_span.style.bg, theme.selected.bg, "case `{label}`");
+        assert_eq!(effort_span.style.bg, theme.border.fg, "case `{label}`");
+        assert_ne!(model_span.style.bg, effort_span.style.bg, "case `{label}`");
+        if label == "nerd" {
+            assert_eq!(spans[0].text, "\u{e0b6}");
+            assert_eq!(spans[0].style.fg, theme.selected.bg);
+            let last = spans.last().expect("right cap span");
+            assert_eq!(last.text, "\u{e0b4}");
+            assert_eq!(last.style.fg, theme.border.fg);
         }
     }
 

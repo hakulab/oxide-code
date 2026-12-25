@@ -1317,10 +1317,13 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
     let buf = render_buffer(&effort_app, 80, 14);
     let (effort_col, _) = find_text(&buf, "high");
     assert_eq!(effort_app.click(left_click(effort_col, status_row)), None);
+    let effort_overlay = effort_app.overlay();
     assert!(
-        matches!(effort_app.overlay(), Some(Overlay::Select { .. })),
-        "clicking /effort should open effort selector overlay, got {:?}",
-        effort_app.overlay()
+        matches!(
+            effort_overlay,
+            Some(Overlay::Select { title, .. }) if title == "Reasoning effort"
+        ),
+        "clicking /effort should open Reasoning effort selector overlay, got {effort_overlay:?}"
     );
 
     // Clicking /diff dispatches the diff command action.
@@ -1342,10 +1345,10 @@ fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_d
     let buf = render_buffer(&resume_app, 80, 14);
     let (resume_col, _) = find_text(&buf, "repo");
     assert_eq!(resume_app.click(left_click(resume_col, status_row)), None);
+    let resume_fullscreen = resume_app.fullscreen();
     assert!(
-        matches!(resume_app.fullscreen(), Some(FullscreenMode::Resume(_))),
-        "clicking /resume should open FullscreenMode::Resume, got {:?}",
-        resume_app.fullscreen()
+        matches!(resume_fullscreen, Some(FullscreenMode::Resume(_))),
+        "clicking /resume should open FullscreenMode::Resume, got {resume_fullscreen:?}"
     );
 }
 

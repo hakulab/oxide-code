@@ -7,8 +7,8 @@ use tempfile::tempdir;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::{
-    StatuslineEngine, format_mode_label, render_statusline_line, render_statusline_output,
-    render_statusline_output_with_env, render_statusline_output_with_git,
+    RenderEnv, StatuslineEngine, format_mode_label, render_statusline_line,
+    render_statusline_output, render_statusline_output_with_env, render_statusline_output_with_git,
 };
 use crate::color::{AnsiColor, Color, Effects, StyledSpan, parse_ansi_spans, rgb};
 use crate::config::{
@@ -700,15 +700,15 @@ fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
     let mut narrow = sample_input();
     narrow.width = 12;
     let narrow_out = render_statusline_output(&pill_cfg, &narrow, &BTreeMap::new());
+    let regions = &narrow_out.regions;
     assert!(
-        narrow_out.regions.iter().all(|r| {
+        regions.iter().all(|r| {
             r.action
                 != HitRegionAction::SlashCommand {
                     command: "/context".to_owned(),
                 }
         }),
-        "dropped context segment must emit no /context hit region: {:?}",
-        narrow_out.regions
+        "dropped context segment must emit no /context hit region: {regions:?}"
     );
 }
 
@@ -838,10 +838,11 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
                 &cfg,
                 &input,
                 &BTreeMap::new(),
-                Some(&git),
-                Some(Path::new("/home/user")),
-                None,
-                None,
+                RenderEnv {
+                    git_info: Some(&git),
+                    home: Some(Path::new("/home/user")),
+                    ..RenderEnv::default()
+                },
             );
             assert_eq!(out.lines.len(), 1, "{style_label}/{glyph_label}");
             assert_eq!(out.regions.len(), 5, "{style_label}/{glyph_label}");
@@ -1116,15 +1117,13 @@ fn git_and_dir_options_control_visibility_and_formatting() {
     input.cwd = "/home/user/repo/crates/ox-tui".to_owned();
     input.width = 70;
 
-    let out = render_statusline_output_with_env(
-        &cfg,
-        &input,
-        &BTreeMap::new(),
-        Some(&git),
-        Some(Path::new("/home/user")),
-        Some(Path::new("/home/user/repo")),
-        None,
-    );
+    let env = RenderEnv {
+        git_info: Some(&git),
+        home: Some(Path::new("/home/user")),
+        git_root: Some(Path::new("/home/user/repo")),
+        main_repo_root: None,
+    };
+    let out = render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env);
     let plain = strip_ansi(&out.lines[0]);
     assert!(plain.contains("repo/crates/ox-tui"), "plain={plain:?}");
     assert!(plain.contains("wt:feature/v…"), "plain={plain:?}");
@@ -1143,16 +1142,7 @@ fn git_and_dir_options_control_visibility_and_formatting() {
         max_branch_len: None,
     };
     let with_untracked = strip_ansi(
-        &render_statusline_output_with_env(
-            &cfg,
-            &input,
-            &BTreeMap::new(),
-            Some(&git),
-            Some(Path::new("/home/user")),
-            Some(Path::new("/home/user/repo")),
-            None,
-        )
-        .lines[0],
+        &render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env).lines[0],
     );
     assert!(
         with_untracked.contains("+!?"),
@@ -1165,16 +1155,7 @@ fn git_and_dir_options_control_visibility_and_formatting() {
 
     cfg.git.show_untracked = false;
     let without_untracked = strip_ansi(
-        &render_statusline_output_with_env(
-            &cfg,
-            &input,
-            &BTreeMap::new(),
-            Some(&git),
-            Some(Path::new("/home/user")),
-            Some(Path::new("/home/user/repo")),
-            None,
-        )
-        .lines[0],
+        &render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env).lines[0],
     );
     assert!(
         without_untracked.contains("+!") && !without_untracked.contains('?'),
@@ -1206,10 +1187,11 @@ fn per_row_style_override_renders_mixed_styles_across_rows() {
         &cfg,
         &input,
         &BTreeMap::new(),
-        Some(&git),
-        Some(Path::new("/home/user")),
-        None,
-        None,
+        RenderEnv {
+            git_info: Some(&git),
+            home: Some(Path::new("/home/user")),
+            ..RenderEnv::default()
+        },
     );
     assert_eq!(out.lines.len(), 2);
 
@@ -1323,10 +1305,11 @@ fn default_pill_layout_emits_all_six_allowlisted_hit_regions() {
         &cfg,
         &input,
         &BTreeMap::new(),
-        Some(&git),
-        Some(Path::new("/home/user")),
-        None,
-        None,
+        RenderEnv {
+            git_info: Some(&git),
+            home: Some(Path::new("/home/user")),
+            ..RenderEnv::default()
+        },
     );
     let plain = strip_ansi(&out.lines[0]);
     let actual: Vec<(&str, String)> = out
@@ -1360,12 +1343,12 @@ async fn statusline_engine_renders_single_row_for_git_repo_subdirectory() {
     let subdir = repo.join("crates/ox-tui");
     std::fs::create_dir_all(&subdir).expect("create repo subdir");
 
-    crate::git::tests::run_git(&repo, &["init", "-b", "main"]);
-    crate::git::tests::run_git(&repo, &["config", "user.email", "test@example.com"]);
-    crate::git::tests::run_git(&repo, &["config", "user.name", "Test User"]);
+    crate::test_support::run_git(&repo, &["init", "-b", "main"]);
+    crate::test_support::run_git(&repo, &["config", "user.email", "test@example.com"]);
+    crate::test_support::run_git(&repo, &["config", "user.name", "Test User"]);
     std::fs::write(repo.join("README.md"), "hello\n").expect("write README");
-    crate::git::tests::run_git(&repo, &["add", "README.md"]);
-    crate::git::tests::run_git(&repo, &["commit", "-m", "initial"]);
+    crate::test_support::run_git(&repo, &["add", "README.md"]);
+    crate::test_support::run_git(&repo, &["commit", "-m", "initial"]);
 
     let engine = StatuslineEngine::for_once();
     let mut input = sample_input();
@@ -1394,14 +1377,14 @@ async fn statusline_engine_displays_main_repo_name_and_worktree_branch_in_linked
     let wt_dir = dir.path().join("wt-alpha");
     std::fs::create_dir_all(&repo).expect("create repo dir");
 
-    crate::git::tests::run_git(&repo, &["init", "-b", "main"]);
-    crate::git::tests::run_git(&repo, &["config", "user.email", "test@example.com"]);
-    crate::git::tests::run_git(&repo, &["config", "user.name", "Test User"]);
+    crate::test_support::run_git(&repo, &["init", "-b", "main"]);
+    crate::test_support::run_git(&repo, &["config", "user.email", "test@example.com"]);
+    crate::test_support::run_git(&repo, &["config", "user.name", "Test User"]);
     std::fs::write(repo.join("README.md"), "hello\n").expect("write README");
-    crate::git::tests::run_git(&repo, &["add", "README.md"]);
-    crate::git::tests::run_git(&repo, &["commit", "-m", "initial"]);
+    crate::test_support::run_git(&repo, &["add", "README.md"]);
+    crate::test_support::run_git(&repo, &["commit", "-m", "initial"]);
     let wt_str = wt_dir.to_string_lossy().into_owned();
-    crate::git::tests::run_git(&repo, &["worktree", "add", "-b", "feat/work", &wt_str]);
+    crate::test_support::run_git(&repo, &["worktree", "add", "-b", "feat/work", &wt_str]);
 
     let engine = StatuslineEngine::for_once();
     let mut input = sample_input();

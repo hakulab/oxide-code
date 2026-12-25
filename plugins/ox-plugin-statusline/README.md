@@ -99,7 +99,7 @@ The `git` segment renders multi-span colors across `pill`, `plain`, and `powerli
 
 ### Narrow-Terminal Priority
 
-When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, it is truncated with an ellipsis, or hidden if its chrome does not fit.
+When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model` with an ellipsis, and any remaining segment is truncated with an ellipsis or hidden if its chrome does not fit.
 
 ## Shared Daemon Architecture
 

@@ -855,7 +855,8 @@ impl App {
 
     fn dispatch_statusline_command(&mut self, cmd: StatuslineSlashCommand) -> Option<AppAction> {
         let prefix = self.command_prefix();
-        let input = format!("{prefix}{}", cmd.command_name());
+        let name = cmd.command_name();
+        let input = format!("{prefix}{name}");
         let effect = self.dispatch_command(&input, prefix)?;
         self.apply_command_effect(effect)
     }

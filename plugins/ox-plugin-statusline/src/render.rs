@@ -21,7 +21,7 @@ use crate::config::{
     ContextThresholds, DirConfig, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle,
     StatusSegment, StatusSegmentKind,
 };
-use crate::dir::{current_home_dir, format_dir};
+use crate::dir::{DirPaths, current_home_dir, format_dir};
 use crate::git::{DEFAULT_GIT_COLD_WAIT, GitCache, GitInfo, ONCE_GIT_COLD_WAIT, find_git_repo};
 use crate::protocol::{
     HitRegionAction, ResolvedTheme, SessionMode, StatusLineInput, StatusLineOutput,
@@ -132,12 +132,23 @@ impl StatuslineEngine {
             &rows,
             input,
             &command_outputs,
-            git_info.as_ref(),
-            home.as_deref(),
-            git_root,
-            main_repo_root,
+            RenderEnv {
+                git_info: git_info.as_ref(),
+                home: home.as_deref(),
+                git_root,
+                main_repo_root,
+            },
         ))
     }
+}
+
+/// Pre-resolved environment and Git references passed into the statusline renderer.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct RenderEnv<'a> {
+    pub(crate) git_info: Option<&'a GitInfo>,
+    pub(crate) home: Option<&'a Path>,
+    pub(crate) git_root: Option<&'a Path>,
+    pub(crate) main_repo_root: Option<&'a Path>,
 }
 
 /// Renders the first ANSI SGR statusline string from already-resolved command outputs.
@@ -174,10 +185,11 @@ pub fn render_statusline_output_with_git(
         config,
         input,
         command_outputs,
-        git_info,
-        home.as_deref(),
-        None,
-        None,
+        RenderEnv {
+            git_info,
+            home: home.as_deref(),
+            ..RenderEnv::default()
+        },
     )
 }
 
@@ -185,37 +197,18 @@ pub(crate) fn render_statusline_output_with_env(
     config: &StatusLineConfig,
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
-    git_info: Option<&GitInfo>,
-    home: Option<&Path>,
-    git_root: Option<&Path>,
-    main_repo_root: Option<&Path>,
+    env: RenderEnv<'_>,
 ) -> StatusLineOutput {
     let rows = config.resolved_rows();
-    render_rows_with_env(
-        config,
-        &rows,
-        input,
-        command_outputs,
-        git_info,
-        home,
-        git_root,
-        main_repo_root,
-    )
+    render_rows_with_env(config, &rows, input, command_outputs, env)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper bundles pre-resolved environment and Git paths without extra allocation"
-)]
 fn render_rows_with_env(
     config: &StatusLineConfig,
     rows: &[StatusLineRow],
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
-    git_info: Option<&GitInfo>,
-    home: Option<&Path>,
-    git_root: Option<&Path>,
-    main_repo_root: Option<&Path>,
+    env: RenderEnv<'_>,
 ) -> StatusLineOutput {
     let theme = crate::protocol::resolve_theme(&input.theme);
     let model_display = sanitize_plain_text(input.model_display());
@@ -234,10 +227,7 @@ fn render_rows_with_env(
     });
     let ctx = RenderContext {
         cwd: &input.cwd,
-        home,
-        git_root,
-        main_repo_root,
-        git_info,
+        env,
         model_display: &model_display,
         reasoning_effort,
         session_mode: input.session_mode,
@@ -299,10 +289,7 @@ impl<'a> ParsedStatus<'a> {
 
 struct RenderContext<'a> {
     cwd: &'a str,
-    home: Option<&'a Path>,
-    git_root: Option<&'a Path>,
-    main_repo_root: Option<&'a Path>,
-    git_info: Option<&'a GitInfo>,
+    env: RenderEnv<'a>,
     model_display: &'a str,
     reasoning_effort: Option<&'a str>,
     session_mode: Option<SessionMode>,
@@ -516,11 +503,11 @@ fn effective_slot_priority(segment: &StatusSegment, ctx: &RenderContext<'_>) -> 
 
 fn segment_action(kind: &StatusSegmentKind) -> Option<HitRegionAction> {
     let command = match kind {
-        StatusSegmentKind::Context => "/context",
-        StatusSegmentKind::Cost => "/stats",
         StatusSegmentKind::Model => "/model",
         StatusSegmentKind::Dir => "/resume",
         StatusSegmentKind::Git => "/diff",
+        StatusSegmentKind::Context => "/context",
+        StatusSegmentKind::Cost => "/stats",
         StatusSegmentKind::Mode
         | StatusSegmentKind::Expanded
         | StatusSegmentKind::Status
@@ -705,7 +692,7 @@ fn render_text_segment(
         }
 
         StatusSegmentKind::Git => {
-            let formatted = format_git_parts(ctx.git_info?, config.git, ctx)?;
+            let formatted = format_git_parts(ctx.env.git_info?, config.git, ctx)?;
             let label = formatted.label();
             let spans = if has_explicit_color(override_style) {
                 Vec::new()
@@ -820,9 +807,11 @@ const fn mode_accent_style(mode: SessionMode, theme: &ResolvedTheme) -> Option<S
 fn format_dir_label(ctx: &RenderContext<'_>, config: DirConfig) -> Option<String> {
     let path = format_dir(
         ctx.cwd,
-        ctx.home,
-        ctx.git_root,
-        ctx.main_repo_root,
+        DirPaths {
+            home: ctx.env.home,
+            git_root: ctx.env.git_root,
+            main_repo_root: ctx.env.main_repo_root,
+        },
         config,
         ctx.ascii,
     )?;
