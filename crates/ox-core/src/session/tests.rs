@@ -3196,3 +3196,31 @@ fn seed_legacy_and_unknown_display_fixture(
         )
         .expect("set kept session timestamp");
 }
+
+#[test]
+fn add_session_cost_micros_accumulates_and_errors_for_missing_session() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let created = store
+        .create_session("s-cost", "Cost tracking", TEST_MODEL, "/work")
+        .expect("create session");
+    assert_eq!(created.cost_micros, None);
+
+    store
+        .add_session_cost_micros("s-cost", 12_500)
+        .expect("record first spend");
+    store
+        .add_session_cost_micros("s-cost", 7_500)
+        .expect("record second spend");
+
+    let fetched = store
+        .get_session("s-cost")
+        .expect("fetch session")
+        .expect("session exists");
+    assert_eq!(fetched.cost_micros, Some(20_000));
+    assert_eq!(fetched.updated_at, created.updated_at);
+
+    let err = store
+        .add_session_cost_micros("s-missing", 1_000)
+        .expect_err("reject missing session");
+    assert!(matches!(err, SessionError::NotFound { id } if id == "s-missing"));
+}

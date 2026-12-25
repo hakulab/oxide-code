@@ -220,6 +220,7 @@ fn render_body(
         },
         RenderCtx {
             expanded: view.state.expand.default_expanded(),
+            transcript_view: view.state.expand.view(),
             ..view.render
         },
         view.config,

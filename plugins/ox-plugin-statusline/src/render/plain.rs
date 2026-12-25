@@ -3,8 +3,8 @@
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot,
-    TextGitMode, render_bar, render_label_spans, render_text_segment, transparent_bar_style,
+    BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, render_bar,
+    render_label_spans, render_text_segment, transparent_bar_style,
 };
 use crate::color::StyledSpan;
 use crate::config::{StatusLineConfig, StatusLineRow};
@@ -31,8 +31,7 @@ pub(super) fn render_plain_bar(
         ctx,
         layout,
         |segment| {
-            let (label, payload) =
-                render_text_segment(segment, config, ctx, theme, TextGitMode::MultiSpan)?;
+            let (label, payload) = render_text_segment(segment, config, ctx, theme)?;
             Some(CollectedSlot {
                 label,
                 overhead: 0,
@@ -110,7 +109,7 @@ mod tests {
         assert_eq!(plain.width(), 49);
         assert_snapshot!(
             plain,
-            @" Test Model · Ctx: 21% · bash            expanded"
+            @" Test Model · Ctx: 21% · bash            EXPANDED"
         );
 
         let spans = parse_ansi_spans(&line);

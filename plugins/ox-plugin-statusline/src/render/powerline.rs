@@ -2,7 +2,7 @@
 
 use super::{
     BarLayout, CollectedSlot, RenderContext, RenderedBar, RenderedSegment, SegmentSlot, Side,
-    TextGitMode, render_bar, render_label_spans, render_text_segment,
+    render_bar, render_label_spans, render_text_segment,
 };
 use crate::color::{Style, StyledSpan, contrast_fg_for};
 use crate::config::{StatusLineConfig, StatusLineRow};
@@ -33,8 +33,7 @@ pub(super) fn render_powerline_bar(
         ctx,
         layout,
         |segment| {
-            let (label, payload) =
-                render_text_segment(segment, config, ctx, theme, TextGitMode::SingleSpan)?;
+            let (label, payload) = render_text_segment(segment, config, ctx, theme)?;
             Some(CollectedSlot {
                 label,
                 overhead: 3,
@@ -208,8 +207,8 @@ mod tests {
                 ascii:   |{ascii_plain}|"
             },
             @"
-        unicode: | Test Model > Ctx: 21% >               < expanded |
-        nerd:    | Test Model \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded |
+        unicode: | Test Model > Ctx: 21% >               < EXPANDED |
+        nerd:    | Test Model \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} EXPANDED |
         ascii:   | Test Model > Ctx: 21% >                          |
         "
         );

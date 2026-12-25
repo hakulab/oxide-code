@@ -431,6 +431,7 @@ fn test_forked_session(id: &str, messages: Vec<Message>) -> ForkedSession {
             created_at: 0,
             updated_at: 0,
             archived_at: None,
+            cost_micros: None,
         },
         messages,
     }

@@ -1048,6 +1048,7 @@ fn build_welcome_svg() -> String {
             created_at: s.created_at,
             updated_at: s.updated_at,
             archived_at: s.archived_at,
+            cost_micros: None,
         })
         .collect();
     let mut app = base_app(mocha_theme(), false)

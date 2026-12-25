@@ -157,6 +157,8 @@ pub struct SessionRecord {
     pub updated_at: i64,
     /// Archival timestamp in Unix epoch milliseconds, or `None` when active.
     pub archived_at: Option<i64>,
+    /// Cumulative estimated session cost in microdollars, or `None` when unset.
+    pub cost_micros: Option<i64>,
 }
 
 /// Filter controlling whether active, archived, or all sessions are returned by list queries.
@@ -355,6 +357,7 @@ pub struct SessionStore {
     conn: Connection,
     path: Option<PathBuf>,
     has_message_display: bool,
+    has_session_cost: bool,
 }
 
 impl SessionStore {
@@ -380,10 +383,12 @@ impl SessionStore {
             },
         )?;
         let has_message_display = has_column(&conn, "messages", "display")?;
+        let has_session_cost = has_column(&conn, "sessions", "cost_micros")?;
         Ok(Self {
             conn,
             path: Some(path.to_path_buf()),
             has_message_display,
+            has_session_cost,
         })
     }
 
@@ -454,6 +459,7 @@ impl SessionStore {
             created_at: now,
             updated_at: now,
             archived_at: None,
+            cost_micros: None,
         })
     }
 
@@ -504,22 +510,21 @@ impl SessionStore {
             created_at: now,
             updated_at: now,
             archived_at: None,
+            cost_micros: None,
         })
     }
 
     /// Fetches a single session by identifier, returning `None` when it does not exist.
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
+        let cost_expr = self.cost_column_expr();
+        let sql = formatdoc! {"
+            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+                   created_at, updated_at, archived_at, {cost_expr}
+            FROM sessions
+            WHERE id = ?1
+        "};
         self.conn
-            .query_row(
-                indoc! {"
-                    SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                           created_at, updated_at, archived_at
-                    FROM sessions
-                    WHERE id = ?1
-                "},
-                params![id],
-                row_to_session,
-            )
+            .query_row(&sql, params![id], row_to_session)
             .optional()
             .map_err(SessionError::from)
     }
@@ -531,9 +536,10 @@ impl SessionStore {
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionRecord>, SessionError> {
         let predicate = filter.sql_predicate(false);
+        let cost_expr = self.cost_column_expr();
         let sql = formatdoc! {"
             SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, archived_at
+                   created_at, updated_at, archived_at, {cost_expr}
             FROM sessions
             WHERE {predicate}
             ORDER BY updated_at DESC, id ASC
@@ -568,9 +574,10 @@ impl SessionStore {
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
         let predicate = filter.sql_predicate(false);
+        let cost_expr = self.cost_column_expr();
         let sql = formatdoc! {"
             SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
-                   created_at, updated_at, archived_at
+                   created_at, updated_at, archived_at, {cost_expr}
             FROM sessions
             WHERE {predicate}
               AND (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
@@ -729,6 +736,22 @@ impl SessionStore {
             return Err(SessionError::NotFound { id: id.to_owned() });
         }
 
+        Ok(())
+    }
+
+    /// Adds `delta_micros` to a session's cumulative estimated cost without modifying `updated_at`.
+    pub fn add_session_cost_micros(&self, id: &str, delta_micros: i64) -> Result<(), SessionError> {
+        let affected = self.conn.execute(
+            indoc! {"
+                UPDATE sessions
+                SET cost_micros = COALESCE(cost_micros, 0) + ?2
+                WHERE id = ?1
+            "},
+            params![id, delta_micros],
+        )?;
+        if affected == 0 {
+            return Err(SessionError::NotFound { id: id.to_owned() });
+        }
         Ok(())
     }
 
@@ -1062,11 +1085,20 @@ impl SessionStore {
             conn,
             path,
             has_message_display: true,
+            has_session_cost: true,
         })
     }
 
     pub(super) const fn display_column_expr(&self) -> &'static str {
         display_column_expr(self.has_message_display)
+    }
+
+    const fn cost_column_expr(&self) -> &'static str {
+        if self.has_session_cost {
+            "cost_micros"
+        } else {
+            "NULL"
+        }
     }
 
     fn load_active_history(&self, session_id: &str) -> Result<(Vec<Message>, bool), SessionError> {
@@ -1160,6 +1192,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
         archived_at: row.get(8)?,
+        cost_micros: row.get(9)?,
     })
 }
 

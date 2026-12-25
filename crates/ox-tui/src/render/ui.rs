@@ -19,6 +19,8 @@ pub(crate) mod tool_call;
 mod transcript;
 mod welcome;
 
+pub(crate) use self::transcript::is_focus_collapsible;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Clear;
@@ -98,6 +100,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         width: frame_area.width,
         theme: app.theme(),
         expanded: app.expanded(),
+        transcript_view: app.transcript_view(),
     };
     let config = app.tui_config();
     if let Some(mode) = app.fullscreen() {
@@ -271,6 +274,7 @@ fn render_main_layout(
         width: root_area.width,
         theme: app.theme(),
         expanded: app.expanded(),
+        transcript_view: app.transcript_view(),
     };
     let ascii = config.glyphs.is_ascii();
     let pending_steering = app.pending_steering();

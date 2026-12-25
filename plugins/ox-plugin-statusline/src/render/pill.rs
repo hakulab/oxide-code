@@ -2,7 +2,7 @@
 
 use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    format_cost_label, format_dir_label, format_git_parts, format_mode_label, git_state_style,
+    format_cost_label, format_dir_label, format_git_parts, format_mode_label, has_explicit_color,
     mode_accent_style, render_bar, render_label_spans, resolve_command_segment,
     resolve_context_usage, resolved_segment_override, transparent_bar_style,
 };
@@ -10,7 +10,7 @@ use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
 use crate::config::{
     ContextThresholds, StatusLineConfig, StatusLineRow, StatusSegment, StatusSegmentKind,
 };
-use crate::protocol::{ResolvedTheme, SessionMode};
+use crate::protocol::{ResolvedTheme, SessionMode, TranscriptViewMode};
 
 struct PillPayload {
     pill_bg: Option<Color>,
@@ -95,9 +95,14 @@ fn render_pill_segment(
         }
         StatusSegmentKind::Git => {
             let formatted = format_git_parts(ctx.git_info?, config.git, ctx)?;
-            let (bg, style) =
-                accent_pill_style(git_state_style(formatted.state, theme), false, theme);
-            (formatted.label(), bg, style, Vec::new())
+            let label = formatted.label();
+            let (bg, style) = neutral_pill_style(theme);
+            let spans = if has_explicit_color(override_style) {
+                Vec::new()
+            } else {
+                formatted.into_styled_spans(theme, bg)
+            };
+            (label, bg, style, spans)
         }
         StatusSegmentKind::Context => {
             let (label, bg, style) = render_pill_context(config.context_thresholds, ctx, theme);
@@ -108,13 +113,17 @@ fn render_pill_segment(
             let (bg, style) = neutral_pill_style(theme);
             (label, bg, style, Vec::new())
         }
-        StatusSegmentKind::Expanded => {
-            if !ctx.expanded {
-                return None;
+        StatusSegmentKind::Expanded => match ctx.transcript_view {
+            TranscriptViewMode::Normal => return None,
+            TranscriptViewMode::Expanded => {
+                let (bg, style) = neutral_pill_style(theme);
+                ("EXPANDED".to_owned(), bg, style, Vec::new())
             }
-            let (bg, style) = neutral_pill_style(theme);
-            ("expanded".to_owned(), bg, style, Vec::new())
-        }
+            TranscriptViewMode::Focus => {
+                let (bg, style) = accent_pill_style(theme.border_focused, false, theme);
+                ("FOCUS".to_owned(), bg, style, Vec::new())
+            }
+        },
         StatusSegmentKind::Status => {
             let (label, bg, style) = render_pill_status(ctx, theme)?;
             (label, bg, style, Vec::new())
@@ -362,9 +371,9 @@ mod tests {
                 ascii:   |{ascii_plain}|"
             },
             @"
-        unicode: | Test Model   ◔ 21%                      expanded |
-        nerd:    |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}|
-        ascii:   |[Test Model] [21%]                      [expanded]|
+        unicode: | Test Model   ◔ 21%                      EXPANDED |
+        nerd:    |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}EXPANDED\u{e0b4}|
+        ascii:   |[Test Model] [21%]                      [EXPANDED]|
         "
         );
     }
@@ -389,7 +398,7 @@ mod tests {
 
         let expanded_span = spans
             .iter()
-            .find(|span| span.text.ends_with("expanded"))
+            .find(|span| span.text.ends_with("EXPANDED"))
             .expect("expanded span");
         assert_eq!(expanded_span.style.bg, None);
         assert!(!expanded_span.style.add_effects.contains(Effects::BOLD));

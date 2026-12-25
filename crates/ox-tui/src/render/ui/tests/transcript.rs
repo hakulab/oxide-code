@@ -1,4 +1,4 @@
-use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
@@ -9,6 +9,7 @@ use ox_core::message::{
 };
 use ox_core::plugin::TaskFinalState;
 use ox_core::subagent::TeammateState;
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::style::{Color, Modifier};
 
 use super::{
@@ -1949,4 +1950,109 @@ fn background_task_and_mixed_notifications_render_collapsed_expanded_and_viewer(
         copied.as_deref(),
         Some("42 tests passed\nOutput log: /tmp/bg-1.log")
     );
+}
+
+fn push_focus_tool_result(app: &mut App, id: &str, name: &str, content: &str, is_error: bool) {
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: id.into(),
+        name: name.into(),
+        arguments: "{}".into(),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: id.into(),
+        name: name.into(),
+        content: content.into(),
+        is_error,
+        display: None,
+    });
+}
+
+#[test]
+fn focus_view_collapses_completed_tools_expands_single_group_and_keeps_running_and_errors_visible()
+{
+    let cfg = TuiConfig {
+        transcript_view: TranscriptViewMode::Focus,
+        ..TuiConfig::default()
+    };
+    let mut app = test_app().with_tui_config(cfg);
+    assert_eq!(app.transcript_view(), TranscriptViewMode::Focus);
+
+    app.submit_user_message("inspect repo".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta("planning".into()));
+    for (id, name) in [
+        ("t1", "read"),
+        ("t2", "read"),
+        ("t3", "grep"),
+        ("t4", "bash"),
+        ("t5", "mcp__docs__search"),
+        ("t6", "glob"),
+    ] {
+        push_focus_tool_result(&mut app, id, name, "ok", false);
+    }
+    push_focus_tool_result(&mut app, "t-err", "bash", "command failed", true);
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t-run".into(),
+        name: "edit".into(),
+        arguments: "{}".into(),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::TextDelta("Final answer".into()));
+
+    let collapsed = render_to_string(&app, 100, 24);
+    assert!(
+        collapsed.contains("▸ ✓ 6 tool calls (read ×2, MCP, bash, glob, +1 more) · 1 thinking"),
+        "expected collapsed Focus summary row:\n{collapsed}"
+    );
+    assert!(
+        collapsed.contains("command failed") && collapsed.contains("edit"),
+        "failed and running tools must stay visible in Focus mode:\n{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("\n\n\n"),
+        "collapsed members must not leave phantom blank lines:\n{collapsed}"
+    );
+
+    let summary_row = collapsed
+        .lines()
+        .position(|line| line.contains("▸ ✓ 6 tool calls"))
+        .expect("summary row present");
+    let row = u16::try_from(summary_row).expect("row fits u16");
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 2,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+    _ = app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 2,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
+
+    let expanded_group = render_to_string(&app, 100, 30);
+    assert!(
+        expanded_group.contains("▾ ✓ 6 tool calls")
+            && expanded_group.contains("read")
+            && expanded_group.contains("grep"),
+        "expanded group should show collapse chevron and individual entries:\n{expanded_group}"
+    );
+
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
+    assert_eq!(app.transcript_view(), TranscriptViewMode::Normal);
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    assert_eq!(app.transcript_view(), TranscriptViewMode::Expanded);
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
+    assert_eq!(app.transcript_view(), TranscriptViewMode::Focus);
+
+    app.interrupt_active_turn();
+    _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    _ = app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(matches!(
+        app.fullscreen(),
+        Some(crate::app::FullscreenMode::Rewind(_))
+    ));
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
+    assert_eq!(app.transcript_view(), TranscriptViewMode::Focus);
 }

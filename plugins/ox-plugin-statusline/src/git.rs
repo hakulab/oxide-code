@@ -32,6 +32,7 @@ const MAX_GIT_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_DOT_GIT_FILE_BYTES: u64 = 4096;
 
 /// Semantic working-tree cleanliness state for styling the `git` segment.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GitState {
     Clean,
@@ -60,6 +61,7 @@ pub struct GitInfo {
     pub is_worktree: bool,
 }
 
+#[cfg(test)]
 impl GitInfo {
     /// Returns the semantic cleanliness state used to color the segment.
     pub(crate) const fn state(&self, show_untracked: bool) -> GitState {

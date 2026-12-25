@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
+use ox_protocol::tui::TranscriptViewMode;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::super::{
@@ -155,6 +156,7 @@ fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
             width: 80,
             theme: &theme,
             expanded: false,
+            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "*",
@@ -317,6 +319,7 @@ fn running_tool_call_duration_uses_ctx_clock() {
                     width: 80,
                     theme: &theme,
                     expanded: false,
+                    transcript_view: TranscriptViewMode::Normal,
                 },
                 glyphs: &glyphs,
                 running_glyph: "*",
@@ -342,6 +345,7 @@ fn badge_covers_diff_only_stats_and_error_preview_override() {
             width: 60,
             theme: &theme,
             expanded: false,
+            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "⠋",
@@ -557,6 +561,7 @@ impl LiveProgressFixture {
                 width,
                 theme: &self.theme,
                 expanded: false,
+                transcript_view: TranscriptViewMode::Normal,
             },
             glyphs: if ascii {
                 &self.ascii_glyphs

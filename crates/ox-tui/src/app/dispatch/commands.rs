@@ -25,7 +25,11 @@ use crate::render::wrapping::truncate_to_width;
 const CODE_PREVIEW_MAX_WIDTH: usize = 50;
 
 impl App {
-    pub(super) fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
+    pub(in crate::app) fn dispatch_command(
+        &self,
+        input: &str,
+        prefix: char,
+    ) -> Option<CommandEffect> {
         let ctx = self.command_context();
         self.commands.dispatch(input, prefix, &ctx)
     }
@@ -43,7 +47,10 @@ impl App {
         }
     }
 
-    pub(super) fn apply_command_effect(&mut self, effect: CommandEffect) -> Option<AppAction> {
+    pub(in crate::app) fn apply_command_effect(
+        &mut self,
+        effect: CommandEffect,
+    ) -> Option<AppAction> {
         match effect {
             CommandEffect::Quit => self.request_quit(),
 
@@ -216,6 +223,7 @@ impl App {
         self.transcript.clear();
         self.clear_copied_code_block_for(CodeBlockSurface::Transcript);
         self.usage.reset_context();
+        self.usage.session_cost_micros = None;
     }
 
     fn apply_local_command_effect(&mut self, effect: CommandEffect) {

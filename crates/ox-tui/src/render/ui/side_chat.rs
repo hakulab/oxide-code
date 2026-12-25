@@ -1,5 +1,6 @@
 //! Rendering for the concurrent multi-turn Side Chat pane.
 
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -245,7 +246,14 @@ fn render_side_transcript(
             pause_auto_follow: app.is_selecting_text(),
             now: app.task_clock_now(),
         },
-        ctx,
+        RenderCtx {
+            transcript_view: if ctx.expanded {
+                TranscriptViewMode::Expanded
+            } else {
+                TranscriptViewMode::Normal
+            },
+            ..ctx
+        },
         config,
         frame,
         area,

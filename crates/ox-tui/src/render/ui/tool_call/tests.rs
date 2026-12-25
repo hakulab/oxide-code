@@ -6,6 +6,7 @@ mod summary;
 use std::time::{Duration, Instant};
 
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -53,6 +54,11 @@ fn render_lines_at(
                 width,
                 theme: &theme,
                 expanded,
+                transcript_view: if expanded {
+                    TranscriptViewMode::Expanded
+                } else {
+                    TranscriptViewMode::Normal
+                },
             },
             glyphs: &glyphs,
             running_glyph: if ascii { "*" } else { "⠋" },
@@ -73,6 +79,7 @@ fn collapsed_fast_path_handles_oversized_arguments_and_large_output() {
             width: 80,
             theme: &theme,
             expanded: false,
+            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "⠋",
@@ -123,6 +130,7 @@ fn collapsed_fast_path_extracts_error_excerpt_and_suppresses_badge_duplicate() {
             width: 80,
             theme: &theme,
             expanded: false,
+            transcript_view: TranscriptViewMode::Normal,
         },
         glyphs: &glyphs,
         running_glyph: "⠋",

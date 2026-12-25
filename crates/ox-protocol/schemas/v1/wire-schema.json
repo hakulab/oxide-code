@@ -5198,6 +5198,26 @@
           }
         },
         "type": "object"
+      },
+      "TranscriptViewMode": {
+        "description": "Transcript verbosity mode controlling tool-call and thinking visibility.",
+        "oneOf": [
+          {
+            "const": "focus",
+            "description": "Collapse completed tool calls and thinking blocks into summary rows.",
+            "type": "string"
+          },
+          {
+            "const": "normal",
+            "description": "Default compact preview for tool calls and thinking blocks.",
+            "type": "string"
+          },
+          {
+            "const": "expanded",
+            "description": "Expand all tool calls and thinking blocks.",
+            "type": "string"
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -5271,6 +5291,17 @@
         "$ref": "#/$defs/ThemeInput",
         "default": {},
         "description": "Semantic theme palette and optional statusline overrides."
+      },
+      "transcript_view": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TranscriptViewMode"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Active transcript verbosity mode (`focus`, `normal`, `expanded`), omitted when unset."
       },
       "width": {
         "default": 80,

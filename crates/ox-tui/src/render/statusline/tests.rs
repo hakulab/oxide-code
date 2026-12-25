@@ -1,6 +1,7 @@
+use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::catalog::ModelPricing;
@@ -8,8 +9,9 @@ use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::context::effective_context_tokens;
 use ox_core::message::Message;
+use ox_core::plugin::{PluginCommand, PluginManifest};
 use ox_core::subagent::TeammateState;
-use ox_core::test_support::TEST_MODEL;
+use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
 use ox_protocol::plugin::SessionMode;
 use ox_protocol::tui::GlyphsInput;
 use ratatui::Terminal;
@@ -52,6 +54,7 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
         active_tasks: None,
         width: 80,
         expanded: false,
+        transcript_view: None,
         theme: ThemeInput::default(),
         glyphs: GlyphsInput::default(),
         config: Value::Object(serde_json::Map::new()),
@@ -167,6 +170,7 @@ async fn run_statusline_command_passes_json_and_reads_stdout() {
         active_tasks: Some(1),
         width: 100,
         expanded: true,
+        transcript_view: None,
         theme: theme_input_from_theme(&Theme::default()),
         glyphs: GlyphsInput {
             ascii: false,
@@ -653,4 +657,84 @@ fn render_statusline_with_hits_suppresses_hits_when_disabled_or_empty() {
         .expect("draw suppressed statuslines");
 
     assert!(hits.is_empty());
+}
+
+#[tokio::test]
+async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_command() {
+    let output = StatusLineOutput {
+        lines: vec!["model  $0.42".to_owned()],
+        regions: vec![
+            SurfaceHitRegion {
+                row: 0,
+                col: 7,
+                width: 5,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/stats".to_owned(),
+                },
+            },
+            SurfaceHitRegion {
+                row: 0,
+                col: 0,
+                width: 5,
+                height: 1,
+                action: HitRegionAction::SlashCommand {
+                    command: "/quit".to_owned(),
+                },
+            },
+        ],
+    };
+
+    let rendered = RenderedStatusline::from_output(&output);
+    assert_eq!(rendered.regions().len(), 1);
+    assert_eq!(rendered.regions()[0].target, HitTarget::StatuslineStats);
+
+    let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");
+    manifest.commands.push(PluginCommand {
+        name: "stats".to_owned(),
+        description: "Usage statistics".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    });
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect scripted stats plugin"),
+    );
+
+    let mut app = test_app().with_plugins(vec![plugin]);
+    app.set_statusline_output(rendered);
+
+    let mut term = Terminal::new(TestBackend::new(40, 10)).expect("test terminal");
+    _ = term
+        .draw(|frame| crate::render::ui::render(&app, frame))
+        .expect("render frame");
+
+    // Statusline is rendered on the bottom row (row 9).
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 8,
+        row: 9,
+        modifiers: KeyModifiers::NONE,
+    };
+    let release = MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: 8,
+        row: 9,
+        modifiers: KeyModifiers::NONE,
+    };
+    _ = app.handle_mouse(click);
+    let action = app.handle_mouse(release);
+    assert!(
+        matches!(
+            action,
+            Some(crate::app::AppAction::InvokePluginCommand {
+                ref plugin,
+                ref command,
+                ..
+            }) if plugin == "ox-plugin-stats" && command == "stats"
+        ),
+        "expected clicking $0.42 to dispatch /stats, got {action:?}"
+    );
 }

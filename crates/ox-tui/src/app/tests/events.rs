@@ -1,7 +1,9 @@
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode, SteeringOrigin};
+use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::message::{
@@ -11,6 +13,7 @@ use ox_core::message::{
 use ox_core::plugin::{
     PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
 };
+use ox_core::session::SessionStore;
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
@@ -1830,4 +1833,91 @@ fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spaci
         app.entries().last(),
         Some(&TranscriptEntry::User("line one\nline two".into()))
     );
+}
+
+#[test]
+fn subagent_spend_and_session_cost_persist_across_compaction_and_reset_on_clear() {
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .expect("lock store")
+        .create_session("s-cost-1", "Cost session", TEST_MODEL, "/work")
+        .expect("create session");
+
+    let pricing = ModelPricing {
+        input: 1.0,
+        output: 2.0,
+        cache_read: 0.0,
+        cache_write: 0.0,
+    };
+    let mut app = test_app()
+        .with_session_store(Arc::clone(&store))
+        .with_session_id("s-cost-1")
+        .with_model_pricing(pricing);
+
+    // Root turn: 1_000 input ($1/M -> 1_000 micros) + 500 output ($2/M -> 1_000 micros) = 2_000 micros.
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 1_000,
+        output_tokens: 500,
+        ..Usage::default()
+    }));
+    assert_eq!(app.latest_context_tokens(), 1_500);
+    assert_eq!(app.session_cost_micros(), Some(2_000));
+
+    // Subagent turn using same model adds spend without mutating root latest_context_tokens.
+    let now = Instant::now();
+    app.apply_team_event_at(
+        TeamEvent::Spawned(TeammateSnapshot {
+            name: "researcher".into(),
+            description: "Inspect code".into(),
+            profile: None,
+            model: TEST_MODEL.into(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 0,
+            session_id: None,
+        }),
+        now,
+    );
+    app.apply_team_event_at(
+        TeamEvent::AgentEvent {
+            name: "researcher".into(),
+            event: AgentEvent::TurnUsage(Usage {
+                input_tokens: 2_000,
+                output_tokens: 1_000,
+                ..Usage::default()
+            }),
+        },
+        now,
+    );
+    assert_eq!(
+        app.latest_context_tokens(),
+        1_500,
+        "subagent turn must not overwrite root context fill"
+    );
+    assert_eq!(app.session_cost_micros(), Some(6_000));
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .get_session("s-cost-1")
+        .expect("get session")
+        .expect("session exists");
+    assert_eq!(persisted.cost_micros, Some(6_000));
+
+    // Compaction resets latest_context_tokens but preserves session cost.
+    app.apply_agent_event(AgentEvent::Compacted {
+        before_messages: 4,
+        after_messages: 1,
+        summary_chars: 20,
+        trigger: CompactionTrigger::Manual,
+        messages: vec![Message::user("summary")],
+    });
+    assert_eq!(app.latest_context_tokens(), 0);
+    assert_eq!(app.session_cost_micros(), Some(6_000));
+
+    // /clear resets in-memory session cost to None.
+    app.clear_transcript();
+    assert_eq!(app.session_cost_micros(), None);
 }

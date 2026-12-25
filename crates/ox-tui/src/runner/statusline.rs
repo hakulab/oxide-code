@@ -183,6 +183,7 @@ fn is_width_only_change(prev: &StatusLineInput, next: &StatusLineInput) -> bool 
         active_tasks,
         width,
         expanded,
+        transcript_view,
         theme,
         glyphs,
         config,
@@ -198,6 +199,7 @@ fn is_width_only_change(prev: &StatusLineInput, next: &StatusLineInput) -> bool 
         && *session_mode == next.session_mode
         && *active_tasks == next.active_tasks
         && *expanded == next.expanded
+        && *transcript_view == next.transcript_view
         && *theme == next.theme
         && *glyphs == next.glyphs
         && *config == next.config

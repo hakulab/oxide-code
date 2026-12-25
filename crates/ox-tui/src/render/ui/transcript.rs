@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use ox_core::message::{
@@ -9,6 +11,7 @@ use ox_core::message::{
     SubagentNotificationStatus,
 };
 use ox_core::plugin::TaskFinalState;
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -19,9 +22,10 @@ use unicode_width::UnicodeWidthStr as _;
 use super::disclosure::{
     BoundedBodySpec, RenderedActionHit, bound_inline_body_lines, slice_inline_head_tail,
 };
+use super::tool_call::format_duration;
 use crate::app::{
-    App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, TrackedEntries,
-    TranscriptEntry,
+    App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, ToolCallStatus,
+    TrackedEntries, TranscriptEntry,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{
@@ -89,6 +93,7 @@ struct CachedSurfaceSpec<'a> {
     entry_offset: usize,
     hidden_turns: usize,
     default_expanded: bool,
+    transcript_view: TranscriptViewMode,
     expand_overrides: &'a ExpandOverrides,
     markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     render_cache: &'a RefCell<TranscriptRenderCache>,
@@ -123,6 +128,7 @@ pub(super) fn render_entries(
             entry_offset: view.entry_offset,
             hidden_turns: view.hidden_turns,
             default_expanded: ctx.expanded,
+            transcript_view: ctx.transcript_view,
             expand_overrides: view.expand_overrides,
             markdown_caches: view.markdown_caches,
             render_cache: view.render_cache,
@@ -212,6 +218,7 @@ pub(super) fn render_rewind_transcript(
             entry_offset: 0,
             hidden_turns: 0,
             default_expanded: state.expand.default_expanded(),
+            transcript_view: state.expand.view(),
             expand_overrides: state.expand.overrides(),
             markdown_caches: app.markdown_caches(),
             render_cache: app.transcript_render_cache(),
@@ -301,6 +308,7 @@ fn sync_transcript_cache<'a>(
             entry_offset: spec.entry_offset,
             hidden_turns: spec.hidden_turns,
             default_expanded: spec.default_expanded,
+            transcript_view: spec.transcript_view,
             expand_overrides: spec.expand_overrides,
             surface_copied_block: spec.copied_block,
             highlight_user_turn: spec.highlight_user_turn,
@@ -321,8 +329,112 @@ fn sync_transcript_cache<'a>(
             )
         },
         || build_preamble_lines(visible_len == 0, spec.hidden_turns, base_ctx),
+        |run, expanded| build_focus_summary_lines(run, expanded, base_ctx),
     );
     render_cache
+}
+
+pub(crate) const fn is_focus_collapsible(entry: &TranscriptEntry) -> bool {
+    matches!(
+        entry,
+        TranscriptEntry::Thinking(_)
+            | TranscriptEntry::ToolCall {
+                status: ToolCallStatus::Ok(_),
+                ..
+            }
+    )
+}
+
+fn build_focus_summary_lines(
+    run: &[TranscriptEntry],
+    expanded: bool,
+    ctx: TranscriptCtx<'_>,
+) -> Vec<Line<'static>> {
+    const MAX_BREAKDOWN_CATEGORIES: usize = 4;
+
+    let chevron = match (ctx.ascii, expanded) {
+        (true, false) => ">",
+        (true, true) => "v",
+        (false, false) => "▸",
+        (false, true) => "▾",
+    };
+    let sep = if ctx.ascii { " | " } else { " · " };
+    let times = if ctx.ascii { "x" } else { "×" };
+
+    let mut tool_count = 0usize;
+    let mut thinking_count = 0usize;
+    let mut categories: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut total_duration = Duration::ZERO;
+
+    for entry in run {
+        match entry {
+            TranscriptEntry::Thinking(_) => thinking_count += 1,
+            TranscriptEntry::ToolCall { name, duration, .. } => {
+                tool_count += 1;
+                let category = if name.starts_with("mcp__") {
+                    "MCP"
+                } else {
+                    name.as_str()
+                };
+                *categories.entry(category).or_insert(0) += 1;
+                if let Some(dur) = duration {
+                    total_duration += *dur;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let muted = ctx.render.theme.chrome.muted;
+    let line = if tool_count > 0 {
+        let mut ranked: Vec<(&str, usize)> = categories.into_iter().collect();
+        ranked.sort_by_key(|&(name, count)| (Reverse(count), name));
+        let mut breakdown_parts: Vec<String> = ranked
+            .iter()
+            .take(MAX_BREAKDOWN_CATEGORIES)
+            .map(|&(name, count)| {
+                if count > 1 {
+                    format!("{name} {times}{count}")
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect();
+        if ranked.len() > MAX_BREAKDOWN_CATEGORIES {
+            let rem = ranked.len() - MAX_BREAKDOWN_CATEGORIES;
+            breakdown_parts.push(format!("+{rem} more"));
+        }
+        let breakdown = breakdown_parts.join(", ");
+        let noun = crate::pluralize(tool_count, "call", "calls");
+        let mut parts = vec![format!("{tool_count} tool {noun} ({breakdown})")];
+        if thinking_count > 0 {
+            parts.push(format!("{thinking_count} thinking"));
+        }
+        if !total_duration.is_zero()
+            && let Some(dur) = format_duration(total_duration)
+        {
+            parts.push(dur);
+        }
+
+        let mut spans = vec![Span::styled(format!("{chevron} "), muted)];
+        let tool_ok = ctx.config.glyphs.tool_ok.trim();
+        if !tool_ok.is_empty() {
+            spans.push(Span::styled(
+                format!("{tool_ok} "),
+                ctx.render.theme.tool.ok,
+            ));
+        }
+        spans.push(Span::styled(parts.join(sep), muted));
+        Line::from(spans)
+    } else {
+        let noun = crate::pluralize(thinking_count, "block", "blocks");
+        Line::from(Span::styled(
+            format!("{chevron} {thinking_count} thinking {noun}"),
+            muted,
+        ))
+    };
+
+    wrap_owned_lines_with_offsets(vec![line], usize::from(ctx.inner_width)).0
 }
 
 pub(super) fn render_preview_entries(
@@ -1834,6 +1946,7 @@ mod tests {
                 entry_offset: 0,
                 hidden_turns: 0,
                 default_expanded: false,
+                transcript_view: super::TranscriptViewMode::Normal,
                 expand_overrides: &overrides,
                 surface_copied_block: None,
                 highlight_user_turn: None,
@@ -1851,6 +1964,7 @@ mod tests {
                 toggleable: false,
             },
             Vec::new,
+            |_, _| Vec::new(),
         );
 
         let start = total - 5;

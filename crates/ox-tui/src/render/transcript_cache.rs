@@ -2,11 +2,13 @@
 
 use std::time::Instant;
 
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use crate::app::{CodeBlockId, ExpandOverrides, ToolCallStatus, TrackedEntries, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::ui::is_focus_collapsible;
 use crate::render::ui::tool_call::format_duration;
 use crate::style::config::{Density, TuiGlyphsConfig, TuiPrefixesConfig};
 use crate::style::theme::Theme;
@@ -77,6 +79,21 @@ pub(crate) struct RenderedCachedEntry {
     pub(crate) toggleable: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FocusGroupMeta {
+    anchor: usize,
+    expanded: bool,
+    header_lines: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusRole {
+    Normal,
+    CollapsedAnchor { run_end: usize, anchor: usize },
+    CollapsedMember { anchor: usize },
+    ExpandedAnchor { run_end: usize, anchor: usize },
+}
+
 #[derive(Debug, Clone)]
 struct CachedEntry {
     rev: u64,
@@ -85,6 +102,8 @@ struct CachedEntry {
     rewind_file_count: usize,
     copied_block_idx: Option<usize>,
     running_snapshot: Option<(String, Option<String>)>,
+    focus_group: Option<FocusGroupMeta>,
+    focus_group_rev: u64,
     lines: Vec<Line<'static>>,
     code_hits: Vec<CachedCodeBlockHit>,
     show_all_hit: Option<CachedActionHit>,
@@ -104,6 +123,7 @@ pub(crate) struct TranscriptCacheSync<'a> {
     pub(crate) entry_offset: usize,
     pub(crate) hidden_turns: usize,
     pub(crate) default_expanded: bool,
+    pub(crate) transcript_view: TranscriptViewMode,
     pub(crate) expand_overrides: &'a ExpandOverrides,
     pub(crate) surface_copied_block: Option<CodeBlockId>,
     pub(crate) highlight_user_turn: Option<usize>,
@@ -122,6 +142,7 @@ pub(crate) struct TranscriptRenderCache {
     collection_rev: u64,
     expand_rev: u64,
     default_expanded: bool,
+    transcript_view: TranscriptViewMode,
     copied_block: Option<CodeBlockId>,
     highlight_user_turn: Option<usize>,
     rewind_file_counts: Vec<usize>,
@@ -150,6 +171,7 @@ impl TranscriptRenderCache {
         self.collection_rev = 0;
         self.expand_rev = 0;
         self.default_expanded = false;
+        self.transcript_view = TranscriptViewMode::Normal;
         self.copied_block = None;
         self.highlight_user_turn = None;
         self.rewind_file_counts.clear();
@@ -185,14 +207,16 @@ impl TranscriptRenderCache {
         self.render_count = 0;
     }
 
-    pub(crate) fn sync<FEntry, FPreamble>(
+    pub(crate) fn sync<FEntry, FPreamble, FFocusSummary>(
         &mut self,
         sync: TranscriptCacheSync<'_>,
         mut render_entry: FEntry,
         render_preamble: FPreamble,
+        mut render_focus_summary: FFocusSummary,
     ) where
         FEntry: FnMut(usize, &TranscriptEntry, bool, bool, usize) -> RenderedCachedEntry,
         FPreamble: FnOnce() -> Vec<Line<'static>>,
+        FFocusSummary: FnMut(&[TranscriptEntry], bool) -> Vec<Line<'static>>,
     {
         let slice_start = sync.slice_start.min(sync.tracked.len());
         let entries = &sync.tracked.as_slice()[slice_start..];
@@ -204,9 +228,11 @@ impl TranscriptRenderCache {
             .as_ref()
             .is_some_and(|cached| sync.style.matches(cached));
         let offset_changed = self.entry_offset != sync.entry_offset;
+        let view_changed = self.transcript_view != sync.transcript_view;
 
         let all_clean = !style_changed
             && !offset_changed
+            && !view_changed
             && self.hidden_turns == sync.hidden_turns
             && self.was_empty == entries.is_empty()
             && self.entries.len() == entries.len()
@@ -227,13 +253,14 @@ impl TranscriptRenderCache {
             || self.hidden_turns != sync.hidden_turns
             || self.was_empty != entries.is_empty();
 
-        if style_changed || offset_changed {
+        if style_changed || offset_changed || view_changed {
             self.entries.clear();
             self.offsets.clear();
             if style_changed {
                 self.style = Some(sync.style.to_owned());
             }
             self.entry_offset = sync.entry_offset;
+            self.transcript_view = sync.transcript_view;
         }
 
         let mut first_dirty_offset = self.entries.len().min(entries.len());
@@ -249,12 +276,19 @@ impl TranscriptRenderCache {
             first_dirty_offset = first_dirty_offset.min(entries.len());
         }
 
-        let first_entry_dirty = self.sync_entries(entries, entry_revs, sync, &mut render_entry);
+        let first_entry_dirty = self.sync_entries(
+            entries,
+            entry_revs,
+            sync,
+            &mut render_entry,
+            &mut render_focus_summary,
+        );
         first_dirty_offset = first_dirty_offset.min(first_entry_dirty);
 
         self.collection_rev = collection_rev;
         self.expand_rev = expand_rev;
         self.default_expanded = sync.default_expanded;
+        self.transcript_view = sync.transcript_view;
         self.copied_block = sync.surface_copied_block;
         self.highlight_user_turn = sync.highlight_user_turn;
         self.rewind_file_counts.clear();
@@ -323,7 +357,20 @@ impl TranscriptRenderCache {
             let height = u16::try_from(vis_end - vis_start).unwrap_or(u16::MAX);
             let entry_rect = Rect::new(area.x, area.y.saturating_add(rel_y), area.width, height);
 
-            if entry.toggleable {
+            if let Some(group) = entry.focus_group {
+                push_focus_group_hits(
+                    hits,
+                    group,
+                    entry.toggleable,
+                    area,
+                    span.start,
+                    visible_start,
+                    local_start,
+                    local_end,
+                    entry_rect,
+                    abs_idx,
+                );
+            } else if entry.toggleable {
                 hits.push(entry_rect, HitTarget::TranscriptToggleEntry(abs_idx));
             }
             if self.highlight_user_turn.is_some()
@@ -402,20 +449,31 @@ impl TranscriptRenderCache {
         }
     }
 
-    fn sync_entries<FEntry>(
+    fn sync_entries<FEntry, FFocusSummary>(
         &mut self,
         entries: &[TranscriptEntry],
         entry_revs: &[u64],
         sync: TranscriptCacheSync<'_>,
         render_entry: &mut FEntry,
+        render_focus_summary: &mut FFocusSummary,
     ) -> usize
     where
         FEntry: FnMut(usize, &TranscriptEntry, bool, bool, usize) -> RenderedCachedEntry,
+        FFocusSummary: FnMut(&[TranscriptEntry], bool) -> Vec<Line<'static>>,
     {
         self.running_indices.clear();
         self.entry_turn_indices.clear();
         self.entry_turn_indices.reserve(entries.len());
         self.selected_entry_idx = None;
+
+        let focus_active =
+            sync.transcript_view == TranscriptViewMode::Focus && sync.highlight_user_turn.is_none();
+        let focus_roles = compute_focus_roles(
+            entries,
+            sync.entry_offset,
+            focus_active,
+            sync.expand_overrides,
+        );
 
         let mut first_dirty_offset = entries.len();
         let mut next_turn_idx = 0usize;
@@ -450,6 +508,29 @@ impl TranscriptRenderCache {
             let copied_block_idx = sync
                 .surface_copied_block
                 .and_then(|copied| (copied.entry_idx == abs_idx).then_some(copied.block_idx));
+
+            let role = focus_roles[idx];
+            if !matches!(role, FocusRole::Normal) {
+                let dirty = self.sync_focus_entry(
+                    idx,
+                    role,
+                    entries,
+                    entry_revs,
+                    EntryRenderArgs {
+                        expanded,
+                        selected,
+                        rewind_file_count,
+                        copied_block_idx,
+                    },
+                    render_entry,
+                    render_focus_summary,
+                );
+                if dirty {
+                    first_dirty_offset = first_dirty_offset.min(idx);
+                }
+                continue;
+            }
+
             let running_snapshot = running_tool_snapshot(entry, sync.running_glyph, sync.now);
             if running_snapshot.is_some() {
                 self.running_indices.push(idx);
@@ -463,6 +544,7 @@ impl TranscriptRenderCache {
                     && cached.rewind_file_count == rewind_file_count
                     && cached.copied_block_idx == copied_block_idx
                     && cached.running_snapshot == running_snapshot
+                    && cached.focus_group.is_none()
             });
             if is_hit {
                 continue;
@@ -476,23 +558,149 @@ impl TranscriptRenderCache {
                 rewind_file_count,
                 copied_block_idx,
                 running_snapshot,
+                focus_group: None,
+                focus_group_rev: 0,
                 lines: rendered.lines,
                 code_hits: rendered.code_hits,
                 show_all_hit: rendered.show_all_hit,
                 toggleable: rendered.toggleable,
             };
-            if idx < self.entries.len() {
-                self.entries[idx] = next_cached;
-            } else {
-                self.entries.push(next_cached);
-            }
-            #[cfg(test)]
-            {
-                self.render_count += 1;
-            }
+            self.store_cached_entry(idx, next_cached);
             first_dirty_offset = first_dirty_offset.min(idx);
         }
         first_dirty_offset
+    }
+
+    fn store_cached_entry(&mut self, idx: usize, next_cached: CachedEntry) {
+        if idx < self.entries.len() {
+            self.entries[idx] = next_cached;
+        } else {
+            self.entries.push(next_cached);
+        }
+        #[cfg(test)]
+        {
+            self.render_count += 1;
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "cache entry synchronization threads immutable slice inputs and render callbacks"
+    )]
+    fn sync_focus_entry<FEntry, FFocusSummary>(
+        &mut self,
+        idx: usize,
+        role: FocusRole,
+        entries: &[TranscriptEntry],
+        entry_revs: &[u64],
+        args: EntryRenderArgs,
+        render_entry: &mut FEntry,
+        render_focus_summary: &mut FFocusSummary,
+    ) -> bool
+    where
+        FEntry: FnMut(usize, &TranscriptEntry, bool, bool, usize) -> RenderedCachedEntry,
+        FFocusSummary: FnMut(&[TranscriptEntry], bool) -> Vec<Line<'static>>,
+    {
+        match role {
+            FocusRole::CollapsedAnchor { run_end, anchor } => {
+                let run_rev = hash_entry_revs(&entry_revs[idx..run_end]);
+                if self.entries.get(idx).is_some_and(|cached| {
+                    cached
+                        .focus_group
+                        .is_some_and(|fg| fg.anchor == anchor && !fg.expanded)
+                        && cached.focus_group_rev == run_rev
+                }) {
+                    return false;
+                }
+                let lines = render_focus_summary(&entries[idx..run_end], false);
+                let header_lines = lines.len();
+                self.store_cached_entry(
+                    idx,
+                    CachedEntry::focus_collapsed(
+                        entry_revs[idx],
+                        anchor,
+                        header_lines,
+                        run_rev,
+                        lines,
+                    ),
+                );
+                true
+            }
+            FocusRole::CollapsedMember { anchor } => {
+                let meta = FocusGroupMeta {
+                    anchor,
+                    expanded: false,
+                    header_lines: 0,
+                };
+                if self.entries.get(idx).is_some_and(|cached| {
+                    cached.focus_group == Some(meta) && cached.lines.is_empty()
+                }) {
+                    return false;
+                }
+                self.store_cached_entry(
+                    idx,
+                    CachedEntry::focus_collapsed(entry_revs[idx], anchor, 0, 0, Vec::new()),
+                );
+                true
+            }
+            FocusRole::ExpandedAnchor { run_end, anchor } => {
+                let run_rev = hash_entry_revs(&entry_revs[idx..run_end]);
+                let entry_rev = entry_revs[idx];
+                if self.entries.get(idx).is_some_and(|cached| {
+                    cached.rev == entry_rev
+                        && cached.expanded == args.expanded
+                        && cached.selected == args.selected
+                        && cached.rewind_file_count == args.rewind_file_count
+                        && cached.copied_block_idx == args.copied_block_idx
+                        && cached.running_snapshot.is_none()
+                        && cached
+                            .focus_group
+                            .is_some_and(|fg| fg.anchor == anchor && fg.expanded)
+                        && cached.focus_group_rev == run_rev
+                }) {
+                    return false;
+                }
+                let mut lines = render_focus_summary(&entries[idx..run_end], true);
+                let header_lines = lines.len();
+                let mut rendered = render_entry(
+                    idx,
+                    &entries[idx],
+                    args.expanded,
+                    args.selected,
+                    args.rewind_file_count,
+                );
+                for hit in &mut rendered.code_hits {
+                    hit.row += header_lines;
+                }
+                if let Some(hit) = &mut rendered.show_all_hit {
+                    hit.row += header_lines;
+                }
+                lines.extend(rendered.lines);
+                self.store_cached_entry(
+                    idx,
+                    CachedEntry {
+                        rev: entry_rev,
+                        expanded: args.expanded,
+                        selected: args.selected,
+                        rewind_file_count: args.rewind_file_count,
+                        copied_block_idx: args.copied_block_idx,
+                        running_snapshot: None,
+                        focus_group: Some(FocusGroupMeta {
+                            anchor,
+                            expanded: true,
+                            header_lines,
+                        }),
+                        focus_group_rev: run_rev,
+                        lines,
+                        code_hits: rendered.code_hits,
+                        show_all_hit: rendered.show_all_hit,
+                        toggleable: rendered.toggleable,
+                    },
+                );
+                true
+            }
+            FocusRole::Normal => false,
+        }
     }
 
     fn rebuild_offsets_from(&mut self, start_idx: usize, density: Density) {
@@ -502,18 +710,157 @@ impl TranscriptRenderCache {
         } else {
             self.offsets[start_idx - 1].end
         };
+        let mut has_prev_visible = self.offsets[..start_idx]
+            .iter()
+            .any(|span| span.end > span.start);
 
         for idx in start_idx..self.entries.len() {
-            if idx > 0 && density == Density::Normal {
+            let line_count = self.entries[idx].lines.len();
+            if line_count == 0 {
+                self.offsets.push(EntrySpan {
+                    start: cursor,
+                    end: cursor,
+                });
+                continue;
+            }
+            if has_prev_visible && density == Density::Normal {
                 cursor = cursor.saturating_add(1);
             }
             let start = cursor;
-            let end = start.saturating_add(self.entries[idx].lines.len());
+            let end = start.saturating_add(line_count);
             self.offsets.push(EntrySpan { start, end });
             cursor = end;
+            has_prev_visible = true;
         }
         self.total_lines = cursor;
     }
+}
+
+#[derive(Clone, Copy)]
+struct EntryRenderArgs {
+    expanded: bool,
+    selected: bool,
+    rewind_file_count: usize,
+    copied_block_idx: Option<usize>,
+}
+
+impl CachedEntry {
+    fn focus_collapsed(
+        rev: u64,
+        anchor: usize,
+        header_lines: usize,
+        focus_group_rev: u64,
+        lines: Vec<Line<'static>>,
+    ) -> Self {
+        Self {
+            rev,
+            expanded: false,
+            selected: false,
+            rewind_file_count: 0,
+            copied_block_idx: None,
+            running_snapshot: None,
+            focus_group: Some(FocusGroupMeta {
+                anchor,
+                expanded: false,
+                header_lines,
+            }),
+            focus_group_rev,
+            lines,
+            code_hits: Vec::new(),
+            show_all_hit: None,
+            toggleable: false,
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "viewport hit projection maps a single entry's clipped header and body rows"
+)]
+fn push_focus_group_hits(
+    hits: &mut HitMap,
+    group: FocusGroupMeta,
+    toggleable: bool,
+    area: Rect,
+    span_start: usize,
+    visible_start: usize,
+    local_start: usize,
+    local_end: usize,
+    entry_rect: Rect,
+    abs_idx: usize,
+) {
+    if group.expanded {
+        if local_start < group.header_lines {
+            let header_vis_end = local_end.min(group.header_lines);
+            let header_h = u16::try_from(header_vis_end - local_start).unwrap_or(u16::MAX);
+            let header_rect = Rect::new(entry_rect.x, entry_rect.y, entry_rect.width, header_h);
+            hits.push(
+                header_rect,
+                HitTarget::TranscriptToggleFocusGroup(group.anchor),
+            );
+        }
+        if toggleable && local_end > group.header_lines {
+            let body_vis_start = local_start.max(group.header_lines);
+            let body_rel_y =
+                u16::try_from((span_start + body_vis_start).saturating_sub(visible_start))
+                    .unwrap_or(u16::MAX);
+            let body_h = u16::try_from(local_end - body_vis_start).unwrap_or(u16::MAX);
+            let body_rect = Rect::new(
+                area.x,
+                area.y.saturating_add(body_rel_y),
+                area.width,
+                body_h,
+            );
+            hits.push(body_rect, HitTarget::TranscriptToggleEntry(abs_idx));
+        }
+    } else {
+        hits.push(
+            entry_rect,
+            HitTarget::TranscriptToggleFocusGroup(group.anchor),
+        );
+    }
+}
+
+fn compute_focus_roles(
+    entries: &[TranscriptEntry],
+    entry_offset: usize,
+    focus_active: bool,
+    expand_overrides: &ExpandOverrides,
+) -> Vec<FocusRole> {
+    let mut roles = vec![FocusRole::Normal; entries.len()];
+    if !focus_active {
+        return roles;
+    }
+    let mut i = 0;
+    while i < entries.len() {
+        if !is_focus_collapsible(&entries[i]) {
+            i += 1;
+            continue;
+        }
+        let run_start = i;
+        while i < entries.len() && is_focus_collapsible(&entries[i]) {
+            i += 1;
+        }
+        let run_end = i;
+        let anchor = entry_offset + run_start;
+        if expand_overrides.is_group_expanded(anchor) {
+            roles[run_start] = FocusRole::ExpandedAnchor { run_end, anchor };
+        } else {
+            roles[run_start] = FocusRole::CollapsedAnchor { run_end, anchor };
+            for role in &mut roles[(run_start + 1)..run_end] {
+                *role = FocusRole::CollapsedMember { anchor };
+            }
+        }
+    }
+    roles
+}
+
+fn hash_entry_revs(revs: &[u64]) -> u64 {
+    let mut acc = revs.len() as u64;
+    for &rev in revs {
+        acc = acc.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ rev;
+    }
+    acc
 }
 
 fn running_tool_snapshot(
@@ -538,6 +885,7 @@ fn running_tool_snapshot(
 mod tests {
     use std::time::Instant;
 
+    use ox_protocol::tui::TranscriptViewMode;
     use ratatui::layout::Rect;
     use ratatui::text::Line;
 
@@ -586,7 +934,7 @@ mod tests {
             }
         });
 
-        let expected_total = (entry_count - 1) * lines_per_entry + (entry_count - 1);
+        let expected_total = (entry_count - 1) * lines_per_entry + (entry_count - 2);
         assert_eq!(cache.total_lines(), expected_total);
         assert!(cache.total_lines() > 10_000);
 
@@ -610,12 +958,11 @@ mod tests {
         let mid_texts: Vec<String> = mid.iter().map(line_text).collect();
         assert_eq!(
             mid_texts,
-            vec!["", "", "e251-r0", "e251-r1", "e251-r2", "e251-r3"]
+            vec!["", "e251-r0", "e251-r1", "e251-r2", "e251-r3", "e251-r4"]
         );
         assert_eq!(mid_hits.hit_test(0, 0), None);
-        assert_eq!(mid_hits.hit_test(0, 1), None);
         assert_eq!(
-            mid_hits.hit_test(0, 2),
+            mid_hits.hit_test(0, 1),
             Some(HitTarget::TranscriptToggleEntry(251))
         );
 
@@ -663,6 +1010,7 @@ mod tests {
                 entry_offset: 0,
                 hidden_turns: 0,
                 default_expanded: false,
+                transcript_view: TranscriptViewMode::Normal,
                 expand_overrides: &overrides,
                 surface_copied_block: None,
                 highlight_user_turn: None,
@@ -678,6 +1026,7 @@ mod tests {
                 toggleable: false,
             },
             Vec::new,
+            |_, _| Vec::new(),
         );
         assert_eq!(cache.render_count(), 1);
 
@@ -690,6 +1039,7 @@ mod tests {
                 entry_offset: 0,
                 hidden_turns: 0,
                 default_expanded: false,
+                transcript_view: TranscriptViewMode::Normal,
                 expand_overrides: &overrides,
                 surface_copied_block: None,
                 highlight_user_turn: None,
@@ -705,6 +1055,7 @@ mod tests {
                 toggleable: false,
             },
             Vec::new,
+            |_, _| Vec::new(),
         );
         assert_eq!(cache.render_count(), 1);
         assert_eq!(cache.total_lines(), 2);
@@ -728,6 +1079,7 @@ mod tests {
                 entry_offset: 0,
                 hidden_turns: 0,
                 default_expanded: false,
+                transcript_view: TranscriptViewMode::Normal,
                 expand_overrides: &overrides,
                 surface_copied_block: None,
                 highlight_user_turn: None,
@@ -745,6 +1097,7 @@ mod tests {
             },
             render_entry,
             Vec::new,
+            |_, _| Vec::new(),
         );
     }
 }

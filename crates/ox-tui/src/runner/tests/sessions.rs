@@ -842,6 +842,24 @@ fn switch_session_and_replacing_fork_reset_usage_context() {
         "switching sessions must reset stale usage context"
     );
 
+    let (mut resume_app, resume_store) =
+        test_app_with_sessions([SessionSeed::new("s-cost").messages([Message::user("saved")])]);
+    resume_store
+        .lock()
+        .expect("lock store")
+        .add_session_cost_micros("s-cost", 42_000)
+        .expect("seed persisted session cost");
+    assert!(super::super::handle_switch_session(
+        &mut resume_app,
+        "s-cost",
+        &mut |_| Ok((vec![Message::user("saved")], false)),
+    ));
+    assert_eq!(
+        resume_app.session_cost_micros(),
+        Some(42_000),
+        "resuming a session must restore its persisted cost"
+    );
+
     let (mut fork_app, store) =
         test_app_with_sessions([SessionSeed::new("s-src").messages([Message::user("hello")])]);
     fork_app = fork_app.with_session_id("s-src");

@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_core::config::deep_merge_table;
+use ox_protocol::tui::TranscriptViewMode;
 use ox_sys::xdg;
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
@@ -450,6 +451,7 @@ pub struct RenderCtx<'a> {
     pub width: u16,
     pub theme: &'a Theme,
     pub expanded: bool,
+    pub transcript_view: TranscriptViewMode,
 }
 
 pub(crate) fn fg_only(style: Style) -> Style {

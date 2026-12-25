@@ -78,12 +78,14 @@ pub(crate) enum HitTarget {
     DiffFileRow(usize),
     DiffScopeToggle,
     TranscriptToggleEntry(usize),
+    TranscriptToggleFocusGroup(usize),
     TranscriptShowAll(usize),
     CodeBlockCopy(usize),
     TaskChip(usize),
     TaskFinishedToggle,
     NoticeBar,
     StatuslineContext,
+    StatuslineStats,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

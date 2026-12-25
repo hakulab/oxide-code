@@ -453,6 +453,7 @@ impl App {
                 DismissOutcome::ContinueChord => None,
             },
             CommandId::ToggleExpand
+            | CommandId::ToggleFocus
             | CommandId::ScrollUp
             | CommandId::ScrollDown
             | CommandId::PageUp
@@ -547,6 +548,11 @@ impl App {
                     state.expand.toggle_all();
                 } else {
                     self.set_expanded(!self.expanded());
+                }
+            }
+            CommandId::ToggleFocus => {
+                if !matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
+                    self.toggle_focus();
                 }
             }
             CommandId::ScrollUp => self.adjust_active_transcript_scroll(1, true),

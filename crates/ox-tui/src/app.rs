@@ -41,6 +41,7 @@ use ox_core::plugin::{PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::session::{SessionArchiveFilter, SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
+use ox_protocol::tui::TranscriptViewMode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -796,7 +797,9 @@ impl App {
 
     #[must_use]
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
+        let transcript_view = tui_config.transcript_view;
         self.apply_tui_config(tui_config);
+        self.transcript.expand.set_view(transcript_view);
         self.reload_prompt_history();
         self
     }
@@ -1048,6 +1051,30 @@ impl App {
         self.transcript.page_scroll_step()
     }
 
+    pub const fn transcript_view(&self) -> TranscriptViewMode {
+        self.transcript.expand.view()
+    }
+
+    pub fn set_transcript_view(&mut self, view: TranscriptViewMode) {
+        self.transcript.expand.set_view(view);
+        if let Some(side) = self.side_chat.as_mut() {
+            side.clear_expand_overrides();
+        }
+    }
+
+    pub fn toggle_focus(&mut self) {
+        self.transcript.expand.toggle_focus();
+        if let Some(side) = self.side_chat.as_mut() {
+            side.clear_expand_overrides();
+        }
+    }
+
+    pub(crate) fn toggle_focus_group(&mut self, anchor: usize) {
+        if anchor < self.transcript.entries.len() {
+            self.transcript.expand.toggle_group(anchor);
+        }
+    }
+
     pub const fn expanded(&self) -> bool {
         self.transcript.expand.default_expanded()
     }
@@ -1141,6 +1168,28 @@ impl App {
 
     pub const fn session_cost_micros(&self) -> Option<i64> {
         self.usage.session_cost_micros
+    }
+
+    pub const fn set_session_cost_micros(&mut self, cost_micros: Option<i64>) {
+        self.usage.session_cost_micros = cost_micros;
+    }
+
+    pub(super) fn persist_session_cost_delta(&self, delta_micros: i64) {
+        let (Some(store), Some(session_id)) = (
+            self.session.session_store.as_ref(),
+            self.session.session_id.as_deref(),
+        ) else {
+            return;
+        };
+        if let Err(err) = with_session_store(store, |guard| {
+            guard.add_session_cost_micros(session_id, delta_micros)
+        }) {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to persist session cost delta"
+            );
+        }
     }
 
     #[expect(

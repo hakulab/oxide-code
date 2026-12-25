@@ -46,9 +46,10 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 
 ### `[tui]`
 
-| Field          | Type      | Default | Description                                                                                 |
-| -------------- | --------- | ------- | ------------------------------------------------------------------------------------------- |
-| `show_welcome` | `boolean` | `true`  | Render the ephemeral startup welcome screen in the transcript pane before the first message |
+| Field             | Type      | Default    | Description                                                                                                                                                                             |
+| ----------------- | --------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `show_welcome`    | `boolean` | `true`     | Render the ephemeral startup welcome screen in the transcript pane before the first message                                                                                             |
+| `transcript_view` | `string`  | `"normal"` | Initial transcript verbosity mode (`"focus"`, `"normal"`, or `"expanded"`). In `"focus"` mode, contiguous completed tool calls and thinking blocks collapse into clickable summary rows |
 
 When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane. It adapts to narrow or short terminals, lets you click recent sessions in the current directory to resume them, disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
 

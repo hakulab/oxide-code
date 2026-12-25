@@ -449,6 +449,18 @@ fn session_updated_at(app: &App, session_id: &str) -> Option<i64> {
     .flatten()
 }
 
+fn session_cost_micros(app: &App, session_id: &str) -> Option<i64> {
+    let store = app.session_store()?;
+    with_session_store(store, |guard| {
+        guard
+            .get_session(session_id)
+            .map_err(|err| err.to_string())
+            .map(|opt| opt.and_then(|record| record.cost_micros))
+    })
+    .ok()
+    .flatten()
+}
+
 pub(in crate::runner) fn handle_switch_session<W>(
     app: &mut App,
     session_id: &str,
@@ -459,9 +471,11 @@ where
 {
     match switch_session(session_id) {
         Ok((messages, has_summary)) => {
+            let restored_cost = session_cost_micros(app, session_id);
             app.clear_pending_compact();
             app.clear_permission_cache();
             app.reset_usage_context();
+            app.set_session_cost_micros(restored_cost);
             app.set_session_id(session_id.to_owned());
             app.replace_transcript_from_messages_with_compaction(messages, has_summary);
             sync_peer_session_metadata(app, session_id, None);
@@ -568,6 +582,7 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
                     app.set_session_id(&new_id);
                     if replace_messages {
                         app.reset_usage_context();
+                        app.set_session_cost_micros(forked.record.cost_micros);
                         app.replace_transcript_from_messages_with_compaction(messages, has_summary);
                     } else if let Some(parent_id) = forked.record.parent_session_id.as_deref() {
                         app.refresh_leading_compaction_summary(parent_id, &new_id);
