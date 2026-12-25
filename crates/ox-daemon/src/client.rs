@@ -2,9 +2,7 @@
 //! `ox daemon`.
 
 use std::collections::VecDeque;
-use std::fs::{DirBuilder, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 // ast-grep-ignore: ox-no-std-command
@@ -14,8 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use ox_jsonrpc::unix::verify_peer_uid;
 use ox_jsonrpc::{
-    LineReader, Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse,
-    RpcError, write_message,
+    LineReader, Notification as RpcNotification, ParsedFrame, Request as RpcRequest,
+    Response as RpcResponse, RpcError, write_message,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -263,21 +261,25 @@ impl DaemonClient {
         let Some(line) = self.reader.read_line().await? else {
             return Ok(None);
         };
-        if ox_jsonrpc::is_response_frame(&line) {
-            let resp: RpcResponse =
-                serde_json::from_str(&line).context("malformed JSON-RPC response from daemon")?;
-            return Ok(Some(DaemonFrame::Response(resp)));
-        }
-        let val: Value =
-            serde_json::from_str(&line).context("malformed JSON-RPC frame from daemon")?;
-        if val.get("id").is_some() {
-            let req: RpcRequest =
-                serde_json::from_value(val).context("malformed JSON-RPC request from daemon")?;
-            Ok(Some(DaemonFrame::Request(req)))
-        } else {
-            let notification: RpcNotification = serde_json::from_value(val)
-                .context("malformed JSON-RPC notification from daemon")?;
-            Ok(Some(DaemonFrame::Notification(notification)))
+        match ox_jsonrpc::parse_frame(&line) {
+            Ok(ParsedFrame::Response(resp)) => Ok(Some(DaemonFrame::Response(resp))),
+            Ok(ParsedFrame::Request(req)) => {
+                if req.id.is_some() {
+                    Ok(Some(DaemonFrame::Request(req)))
+                } else {
+                    Ok(Some(DaemonFrame::Notification(RpcNotification {
+                        jsonrpc: req.jsonrpc,
+                        method: req.method,
+                        params: req.params,
+                    })))
+                }
+            }
+            Err(err_resp) => {
+                let detail = err_resp
+                    .error
+                    .map_or_else(|| "invalid JSON-RPC frame".to_owned(), |err| err.message);
+                bail!("malformed JSON-RPC frame from daemon: {detail}");
+            }
         }
     }
 }
@@ -374,18 +376,7 @@ fn open_daemon_log_stdio() -> Stdio {
     let Some(log_path) = default_log_path() else {
         return Stdio::null();
     };
-    if let Some(parent) = log_path.parent()
-        && let Err(err) = DirBuilder::new().recursive(true).mode(0o700).create(parent)
-        && err.kind() != ErrorKind::AlreadyExists
-    {
-        return Stdio::null();
-    }
-    match OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&log_path)
-    {
+    match ox_sys::fs::open_private_append(&log_path) {
         Ok(file) => Stdio::from(file),
         Err(_) => Stdio::null(),
     }

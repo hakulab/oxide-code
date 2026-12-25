@@ -412,6 +412,7 @@ async fn run_compaction(
         model: &config.model,
         cwd: &runtime.tool_ctx.cwd,
         trusted: runtime.tool_ctx.trusted.unwrap_or(false),
+        session_id: session_id.as_deref(),
         config: &config.compaction,
         skills: &runtime.skills,
         pinned_skills,

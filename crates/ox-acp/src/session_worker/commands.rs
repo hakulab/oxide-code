@@ -713,6 +713,7 @@ impl SessionWorker {
         });
         match result {
             Ok(outcome) => {
+                self.event_bus.set_committed_messages(self.messages.clone());
                 self.latest_context_tokens = 0;
                 let summary_chars = outcome.summary.chars().count();
                 let before = outcome.before_messages;

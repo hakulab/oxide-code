@@ -134,7 +134,7 @@ where
             model: None,
             reasoning_effort: None,
             max_tokens,
-            session_id: None,
+            session_id: compact.session_id.clone(),
             timeout_ms: None,
         },
     )

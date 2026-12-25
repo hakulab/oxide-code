@@ -533,22 +533,33 @@ impl AttachedClientRouter {
         }
 
         if !any_written {
-            if matches!(self.detached_policy, DetachedPermissionPolicy::Deny) {
+            let should_deny = {
+                let mut guard = lock_unpoisoned(&self.state);
+                let Some(entry) = guard.pending_permissions.get_mut(&req_id) else {
+                    return Ok(Some(req_id));
+                };
+                if entry.delivered_to.is_empty() {
+                    match self.detached_policy {
+                        DetachedPermissionPolicy::Deny => true,
+                        DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
+                            if entry.timeout_task.is_none() {
+                                entry.timeout_task = Some(spawn_permission_timeout(
+                                    Arc::clone(self),
+                                    req_id.clone(),
+                                    dur,
+                                ));
+                            }
+                            false
+                        }
+                        DetachedPermissionPolicy::ParkWithTimeout(_) => false,
+                    }
+                } else {
+                    false
+                }
+            };
+            if should_deny {
                 self.deny_permission(&req_id).await;
                 return Err(());
-            }
-            if let DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) = self.detached_policy
-                && !dur.is_zero()
-                && let Some(entry) = lock_unpoisoned(&self.state)
-                    .pending_permissions
-                    .get_mut(&req_id)
-                && entry.timeout_task.is_none()
-            {
-                entry.timeout_task = Some(spawn_permission_timeout(
-                    Arc::clone(self),
-                    req_id.clone(),
-                    dur,
-                ));
             }
         }
 
@@ -777,25 +788,33 @@ impl AttachedClientRouter {
             }
         }
         if !any_written {
-            match self.detached_policy {
-                DetachedPermissionPolicy::Deny => {
-                    self.cancel_elicitation(req_id).await;
-                    return false;
-                }
-                DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
-                    if let Some(entry) = lock_unpoisoned(&self.state)
-                        .pending_elicitations
-                        .get_mut(req_id)
-                        && entry.timeout_task.is_none()
-                    {
-                        entry.timeout_task = Some(spawn_elicitation_timeout(
-                            Arc::clone(self),
-                            req_id.to_owned(),
-                            dur,
-                        ));
+            let should_cancel = {
+                let mut guard = lock_unpoisoned(&self.state);
+                let Some(entry) = guard.pending_elicitations.get_mut(req_id) else {
+                    return true;
+                };
+                if entry.delivered_to.is_empty() {
+                    match self.detached_policy {
+                        DetachedPermissionPolicy::Deny => true,
+                        DetachedPermissionPolicy::ParkWithTimeout(Some(dur)) if !dur.is_zero() => {
+                            if entry.timeout_task.is_none() {
+                                entry.timeout_task = Some(spawn_elicitation_timeout(
+                                    Arc::clone(self),
+                                    req_id.to_owned(),
+                                    dur,
+                                ));
+                            }
+                            false
+                        }
+                        DetachedPermissionPolicy::ParkWithTimeout(_) => false,
                     }
+                } else {
+                    false
                 }
-                DetachedPermissionPolicy::ParkWithTimeout(_) => {}
+            };
+            if should_cancel {
+                self.cancel_elicitation(req_id).await;
+                return false;
             }
         }
         true
@@ -1586,5 +1605,63 @@ mod tests {
             parse_elicitation_outcome(&json!({ "action": "unknown" })),
             Err(ElicitationError::Transport(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn broadcast_permission_does_not_deny_when_concurrent_client_attaches() {
+        let router = new_router(DetachedPermissionPolicy::Deny);
+        let caps = AcpClientCapabilities::default();
+
+        // Client 1 has a full capacity-1 outbound channel so send_request blocks until dropped.
+        let (w1, rx1, _c1) = OutboundWriter::channel_with_capacity(1);
+        assert_eq!(
+            w1.try_send_line("{\"filler\":1}".to_owned()),
+            crate::writer::TrySendStatus::Sent
+        );
+        router.attach(1, AttachMode::Interactive, w1, caps).await;
+
+        let (perm_handler, mut perm_rx) = permission_channel();
+        let check_task = tokio::spawn(async move {
+            perm_handler
+                .check(&PermissionRequest {
+                    tool_name: "bash",
+                    arguments: &json!({}),
+                    tool_call_id: None,
+                    summary: Some("bash"),
+                    reason: Some("test"),
+                    read_only: Some(false),
+                })
+                .await
+        });
+        let pending = perm_rx.recv().await.expect("pending perm");
+
+        let r_clone = Arc::clone(&router);
+        let req_task = tokio::spawn(async move {
+            r_clone
+                .request_permission(pending, Path::new("/work"), true)
+                .await
+        });
+        tokio::task::yield_now().await;
+
+        // Client 2 attaches concurrently and receives the pending permission while client 1 fails.
+        let (w2, mut rx2, _c2) = OutboundWriter::channel();
+        router.attach(2, AttachMode::Interactive, w2, caps).await;
+        let delivered_frame: Value =
+            serde_json::from_str(&rx2.recv().await.expect("client 2 receives prompt"))
+                .expect("json");
+        let req_id = delivered_frame["id"].as_str().expect("req id").to_owned();
+
+        // Close client 1's receiver so broadcast_permission_request observes any_written == false.
+        drop(rx1);
+        let req_res = req_task.await.expect("join req_task");
+        assert_eq!(req_res, Ok(Some(req_id.clone())));
+
+        // Client 2 can still approve the permission.
+        let allow_resp = RpcResponse::ok(
+            json!(req_id),
+            json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+        );
+        assert!(router.resolve_permission_response(2, &allow_resp).await);
+        assert_eq!(check_task.await.expect("join"), PermissionDecision::Allow);
     }
 }

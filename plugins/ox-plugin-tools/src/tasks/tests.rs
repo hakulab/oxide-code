@@ -413,6 +413,7 @@ async fn run_adopted_task(
                 command,
                 description: None,
                 timeout_secs: None,
+                session_id: None,
                 agent_id: None,
                 sandbox,
                 notifications: None,

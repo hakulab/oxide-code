@@ -1570,6 +1570,7 @@ mod tests {
                 description: None,
                 agent_id: None,
                 output_path: None,
+                session_id: None,
             },
             now,
         );
@@ -1584,6 +1585,7 @@ mod tests {
                 description: None,
                 agent_id: None,
                 output_path: None,
+                session_id: None,
             },
             now,
         );
@@ -1633,6 +1635,7 @@ mod tests {
                 description: None,
                 agent_id: None,
                 output_path: None,
+                session_id: None,
             },
         });
         assert!(app.open_task_preview(0));

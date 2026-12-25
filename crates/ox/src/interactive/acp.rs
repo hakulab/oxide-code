@@ -34,8 +34,8 @@ use crate::runtime::{
 use crate::sessions::open_shared_session_store;
 use crate::workspace::{
     AcpSessionPluginRefresher, AcpSessionPluginRefresherInputs, BuildAgentInputs, PluginChannels,
-    ResolveWorkspaceOptions, SessionContextUpdate, SessionToolOverlay, SubagentWiring,
-    WorkspacePlugins, WorkspaceRuntime, build_attachment_resolver,
+    ResolveWorkspaceOptions, SessionCallbackSet, SessionContextUpdate, SessionToolOverlay,
+    SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_attachment_resolver,
     build_tool_registry_with_overlay, collect_plugin_prompt_sections_by_plugin, discover_skills,
     flatten_plugin_prompt_sections, resolve_initial_session_mode, resolve_official_plugin_binary,
     resolve_workspace_trust, shutdown_plugins, spawn_single_plugin,
@@ -46,11 +46,10 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
         crate::daemon::load_daemon_config(acp.workspace.provider.config.as_deref())?;
     let use_daemon = acp.daemon || (daemon_config.enabled && !acp.no_daemon);
     if use_daemon {
-        if acp.workspace.mode.is_some() {
-            bail!(
-                "--mode cannot override the ACP daemon session mode (pass --no-daemon to run standalone)"
-            );
-        }
+        crate::daemon::validate_daemon_workspace_overrides(
+            &acp.workspace,
+            crate::daemon::DaemonOverrideMode::AcpBridge,
+        )?;
 
         let socket_path = ox_daemon::resolve_socket_path(
             acp.socket.as_deref(),
@@ -61,6 +60,7 @@ pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
             acp.workspace.provider.config.as_deref(),
             acp.session.session_db.as_deref(),
             acp.session.no_session,
+            acp.workspace.trust,
         )
         .await;
     }
@@ -170,18 +170,22 @@ struct WrapSessionInputs {
     session_mcp_client: Option<Arc<PluginClient>>,
     is_trusted: bool,
     session_id: String,
-    extra_host_callback: Option<Arc<crate::workspace::WorkspaceHostCallback>>,
+    host_callbacks: SessionCallbackSet,
 }
 
 impl AcpSessionFactory {
     pub(crate) async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
-        self.create_session_with_extra_callback(req, None).await
+        self.create_session_with_callbacks(
+            req,
+            SessionCallbackSet::single(Arc::clone(&self.plugins.host_callback)),
+        )
+        .await
     }
 
-    pub(crate) async fn create_session_with_extra_callback(
+    pub(crate) async fn create_session_with_callbacks(
         &self,
         req: AcpSessionRequest,
-        extra_host_callback: Option<Arc<crate::workspace::WorkspaceHostCallback>>,
+        host_callbacks: SessionCallbackSet,
     ) -> Result<AcpSession> {
         let workdir = match req.cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
@@ -267,7 +271,7 @@ impl AcpSessionFactory {
                     mailbox: Some(assembly.mailbox),
                     team: Some(Arc::clone(&assembly.team)),
                     session_store: self.session_store.clone(),
-                    host_callback: Arc::clone(&self.plugins.host_callback),
+                    host_callbacks: host_callbacks.clone(),
                     clients: self.plugins.clients.clone(),
                     cached_sections: prompt_sections_by_plugin,
                     session_overlay,
@@ -285,7 +289,7 @@ impl AcpSessionFactory {
             session_mcp_client,
             is_trusted,
             session_id: req.session_id,
-            extra_host_callback,
+            host_callbacks,
         }))
     }
 
@@ -496,9 +500,11 @@ impl AcpSessionFactory {
         let session_context = SessionContextUpdate {
             workdir: assembly.workdir.clone(),
             trusted: Some(is_trusted),
+            hooks: self.plugins.hook_runner.clone(),
             tools: Arc::clone(&tools),
             base_spawner: spawner,
             team: Some(Arc::clone(&assembly.team)),
+            mailbox: Some(Arc::clone(&assembly.mailbox)),
             subagent_permission_handler: Some(Arc::clone(&assembly.subagent_permission_handler)),
             session_mode: Arc::clone(&assembly.session_mode),
             wire: Arc::clone(&self.ws.wire),
@@ -552,7 +558,7 @@ impl AcpSessionFactory {
             session_mcp_client,
             is_trusted,
             session_id,
-            extra_host_callback,
+            host_callbacks,
         } = inputs;
         let doctor_args = DoctorArgs {
             config: self.explicit_config.clone(),
@@ -563,52 +569,28 @@ impl AcpSessionFactory {
             json: false,
         };
 
-        if let Some(extra_cb) = &extra_host_callback {
-            extra_cb.register_session(
-                session_id.clone(),
-                session_context.clone(),
-                Arc::clone(&permission_handler),
-            );
-        }
-        self.plugins.host_callback.register_session(
-            session_id.clone(),
-            session_context,
-            permission_handler,
-        );
+        host_callbacks.register_session(&session_id, &session_context, &permission_handler);
         agent.set_session_id(&session_id);
 
-        let model_host_callback = Arc::clone(&self.plugins.host_callback);
-        let extra_model_callback = extra_host_callback.clone();
+        let model_callbacks = host_callbacks.clone();
         let model_session_id = session_id.clone();
-        let unregister_host_callback = Arc::clone(&self.plugins.host_callback);
-        let extra_unregister_callback = extra_host_callback;
 
         let mut session = AcpSession::new(agent)
             .with_model_resolver(config_model_resolver)
             .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
             .with_team(team, team_event_rx)
             .with_on_model_change(move |target| {
-                model_host_callback.set_model_for_session(
+                model_callbacks.set_model_for_session(
                     &model_session_id,
-                    Arc::clone(&target.wire),
-                    target.model.clone(),
+                    &target.wire,
+                    &target.model,
                 );
-                if let Some(extra_cb) = &extra_model_callback {
-                    extra_cb.set_model_for_session(
-                        &model_session_id,
-                        Arc::clone(&target.wire),
-                        target.model.clone(),
-                    );
-                }
             })
             .with_on_plugin_manifest_refresh(move |agent, plugin_name, refreshed_sections| {
                 plugin_refresher.refresh(agent, plugin_name, refreshed_sections);
             })
             .with_on_drop(move || {
-                unregister_host_callback.unregister_session(&session_id);
-                if let Some(extra_cb) = &extra_unregister_callback {
-                    extra_cb.unregister_session(&session_id);
-                }
+                host_callbacks.unregister_session(&session_id);
             });
 
         if let Some(mcp_client) = session_mcp_client {

@@ -780,9 +780,11 @@ async fn workspace_host_callback_invoke_tool_rejects_disallowed_invoke_subagent(
         SessionContextUpdate {
             workdir: dir.path().to_path_buf(),
             trusted: Some(true),
+            hooks: ox_core::hooks::HookRunner::default(),
             tools: Arc::new(ToolRegistry::new()),
             base_spawner: spawner,
             team: None,
+            mailbox: None,
             subagent_permission_handler: None,
             session_mode: Arc::new(RwLock::new(SessionMode::Yolo)),
             wire: Arc::clone(&wire) as Arc<dyn Wire>,
@@ -983,9 +985,11 @@ fn register_test_session(
         SessionContextUpdate {
             workdir,
             trusted: Some(true),
+            hooks: ox_core::hooks::HookRunner::default(),
             tools,
             base_spawner: spawner,
             team: None,
+            mailbox: None,
             subagent_permission_handler: None,
             session_mode: Arc::new(RwLock::new(mode)),
             wire,
@@ -1194,4 +1198,87 @@ async fn invoke_with_mid_hook_tool_swap(
         )
         .await
         .expect("invoke_tool should return response")
+}
+
+#[tokio::test]
+async fn per_session_hooks_isolate_ask_permission_and_update_on_set_tools_for_session() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+
+    let deny_hook_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            hooks: vec![PluginHookSubscription {
+                event: HookEvent::PermissionRequest,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Block,
+            }],
+            ..PluginManifest::new("ox-plugin-session-guard", "0.1.0")
+        })
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({
+                "hookSpecificOutput": {
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": "blocked by session hook"
+                }
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect deny hook plugin"),
+    );
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let tools = Arc::new(ToolRegistry::new());
+    let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::clone(&tools), TEST_MODEL.to_owned());
+    callback.register_session(
+        "session-hooks".to_owned(),
+        SessionContextUpdate {
+            workdir: dir.path().to_path_buf(),
+            trusted: Some(true),
+            hooks: HookRunner::default().with_plugins(vec![deny_hook_plugin]),
+            tools: Arc::clone(&tools),
+            base_spawner: spawner.clone(),
+            team: None,
+            mailbox: None,
+            subagent_permission_handler: None,
+            session_mode: Arc::new(RwLock::new(SessionMode::Auto)),
+            wire,
+            model: TEST_MODEL.to_owned(),
+            model_resolver: None,
+        },
+        Arc::new(CountingCallbackHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::new(AtomicUsize::new(0)),
+        }),
+    );
+
+    // Session-scoped hook denies bash permission even though default state has no hooks.
+    let denied = callback
+        .handle_request(
+            HOST_METHOD_ASK_PERMISSION,
+            json!({
+                "tool_name": "bash",
+                "arguments": { "command": "rm -rf /" },
+                "session_id": "session-hooks"
+            }),
+        )
+        .await
+        .expect("ask_permission response");
+    assert_eq!(denied["decision"], json!("deny"));
+    assert_eq!(denied["reason"], json!("blocked by session hook"));
+
+    // Replacing hooks via set_tools_for_session updates the session entry even when not current.
+    callback.set_tools_for_session("session-hooks", HookRunner::default(), tools, spawner);
+    let allowed = callback
+        .handle_request(
+            HOST_METHOD_ASK_PERMISSION,
+            json!({
+                "tool_name": "bash",
+                "arguments": { "command": "echo ok" },
+                "session_id": "session-hooks"
+            }),
+        )
+        .await
+        .expect("ask_permission after hook update");
+    assert_eq!(allowed["decision"], json!("allow"));
 }

@@ -30,7 +30,7 @@ use ox_sys::sync::write_unpoisoned;
 use tokio::sync::mpsc;
 
 use self::callback::ReloadedRuntimeUpdate;
-pub(crate) use self::callback::{SessionContextUpdate, WorkspaceHostCallback};
+pub(crate) use self::callback::{SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback};
 pub(crate) use self::plugins::{
     PluginDiscoveryContext, PluginSpawnInputs, SessionToolOverlay, SubagentWiring,
     build_attachment_resolver, build_tool_registry_with_overlay,
@@ -162,7 +162,7 @@ pub(crate) struct AcpSessionPluginRefresherInputs {
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) team: Option<Arc<TeamHandle>>,
     pub(crate) session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
-    pub(crate) host_callback: Arc<WorkspaceHostCallback>,
+    pub(crate) host_callbacks: SessionCallbackSet,
     pub(crate) clients: Vec<Arc<PluginClient>>,
     pub(crate) cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
     pub(crate) session_overlay: SessionToolOverlay,
@@ -181,7 +181,7 @@ pub(crate) struct AcpSessionPluginRefresher {
     mailbox: Option<Arc<AgentMailbox>>,
     team: Option<Arc<TeamHandle>>,
     session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
-    host_callback: Arc<WorkspaceHostCallback>,
+    host_callbacks: SessionCallbackSet,
     clients: Vec<Arc<PluginClient>>,
     cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
     session_overlay: SessionToolOverlay,
@@ -253,12 +253,8 @@ impl AcpSessionPluginRefresher {
                 team: self.team.clone(),
             },
         );
-        self.host_callback.set_tools_for_session(
-            &self.session_id,
-            hook_runner.clone(),
-            Arc::clone(&tools),
-            spawner,
-        );
+        self.host_callbacks
+            .set_tools_for_session(&self.session_id, &hook_runner, &tools, &spawner);
 
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
@@ -772,7 +768,7 @@ impl WorkspaceRuntime {
             mailbox: inputs.mailbox,
             team: inputs.team,
             session_store: inputs.session_store,
-            host_callback: inputs.host_callback,
+            host_callbacks: inputs.host_callbacks,
             clients: inputs.clients,
             cached_sections: inputs.cached_sections,
             session_overlay: inputs.session_overlay,
@@ -936,7 +932,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        AcpSessionPluginRefresher, SessionContextUpdate, WorkspaceHostCallback,
+        AcpSessionPluginRefresher, SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback,
         resolve_workspace_trust_in_store,
     };
 
@@ -1180,12 +1176,14 @@ mod tests {
                 SessionContextUpdate {
                     workdir: dir.to_path_buf(),
                     trusted: Some(true),
+                    hooks: ox_core::hooks::HookRunner::default(),
                     wire: Arc::clone(&wire),
                     model: TEST_MODEL.to_owned(),
                     model_resolver: Some(Arc::clone(&model_resolver)),
                     tools: Arc::clone(&empty_tools),
                     base_spawner: base_spawner.clone(),
                     team: None,
+                    mailbox: None,
                     subagent_permission_handler: None,
                     session_mode: Arc::clone(&session_mode),
                 },
@@ -1226,7 +1224,7 @@ mod tests {
             mailbox: None,
             team: None,
             session_store: None,
-            host_callback: Arc::clone(&host_callback),
+            host_callbacks: SessionCallbackSet::single(Arc::clone(&host_callback)),
             clients: vec![Arc::clone(&dyn_client), Arc::clone(&static_client)],
             cached_sections,
             session_overlay: super::SessionToolOverlay::default(),

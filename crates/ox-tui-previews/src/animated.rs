@@ -524,6 +524,7 @@ fn seed_task_strip_tasks(app: &mut App) {
                 description: Some("cargo clippy --all-targets -- -D warnings".to_owned()),
                 output_path: None,
                 agent_id: None,
+                session_id: None,
             },
         },
         t_plugin,

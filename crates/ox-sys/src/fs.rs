@@ -183,6 +183,37 @@ pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Opens or creates a private (`0o600`) regular file for appending without following symlinks
+/// (`O_NOFOLLOW`), creating missing parent directories with mode `0o700` and tightening
+/// permissions on the open file descriptor when needed.
+pub fn open_private_append(path: &Path) -> io::Result<File> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} must be a regular file", path.display()),
+        ));
+    }
+    if (meta.permissions().mode() & 0o777) != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 /// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC` and returns `Ok(Some(file))` only if it
 /// refers to a regular file.
 ///

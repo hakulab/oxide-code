@@ -486,8 +486,8 @@ impl Tool for AcpBashOutputTool {
         }
     }
 
-    async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let args: BashOutputArgs = serde_json::from_value(args.clone())
+    async fn execute(&self, ctx: &ToolContext, raw_args: Value) -> Result<ToolOutput, ToolError> {
+        let args: BashOutputArgs = serde_json::from_value(raw_args.clone())
             .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         let task_id = args.task_id.trim();
         if task_id.is_empty() {
@@ -513,16 +513,7 @@ impl Tool for AcpBashOutputTool {
                 )));
             }
             if let Some(fallback) = self.registry.router().fallback_tool("bash_output") {
-                return fallback
-                    .execute(
-                        ctx,
-                        serde_json::json!({
-                            "task_id": args.task_id,
-                            "tail_lines": args.tail_lines,
-                            "wait_secs": args.wait_secs,
-                        }),
-                    )
-                    .await;
+                return fallback.execute(ctx, raw_args).await;
             }
             return Err(ToolError::PreconditionFailed(format!(
                 "unknown background task: {task_id}"

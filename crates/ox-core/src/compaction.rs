@@ -608,6 +608,7 @@ pub(crate) struct CompactRequest<'a> {
     pub(crate) model: &'a str,
     pub(crate) cwd: &'a Path,
     pub(crate) trusted: bool,
+    pub(crate) session_id: Option<&'a str>,
     pub(crate) config: &'a CompactionConfig,
     pub(crate) skills: &'a SkillRegistry,
     pub(crate) pinned_skills: &'a [String],
@@ -680,6 +681,7 @@ pub(crate) async fn compact_messages(
         prompt_file: req.config.prompt_file.clone(),
         prompt_override: req.config.prompt.clone(),
         prompt_append,
+        session_id: req.session_id.map(ToOwned::to_owned),
     };
 
     let result = compactor.compact(&params).await?;

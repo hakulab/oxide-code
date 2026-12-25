@@ -1371,7 +1371,7 @@ mod tests {
         assert!(matches!(
             stop.command,
             Some(Command::Daemon {
-                action: DaemonCommand::Stop { force: true },
+                action: DaemonCommand::Stop { force: true, .. },
                 ..
             })
         ));
@@ -1381,7 +1381,7 @@ mod tests {
         assert!(matches!(
             status.command,
             Some(Command::Daemon {
-                action: DaemonCommand::Status { json: true },
+                action: DaemonCommand::Status { json: true, .. },
                 ..
             })
         ));

@@ -1,7 +1,7 @@
 //! Multi-client ACP session host supporting concurrent attachments, event replay, permission
 //! arbitration, and dynamic client capability routing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,7 @@ use ox_core::session::{
     SessionStore, generate_session_id,
 };
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, LineReader, Request as RpcRequest, Response as RpcResponse, RpcError,
+    CANCEL_REQUEST_METHOD, LineReader, ParsedFrame, Response as RpcResponse, RpcError,
 };
 use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
@@ -48,7 +48,7 @@ use crate::session_worker::{
     QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta, SessionWorkerInit,
     spawn_session_worker,
 };
-use crate::writer::{OutboundWriter, WriteStatus, run_writer_loop};
+use crate::writer::{OutboundWriter, WriteStatus, parse_required_params, run_writer_loop};
 use crate::{ACP_CANCEL_REQUEST_METHOD, AcpMcpServer, AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
@@ -228,8 +228,35 @@ struct HostedSession {
 struct HostState {
     sessions: HashMap<String, HostedSession>,
     closing_tasks: HashMap<String, Vec<JoinHandle<()>>>,
-    /// Maps each connected `ClientId` to the set of `session_id`s it is currently attached to.
-    client_attachments: HashMap<ClientId, HashSet<String>>,
+    /// Maps each connected `ClientId` to the `session_id`s and modes it is currently attached to.
+    client_attachments: HashMap<ClientId, HashMap<String, AttachMode>>,
+}
+
+enum SessionMutationAccess {
+    UnknownSession,
+    Allowed,
+    Denied(RpcError),
+}
+
+fn check_session_mutation_access(
+    guard: &HostState,
+    client_id: ClientId,
+    session_id: &str,
+) -> SessionMutationAccess {
+    if !guard.sessions.contains_key(session_id) {
+        return SessionMutationAccess::UnknownSession;
+    }
+    if guard
+        .client_attachments
+        .get(&client_id)
+        .and_then(|attached| attached.get(session_id))
+        == Some(&AttachMode::Observer)
+    {
+        return SessionMutationAccess::Denied(RpcError::invalid_request(format!(
+            "observer clients cannot mutate session `{session_id}`"
+        )));
+    }
+    SessionMutationAccess::Allowed
 }
 
 pub(crate) struct AttachClientArgs<'a> {
@@ -422,7 +449,7 @@ impl SessionHost {
             ));
         }
 
-        self.record_attached_session(client_id, session_id, &event_bus)?;
+        self.record_attached_session(client_id, session_id, mode, &event_bus)?;
 
         if mode == AttachMode::Interactive {
             let rpc = ClientRpcHandle::new(
@@ -467,6 +494,7 @@ impl SessionHost {
         &self,
         client_id: ClientId,
         session_id: &str,
+        mode: AttachMode,
         event_bus: &Arc<SessionEventBus>,
     ) -> std::result::Result<(), RpcError> {
         let mut guard = lock_unpoisoned(&self.state);
@@ -484,7 +512,7 @@ impl SessionHost {
             .client_attachments
             .entry(client_id)
             .or_default()
-            .insert(session_id.to_owned());
+            .insert(session_id.to_owned(), mode);
         Ok(())
     }
 
@@ -509,23 +537,37 @@ impl SessionHost {
                 }
                 Ok("delta")
             }
-            ReplayStrategy::Snapshot { in_flight_frames } => {
-                if let Some(store) = &self.config.session_store {
-                    let messages = lock_unpoisoned(store)
-                        .load_hydrated_active_messages(session_id)
-                        .unwrap_or_default();
+            ReplayStrategy::Snapshot {
+                committed_messages,
+                in_flight_frames,
+            } => {
+                if !committed_messages.is_empty() {
                     let (tools, workdir) = {
                         let meta = lock_unpoisoned(runtime_meta);
                         (Arc::clone(&meta.tools), meta.workdir.clone())
                     };
-                    if let Ok(WriteStatus::Closed) =
-                        replay_session_history(writer, session_id, &tools, &workdir, &messages)
-                            .await
+                    match replay_session_history(
+                        writer,
+                        session_id,
+                        &tools,
+                        &workdir,
+                        &committed_messages,
+                    )
+                    .await
                     {
-                        event_bus.unsubscribe(client_id);
-                        return Err(RpcError::internal_error(
-                            "client stream closed during snapshot replay",
-                        ));
+                        Ok(WriteStatus::Written) => {}
+                        Ok(WriteStatus::Closed) => {
+                            event_bus.unsubscribe(client_id);
+                            return Err(RpcError::internal_error(
+                                "client stream closed during snapshot replay",
+                            ));
+                        }
+                        Err(err) => {
+                            event_bus.unsubscribe(client_id);
+                            return Err(RpcError::internal_error(format!(
+                                "failed to replay session snapshot: {err}"
+                            )));
+                        }
                     }
                 }
                 for (_, frame) in in_flight_frames {
@@ -583,7 +625,7 @@ impl SessionHost {
                 .remove(&client_id)
                 .unwrap_or_default();
             session_ids
-                .into_iter()
+                .into_keys()
                 .filter_map(|sid| {
                     guard.sessions.get(&sid).map(|hosted| {
                         (
@@ -619,7 +661,7 @@ impl SessionHost {
         let client_id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
         lock_unpoisoned(&self.state)
             .client_attachments
-            .insert(client_id, HashSet::new());
+            .insert(client_id, HashMap::new());
 
         let (outbound, out_rx, output_closed) = OutboundWriter::channel();
         let conn = ClientConnection {
@@ -689,6 +731,13 @@ struct ClientConnection<R> {
     plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<ox_core::plugin::PluginLifecycleEvent>>,
 }
 
+impl<R> Drop for ClientConnection<R> {
+    fn drop(&mut self) {
+        self.client_rpc.cancel_all();
+        self.host.detach_client_all(self.client_id);
+    }
+}
+
 impl<R: AsyncRead + Unpin> ClientConnection<R> {
     async fn run(mut self) -> Result<()> {
         let mut shutdown_id = None;
@@ -751,13 +800,16 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     }
 
     async fn handle_line(&mut self, line: &str) -> Result<DispatchOutcome> {
-        if ox_jsonrpc::is_response_frame(line) {
-            self.handle_client_response(line).await;
-            return Ok(DispatchOutcome::Continue);
-        }
-
-        let Some(req) = self.parse_request(line).await? else {
-            return Ok(DispatchOutcome::Continue);
+        let req = match ox_jsonrpc::parse_frame(line) {
+            Ok(ParsedFrame::Response(resp)) => {
+                self.handle_client_response(resp).await;
+                return Ok(DispatchOutcome::Continue);
+            }
+            Ok(ParsedFrame::Request(req)) => req,
+            Err(err_resp) => {
+                _ = self.writer.send_wire(&err_resp).await?;
+                return Ok(DispatchOutcome::Continue);
+            }
         };
 
         match req.method.as_str() {
@@ -810,60 +862,53 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         Ok(DispatchOutcome::Continue)
     }
 
-    async fn handle_client_response(&self, line: &str) {
-        match serde_json::from_str::<RpcResponse>(line) {
-            Ok(resp) => {
-                if resp
-                    .id
-                    .as_str()
-                    .is_some_and(|id_str| id_str.starts_with(CLIENT_RPC_ID_PREFIX))
-                {
-                    let id = resp.id.clone();
-                    if !self.client_rpc.resolve(resp) {
-                        tracing::debug!(id = %id, "ignoring unmatched client RPC response");
-                    }
-                    return;
-                }
-                if resp
-                    .id
-                    .as_str()
-                    .is_some_and(|id_str| id_str.starts_with(PERMISSION_RPC_ID_PREFIX))
-                {
-                    let routers = self.attached_client_routers();
-                    for router in routers {
-                        if router
-                            .resolve_permission_response(self.client_id, &resp)
-                            .await
-                        {
-                            return;
-                        }
-                    }
-                    tracing::debug!(id = %resp.id, "ignoring unmatched permission response");
-                    return;
-                }
-                if resp
-                    .id
-                    .as_str()
-                    .is_some_and(|id_str| id_str.starts_with(ELICITATION_RPC_ID_PREFIX))
-                {
-                    let routers = self.attached_client_routers();
-                    for router in routers {
-                        if router
-                            .resolve_elicitation_response(self.client_id, &resp)
-                            .await
-                        {
-                            return;
-                        }
-                    }
-                    tracing::debug!(id = %resp.id, "ignoring unmatched elicitation response");
-                    return;
-                }
-                tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
+    async fn handle_client_response(&self, resp: RpcResponse) {
+        if resp
+            .id
+            .as_str()
+            .is_some_and(|id_str| id_str.starts_with(CLIENT_RPC_ID_PREFIX))
+        {
+            let id = resp.id.clone();
+            if !self.client_rpc.resolve(resp) {
+                tracing::debug!(id = %id, "ignoring unmatched client RPC response");
             }
-            Err(err) => {
-                tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
-            }
+            return;
         }
+        if resp
+            .id
+            .as_str()
+            .is_some_and(|id_str| id_str.starts_with(PERMISSION_RPC_ID_PREFIX))
+        {
+            let routers = self.attached_client_routers();
+            for router in routers {
+                if router
+                    .resolve_permission_response(self.client_id, &resp)
+                    .await
+                {
+                    return;
+                }
+            }
+            tracing::debug!(id = %resp.id, "ignoring unmatched permission response");
+            return;
+        }
+        if resp
+            .id
+            .as_str()
+            .is_some_and(|id_str| id_str.starts_with(ELICITATION_RPC_ID_PREFIX))
+        {
+            let routers = self.attached_client_routers();
+            for router in routers {
+                if router
+                    .resolve_elicitation_response(self.client_id, &resp)
+                    .await
+                {
+                    return;
+                }
+            }
+            tracing::debug!(id = %resp.id, "ignoring unmatched elicitation response");
+            return;
+        }
+        tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
     }
 
     fn attached_client_routers(&self) -> Vec<Arc<AttachedClientRouter>> {
@@ -872,7 +917,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             return Vec::new();
         };
         attached
-            .iter()
+            .keys()
             .filter_map(|sid| {
                 guard
                     .sessions
@@ -1242,23 +1287,36 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         let hosted = {
             let mut guard = lock_unpoisoned(&self.host.state);
-            let hosted = guard.sessions.remove(&parsed.session_id);
-            for set in guard.client_attachments.values_mut() {
-                set.remove(&parsed.session_id);
+            match check_session_mutation_access(&guard, self.client_id, &parsed.session_id) {
+                SessionMutationAccess::Allowed => {
+                    let hosted = guard.sessions.remove(&parsed.session_id);
+                    for attached in guard.client_attachments.values_mut() {
+                        attached.remove(&parsed.session_id);
+                    }
+                    Ok(hosted)
+                }
+                SessionMutationAccess::UnknownSession => Ok(None),
+                SessionMutationAccess::Denied(err) => Err(err),
             }
-            hosted
         };
 
-        let Some(hosted) = hosted else {
-            let session_id = &parsed.session_id;
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
-                )
-                .await?;
-            return Ok(());
+        let hosted = match hosted {
+            Ok(Some(hosted)) => hosted,
+            Ok(None) => {
+                let session_id = &parsed.session_id;
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+            Err(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
         };
 
         let cmd = SessionCommand::Close {
@@ -1534,6 +1592,9 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             self.host.config.emit_seq_meta,
             self.host.config.single_connection_mode,
         ));
+        if !messages.is_empty() {
+            event_bus.set_committed_messages(messages.clone());
+        }
         let drop_on_full = !self.host.config.single_connection_mode;
         event_bus.subscribe_live(self.client_id, self.writer.clone(), drop_on_full);
 
@@ -1592,7 +1653,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 .client_attachments
                 .entry(self.client_id)
                 .or_default()
-                .insert(session_id.clone());
+                .insert(session_id.clone(), AttachMode::Interactive);
             guard.sessions.insert(
                 session_id.clone(),
                 HostedSession {
@@ -1753,19 +1814,27 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             return Ok(());
         };
 
-        if !lock_unpoisoned(&self.host.state)
-            .sessions
-            .contains_key(&parsed.session_id)
-        {
-            let session_id = &parsed.session_id;
-            _ = self
-                .writer
-                .send_error(
-                    id,
-                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
-                )
-                .await?;
-            return Ok(());
+        let access = {
+            let guard = lock_unpoisoned(&self.host.state);
+            check_session_mutation_access(&guard, self.client_id, &parsed.session_id)
+        };
+        match access {
+            SessionMutationAccess::Allowed => {}
+            SessionMutationAccess::UnknownSession => {
+                let session_id = &parsed.session_id;
+                _ = self
+                    .writer
+                    .send_error(
+                        id,
+                        RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+            SessionMutationAccess::Denied(err) => {
+                _ = self.writer.send_error(id, err).await?;
+                return Ok(());
+            }
         }
 
         let content = match parsed
@@ -1883,7 +1952,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
         let guard = lock_unpoisoned(&self.host.state);
         if let Some(attached) = guard.client_attachments.get(&self.client_id) {
-            for sid in attached {
+            for (sid, &mode) in attached {
+                if mode != AttachMode::Interactive {
+                    continue;
+                }
                 if let Some(hosted) = guard.sessions.get(sid) {
                     _ = hosted.handle.cmd_tx.send(SessionCommand::CancelRequest {
                         client_id: self.client_id,
@@ -1902,20 +1974,29 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         cmd: SessionCommand,
         unknown_err: fn(String) -> RpcError,
     ) -> Result<()> {
-        let sent = {
+        let outcome = {
             let guard = lock_unpoisoned(&self.host.state);
-            guard
-                .sessions
-                .get(session_id)
-                .is_some_and(|hosted| hosted.handle.cmd_tx.send(cmd).is_ok())
+            match check_session_mutation_access(&guard, self.client_id, session_id) {
+                SessionMutationAccess::Allowed => {
+                    if guard
+                        .sessions
+                        .get(session_id)
+                        .is_some_and(|hosted| hosted.handle.cmd_tx.send(cmd).is_ok())
+                    {
+                        Ok(())
+                    } else {
+                        Err(unknown_err(format!("unknown session `{session_id}`")))
+                    }
+                }
+                SessionMutationAccess::UnknownSession => {
+                    Err(unknown_err(format!("unknown session `{session_id}`")))
+                }
+                SessionMutationAccess::Denied(err) => Err(err),
+            }
         };
-        if sent {
-            return Ok(());
+        if let Err(err) = outcome {
+            _ = self.writer.send_error(id, err).await?;
         }
-        _ = self
-            .writer
-            .send_error(id, unknown_err(format!("unknown session `{session_id}`")))
-            .await?;
         Ok(())
     }
 
@@ -1936,42 +2017,12 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             .await;
     }
 
-    async fn parse_request(&mut self, line: &str) -> Result<Option<RpcRequest>> {
-        match ox_jsonrpc::parse_request(line) {
-            Ok(req) => Ok(Some(req)),
-            Err(err_resp) => {
-                _ = self.writer.send_wire(&err_resp).await?;
-                Ok(None)
-            }
-        }
-    }
-
     async fn parse_params<T: DeserializeOwned>(
         &mut self,
         id: Option<&Value>,
         params: Option<Value>,
     ) -> Result<Option<T>> {
-        let Some(value) = params else {
-            _ = self
-                .writer
-                .send_error(id.cloned(), RpcError::invalid_params("missing params"))
-                .await?;
-            return Ok(None);
-        };
-
-        match serde_json::from_value(value) {
-            Ok(parsed) => Ok(Some(parsed)),
-            Err(err) => {
-                _ = self
-                    .writer
-                    .send_error(
-                        id.cloned(),
-                        RpcError::invalid_params(format!("invalid params: {err}")),
-                    )
-                    .await?;
-                Ok(None)
-            }
-        }
+        parse_required_params(&self.writer, id, params).await
     }
 }
 
@@ -2147,6 +2198,7 @@ mod tests {
     use async_trait::async_trait;
     use ox_core::session::SessionStore;
     use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
+    use ox_jsonrpc::INVALID_REQUEST;
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -2276,5 +2328,220 @@ mod tests {
         drop(writer);
         host_task.await.expect("join").expect("serve ok");
         assert_eq!(host.live_session_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn observer_clients_are_rejected_on_all_mutating_session_rpcs() {
+        let dir = TempDir::new().expect("tempdir");
+        let host = SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(SimpleFactory {
+                workdir: dir.path().to_path_buf(),
+            }),
+        );
+
+        let (mut owner_w, mut owner_r, owner_task) = spawn_test_connection(&host, None);
+        let (mut obs_w, mut obs_r, obs_task) =
+            spawn_test_connection(&host, Some(Arc::new(TestAttachHandler)));
+
+        let created = send_test_rpc(
+            &mut owner_w,
+            &mut owner_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": { "cwd": dir.path().display().to_string() }
+            }),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        let attached = send_test_rpc(
+            &mut obs_w,
+            &mut obs_r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "test/attach_observer",
+                "params": { "sessionId": session_id }
+            }),
+        )
+        .await;
+        assert!(attached.get("result").is_some());
+
+        let mutating_cases = [
+            (
+                2,
+                "session/prompt",
+                json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "hi" }] }),
+            ),
+            (
+                3,
+                "session/set_mode",
+                json!({ "sessionId": session_id, "modeId": "plan" }),
+            ),
+            (
+                4,
+                "session/set_config_option",
+                json!({ "sessionId": session_id, "configId": "model", "value": "other" }),
+            ),
+            (
+                5,
+                "_session/steering",
+                json!({ "sessionId": session_id, "prompt": [{ "type": "text", "text": "steer" }] }),
+            ),
+            (6, "session/cancel", json!({ "sessionId": session_id })),
+            (7, "session/close", json!({ "sessionId": session_id })),
+        ];
+
+        for (req_id, method, params) in mutating_cases {
+            let resp = send_test_rpc(
+                &mut obs_w,
+                &mut obs_r,
+                json!({ "jsonrpc": "2.0", "id": req_id, "method": method, "params": params }),
+            )
+            .await;
+            assert_eq!(
+                resp["error"]["code"],
+                json!(INVALID_REQUEST),
+                "observer must be rejected on {method}: {resp}"
+            );
+        }
+
+        // Session must still be live after observer attempted session/close.
+        assert_eq!(host.live_session_count(), 1);
+
+        drop(obs_w);
+        drop(owner_w);
+        obs_task.await.expect("obs join").expect("obs ok");
+        owner_task.await.expect("owner join").expect("owner ok");
+        host.shutdown_all().await;
+    }
+
+    fn spawn_test_connection(
+        host: &Arc<SessionHost>,
+        extra: Option<Arc<dyn super::ExtraMethodHandler>>,
+    ) -> (
+        tokio::io::DuplexStream,
+        BufReader<tokio::io::DuplexStream>,
+        tokio::task::JoinHandle<Result<()>>,
+    ) {
+        let (client_in, server_in) = tokio::io::duplex(64 * 1024);
+        let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+        let host = Arc::clone(host);
+        let task = tokio::spawn(async move {
+            host.serve_connection(server_in, server_out, extra, None)
+                .await
+        });
+        (client_in, BufReader::new(client_out), task)
+    }
+
+    struct TestAttachHandler;
+
+    #[async_trait]
+    impl super::ExtraMethodHandler for TestAttachHandler {
+        async fn handle_method(
+            &self,
+            ctx: &super::ConnectionContext<'_>,
+            method: &str,
+            id: Option<Value>,
+            params: Option<Value>,
+        ) -> Result<super::ExtraMethodOutcome> {
+            if method == "test/attach_observer" {
+                let sid = params
+                    .as_ref()
+                    .and_then(|p| p.get("sessionId"))
+                    .and_then(Value::as_str)
+                    .expect("sessionId");
+                _ = ctx
+                    .attach_session(sid, super::AttachMode::Observer, super::ReplayMode::None)
+                    .await
+                    .expect("attach observer");
+                if let Some(id) = id {
+                    _ = ctx.writer.send_result(id, json!({ "ok": true })).await?;
+                }
+                return Ok(super::ExtraMethodOutcome::Handled);
+            }
+            Ok(super::ExtraMethodOutcome::NotFound)
+        }
+    }
+
+    async fn send_test_rpc(
+        writer: &mut tokio::io::DuplexStream,
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+        req: Value,
+    ) -> Value {
+        let mut line = serde_json::to_string(&req).expect("json");
+        line.push('\n');
+        writer.write_all(line.as_bytes()).await.expect("write");
+        writer.flush().await.expect("flush");
+        let mut buf = String::new();
+        loop {
+            buf.clear();
+            let n = reader.read_line(&mut buf).await.expect("read");
+            assert!(n > 0, "unexpected EOF");
+            let v: Value = serde_json::from_str(&buf).expect("parse");
+            if v.get("id").is_some() {
+                return v;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn client_connection_drop_detaches_client_from_host() {
+        let dir = TempDir::new().expect("tempdir");
+        let host = SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(SimpleFactory {
+                workdir: dir.path().to_path_buf(),
+            }),
+        );
+
+        let (mut client_w, server_in) = tokio::io::duplex(64 * 1024);
+        let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+        let mut client_r = BufReader::new(client_out);
+        let conn_task = tokio::spawn({
+            let host = Arc::clone(&host);
+            async move {
+                host.serve_connection(server_in, server_out, None, None)
+                    .await
+            }
+        });
+
+        let mut line = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/new",
+            "params": { "cwd": dir.path().display().to_string() }
+        }))
+        .expect("json");
+        line.push('\n');
+        client_w.write_all(line.as_bytes()).await.expect("write");
+        client_w.flush().await.expect("flush");
+        let mut buf = String::new();
+        loop {
+            buf.clear();
+            let n = client_r.read_line(&mut buf).await.expect("read");
+            assert!(n > 0);
+            let v: Value = serde_json::from_str(&buf).expect("parse");
+            if v.get("id").is_some() {
+                break;
+            }
+        }
+
+        assert_eq!(host.connected_client_count(), 1);
+        assert_eq!(host.list_live_sessions(None)[0].attached_clients, 1);
+
+        // Aborting the connection task mid-flight triggers ClientConnection::drop.
+        conn_task.abort();
+        _ = conn_task.await;
+
+        assert_eq!(host.connected_client_count(), 0);
+        assert_eq!(host.list_live_sessions(None)[0].attached_clients, 0);
+        host.shutdown_all().await;
     }
 }

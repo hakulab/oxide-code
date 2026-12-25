@@ -8,6 +8,7 @@ use ox_jsonrpc::{
     Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse, RpcError,
 };
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
@@ -146,6 +147,33 @@ impl OutboundWriter {
     /// Sends a server-to-client JSON-RPC request.
     pub async fn send_request(&self, request: &RpcRequest) -> Result<WriteStatus> {
         self.send_wire(request).await
+    }
+}
+
+/// Parses required JSON-RPC method parameters, sending an `-32602` (`invalid_params`) error
+/// response via `writer` when `params` is missing or fails to deserialize.
+pub async fn parse_required_params<T: DeserializeOwned>(
+    writer: &OutboundWriter,
+    id: Option<&Value>,
+    params: Option<Value>,
+) -> Result<Option<T>> {
+    let Some(value) = params else {
+        _ = writer
+            .send_error(id.cloned(), RpcError::invalid_params("missing params"))
+            .await?;
+        return Ok(None);
+    };
+    match serde_json::from_value(value) {
+        Ok(parsed) => Ok(Some(parsed)),
+        Err(err) => {
+            _ = writer
+                .send_error(
+                    id.cloned(),
+                    RpcError::invalid_params(format!("invalid params: {err}")),
+                )
+                .await?;
+            Ok(None)
+        }
     }
 }
 

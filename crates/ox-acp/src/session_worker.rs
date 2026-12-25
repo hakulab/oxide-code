@@ -35,9 +35,10 @@ use tokio::task::JoinHandle;
 use self::registry::InFlightCommandRegistry;
 pub(crate) use self::registry::{PermissionOption, permission_options_for};
 use self::wire::PermissionSendStatus;
+pub use self::wire::encode_user_attachment_content;
 pub(crate) use self::wire::{
-    InFlightToolCall, ToolCallStartInput, encode_user_attachment_content,
-    record_and_write_tool_call_start, write_text_chunk, write_tool_call_result,
+    InFlightToolCall, ToolCallStartInput, record_and_write_tool_call_start, write_text_chunk,
+    write_tool_call_result,
 };
 use crate::AcpSession;
 use crate::client_router::AttachedClientRouter;
@@ -530,7 +531,7 @@ impl SessionWorker {
             }
         };
 
-        self.event_bus.clear_turn_start();
+        self.event_bus.finish_turn(self.messages.clone());
         {
             let mut meta = lock_unpoisoned(&self.runtime_meta);
             meta.is_running = false;

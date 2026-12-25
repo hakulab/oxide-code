@@ -272,6 +272,33 @@ pub(crate) fn parse_json_value(line: &str) -> Result<Value, Box<Response>> {
     })
 }
 
+/// A decoded JSON-RPC 2.0 frame parsed in a single pass from an NDJSON line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedFrame {
+    /// JSON-RPC 2.0 request or notification (`id` is `None` for notifications).
+    Request(Request),
+    /// JSON-RPC 2.0 response to a previously sent request.
+    Response(Response),
+}
+
+/// Parses a single NDJSON line as either a JSON-RPC 2.0 [`Request`] or [`Response`] in one JSON
+/// parse pass.
+pub fn parse_frame(line: &str) -> Result<ParsedFrame, Box<Response>> {
+    let value = parse_json_value(line)?;
+    if is_response_value(&value) {
+        let id = value.get("id").cloned().unwrap_or(Value::Null);
+        let response: Response = serde_json::from_value(value).map_err(|err| {
+            Box::new(Response::err(
+                id,
+                RpcError::invalid_request(format!("invalid JSON-RPC response: {err}")),
+            ))
+        })?;
+        Ok(ParsedFrame::Response(response))
+    } else {
+        parse_request_value(value).map(ParsedFrame::Request)
+    }
+}
+
 /// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON
 /// (`-32700`), an invalid request object (`-32600`), or a non-`"2.0"` `jsonrpc` version (`-32600`).
 pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {

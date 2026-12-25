@@ -2670,6 +2670,7 @@ fn task_preview_resets_on_plugin_task_in_place_replacement() {
             description: Some("first run".into()),
             agent_id: None,
             output_path: None,
+            session_id: None,
         },
     });
     assert!(app.open_task_preview(0));
@@ -2686,6 +2687,7 @@ fn task_preview_resets_on_plugin_task_in_place_replacement() {
             description: Some("second run".into()),
             agent_id: None,
             output_path: None,
+            session_id: None,
         },
     });
     let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() else {

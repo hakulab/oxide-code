@@ -678,6 +678,7 @@ async fn compaction_rpc_and_find_compactor() {
             prompt_file: None,
             prompt_override: None,
             prompt_append: None,
+            session_id: None,
         })
         .await
         .unwrap();

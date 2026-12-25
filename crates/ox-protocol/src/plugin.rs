@@ -510,6 +510,9 @@ pub struct CompactionRpcParams<M = Value> {
     /// `[compaction].compact_prompt_append`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_append: Option<String>,
+    /// Optional active session identifier forwarded by the host for multi-session callback routing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Result returned by a compaction plugin in response to `compaction/compact`.

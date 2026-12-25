@@ -17,11 +17,10 @@ use ox_core::session::{SessionLease, SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_sys::sync::lock_unpoisoned;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::RunArgs;
-use crate::runtime::resolve_default_config_path;
+use crate::runtime::{resolve_default_config_path, wait_for_shutdown_signal};
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
     AssembleAgentInputs, PluginChannels, ResolveWorkspaceOptions, WorkspaceRuntime,
@@ -282,22 +281,6 @@ async fn drain_active_oneshot_agents(
                 }
             }
         }
-    }
-}
-
-async fn wait_for_shutdown_signal() {
-    let mut sigterm = signal(SignalKind::terminate()).ok();
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::select! {
-        _ = ctrl_c => {}
-        () = async {
-            match sigterm.as_mut() {
-                Some(stream) => {
-                    _ = stream.recv().await;
-                }
-                None => std::future::pending::<()>().await,
-            }
-        } => {}
     }
 }
 

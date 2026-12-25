@@ -148,6 +148,7 @@ fn spawn_test_daemon(
             auto_started,
             idle_timeout,
             shutdown: shutdown.clone(),
+            plugin_lifecycle_rx: None,
         },
         host,
     );

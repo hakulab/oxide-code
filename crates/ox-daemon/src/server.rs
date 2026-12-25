@@ -11,12 +11,12 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use ox_acp::{
     AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
+    parse_required_params,
 };
-use ox_jsonrpc::RpcError;
+use ox_core::plugin::PluginLifecycleEvent;
 use ox_jsonrpc::unix::{bind_private_unix_listener, is_transient_accept_error, verify_peer_uid};
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::Instant as TokioInstant;
 use tokio_util::sync::CancellationToken;
@@ -40,6 +40,8 @@ pub struct DaemonServerConfig {
     pub idle_timeout: Option<Duration>,
     /// External cancellation token (for example, SIGINT or SIGTERM in `--foreground` mode).
     pub shutdown: CancellationToken,
+    /// Optional receiver for plugin lifecycle events so restarted plugins refresh session commands.
+    pub plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
 }
 
 /// Local Unix-socket session host daemon.
@@ -91,7 +93,7 @@ impl DaemonServer {
 
     /// Binds the private Unix domain socket and serves connections until `daemon/shutdown`,
     /// external shutdown signal, or auto-start idle timeout.
-    pub async fn run(self) -> Result<()> {
+    pub async fn run(mut self) -> Result<()> {
         let (listener, _socket_guard) = bind_private_unix_listener(&self.config.socket_path)
             .with_context(|| {
                 format!(
@@ -102,18 +104,11 @@ impl DaemonServer {
 
         let shutdown_requested = Arc::new(AtomicBool::new(false));
         let shutdown_force = Arc::new(AtomicBool::new(false));
-        let extra_handler: Arc<dyn ExtraMethodHandler> = Arc::new(DaemonExtraMethodHandler {
-            socket_path: self.config.socket_path.display().to_string(),
-            auto_started: self.config.auto_started,
-            started_instant: self.started_instant,
-            started_at: self.started_at,
-            attached_clients: Arc::clone(&self.attached_clients),
-            active_standing_hooks: Arc::clone(&self.active_standing_hooks),
-            shutdown_requested: Arc::clone(&shutdown_requested),
-            shutdown_force: Arc::clone(&shutdown_force),
-        });
+        let extra_handler =
+            self.build_extra_handler(Arc::clone(&shutdown_requested), Arc::clone(&shutdown_force));
 
         let session_closed = self.host.session_closed_notify();
+        let mut plugin_lifecycle_rx = self.config.plugin_lifecycle_rx.take();
         let mut client_tasks = JoinSet::new();
         let mut idle_deadline: Option<TokioInstant> = None;
         let mut accept_err: Option<anyhow::Error> = None;
@@ -184,6 +179,15 @@ impl DaemonServer {
                 }
                 () = &mut activity_wait => {}
                 () = &mut session_closed_wait => {}
+                event = recv_plugin_lifecycle(&mut plugin_lifecycle_rx) => {
+                    match event {
+                        Some(PluginLifecycleEvent::Restarted { .. }) => {
+                            self.host.refresh_all_commands();
+                        }
+                        Some(_) => {}
+                        None => plugin_lifecycle_rx = None,
+                    }
+                }
             }
         }
 
@@ -194,6 +198,23 @@ impl DaemonServer {
             return Err(err);
         }
         Ok(())
+    }
+
+    fn build_extra_handler(
+        &self,
+        shutdown_requested: Arc<AtomicBool>,
+        shutdown_force: Arc<AtomicBool>,
+    ) -> Arc<dyn ExtraMethodHandler> {
+        Arc::new(DaemonExtraMethodHandler {
+            socket_path: self.config.socket_path.display().to_string(),
+            auto_started: self.config.auto_started,
+            started_instant: self.started_instant,
+            started_at: self.started_at,
+            attached_clients: Arc::clone(&self.attached_clients),
+            active_standing_hooks: Arc::clone(&self.active_standing_hooks),
+            shutdown_requested,
+            shutdown_force,
+        })
     }
 
     fn spawn_client_connection(
@@ -224,6 +245,15 @@ impl DaemonServer {
                 () = conn_shutdown.cancelled() => {}
             }
         });
+    }
+}
+
+async fn recv_plugin_lifecycle(
+    rx: &mut Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+) -> Option<PluginLifecycleEvent> {
+    match rx.as_mut() {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -330,7 +360,7 @@ impl DaemonExtraMethodHandler {
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
         let Some(parsed) =
-            parse_required_params::<DaemonAttachParams>(ctx, id.as_ref(), params).await?
+            parse_required_params::<DaemonAttachParams>(ctx.writer, id.as_ref(), params).await?
         else {
             return Ok(ExtraMethodOutcome::Handled);
         };
@@ -377,7 +407,7 @@ impl DaemonExtraMethodHandler {
         params: Option<Value>,
     ) -> Result<ExtraMethodOutcome> {
         let Some(parsed) =
-            parse_required_params::<DaemonDetachParams>(ctx, id.as_ref(), params).await?
+            parse_required_params::<DaemonDetachParams>(ctx.writer, id.as_ref(), params).await?
         else {
             return Ok(ExtraMethodOutcome::Handled);
         };
@@ -418,33 +448,6 @@ impl DaemonExtraMethodHandler {
             _ = ctx.writer.send_result(id, json!({ "ok": true })).await;
         }
         Ok(ExtraMethodOutcome::CloseConnection(None))
-    }
-}
-
-async fn parse_required_params<T: DeserializeOwned>(
-    ctx: &ConnectionContext<'_>,
-    id: Option<&Value>,
-    params: Option<Value>,
-) -> Result<Option<T>> {
-    let Some(raw) = params else {
-        _ = ctx
-            .writer
-            .send_error(id.cloned(), RpcError::invalid_params("missing params"))
-            .await?;
-        return Ok(None);
-    };
-    match serde_json::from_value(raw) {
-        Ok(parsed) => Ok(Some(parsed)),
-        Err(err) => {
-            _ = ctx
-                .writer
-                .send_error(
-                    id.cloned(),
-                    RpcError::invalid_params(format!("invalid params: {err}")),
-                )
-                .await?;
-            Ok(None)
-        }
     }
 }
 
