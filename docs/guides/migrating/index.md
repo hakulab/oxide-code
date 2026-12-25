@@ -49,7 +49,7 @@ Each skill scans local configs and session stores, presents a concise migration 
 ## Harness-Specific Guides
 
 - [Migrating from Claude Code]: silent regressions, telemetry gating, permission and proxy traps, `CLAUDE.md`, rules, hooks, and `.mcp.json`
-- [Migrating from Codex]: rewind and `steer` UX, scroll and sandbox lockouts, daemon-free operation, read-only `config.toml`, and profiles
+- [Migrating from Codex]: rewind and `steer` UX, scroll and sandbox lockouts, no mandatory background daemon (`ox daemon` is opt-in), read-only `config.toml`, and profiles
 - [Migrating from Pi / OMP]: lean prompts, exact-match editing, UI responsiveness, `package_roots`, and isolated plugins
 - [Migrating from OpenCode]: [OMO] orchestration and context-cap overhead, XDG-clean TOML, read-only profiles, and MCP deferral
 - [Migrating from DeepSeek Harness (DSH)]: native TUI without Electron OOM, update and ACL stability, private local IPC, and decoupled plugins

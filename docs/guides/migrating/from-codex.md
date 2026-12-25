@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on rewind ergonomics, daemon-free operation, read-only configuration, and plugin authoring.
+This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on rewind ergonomics, opt-in daemon behavior, read-only configuration, and plugin authoring.
 
 ## Why Switch
 
@@ -17,9 +17,9 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 - [Mid-run steering derailing the primary task][codex-11062]
 - [Accidental double-`Esc` rewinds][codex-26348] and [forced new forked threads][codex-42189]
 
-### No Background Daemon or Self-Updater
+### No Mandatory Background Daemon or Self-Updater
 
-`ox` runs as one compact foreground binary with no background daemon or auto-updater (see [Performance]). This avoids:
+`ox` runs as one compact foreground binary with no mandatory background daemon or auto-updater, and `ox daemon` stays opt-in with `[daemon].enabled = false` by default (see [Performance], [Configuration]). This avoids:
 
 - Silent `codex app-server --managed-daemon` (~374 MB in `~/.codex/packages/app-server-daemon/`) outliving exit and hourly self-updates killing turns ([issue][codex-48195], [discussion][hn-50060694])
 

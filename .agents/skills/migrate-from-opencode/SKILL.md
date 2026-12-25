@@ -12,8 +12,7 @@ Migrate a user's OpenCode (`${XDG_CONFIG_HOME:-~/.config}/opencode/`, `opencode.
 
 ## Shared Workflow and References
 
-- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
-
+- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md].
 - Read the OpenCode migration guide before scanning or translating: `docs/guides/migrating/from-opencode.md`.
 
 ## Source Paths to Scan
@@ -73,3 +72,5 @@ Include unmapped OpenCode / OMO features with their tracking issues on `hakulab/
 - `models.dev` catalog sync (`#1478`)
 - Web search / fetch plugins (`#309`)
 - Web / desktop GUI frontend (`#1174`)
+
+[migration.md]: ../../references/migration.md

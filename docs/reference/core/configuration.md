@@ -402,7 +402,7 @@ Optional settings for the local session host daemon (`ox daemon`, cannot be set 
 | Field                              | Type      | Default  | Description                                                                                                              |
 | ---------------------------------- | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`                          | `boolean` | `false`  | Automatically route `ox run` and `ox acp` through the local daemon unless `--no-daemon` is passed                        |
-| `socket_path`                      | `path`    | auto     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`) |
+| `socket_path`                      | `path`    | None     | Override the Unix domain socket path (defaults to `$XDG_RUNTIME_DIR/ox/daemon.sock` or `$XDG_STATE_HOME/ox/daemon.sock`) |
 | `idle_timeout_secs`                | `integer` | `300`    | Seconds an auto-started daemon stays alive with zero attached clients, zero live sessions, and zero standing hooks       |
 | `detached_permission_policy`       | `string`  | `"park"` | Handling for permission and elicitation prompts with zero interactive clients (`"park"` or `"deny"`)                     |
 | `detached_permission_timeout_secs` | `integer` | `300`    | Seconds to keep a parked detached prompt open before failing closed (`0` waits indefinitely)                             |

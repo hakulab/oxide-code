@@ -13,8 +13,7 @@ Migrate a user's Pi (`~/.pi/agent/`) or Oh-My-Pi (`~/.omp/agent/`, `OMP`) setup 
 
 ## Shared Workflow and References
 
-- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
-
+- Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md].
 - Read the Pi / OMP migration guide before scanning or translating: `docs/guides/migrating/from-pi.md`.
 
 ## Source Paths to Scan
@@ -79,3 +78,5 @@ Include unmapped Pi / OMP features with their tracking issues on `hakulab/oxide-
 - Config migrator and compatibility plugins (`#1461`)
 - External model catalog sync (`#1478`)
 - Web search / fetch plugins (`#309`)
+
+[migration.md]: ../../references/migration.md
