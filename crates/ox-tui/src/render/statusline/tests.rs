@@ -472,7 +472,7 @@ fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
             region(0, 35, 7, 1, " /stats "),
             region(last_valid_row, 2, 5, 1, "/context"),
             region(0, 0, 5, 1, "/quit"),
-            region(0, 0, 5, 1, "/model gpt-5"),
+            region(0, 0, 5, 1, "/model test-model"),
             region(0, 0, 5, 1, "/effort high"),
             region(0, 0, 5, 1, "/context --extra"),
             region(0, 5, 0, 1, "/context"),
