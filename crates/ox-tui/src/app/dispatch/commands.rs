@@ -290,7 +290,7 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn open_context_overlay(&mut self) {
+    fn open_context_overlay(&mut self) {
         let body = format_context_breakdown_markdown(&self.session_context_snapshot());
         self.open_overlay_with_kind(
             Overlay::info("Context Breakdown", body, false),

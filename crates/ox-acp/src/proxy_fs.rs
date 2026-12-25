@@ -2,7 +2,7 @@
 //! and `fs/write_text_file`.
 
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -11,6 +11,7 @@ use ox_core::message::ToolSpec;
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput};
 use ox_jsonrpc::RpcError;
 use ox_protocol::display::{DisplayBlock, MAX_DIFF_TEXT_BYTES, ToolDisplay, lang_from_path};
+use ox_sys::fs::normalize_lexical_path;
 use ox_sys::sync::lock_unpoisoned;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -526,24 +527,6 @@ fn resolve_normalized_path(ctx: &ToolContext, raw: &str) -> Result<PathBuf, Tool
     Ok(normalize_lexical_path(&joined))
 }
 
-fn normalize_lexical_path(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => match normalized.components().next_back() {
-                Some(Component::Normal(_)) => {
-                    normalized.pop();
-                }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                _ => normalized.push(component.as_os_str()),
-            },
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    normalized
-}
-
 fn extract_read_content(value: &Value) -> Result<&str, ToolError> {
     value.get("content").and_then(Value::as_str).ok_or_else(|| {
         ToolError::PreconditionFailed(
@@ -751,7 +734,7 @@ mod tests {
 
     use super::{
         AcpEditTool, AcpReadTool, AcpWriteTool, EditOp, ProxiedFileTracker, apply_atomic_edits,
-        normalize_lexical_path, validate_edits,
+        validate_edits,
     };
     use crate::capability_router::CapabilityRouter;
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
@@ -776,23 +759,6 @@ mod tests {
             rpc,
         );
         router
-    }
-
-    #[test]
-    fn normalize_lexical_path_handles_root_clamping_and_relative_parents() {
-        let cases = [
-            ("/../etc/hosts", "/etc/hosts"),
-            ("/a/b/../c/./d", "/a/c/d"),
-            ("../../a.txt", "../../a.txt"),
-            ("./x/../y/z.rs", "y/z.rs"),
-        ];
-        for (input, expected) in cases {
-            assert_eq!(
-                normalize_lexical_path(Path::new(input)),
-                PathBuf::from(expected),
-                "input: {input}"
-            );
-        }
     }
 
     #[test]

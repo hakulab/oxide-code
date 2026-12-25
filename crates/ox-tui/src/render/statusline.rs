@@ -20,7 +20,7 @@ use serde_json::Value;
 
 pub use self::config::StatusLineConfig;
 use crate::app::{App, AppStatus};
-use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::hit_map::{HitMap, HitTarget, StatuslineSlashCommand};
 use crate::render::plugin_render::{
     glyphs_input_from_config, parse_single_ansi_line, theme_style_from_style,
 };
@@ -269,13 +269,9 @@ pub(crate) fn parse_statusline_regions(
                 return None;
             }
             let target = match &region.action {
-                HitRegionAction::SlashCommand { command } if command.trim() == "/context" => {
-                    HitTarget::StatuslineContext
+                HitRegionAction::SlashCommand { command } => {
+                    HitTarget::StatuslineCommand(StatuslineSlashCommand::parse(command)?)
                 }
-                HitRegionAction::SlashCommand { command } if command.trim() == "/stats" => {
-                    HitTarget::StatuslineStats
-                }
-                HitRegionAction::SlashCommand { .. } => return None,
             };
             Some(StatuslineHitRegion {
                 local_area: Rect::new(region.col, region.row, region.width, region.height),

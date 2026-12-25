@@ -96,7 +96,7 @@ Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-co
 }
 ```
 
-The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists only `slash_command` actions targeting `"/context"` or `"/stats"`. Clicking the rendered `context` segment opens the Context Breakdown overlay (equivalent to [`/context`][Commands]), and clicking the `cost` segment invokes `/stats`. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
+The TUI validates up to 64 regions per response, clips coordinates to the rendered statusline area, and allowlists exact `slash_command` actions targeting `"/context"`, `"/stats"`, `"/model"`, `"/effort"`, `"/resume"`, or `"/diff"` (without arguments). Clicking a region dispatches the corresponding [slash command][Commands] through the active command prefix. One-shot `statusline.command` mode renders plain ANSI lines without interactive regions.
 
 [Commands]: commands.md
 [Configuration]: ../core/configuration.md#statusline

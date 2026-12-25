@@ -257,6 +257,30 @@ pub fn list_files_with_extension(dir: &Path, ext: &str) -> io::Result<Vec<PathBu
     Ok(files)
 }
 
+/// Lexically normalizes `.` and `..` components without touching the filesystem or following
+/// symlinks.
+///
+/// Parent traversal (`..`) pops a preceding normal component, clamps at a root or prefix, and
+/// otherwise stays relative.
+#[must_use]
+pub fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    _ = normalized.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => normalized.push(component.as_os_str()),
+            },
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 /// Resolves symlinks (including broken symlinks) and normalizes `.` / `..` components even when
 /// trailing path segments do not yet exist on disk.
 ///
@@ -437,9 +461,9 @@ mod tests {
     use super::{
         atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
         canonicalize_best_effort, collapse_tilde, ensure_private_dir, ensure_private_parent_dir,
-        expand_tilde, list_files_with_extension, open_private_append, open_private_lock_file,
-        open_regular_nonblocking, path_starts_with_case_insensitive, read_optional,
-        set_private_file_mode,
+        expand_tilde, list_files_with_extension, normalize_lexical_path, open_private_append,
+        open_private_lock_file, open_regular_nonblocking, path_starts_with_case_insensitive,
+        read_optional, set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -758,6 +782,23 @@ mod tests {
             files,
             vec![dir.path().join("a.MD"), dir.path().join("b.md")]
         );
+    }
+
+    #[test]
+    fn normalize_lexical_path_handles_root_clamping_and_relative_parents() {
+        let cases = [
+            ("/../etc/hosts", "/etc/hosts"),
+            ("/a/b/../c/./d", "/a/c/d"),
+            ("../../a.txt", "../../a.txt"),
+            ("./x/../y/z.rs", "y/z.rs"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_lexical_path(Path::new(input)),
+                PathBuf::from(expected),
+                "input: {input}"
+            );
+        }
     }
 
     #[test]

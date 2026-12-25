@@ -13,11 +13,18 @@ pub(crate) fn current_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Borrowed environment paths used when formatting the `dir` segment.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct DirPaths<'a> {
+    pub(crate) home: Option<&'a Path>,
+    pub(crate) git_root: Option<&'a Path>,
+    pub(crate) main_repo_root: Option<&'a Path>,
+}
+
 /// Formats `cwd` according to `config`, returning `None` when `cwd` is empty.
 pub(crate) fn format_dir(
     cwd: &str,
-    home: Option<&Path>,
-    git_root: Option<&Path>,
+    paths: DirPaths<'_>,
     config: DirConfig,
     ascii: bool,
 ) -> Option<String> {
@@ -28,12 +35,10 @@ pub(crate) fn format_dir(
     let path = Path::new(cwd);
 
     let raw = match config.style {
-        DirStyle::Basename => format_basename(path, home),
-        DirStyle::Fish => format_fish(path, home, config.max_depth, ascii),
-        DirStyle::RelativeToGit => {
-            format_relative_to_git(path, home, git_root, config.max_depth, ascii)
-        }
-        DirStyle::Full => format_full(path, home, config.max_depth, ascii),
+        DirStyle::Basename => format_basename(path, paths),
+        DirStyle::Fish => format_fish(path, paths.home, config.max_depth, ascii),
+        DirStyle::RelativeToGit => format_relative_to_git(path, paths, config.max_depth, ascii),
+        DirStyle::Full => format_full(path, paths.home, config.max_depth, ascii),
     };
 
     let clean = sanitize_plain_text(&raw);
@@ -47,7 +52,16 @@ enum PathPrefix {
     Root,
 }
 
-fn format_basename(path: &Path, home: Option<&Path>) -> String {
+fn format_basename(path: &Path, paths: DirPaths<'_>) -> String {
+    if let (Some(wt_root), Some(main_root)) = (paths.git_root, paths.main_repo_root)
+        && path == wt_root
+    {
+        return format_basename_plain(main_root, paths.home);
+    }
+    format_basename_plain(path, paths.home)
+}
+
+fn format_basename_plain(path: &Path, home: Option<&Path>) -> String {
     if ox_sys::fs::strip_home_prefix(path, home).is_some_and(|rel| rel.as_os_str().is_empty()) {
         return "~".to_owned();
     }
@@ -73,20 +87,20 @@ fn format_fish(path: &Path, home: Option<&Path>, max_depth: Option<usize>, ascii
 
 fn format_relative_to_git(
     path: &Path,
-    home: Option<&Path>,
-    git_root: Option<&Path>,
+    paths: DirPaths<'_>,
     max_depth: Option<usize>,
     ascii: bool,
 ) -> String {
-    let Some(root) = git_root else {
-        return format_basename(path, home);
+    let Some(root) = paths.git_root else {
+        return format_basename_plain(path, paths.home);
     };
     let Ok(rel) = path.strip_prefix(root) else {
-        return format_basename(path, home);
+        return format_basename_plain(path, paths.home);
     };
 
-    let repo_name = root.file_name().map_or_else(
-        || root.to_string_lossy().into_owned(),
+    let display_root = paths.main_repo_root.unwrap_or(root);
+    let repo_name = display_root.file_name().map_or_else(
+        || display_root.to_string_lossy().into_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
     let mut segments = vec![repo_name];
@@ -202,12 +216,15 @@ fn join_with_max_depth(
 mod tests {
     use std::path::Path;
 
-    use super::format_dir;
+    use super::{DirPaths, format_dir};
     use crate::config::{DirConfig, DirStyle};
 
     #[test]
     fn basename_handles_home_root_nested_and_empty_paths() {
-        let home = Some(Path::new("/home/user"));
+        let paths = DirPaths {
+            home: Some(Path::new("/home/user")),
+            ..DirPaths::default()
+        };
         let cfg = DirConfig::default();
 
         let cases = [
@@ -222,7 +239,7 @@ mod tests {
 
         for (cwd, expected) in cases {
             assert_eq!(
-                format_dir(cwd, home, None, cfg, false).as_deref(),
+                format_dir(cwd, paths, cfg, false).as_deref(),
                 expected,
                 "cwd={cwd:?}"
             );
@@ -230,8 +247,61 @@ mod tests {
     }
 
     #[test]
+    fn basename_and_relative_to_git_use_main_repo_root_for_linked_worktrees() {
+        let paths = DirPaths {
+            home: Some(Path::new("/home/user")),
+            git_root: Some(Path::new("/home/user/worktrees/feat-alpha")),
+            main_repo_root: Some(Path::new("/home/user/src/oxide-code")),
+        };
+
+        let basename_cfg = DirConfig::default();
+        assert_eq!(
+            format_dir(
+                "/home/user/worktrees/feat-alpha",
+                paths,
+                basename_cfg,
+                false
+            )
+            .as_deref(),
+            Some("oxide-code")
+        );
+        assert_eq!(
+            format_dir(
+                "/home/user/worktrees/feat-alpha/crates/ox-tui",
+                paths,
+                basename_cfg,
+                false
+            )
+            .as_deref(),
+            Some("ox-tui")
+        );
+
+        let rel_cfg = DirConfig {
+            style: DirStyle::RelativeToGit,
+            max_depth: None,
+        };
+        assert_eq!(
+            format_dir("/home/user/worktrees/feat-alpha", paths, rel_cfg, false).as_deref(),
+            Some("oxide-code")
+        );
+        assert_eq!(
+            format_dir(
+                "/home/user/worktrees/feat-alpha/crates/ox-tui",
+                paths,
+                rel_cfg,
+                false
+            )
+            .as_deref(),
+            Some("oxide-code/crates/ox-tui")
+        );
+    }
+
+    #[test]
     fn fish_style_abbreviates_ancestors_dotfiles_and_applies_max_depth() {
-        let home = Some(Path::new("/home/user"));
+        let paths = DirPaths {
+            home: Some(Path::new("/home/user")),
+            ..DirPaths::default()
+        };
         let cfg = DirConfig {
             style: DirStyle::Fish,
             max_depth: None,
@@ -247,7 +317,7 @@ mod tests {
 
         for (cwd, expected) in cases {
             assert_eq!(
-                format_dir(cwd, home, None, cfg, false).as_deref(),
+                format_dir(cwd, paths, cfg, false).as_deref(),
                 Some(expected),
                 "cwd={cwd:?}"
             );
@@ -258,25 +328,11 @@ mod tests {
             max_depth: Some(2),
         };
         assert_eq!(
-            format_dir(
-                "/home/user/GitHub/org/oxide-code",
-                home,
-                None,
-                depth_cfg,
-                false
-            )
-            .as_deref(),
+            format_dir("/home/user/GitHub/org/oxide-code", paths, depth_cfg, false).as_deref(),
             Some("…/o/oxide-code")
         );
         assert_eq!(
-            format_dir(
-                "/home/user/GitHub/org/oxide-code",
-                home,
-                None,
-                depth_cfg,
-                true
-            )
-            .as_deref(),
+            format_dir("/home/user/GitHub/org/oxide-code", paths, depth_cfg, true).as_deref(),
             Some(".../o/oxide-code")
         );
     }
@@ -284,21 +340,28 @@ mod tests {
     #[test]
     fn relative_to_git_formats_subpaths_and_falls_back_to_basename() {
         let home = Some(Path::new("/home/user"));
-        let git_root = Some(Path::new("/home/user/src/oxide-code"));
+        let repo_paths = DirPaths {
+            home,
+            git_root: Some(Path::new("/home/user/src/oxide-code")),
+            main_repo_root: None,
+        };
+        let no_git_paths = DirPaths {
+            home,
+            ..DirPaths::default()
+        };
         let cfg = DirConfig {
             style: DirStyle::RelativeToGit,
             max_depth: None,
         };
 
         assert_eq!(
-            format_dir("/home/user/src/oxide-code", home, git_root, cfg, false).as_deref(),
+            format_dir("/home/user/src/oxide-code", repo_paths, cfg, false).as_deref(),
             Some("oxide-code")
         );
         assert_eq!(
             format_dir(
                 "/home/user/src/oxide-code/crates/ox-tui",
-                home,
-                git_root,
+                repo_paths,
                 cfg,
                 false
             )
@@ -306,11 +369,11 @@ mod tests {
             Some("oxide-code/crates/ox-tui")
         );
         assert_eq!(
-            format_dir("/home/user/notes", home, None, cfg, false).as_deref(),
+            format_dir("/home/user/notes", no_git_paths, cfg, false).as_deref(),
             Some("notes")
         );
         assert_eq!(
-            format_dir("/home/user", home, None, cfg, false).as_deref(),
+            format_dir("/home/user", no_git_paths, cfg, false).as_deref(),
             Some("~")
         );
 
@@ -321,8 +384,7 @@ mod tests {
         assert_eq!(
             format_dir(
                 "/home/user/src/oxide-code/crates/ox-tui/src",
-                home,
-                git_root,
+                repo_paths,
                 depth_cfg,
                 false
             )
@@ -333,17 +395,20 @@ mod tests {
 
     #[test]
     fn full_style_contracts_home_truncates_depth_and_sanitizes_control_bytes() {
-        let home = Some(Path::new("/home/user"));
+        let paths = DirPaths {
+            home: Some(Path::new("/home/user")),
+            ..DirPaths::default()
+        };
         let cfg = DirConfig {
             style: DirStyle::Full,
             max_depth: None,
         };
         assert_eq!(
-            format_dir("/home/user/src/app", home, None, cfg, false).as_deref(),
+            format_dir("/home/user/src/app", paths, cfg, false).as_deref(),
             Some("~/src/app")
         );
         assert_eq!(
-            format_dir("/var/lib/app", home, None, cfg, false).as_deref(),
+            format_dir("/var/lib/app", paths, cfg, false).as_deref(),
             Some("/var/lib/app")
         );
 
@@ -352,19 +417,18 @@ mod tests {
             max_depth: Some(3),
         };
         assert_eq!(
-            format_dir("/home/user/a/b/c", home, None, depth_cfg, false).as_deref(),
+            format_dir("/home/user/a/b/c", paths, depth_cfg, false).as_deref(),
             Some("…/a/b/c")
         );
         assert_eq!(
-            format_dir("/home/user/a/b/c", home, None, depth_cfg, true).as_deref(),
+            format_dir("/home/user/a/b/c", paths, depth_cfg, true).as_deref(),
             Some(".../a/b/c")
         );
 
         assert_eq!(
             format_dir(
                 concat!("/tmp/\x1b[31m", "app\tdir\n"),
-                None,
-                None,
+                DirPaths::default(),
                 DirConfig::default(),
                 false
             )
@@ -418,8 +482,12 @@ mod tests {
         ];
 
         for (label, cwd, home, cfg, expected) in cases {
+            let paths = DirPaths {
+                home: home.map(Path::new),
+                ..DirPaths::default()
+            };
             assert_eq!(
-                format_dir(cwd, home.map(Path::new), None, cfg, false).as_deref(),
+                format_dir(cwd, paths, cfg, false).as_deref(),
                 Some(expected),
                 "case `{label}`"
             );

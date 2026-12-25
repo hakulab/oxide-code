@@ -33,7 +33,8 @@ use crate::render::statusline::{
 use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, statusline_slot_width};
 use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
 use crate::test_support::{
-    buffer_text, enqueue_bash_permission, find_text, spawn_subagent_event, try_find_text,
+    buffer_text, enqueue_bash_permission, find_text, spawn_subagent_event, test_app_with_sessions,
+    try_find_text,
 };
 
 #[test]
@@ -1270,6 +1271,84 @@ fn clicking_right_aligned_statusline_context_in_wide_side_pane_split_preserves_f
     assert!(
         app.is_diff_pane_focused(),
         "clicking right-aligned statusline context in wide split must not steal DiffPane focus"
+    );
+}
+
+#[test]
+fn clicking_allowlisted_statusline_commands_dispatches_model_effort_resume_and_diff() {
+    let line = "repo  main  model  high";
+    let region_for = |needle: &str, command: &str| SurfaceHitRegion {
+        row: 0,
+        col: u16::try_from(line.find(needle).expect("label present")).expect("fits u16"),
+        width: u16::try_from(needle.len()).expect("fits u16"),
+        height: 1,
+        action: HitRegionAction::SlashCommand {
+            command: command.to_owned(),
+        },
+    };
+    let rendered = RenderedStatusline::from_output(&StatusLineOutput {
+        lines: vec![line.to_owned()],
+        regions: vec![
+            region_for("repo", "/resume"),
+            region_for("main", "/diff"),
+            region_for("model", "/model"),
+            region_for("high", "/effort"),
+        ],
+    });
+
+    // Clicking /model dispatches /model through the command prefix.
+    let mut model_app = test_app();
+    model_app.set_statusline_output(rendered.clone());
+    let buf = render_buffer(&model_app, 80, 14);
+    let (model_col, status_row) = find_text(&buf, "model");
+    assert_eq!(model_app.click(left_click(model_col, status_row)), None);
+    let model_notice = model_app
+        .notices()
+        .primary()
+        .expect("clicking /model should dispatch /model");
+    assert_eq!(
+        model_notice.message,
+        "Model switching is unavailable in this session"
+    );
+
+    // Clicking /effort opens the reasoning effort selector overlay.
+    let mut effort_app = test_app();
+    effort_app.set_statusline_output(rendered.clone());
+    let buf = render_buffer(&effort_app, 80, 14);
+    let (effort_col, _) = find_text(&buf, "high");
+    assert_eq!(effort_app.click(left_click(effort_col, status_row)), None);
+    let effort_overlay = effort_app.overlay();
+    assert!(
+        matches!(
+            effort_overlay,
+            Some(Overlay::Select { title, .. }) if title == "Reasoning effort"
+        ),
+        "clicking /effort should open Reasoning effort selector overlay, got {effort_overlay:?}"
+    );
+
+    // Clicking /diff dispatches the diff command action.
+    let mut diff_app = test_app();
+    diff_app.set_statusline_output(rendered.clone());
+    let buf = render_buffer(&diff_app, 80, 14);
+    let (diff_col, _) = find_text(&buf, "main");
+    let diff_action = diff_app.click(left_click(diff_col, status_row));
+    assert!(
+        matches!(diff_action, Some(AppAction::RefreshDiff { .. })),
+        "clicking /diff should dispatch RefreshDiff, got {diff_action:?}"
+    );
+
+    // Clicking /resume opens the fullscreen resume picker.
+    let (mut resume_app, _store) =
+        test_app_with_sessions([SessionSeed::new("s-1").working_dir("/repo/ox")]);
+    resume_app = resume_app.with_cwd("/repo/ox").with_session_id("s-1");
+    resume_app.set_statusline_output(rendered);
+    let buf = render_buffer(&resume_app, 80, 14);
+    let (resume_col, _) = find_text(&buf, "repo");
+    assert_eq!(resume_app.click(left_click(resume_col, status_row)), None);
+    let resume_fullscreen = resume_app.fullscreen();
+    assert!(
+        matches!(resume_fullscreen, Some(FullscreenMode::Resume(_))),
+        "clicking /resume should open FullscreenMode::Resume, got {resume_fullscreen:?}"
     );
 }
 

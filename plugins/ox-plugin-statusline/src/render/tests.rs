@@ -7,8 +7,8 @@ use tempfile::tempdir;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::{
-    StatuslineEngine, format_mode_label, render_statusline_line, render_statusline_output,
-    render_statusline_output_with_env, render_statusline_output_with_git,
+    RenderEnv, StatuslineEngine, format_mode_label, render_statusline_line,
+    render_statusline_output, render_statusline_output_with_env, render_statusline_output_with_git,
 };
 use crate::color::{AnsiColor, Color, Effects, StyledSpan, parse_ansi_spans, rgb};
 use crate::config::{
@@ -63,6 +63,7 @@ pub(super) fn assert_no_pua_chrome(text: &str) {
         '\u{e0b4}',
         '\u{e0b6}',
         '\u{f024b}',
+        '\u{f062c}',
     ] {
         let code = u32::from(glyph);
         assert!(
@@ -699,10 +700,15 @@ fn context_hit_region_matches_rendered_columns_across_styles_and_sides() {
     let mut narrow = sample_input();
     narrow.width = 12;
     let narrow_out = render_statusline_output(&pill_cfg, &narrow, &BTreeMap::new());
-    assert_eq!(
-        narrow_out.regions,
-        Vec::<SurfaceHitRegion>::new(),
-        "dropped context segment must emit no hit region"
+    let regions = &narrow_out.regions;
+    assert!(
+        regions.iter().all(|r| {
+            r.action
+                != HitRegionAction::SlashCommand {
+                    command: "/context".to_owned(),
+                }
+        }),
+        "dropped context segment must emit no /context hit region: {regions:?}"
     );
 }
 
@@ -806,6 +812,7 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
         untracked: 0,
         conflicts: 0,
         is_worktree: false,
+        worktree_name: None,
     };
     let mut entries = Vec::new();
 
@@ -831,14 +838,18 @@ fn default_single_row_layout_renders_dir_git_cost_across_styles_and_glyphs() {
                 &cfg,
                 &input,
                 &BTreeMap::new(),
-                Some(&git),
-                Some(Path::new("/home/user")),
-                None,
+                RenderEnv {
+                    git_info: Some(&git),
+                    home: Some(Path::new("/home/user")),
+                    ..RenderEnv::default()
+                },
             );
             assert_eq!(out.lines.len(), 1, "{style_label}/{glyph_label}");
-            assert_eq!(out.regions.len(), 2, "{style_label}/{glyph_label}");
-            assert_eq!(out.regions[0].row, 0, "{style_label}/{glyph_label}");
-            assert_eq!(out.regions[1].row, 0, "{style_label}/{glyph_label}");
+            assert_eq!(out.regions.len(), 5, "{style_label}/{glyph_label}");
+            assert!(
+                out.regions.iter().all(|region| region.row == 0),
+                "{style_label}/{glyph_label}"
+            );
 
             let row0 = strip_ansi(&out.lines[0]);
             if ascii || !nerd {
@@ -993,15 +1004,16 @@ fn cost_segment_emits_stats_hit_region_aligned_across_styles() {
         )
         .with_style(style);
         let out = render_statusline_output(&cfg, &input, &BTreeMap::new());
-        assert_eq!(out.regions.len(), 1, "{style:?}");
-        let region = &out.regions[0];
-        assert_eq!(
-            region.action,
-            HitRegionAction::SlashCommand {
-                command: "/stats".to_owned(),
-            },
-            "{style:?}"
-        );
+        let region = out
+            .regions
+            .iter()
+            .find(|r| {
+                r.action
+                    == HitRegionAction::SlashCommand {
+                        command: "/stats".to_owned(),
+                    }
+            })
+            .expect("stats hit region");
         let plain = strip_ansi(&out.lines[0]);
         assert_eq!(
             slice_display_cols(&plain, region.col, region.width),
@@ -1027,16 +1039,19 @@ fn multi_row_collapses_empty_rows_and_stamps_hit_region_rows() {
     with_cwd.cwd = "/home/user/app".to_owned();
     let out_two = render_statusline_output(&cfg, &with_cwd, &BTreeMap::new());
     assert_eq!(out_two.lines.len(), 2);
-    assert_eq!(out_two.regions.len(), 1);
-    assert_eq!(out_two.regions[0].row, 1);
+    assert_eq!(out_two.regions.len(), 3);
+    assert_eq!(out_two.regions[0].row, 0);
+    assert_eq!(out_two.regions[1].row, 1);
+    assert_eq!(out_two.regions[2].row, 1);
 
     // Row 0 (empty cwd) and row 1 (idle status) both collapse, so row 2 emits at index 0.
     let mut no_cwd = sample_input();
     no_cwd.cwd = String::new();
     let out_one = render_statusline_output(&cfg, &no_cwd, &BTreeMap::new());
     assert_eq!(out_one.lines.len(), 1);
-    assert_eq!(out_one.regions.len(), 1);
+    assert_eq!(out_one.regions.len(), 2);
     assert_eq!(out_one.regions[0].row, 0);
+    assert_eq!(out_one.regions[1].row, 0);
 }
 
 #[test]
@@ -1096,22 +1111,22 @@ fn git_and_dir_options_control_visibility_and_formatting() {
         untracked: 4,
         conflicts: 0,
         is_worktree: true,
+        worktree_name: None,
     };
     let mut input = sample_input();
     input.cwd = "/home/user/repo/crates/ox-tui".to_owned();
     input.width = 70;
 
-    let out = render_statusline_output_with_env(
-        &cfg,
-        &input,
-        &BTreeMap::new(),
-        Some(&git),
-        Some(Path::new("/home/user")),
-        Some(Path::new("/home/user/repo")),
-    );
+    let env = RenderEnv {
+        git_info: Some(&git),
+        home: Some(Path::new("/home/user")),
+        git_root: Some(Path::new("/home/user/repo")),
+        main_repo_root: None,
+    };
+    let out = render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env);
     let plain = strip_ansi(&out.lines[0]);
     assert!(plain.contains("repo/crates/ox-tui"), "plain={plain:?}");
-    assert!(plain.contains("feature/v… [wt]"), "plain={plain:?}");
+    assert!(plain.contains("wt:feature/v…"), "plain={plain:?}");
     assert!(
         !plain.contains('+') && !plain.contains('!') && !plain.contains('?'),
         "show_status=false: {plain:?}"
@@ -1127,36 +1142,20 @@ fn git_and_dir_options_control_visibility_and_formatting() {
         max_branch_len: None,
     };
     let with_untracked = strip_ansi(
-        &render_statusline_output_with_env(
-            &cfg,
-            &input,
-            &BTreeMap::new(),
-            Some(&git),
-            Some(Path::new("/home/user")),
-            Some(Path::new("/home/user/repo")),
-        )
-        .lines[0],
+        &render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env).lines[0],
     );
     assert!(
         with_untracked.contains("+!?"),
         "show_untracked=true: {with_untracked:?}"
     );
     assert!(
-        !with_untracked.contains("[wt]"),
+        !with_untracked.contains("wt:"),
         "show_worktree=false: {with_untracked:?}"
     );
 
     cfg.git.show_untracked = false;
     let without_untracked = strip_ansi(
-        &render_statusline_output_with_env(
-            &cfg,
-            &input,
-            &BTreeMap::new(),
-            Some(&git),
-            Some(Path::new("/home/user")),
-            Some(Path::new("/home/user/repo")),
-        )
-        .lines[0],
+        &render_statusline_output_with_env(&cfg, &input, &BTreeMap::new(), env).lines[0],
     );
     assert!(
         without_untracked.contains("+!") && !without_untracked.contains('?'),
@@ -1188,9 +1187,11 @@ fn per_row_style_override_renders_mixed_styles_across_rows() {
         &cfg,
         &input,
         &BTreeMap::new(),
-        Some(&git),
-        Some(Path::new("/home/user")),
-        None,
+        RenderEnv {
+            git_info: Some(&git),
+            home: Some(Path::new("/home/user")),
+            ..RenderEnv::default()
+        },
     );
     assert_eq!(out.lines.len(), 2);
 
@@ -1214,8 +1215,125 @@ fn per_row_style_override_renders_mixed_styles_across_rows() {
             .any(|s| s.text == "Test Model" && s.style.bg.is_some()),
         "pill row should carry pill background: {row1_spans:?}"
     );
-    assert_eq!(out.regions.len(), 1);
-    assert_eq!(out.regions[0].row, 1);
+    assert_eq!(out.regions.len(), 4);
+    assert_eq!(out.regions[0].row, 0);
+    assert_eq!(out.regions[1].row, 0);
+    assert_eq!(out.regions[2].row, 1);
+    assert_eq!(out.regions[3].row, 1);
+}
+
+#[test]
+fn git_worktree_deduplicates_matching_names_and_formats_differing_names() {
+    let cfg = StatusLineConfig::with_segments(vec![StatusSegment::git()], vec![])
+        .with_style(StatusLineStyle::Plain);
+    let cases = [
+        (
+            "matching branch",
+            "alpha3",
+            Some("alpha3"),
+            false,
+            false,
+            " wt:alpha3",
+        ),
+        (
+            "matching branch tail",
+            "feat/alpha3",
+            Some("alpha3"),
+            false,
+            false,
+            " wt:feat/alpha3",
+        ),
+        (
+            "differing unicode",
+            "main",
+            Some("alpha3"),
+            false,
+            false,
+            " wt:alpha3 · main",
+        ),
+        (
+            "differing nerd",
+            "main",
+            Some("alpha3"),
+            true,
+            false,
+            " \u{f062c} alpha3 · main",
+        ),
+        (
+            "differing ascii",
+            "main",
+            Some("alpha3"),
+            false,
+            true,
+            " wt:alpha3 | main",
+        ),
+    ];
+
+    for (label, branch, wt_name, nerd, ascii, expected) in cases {
+        let info = GitInfo {
+            branch: branch.to_owned(),
+            is_worktree: true,
+            worktree_name: wt_name.map(str::to_owned),
+            ..GitInfo::default()
+        };
+        let mut input = sample_input();
+        input.glyphs.nerd = nerd;
+        input.glyphs.ascii = ascii;
+        let out = render_statusline_output_with_git(&cfg, &input, &BTreeMap::new(), Some(&info));
+        let plain = strip_ansi(&out.lines[0]);
+        assert_eq!(plain, expected, "case `{label}`");
+        if !nerd || ascii {
+            assert_no_pua_chrome(&plain);
+        }
+    }
+}
+
+#[test]
+fn default_pill_layout_emits_all_six_allowlisted_hit_regions() {
+    let git = GitInfo {
+        branch: "main".to_owned(),
+        ..GitInfo::default()
+    };
+    let mut input = sample_input();
+    input.cwd = "/home/user/src/oxide-code".to_owned();
+    input.reasoning_effort = Some("high".to_owned());
+    input.cost_usd = Some(0.42);
+    input.width = 100;
+
+    let cfg = StatusLineConfig::default();
+    let out = render_statusline_output_with_env(
+        &cfg,
+        &input,
+        &BTreeMap::new(),
+        RenderEnv {
+            git_info: Some(&git),
+            home: Some(Path::new("/home/user")),
+            ..RenderEnv::default()
+        },
+    );
+    let plain = strip_ansi(&out.lines[0]);
+    let actual: Vec<(&str, String)> = out
+        .regions
+        .iter()
+        .map(|region| {
+            let HitRegionAction::SlashCommand { command } = &region.action;
+            (
+                command.as_str(),
+                slice_display_cols(&plain, region.col, region.width),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            ("/resume", " oxide-code ".to_owned()),
+            ("/diff", " main ".to_owned()),
+            ("/model", " Test Model ".to_owned()),
+            ("/effort", " high ".to_owned()),
+            ("/context", " ◔ 21% ".to_owned()),
+            ("/stats", " $0.42 ".to_owned()),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1225,12 +1343,12 @@ async fn statusline_engine_renders_single_row_for_git_repo_subdirectory() {
     let subdir = repo.join("crates/ox-tui");
     std::fs::create_dir_all(&subdir).expect("create repo subdir");
 
-    crate::git::tests::run_git(&repo, &["init", "-b", "main"]);
-    crate::git::tests::run_git(&repo, &["config", "user.email", "test@example.com"]);
-    crate::git::tests::run_git(&repo, &["config", "user.name", "Test User"]);
+    crate::test_support::run_git(&repo, &["init", "-b", "main"]);
+    crate::test_support::run_git(&repo, &["config", "user.email", "test@example.com"]);
+    crate::test_support::run_git(&repo, &["config", "user.name", "Test User"]);
     std::fs::write(repo.join("README.md"), "hello\n").expect("write README");
-    crate::git::tests::run_git(&repo, &["add", "README.md"]);
-    crate::git::tests::run_git(&repo, &["commit", "-m", "initial"]);
+    crate::test_support::run_git(&repo, &["add", "README.md"]);
+    crate::test_support::run_git(&repo, &["commit", "-m", "initial"]);
 
     let engine = StatuslineEngine::for_once();
     let mut input = sample_input();
@@ -1243,13 +1361,42 @@ async fn statusline_engine_renders_single_row_for_git_repo_subdirectory() {
 
     let out = engine.render(&input).await.expect("engine render succeeds");
     assert_eq!(out.lines.len(), 1);
-    assert_eq!(out.regions.len(), 1);
-    assert_eq!(out.regions[0].row, 0);
+    assert_eq!(out.regions.len(), 4);
+    assert!(out.regions.iter().all(|r| r.row == 0));
 
     let row0 = strip_ansi(&out.lines[0]);
     assert!(row0.contains("demo-repo/crates/ox-tui"), "row0={row0:?}");
     assert!(row0.contains("main"), "row0={row0:?}");
     assert!(row0.contains("Test Model"), "row0={row0:?}");
+}
+
+#[tokio::test]
+async fn statusline_engine_displays_main_repo_name_and_worktree_branch_in_linked_worktree() {
+    let dir = tempdir().expect("tempdir");
+    let repo = dir.path().join("demo-repo");
+    let wt_dir = dir.path().join("wt-alpha");
+    std::fs::create_dir_all(&repo).expect("create repo dir");
+
+    crate::test_support::run_git(&repo, &["init", "-b", "main"]);
+    crate::test_support::run_git(&repo, &["config", "user.email", "test@example.com"]);
+    crate::test_support::run_git(&repo, &["config", "user.name", "Test User"]);
+    std::fs::write(repo.join("README.md"), "hello\n").expect("write README");
+    crate::test_support::run_git(&repo, &["add", "README.md"]);
+    crate::test_support::run_git(&repo, &["commit", "-m", "initial"]);
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    crate::test_support::run_git(&repo, &["worktree", "add", "-b", "feat/work", &wt_str]);
+
+    let engine = StatuslineEngine::for_once();
+    let mut input = sample_input();
+    input.cwd = wt_str;
+    input.width = 90;
+    input.config = json!({ "style": "plain" });
+
+    let out = engine.render(&input).await.expect("engine render succeeds");
+    assert_eq!(out.lines.len(), 1);
+    let row0 = strip_ansi(&out.lines[0]);
+    assert!(row0.contains("demo-repo"), "row0={row0:?}");
+    assert!(row0.contains("wt:wt-alpha · feat/work"), "row0={row0:?}");
 }
 
 fn assert_context_region(
@@ -1265,8 +1412,11 @@ fn assert_context_region(
     assert_eq!(out.lines.len(), 1, "{label}");
     let line = out.lines.into_iter().next().expect("single statusline");
     let plain = strip_ansi(&line);
-    assert_eq!(out.regions.len(), 1, "{label}");
-    let region = out.regions.into_iter().next().expect("single hit region");
+    let region = out
+        .regions
+        .into_iter()
+        .find(|region| region.action == expected_action)
+        .unwrap_or_else(|| panic!("{label}: missing /context hit region in {plain:?}"));
     assert_eq!(region.row, 0, "{label}");
     assert_eq!(region.height, 1, "{label}");
     assert_eq!(region.action, expected_action, "{label}");
@@ -1287,7 +1437,7 @@ fn assert_context_region(
     (line, region)
 }
 
-fn slice_display_cols(text: &str, col: u16, width: u16) -> String {
+pub(super) fn slice_display_cols(text: &str, col: u16, width: u16) -> String {
     let start = usize::from(col);
     let end = start + usize::from(width);
     let mut out = String::new();

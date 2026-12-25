@@ -185,6 +185,16 @@ mod tests {
             Some(&json!([
                 {
                     "row": 0,
+                    "col": 0,
+                    "width": 12,
+                    "height": 1,
+                    "action": {
+                        "type": "slash_command",
+                        "command": "/model"
+                    }
+                },
+                {
+                    "row": 0,
                     "col": 13,
                     "width": 7,
                     "height": 1,

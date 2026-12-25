@@ -29,7 +29,7 @@ use super::{
     run_statusline_command, statusline_height, theme_input_from_theme,
 };
 use crate::app::PluginLoadKind;
-use crate::render::hit_map::{HitMap, HitTarget};
+use crate::render::hit_map::{HitMap, HitTarget, StatuslineSlashCommand};
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
@@ -464,10 +464,16 @@ fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
 
     let parsed = parse_statusline_regions(
         &[
-            region(0, 12, 7, 1, "/context"),
-            region(0, 20, 7, 1, " /context "),
+            region(0, 0, 5, 1, "/resume"),
+            region(0, 6, 5, 1, "/diff"),
+            region(0, 12, 7, 1, "/model"),
+            region(0, 20, 6, 1, "/effort"),
+            region(0, 27, 7, 1, "/context"),
+            region(0, 35, 7, 1, " /stats "),
             region(last_valid_row, 2, 5, 1, "/context"),
             region(0, 0, 5, 1, "/quit"),
+            region(0, 0, 5, 1, "/model test-model"),
+            region(0, 0, 5, 1, "/effort high"),
             region(0, 0, 5, 1, "/context --extra"),
             region(0, 5, 0, 1, "/context"),
             region(0, 5, 4, 0, "/context"),
@@ -479,16 +485,32 @@ fn parse_statusline_regions_enforces_allowlist_bounds_and_cap() {
         parsed,
         vec![
             StatuslineHitRegion {
-                local_area: Rect::new(12, 0, 7, 1),
-                target: HitTarget::StatuslineContext,
+                local_area: Rect::new(0, 0, 5, 1),
+                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Resume),
             },
             StatuslineHitRegion {
-                local_area: Rect::new(20, 0, 7, 1),
-                target: HitTarget::StatuslineContext,
+                local_area: Rect::new(6, 0, 5, 1),
+                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Diff),
+            },
+            StatuslineHitRegion {
+                local_area: Rect::new(12, 0, 7, 1),
+                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Model),
+            },
+            StatuslineHitRegion {
+                local_area: Rect::new(20, 0, 6, 1),
+                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Effort),
+            },
+            StatuslineHitRegion {
+                local_area: Rect::new(27, 0, 7, 1),
+                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Context),
+            },
+            StatuslineHitRegion {
+                local_area: Rect::new(35, 0, 7, 1),
+                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Stats),
             },
             StatuslineHitRegion {
                 local_area: Rect::new(2, last_valid_row, 5, 1),
-                target: HitTarget::StatuslineContext,
+                target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Context),
             },
         ]
     );
@@ -549,8 +571,18 @@ fn render_statusline_with_hits_translates_and_clips_regions_to_area() {
         .expect("draw statusline with hits");
 
     assert_eq!(hits.hit_test(9, 5), None);
-    assert_eq!(hits.hit_test(10, 5), Some(HitTarget::StatuslineContext));
-    assert_eq!(hits.hit_test(12, 5), Some(HitTarget::StatuslineContext));
+    assert_eq!(
+        hits.hit_test(10, 5),
+        Some(HitTarget::StatuslineCommand(
+            StatuslineSlashCommand::Context
+        ))
+    );
+    assert_eq!(
+        hits.hit_test(12, 5),
+        Some(HitTarget::StatuslineCommand(
+            StatuslineSlashCommand::Context
+        ))
+    );
     assert_eq!(hits.hit_test(13, 5), None);
     assert_eq!(hits.hit_test(10, 6), None);
 }
@@ -586,7 +618,7 @@ fn render_statusline_with_hits_translates_second_row_and_drops_off_row_regions()
         rendered.regions(),
         &[StatuslineHitRegion {
             local_area: Rect::new(4, 1, 3, 1),
-            target: HitTarget::StatuslineContext,
+            target: HitTarget::StatuslineCommand(StatuslineSlashCommand::Context),
         }]
     );
 
@@ -603,8 +635,18 @@ fn render_statusline_with_hits_translates_second_row_and_drops_off_row_regions()
 
     assert_eq!(hits.hit_test(7, 5), None);
     assert_eq!(hits.hit_test(6, 6), None);
-    assert_eq!(hits.hit_test(7, 6), Some(HitTarget::StatuslineContext));
-    assert_eq!(hits.hit_test(9, 6), Some(HitTarget::StatuslineContext));
+    assert_eq!(
+        hits.hit_test(7, 6),
+        Some(HitTarget::StatuslineCommand(
+            StatuslineSlashCommand::Context
+        ))
+    );
+    assert_eq!(
+        hits.hit_test(9, 6),
+        Some(HitTarget::StatuslineCommand(
+            StatuslineSlashCommand::Context
+        ))
+    );
     assert_eq!(hits.hit_test(10, 6), None);
     assert_eq!(hits.hit_test(3, 7), None);
 
@@ -688,7 +730,10 @@ async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_comma
 
     let rendered = RenderedStatusline::from_output(&output);
     assert_eq!(rendered.regions().len(), 1);
-    assert_eq!(rendered.regions()[0].target, HitTarget::StatuslineStats);
+    assert_eq!(
+        rendered.regions()[0].target,
+        HitTarget::StatuslineCommand(StatuslineSlashCommand::Stats)
+    );
 
     let mut manifest = PluginManifest::new("ox-plugin-stats", "0.1.0");
     manifest.commands.push(PluginCommand {

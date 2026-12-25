@@ -47,7 +47,7 @@ show_status = true
 show_counts = true
 show_ahead_behind = true
 show_untracked = true
-show_worktree = false
+show_worktree = true
 # max_branch_len = 24
 
 [statusline.context_thresholds]
@@ -69,17 +69,17 @@ Top-level `left` and `right` provide a single-row shorthand and are mutually exc
 
 ### Segments
 
-| Segment    | Default priority        | Description                                                                                                                                       |
-| ---------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`    | `100`                   | Active model display name (or wire model identifier)                                                                                              |
-| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                                                                   |
-| `dir`      | `80`                    | Working directory formatted per `[statusline.dir]`                                                                                                |
-| `git`      | `70`                    | Git branch, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`, with numeric counts when `show_counts = true`) via cached `git status` |
-| `status`   | `60`                    | Current agent activity (hidden when idle)                                                                                                         |
-| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                  |
-| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`, clickable in the TUI to open `/stats`)                               |
-| `command`  | `40`                    | First stdout line from an external command as one segment                                                                                         |
-| `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded or `FOCUS` when focus transcript view is active                                           |
+| Segment    | Default priority        | Description                                                                                                                                                                                                  |
+| ---------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `model`    | `100`                   | Active model display name or wire model identifier (clickable in the TUI to open `/model`, pairing with an `/effort` secondary chip in `pill` style when reasoning effort is set)                            |
+| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                                                                                                                              |
+| `dir`      | `80`                    | Working directory formatted per `[statusline.dir]` (clickable in the TUI to open `/resume`)                                                                                                                  |
+| `git`      | `70`                    | Git branch, worktree indicator, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`, with numeric counts when `show_counts = true`) via cached `git status` (clickable in the TUI to open `/diff`) |
+| `status`   | `60`                    | Current agent activity (hidden when idle)                                                                                                                                                                    |
+| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                                                                             |
+| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`, clickable in the TUI to open `/stats`)                                                                                          |
+| `command`  | `40`                    | First stdout line from an external command as one segment                                                                                                                                                    |
+| `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded or `FOCUS` when focus transcript view is active                                                                                                      |
 
 Each entry in `left` or `right` (at top level or inside `[[statusline.rows]]`) is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 
@@ -99,7 +99,7 @@ The `git` segment renders multi-span colors across `pill`, `plain`, and `powerli
 
 ### Narrow-Terminal Priority
 
-When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, it is truncated with an ellipsis, or hidden if its chrome does not fit.
+When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model` with an ellipsis, and any remaining segment is truncated with an ellipsis or hidden if its chrome does not fit.
 
 ## Shared Daemon Architecture
 
