@@ -1,12 +1,15 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
-use super::super::{Agent, AgentConfig, AgentEvent, AgentStopReason, RunOptions};
+use super::super::{
+    Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler, PermissionRequest,
+    RunOptions, SessionMode,
+};
 use super::{FixedPermissionHandler, GatedStreamWire, stub_file_tools_registry};
 use crate::catalog::ModelPricing;
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
@@ -20,7 +23,7 @@ use crate::test_support::{
     command_hook, events_turn, fixture_script, hook_response, mock_hook_command, test_manifest,
     text_turn, tool_call_turn,
 };
-use crate::tools::{Tool, ToolContext, ToolOutput, ToolRegistry};
+use crate::tools::{EXIT_PLAN_MODE_TOOL_NAME, Tool, ToolContext, ToolOutput, ToolRegistry};
 
 #[tokio::test]
 async fn lifecycle_hooks_fire_and_inject_context() {
@@ -1559,4 +1562,158 @@ async fn idle_peer_mail_and_background_notifications_skip_user_prompt_submit_hoo
     assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
 
     _ = plugin.shutdown().await;
+}
+
+#[tokio::test]
+async fn plan_mode_switch_during_permission_await_blocks_mutating_tool() {
+    struct SwitchToPlanOnCheck(Arc<RwLock<SessionMode>>);
+
+    #[async_trait]
+    impl PermissionHandler for SwitchToPlanOnCheck {
+        async fn check(&self, _request: &PermissionRequest<'_>) -> PermissionDecision {
+            *self.0.write().expect("lock session mode") = SessionMode::Plan;
+            PermissionDecision::Allow
+        }
+    }
+
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "write", json!({ "path": "a.txt" })),
+        text_turn("blocked"),
+    ]));
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(CountingWriteTool(Arc::clone(&write_calls))));
+
+    let mode_handle = Arc::new(RwLock::new(SessionMode::Manual));
+    let agent = Agent::new(
+        wire,
+        Arc::new(tools),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_session_mode_handle(Arc::clone(&mode_handle))
+    .with_permission_handler(Arc::new(SwitchToPlanOnCheck(Arc::clone(&mode_handle))));
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("write a file")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert_eq!(
+        write_calls.load(Ordering::SeqCst),
+        0,
+        "mutating tool must not execute after switching to Plan mode mid-permission check"
+    );
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult {
+            call_id,
+            is_error: true,
+            content,
+            ..
+        } if call_id == "c1" && content.contains("disabled in Plan mode")
+    )));
+}
+
+#[tokio::test]
+async fn exit_plan_mode_handles_decline_auto_classifier_and_non_plan_rejection() {
+    struct ExitPlanCase {
+        label: &'static str,
+        initial_mode: SessionMode,
+        with_classifier: bool,
+        decision: PermissionDecision,
+        expected_mode: SessionMode,
+        expected_mode_event: Option<SessionMode>,
+        expected_is_error: bool,
+        expected_substr: &'static str,
+    }
+
+    let cases = [
+        ExitPlanCase {
+            label: "decline stays in Plan mode",
+            initial_mode: SessionMode::Plan,
+            with_classifier: false,
+            decision: PermissionDecision::Deny,
+            expected_mode: SessionMode::Plan,
+            expected_mode_event: None,
+            expected_is_error: true,
+            expected_substr: "declined to exit Plan mode",
+        },
+        ExitPlanCase {
+            label: "approve with classifier enters Auto mode",
+            initial_mode: SessionMode::Plan,
+            with_classifier: true,
+            decision: PermissionDecision::Allow,
+            expected_mode: SessionMode::Auto,
+            expected_mode_event: Some(SessionMode::Auto),
+            expected_is_error: false,
+            expected_substr: "Exited Plan mode",
+        },
+        ExitPlanCase {
+            label: "non-Plan call is rejected",
+            initial_mode: SessionMode::Manual,
+            with_classifier: false,
+            decision: PermissionDecision::Allow,
+            expected_mode: SessionMode::Manual,
+            expected_mode_event: None,
+            expected_is_error: true,
+            expected_substr: "only available while in Plan mode",
+        },
+    ];
+
+    let dir = tempdir().expect("create tempdir");
+    for case in cases {
+        let mut cfg = AgentConfig::new(TEST_MODEL);
+        cfg.session_mode = case.initial_mode;
+
+        let mut agent = Agent::new(
+            Arc::new(ScriptedWire::from_turns([
+                tool_call_turn(
+                    "c-exit",
+                    EXIT_PLAN_MODE_TOOL_NAME,
+                    json!({ "summary": case.label }),
+                ),
+                text_turn("done"),
+            ])),
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            cfg,
+        )
+        .with_permission_handler(Arc::new(FixedPermissionHandler(case.decision)));
+        if case.with_classifier {
+            agent = agent.with_hooks(permission_hook_runner(
+                "*",
+                r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
+            ));
+        }
+
+        let events: Vec<AgentEvent> = agent
+            .run(vec![Message::user("plan")], RunOptions::default())
+            .collect()
+            .await;
+
+        assert_eq!(agent.session_mode(), case.expected_mode, "{}", case.label);
+        let mode_event = events.iter().find_map(|ev| match ev {
+            AgentEvent::SessionModeChanged(mode) => Some(*mode),
+            _ => None,
+        });
+        assert_eq!(mode_event, case.expected_mode_event, "{}", case.label);
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                AgentEvent::ToolResult {
+                    call_id,
+                    is_error,
+                    content,
+                    ..
+                } if call_id == "c-exit"
+                    && *is_error == case.expected_is_error
+                    && content.contains(case.expected_substr)
+            )),
+            "case `{}` events: {events:?}",
+            case.label
+        );
+    }
 }

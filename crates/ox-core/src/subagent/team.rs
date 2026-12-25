@@ -9,13 +9,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use futures_util::StreamExt as _;
 use ox_protocol::display::sanitize_single_line_checked;
 use ox_sys::sync::{lock_unpoisoned, read_unpoisoned, write_unpoisoned};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::progress::{SubagentProgressTracker, next_event_with_progress};
+use super::progress::SubagentProgressTracker;
 use super::{
     AgentSpawner, SpawnError, SpawnLifecycle, SpawnPersistence, SpawnResult, SpawnRun, SpawnSpec,
+    SpawnStreamOutcome, drive_spawn_stream,
 };
 use crate::agent::{
     Agent, AgentEvent, AgentStopReason, RunOptions, SteeringOrigin, steering_channel,
@@ -142,7 +143,7 @@ pub struct ForegroundSubagentHandle {
     model: String,
     wire_model: String,
     cancel: CancellationToken,
-    agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
+    agents: Arc<AgentRegistry>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     spawner: AgentSpawner,
     bridge: Arc<Mutex<ForegroundBridge>>,
@@ -236,8 +237,7 @@ impl ForegroundSubagentHandle {
             notify_peer,
         };
 
-        {
-            let mut agents = lock_unpoisoned(&self.agents);
+        self.agents.mutate(|agents| {
             if let Some(entry) = agents.get_mut(&self.name) {
                 entry.is_foreground = false;
                 entry.snapshot.session_id.clone_from(&session_id);
@@ -246,7 +246,7 @@ impl ForegroundSubagentHandle {
                     TeamEvent::Spawned(entry.snapshot.clone()),
                 );
             }
-        }
+        });
 
         for event in replay {
             emit_event(
@@ -310,13 +310,47 @@ impl AgentEntry {
     }
 }
 
+struct AgentRegistry {
+    entries: Mutex<BTreeMap<String, AgentEntry>>,
+    changed: watch::Sender<u64>,
+}
+
+impl AgentRegistry {
+    fn new() -> Self {
+        let (changed, _) = watch::channel(0);
+        Self {
+            entries: Mutex::new(BTreeMap::new()),
+            changed,
+        }
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&BTreeMap<String, AgentEntry>) -> R) -> R {
+        let entries = lock_unpoisoned(&self.entries);
+        f(&entries)
+    }
+
+    fn mutate<R>(&self, f: impl FnOnce(&mut BTreeMap<String, AgentEntry>) -> R) -> R {
+        let result = {
+            let mut entries = lock_unpoisoned(&self.entries);
+            f(&mut entries)
+        };
+        self.changed.send_modify(|rev| *rev = rev.wrapping_add(1));
+        result
+    }
+
+    #[cfg(test)]
+    fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+}
+
 /// Coordinator managing background one-shot subagents and persistent peer teammates communicating
 /// through a shared [`AgentMailbox`].
 pub struct TeamHandle {
     mailbox: Arc<AgentMailbox>,
     spawner: Arc<RwLock<AgentSpawner>>,
     cancel: CancellationToken,
-    agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
+    agents: Arc<AgentRegistry>,
     retired_tasks: Mutex<Vec<JoinHandle<()>>>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     next_agent_id: AtomicU64,
@@ -336,7 +370,7 @@ impl TeamHandle {
             mailbox,
             spawner: Arc::new(RwLock::new(spawner)),
             cancel: CancellationToken::new(),
-            agents: Arc::new(Mutex::new(BTreeMap::new())),
+            agents: Arc::new(AgentRegistry::new()),
             retired_tasks: Mutex::new(Vec::new()),
             event_tx: None,
             next_agent_id: AtomicU64::new(1),
@@ -545,15 +579,11 @@ impl TeamHandle {
 
         // Re-check cancellation while holding `agents` so a concurrent `shutdown_all` cannot miss
         // the newly spawned task handle.
-        {
-            let mut agents = lock_unpoisoned(&self.agents);
+        let mut previous_entry = previous_entry;
+        self.agents.mutate(|agents| {
             if self.cancel.is_cancelled() {
                 self.mailbox.unregister(&name);
-                if let Some(prev) = previous_entry {
-                    agents.insert(name, prev);
-                } else {
-                    agents.remove(&name);
-                }
+                rollback_slot_locked(agents, &name, previous_entry.take());
                 return Err(SpawnError::AgentError("team is shutting down".to_owned()));
             }
 
@@ -582,7 +612,8 @@ impl TeamHandle {
                 progress,
             ));
             entry.task = Some(handle);
-        }
+            Ok(())
+        })?;
 
         if let Some(prev) = previous_entry
             && let Some(old_task) = prev.task
@@ -593,12 +624,9 @@ impl TeamHandle {
     }
 
     fn rollback_slot(&self, name: &str, previous_entry: Option<AgentEntry>) {
-        let mut agents = lock_unpoisoned(&self.agents);
-        if let Some(prev) = previous_entry {
-            agents.insert(name.to_owned(), prev);
-        } else {
-            agents.remove(name);
-        }
+        self.agents.mutate(|agents| {
+            rollback_slot_locked(agents, name, previous_entry);
+        });
     }
 
     fn reserve_agent_slot(
@@ -617,118 +645,130 @@ impl TeamHandle {
         let profile = spec.profile.clone();
 
         // Reserve the slot up front to prevent duplicate concurrent spawns.
-        let mut agents = lock_unpoisoned(&self.agents);
-        if self.cancel.is_cancelled() {
-            return Err(SpawnError::AgentError("team is shutting down".to_owned()));
-        }
-        let name = if let Some(raw_name) = explicit_name {
-            let trimmed = raw_name.trim();
-            if trimmed.is_empty()
-                || trimmed == ROOT_PEER_ID
-                || trimmed == BROADCAST_RECIPIENT
-                || trimmed.starts_with(SESSION_PEER_PREFIX)
-            {
-                return Err(SpawnError::InvalidTeammateName(raw_name));
+        self.agents.mutate(|agents| {
+            if self.cancel.is_cancelled() {
+                return Err(SpawnError::AgentError("team is shutting down".to_owned()));
             }
-            let name = trimmed.to_owned();
-            if agents.get(&name).is_some_and(AgentEntry::is_active) {
-                return Err(SpawnError::DuplicateTeammate(name));
-            }
-            name
-        } else {
-            let prefix = profile
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty() && !p.starts_with(SESSION_PEER_PREFIX))
-                .unwrap_or("agent");
-            loop {
-                let id = self.next_agent_id.fetch_add(1, Ordering::Relaxed);
-                let candidate = format!("{prefix}-{id}");
-                if !agents.contains_key(&candidate) {
-                    break candidate;
+            let name = if let Some(raw_name) = explicit_name {
+                let trimmed = raw_name.trim();
+                if trimmed.is_empty()
+                    || trimmed == ROOT_PEER_ID
+                    || trimmed == BROADCAST_RECIPIENT
+                    || trimmed.starts_with(SESSION_PEER_PREFIX)
+                {
+                    return Err(SpawnError::InvalidTeammateName(raw_name));
                 }
-            }
-        };
+                let name = trimmed.to_owned();
+                if agents.get(&name).is_some_and(AgentEntry::is_active) {
+                    return Err(SpawnError::DuplicateTeammate(name));
+                }
+                name
+            } else {
+                let prefix = profile
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty() && !p.starts_with(SESSION_PEER_PREFIX))
+                    .unwrap_or("agent");
+                loop {
+                    let id = self.next_agent_id.fetch_add(1, Ordering::Relaxed);
+                    let candidate = format!("{prefix}-{id}");
+                    if !agents.contains_key(&candidate) {
+                        break candidate;
+                    }
+                }
+            };
 
-        let snapshot = TeammateSnapshot {
-            name: name.clone(),
-            description,
-            profile,
-            model: String::new(),
-            lifecycle: spec.lifecycle,
-            state: TeammateState::Running,
-            turns: 0,
-            session_id: None,
-        };
-        let prev = agents.insert(
-            name.clone(),
-            AgentEntry {
-                snapshot,
-                cancel,
-                cancelled_individually,
-                task: None,
-                is_foreground,
-            },
-        );
-        Ok((name, prev))
+            let snapshot = TeammateSnapshot {
+                name: name.clone(),
+                description,
+                profile,
+                model: String::new(),
+                lifecycle: spec.lifecycle,
+                state: TeammateState::Running,
+                turns: 0,
+                session_id: None,
+            };
+            let prev = agents.insert(
+                name.clone(),
+                AgentEntry {
+                    snapshot,
+                    cancel,
+                    cancelled_individually,
+                    task: None,
+                    is_foreground,
+                },
+            );
+            Ok((name, prev))
+        })
     }
 
     /// Cancels a single active agent by `name`. Returns `true` if the agent existed and was
     /// transitioned to cancelling, or `false` if unknown or already finished.
     pub fn cancel_agent(&self, name: &str) -> bool {
-        let agents = lock_unpoisoned(&self.agents);
-        let Some(entry) = agents.get(name) else {
-            return false;
-        };
-        if entry.is_foreground || !entry.is_active() || entry.cancel.is_cancelled() {
-            return false;
-        }
-        entry.cancelled_individually.store(true, Ordering::Release);
-        entry.cancel.cancel();
-        true
+        self.agents.read(|agents| {
+            let Some(entry) = agents.get(name) else {
+                return false;
+            };
+            if entry.is_foreground || !entry.is_active() || entry.cancel.is_cancelled() {
+                return false;
+            }
+            entry.cancelled_individually.store(true, Ordering::Release);
+            entry.cancel.cancel();
+            true
+        })
     }
 
     /// Returns `true` if at least one [`SpawnLifecycle::OneShot`] agent is still active.
     #[must_use]
     pub fn has_active_oneshot(&self) -> bool {
-        lock_unpoisoned(&self.agents).values().any(|entry| {
-            !entry.is_foreground
-                && entry.snapshot.lifecycle == SpawnLifecycle::OneShot
-                && entry.is_active()
+        self.agents.read(|agents| {
+            agents.values().any(|entry| {
+                !entry.is_foreground
+                    && entry.snapshot.lifecycle == SpawnLifecycle::OneShot
+                    && entry.is_active()
+            })
         })
     }
 
     /// Returns a point-in-time snapshot for `name`, excluding hidden foreground agents.
     #[must_use]
     pub(super) fn snapshot(&self, name: &str) -> Option<TeammateSnapshot> {
-        lock_unpoisoned(&self.agents)
-            .get(name)
-            .filter(|entry| !entry.is_foreground)
-            .map(|entry| entry.snapshot.clone())
+        self.agents.read(|agents| {
+            agents
+                .get(name)
+                .filter(|entry| !entry.is_foreground)
+                .map(|entry| entry.snapshot.clone())
+        })
     }
 
     /// Returns a point-in-time snapshot of all agents in deterministic name order.
     #[must_use]
     pub fn snapshots(&self) -> Vec<TeammateSnapshot> {
-        lock_unpoisoned(&self.agents)
-            .values()
-            .filter(|entry| !entry.is_foreground)
-            .map(|entry| entry.snapshot.clone())
-            .collect()
+        self.agents.read(|agents| {
+            agents
+                .values()
+                .filter(|entry| !entry.is_foreground)
+                .map(|entry| entry.snapshot.clone())
+                .collect()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn subscribe_state(&self) -> watch::Receiver<u64> {
+        self.agents.subscribe()
     }
 
     /// Cancels all agents, awaits clean task completion, and returns their final snapshots.
     pub async fn shutdown_all(&self) -> Vec<TeammateSnapshot> {
         self.cancel.cancel();
         let mut handles = std::mem::take(&mut *lock_unpoisoned(&self.retired_tasks));
-        {
-            let mut agents = lock_unpoisoned(&self.agents);
+        self.agents.mutate(|agents| {
             for entry in agents.values_mut() {
                 if let Some(handle) = entry.task.take() {
                     handles.push(handle);
                 }
             }
-        }
+        });
         for handle in handles {
             _ = handle.await;
         }
@@ -769,7 +809,7 @@ struct AgentTaskContext {
     mailbox: Arc<AgentMailbox>,
     cancel: CancellationToken,
     cancelled_individually: Arc<AtomicBool>,
-    agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
+    agents: Arc<AgentRegistry>,
     notify: Arc<Notify>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
     notify_peer: Option<String>,
@@ -866,6 +906,18 @@ enum TurnOutcome {
         compacted: bool,
     },
     Failed(String),
+}
+
+fn rollback_slot_locked(
+    agents: &mut BTreeMap<String, AgentEntry>,
+    name: &str,
+    previous_entry: Option<AgentEntry>,
+) {
+    if let Some(prev) = previous_entry {
+        agents.insert(name.to_owned(), prev);
+    } else {
+        agents.remove(name);
+    }
 }
 
 fn ensure_mailbox_tools_allowed(allowed_tools: &mut Option<Vec<String>>) {
@@ -1115,22 +1167,9 @@ async fn complete_foreground_turn(
     if let Some(tx) = result_tx {
         _ = tx.send(spawn_result);
     }
-    if ctx.base_spec.fire_hooks {
-        let effective_trust = ctx.base_spec.trusted.or(ctx.spawner.trusted);
-        let hook_session_id = ctx
-            .base_spec
-            .session_id
-            .as_deref()
-            .or(ctx.spawner.session_id.as_deref());
-        ctx.spawner
-            .run_subagent_stop_hook(
-                &ctx.base_spec.cwd,
-                effective_trust,
-                hook_session_id,
-                last_assistant_message,
-            )
-            .await;
-    }
+    ctx.spawner
+        .run_subagent_stop_for_spec(&ctx.base_spec, None, last_assistant_message)
+        .await;
     guard.finish_foreground();
 }
 
@@ -1142,106 +1181,68 @@ async fn drive_turn_stream(
     cancelled_messages: &Mutex<Option<Vec<Message>>>,
 ) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
-    let mut compacted = false;
-    let mut usage = Usage::default();
-    let mut has_completed_turn = prior_turn_completed;
-    let mut fallback_text = String::new();
     let mut partial_turn_text = String::new();
+    let pricing = run.pricing;
 
-    while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
-        let event = match event {
-            AgentEvent::Error(err) if !ctx.cancel.is_cancelled() => {
-                AgentEvent::Error(ctx.spawner.format_agent_error(
-                    err,
-                    has_completed_turn,
-                    &run.resolution,
-                    run.provider.as_deref(),
-                ))
+    let step = drive_spawn_stream(
+        &ctx.spawner,
+        &mut run,
+        prior_turn_completed,
+        progress,
+        || ctx.cancel.is_cancelled(),
+        |event, tracker| {
+            forward_stream_event(ctx, event, tracker);
+            match event {
+                AgentEvent::TextDelta(delta) => partial_turn_text.push_str(delta),
+                AgentEvent::TurnUsage(turn_usage) => {
+                    emit_turn_cost(ctx, pricing, turn_usage);
+                    partial_turn_text.clear();
+                }
+                AgentEvent::ToolCallStart { .. } | AgentEvent::Compacted { .. } => {
+                    partial_turn_text.clear();
+                }
+                AgentEvent::SteeringInjected { .. } => steering_injected += 1,
+                _ => {}
             }
-            other => other,
-        };
-        forward_stream_event(ctx, &event, progress);
+        },
+    )
+    .await;
 
-        match event {
-            AgentEvent::TextDelta(delta) => {
-                fallback_text.push_str(&delta);
-                partial_turn_text.push_str(&delta);
-            }
-
-            AgentEvent::TurnUsage(turn_usage) => {
-                emit_turn_cost(ctx, run.pricing, &turn_usage);
-                usage += turn_usage;
-                has_completed_turn = true;
-                partial_turn_text.clear();
-            }
-
-            AgentEvent::ToolCallStart { .. } => partial_turn_text.clear(),
-
-            AgentEvent::ToolResult { .. } => {
-                has_completed_turn = true;
-            }
-
-            AgentEvent::SteeringInjected { .. } => steering_injected += 1,
-
-            AgentEvent::Compacted { .. } => {
-                compacted = true;
-                partial_turn_text.clear();
-            }
-
-            AgentEvent::Done {
-                reason,
-                turns,
-                messages,
-            } => {
-                return (
-                    TurnOutcome::Done {
-                        model: run.model,
-                        reason,
-                        turns,
-                        usage,
-                        messages,
-                        compacted,
-                        fallback_text,
-                    },
-                    steering_injected,
-                );
-            }
-
-            event @ (AgentEvent::PromptRejected { .. } | AgentEvent::Error(_)) => {
-                let err = match event {
-                    AgentEvent::PromptRejected { reason } => format!("Blocked by hook: {reason}"),
-                    AgentEvent::Error(err) => err,
-                    _ => unreachable!(),
-                };
-                let outcome = finish_stream_failure(
-                    &mut run.stream,
-                    &ctx.cancel,
-                    cancelled_messages,
-                    partial_turn_text,
-                    compacted,
-                    err,
-                )
-                .await;
-                return (outcome, steering_injected);
-            }
-
-            AgentEvent::ThinkingDelta(_)
-            | AgentEvent::ToolProgress { .. }
-            | AgentEvent::SteeringRejected { .. }
-            | AgentEvent::Compacting { .. }
-            | AgentEvent::CompactionFailed { .. }
-            | AgentEvent::CompactionWarning(_)
-            | AgentEvent::SessionModeChanged(_) => {}
+    let outcome = match step.outcome {
+        SpawnStreamOutcome::Done {
+            model,
+            reason,
+            turns,
+            usage,
+            messages,
+            fallback_text,
+        } => TurnOutcome::Done {
+            model,
+            reason,
+            turns,
+            usage,
+            messages,
+            compacted: step.compacted,
+            fallback_text,
+        },
+        SpawnStreamOutcome::Failed(err) => {
+            finish_stream_failure(
+                &mut run.stream,
+                &ctx.cancel,
+                cancelled_messages,
+                partial_turn_text,
+                step.compacted,
+                err,
+            )
+            .await
         }
-    }
-
-    let outcome = if ctx.cancel.is_cancelled() {
-        TurnOutcome::Cancelled {
+        SpawnStreamOutcome::UnexpectedEnd if ctx.cancel.is_cancelled() => TurnOutcome::Cancelled {
             messages: take_cancelled_messages(cancelled_messages, partial_turn_text),
-            compacted,
+            compacted: step.compacted,
+        },
+        SpawnStreamOutcome::UnexpectedEnd => {
+            TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
         }
-    } else {
-        TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
     };
     (outcome, steering_injected)
 }
@@ -1343,10 +1344,12 @@ fn forward_stream_event(
     }
 }
 
-fn add_turns(agents: &Mutex<BTreeMap<String, AgentEntry>>, name: &str, turns: usize) {
-    if let Some(entry) = lock_unpoisoned(agents).get_mut(name) {
-        entry.snapshot.turns += turns;
-    }
+fn add_turns(agents: &AgentRegistry, name: &str, turns: usize) {
+    agents.mutate(|entries| {
+        if let Some(entry) = entries.get_mut(name) {
+            entry.snapshot.turns += turns;
+        }
+    });
 }
 
 fn cancelled_state(ctx: &AgentTaskContext) -> TeammateState {
@@ -1423,29 +1426,20 @@ async fn finalize_agent(
     last_assistant_message: Option<String>,
     oneshot_notification: Option<Result<String, String>>,
 ) {
-    if ctx.base_spec.fire_hooks {
-        let effective_trust = ctx.base_spec.trusted.or(ctx.spawner.trusted);
-        let hook_session_id = session_id
-            .or(ctx.base_spec.session_id.as_deref())
-            .or(ctx.spawner.session_id.as_deref());
-        ctx.spawner
-            .run_subagent_stop_hook(
-                &ctx.base_spec.cwd,
-                effective_trust,
-                hook_session_id,
-                last_assistant_message,
-            )
-            .await;
-    }
+    ctx.spawner
+        .run_subagent_stop_for_spec(&ctx.base_spec, session_id, last_assistant_message)
+        .await;
     if ctx.base_spec.lifecycle == SpawnLifecycle::OneShot
         && let Some(peer) = notify_peer
         && let Some(outcome) = oneshot_notification
     {
         let name = &ctx.name;
-        let description = lock_unpoisoned(&ctx.agents)
-            .get(name)
-            .map(|entry| entry.snapshot.description.clone())
-            .unwrap_or_default();
+        let description = ctx.agents.read(|agents| {
+            agents
+                .get(name)
+                .map(|entry| entry.snapshot.description.clone())
+                .unwrap_or_default()
+        });
         let (body, notification) = match outcome {
             Ok(text) => {
                 let body = if text.is_empty() {
@@ -1523,7 +1517,9 @@ fn summarize_subagent_error(err: &str) -> String {
 
 fn finish_foreground_agent(ctx: &AgentTaskContext) {
     ctx.mailbox.unregister(&ctx.name);
-    _ = lock_unpoisoned(&ctx.agents).remove(&ctx.name);
+    ctx.agents.mutate(|agents| {
+        _ = agents.remove(&ctx.name);
+    });
 }
 
 fn finish_teammate(ctx: &AgentTaskContext, final_state: TeammateState) {
@@ -1532,23 +1528,24 @@ fn finish_teammate(ctx: &AgentTaskContext, final_state: TeammateState) {
 }
 
 fn set_state(ctx: &AgentTaskContext, state: TeammateState, model: Option<&str>) {
-    let mut agents = lock_unpoisoned(&ctx.agents);
-    if let Some(entry) = agents.get_mut(&ctx.name) {
-        if let Some(model) = model {
-            model.clone_into(&mut entry.snapshot.model);
+    ctx.agents.mutate(|agents| {
+        if let Some(entry) = agents.get_mut(&ctx.name) {
+            if let Some(model) = model {
+                model.clone_into(&mut entry.snapshot.model);
+            }
+            entry.snapshot.state = state;
+            emit_event(
+                ctx.event_tx.as_ref(),
+                TeamEvent::StateChanged {
+                    name: ctx.name.clone(),
+                    model: entry.snapshot.model.clone(),
+                    state: entry.snapshot.state.clone(),
+                    turns: entry.snapshot.turns,
+                    session_id: entry.snapshot.session_id.clone(),
+                },
+            );
         }
-        entry.snapshot.state = state;
-        emit_event(
-            ctx.event_tx.as_ref(),
-            TeamEvent::StateChanged {
-                name: ctx.name.clone(),
-                model: entry.snapshot.model.clone(),
-                state: entry.snapshot.state.clone(),
-                turns: entry.snapshot.turns,
-                session_id: entry.snapshot.session_id.clone(),
-            },
-        );
-    }
+    });
 }
 
 fn emit_event(tx: Option<&mpsc::UnboundedSender<TeamEvent>>, event: TeamEvent) {

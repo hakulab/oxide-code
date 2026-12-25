@@ -85,18 +85,6 @@ where
 static SYNTHETIC_CALL_PREFIX: OnceLock<String> = OnceLock::new();
 static SYNTHETIC_CALL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-fn next_synthetic_call_id() -> String {
-    let prefix = SYNTHETIC_CALL_PREFIX.get_or_init(|| {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let pid = std::process::id();
-        format!("call_{nanos:x}_{pid:x}")
-    });
-    let seq = SYNTHETIC_CALL_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{prefix}_{seq}")
-}
-
 #[derive(Default)]
 struct GoogleSseParser {
     latest_usage: Option<Usage>,
@@ -192,7 +180,7 @@ impl GoogleSseParser {
         }
 
         if part.thought.unwrap_or(false)
-            || (part.text.is_none() && part.thought_signature.is_some())
+            || (part.text.as_deref().is_none_or(str::is_empty) && part.thought_signature.is_some())
         {
             let text = part.text.unwrap_or_default();
             if !text.is_empty() || part.thought_signature.is_some() {
@@ -210,6 +198,18 @@ impl GoogleSseParser {
             pending.push_back(Ok(ResponseEvent::TextDelta(text)));
         }
     }
+}
+
+fn next_synthetic_call_id() -> String {
+    let prefix = SYNTHETIC_CALL_PREFIX.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let pid = std::process::id();
+        format!("call_{nanos:x}_{pid:x}")
+    });
+    let seq = SYNTHETIC_CALL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}_{seq}")
 }
 
 #[derive(Debug, Serialize)]

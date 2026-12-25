@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use super::format_toml_parse_error;
+use super::loader::list_regular_files_with_extensions;
 use crate::client::ReasoningEffort;
 use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 
@@ -300,72 +301,31 @@ pub fn parse_profile_content(
 /// followed, and missing directories or malformed files are skipped with warnings.
 #[must_use]
 pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
-        Err(err) => {
+    let Ok(files) = list_regular_files_with_extensions::<std::convert::Infallible>(
+        dir,
+        &["toml", "md"],
+        |dir, err| {
             tracing::warn!(
                 dir = %dir.display(),
                 error = %err,
                 "failed to read profiles directory"
             );
-            return BTreeMap::new();
-        }
-    };
+            Ok(())
+        },
+        |path, err| {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "skipping unreadable profile file"
+            );
+            Ok(())
+        },
+    );
 
-    let mut toml_files = Vec::new();
-    let mut md_files = Vec::new();
-
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(err) => {
-                tracing::warn!(
-                    dir = %dir.display(),
-                    error = %err,
-                    "failed to read profile directory entry"
-                );
-                continue;
-            }
-        };
-        let path = entry.path();
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if file_name.starts_with('.') {
-            continue;
-        }
-        let is_toml = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
-        let is_md = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-        if !is_toml && !is_md {
-            continue;
-        }
-
-        match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() => {
-                if is_toml {
-                    toml_files.push(path);
-                } else {
-                    md_files.push(path);
-                }
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %err,
-                    "skipping unreadable profile file"
-                );
-            }
-        }
-    }
-
-    toml_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-    md_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let (toml_files, md_files): (Vec<_>, Vec<_>) = files.into_iter().partition(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+    });
 
     let mut profiles = BTreeMap::new();
 

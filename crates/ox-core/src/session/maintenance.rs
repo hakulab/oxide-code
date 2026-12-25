@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use indoc::{formatdoc, indoc};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
+use super::schema::SchemaCaps;
 use super::{
     EFFECTIVE_ARCHIVED_CTE, SessionArchiveFilter, SessionError, SessionStore,
     decode_message_display,
@@ -72,7 +73,7 @@ pub struct BlobGcReport {
     pub reclaimed_bytes: u64,
 }
 
-/// Before/after on-disk size metrics returned by [`SessionStore::vacuum`].
+/// Before / after on-disk size metrics returned by [`SessionStore::vacuum`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VacuumReport {
     /// Main database file size in bytes before vacuuming (`0` for in-memory stores).
@@ -163,7 +164,7 @@ impl SessionStore {
         candidates.reverse();
 
         let candidate_ids: HashSet<&str> = candidates.iter().map(|s| s.id.as_str()).collect();
-        let orphan_blobs = find_orphan_blobs(&tx, &candidate_ids, self.has_message_display)?;
+        let orphan_blobs = find_orphan_blobs(&tx, &candidate_ids, &self.schema)?;
 
         if !policy.dry_run {
             {
@@ -202,7 +203,7 @@ impl SessionStore {
     pub fn gc_orphan_blobs(&self) -> Result<BlobGcReport, SessionError> {
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let empty: HashSet<&str> = HashSet::new();
-        let orphan_blobs = find_orphan_blobs(&tx, &empty, self.has_message_display)?;
+        let orphan_blobs = find_orphan_blobs(&tx, &empty, &self.schema)?;
 
         {
             let mut delete_blob = tx.prepare("DELETE FROM blobs WHERE sha256 = ?1")?;
@@ -222,7 +223,7 @@ impl SessionStore {
         })
     }
 
-    /// Runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` and returns before/after
+    /// Runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` and returns before / after
     /// on-disk size metrics.
     pub fn vacuum(&self) -> Result<VacuumReport, SessionError> {
         let (before_db_bytes, before_wal_bytes) =
@@ -286,7 +287,7 @@ fn load_scoped_sessions(
 fn find_orphan_blobs(
     tx: &Transaction<'_>,
     pruned_session_ids: &HashSet<&str>,
-    has_message_display: bool,
+    schema: &SchemaCaps,
 ) -> Result<Vec<(String, u64)>, SessionError> {
     let blobs: Vec<(String, u64)> = {
         let mut stmt = tx.prepare("SELECT sha256, size_bytes FROM blobs ORDER BY sha256 ASC")?;
@@ -304,11 +305,11 @@ fn find_orphan_blobs(
 
     let mut referenced = HashSet::new();
     {
-        let mut stmt = tx.prepare(indoc! {"
+        let mut stmt = tx.prepare(indoc! {r#"
             SELECT session_id, content
             FROM messages
-            WHERE instr(content, '\"blob_ref\"') > 0
-        "})?;
+            WHERE instr(content, '"blob_ref"') > 0
+        "#})?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -321,12 +322,12 @@ fn find_orphan_blobs(
             collect_blob_refs(&blocks, &mut referenced);
         }
     }
-    if has_message_display {
-        let mut stmt = tx.prepare(indoc! {"
+    if schema.has_message_display {
+        let mut stmt = tx.prepare(indoc! {r#"
             SELECT session_id, display
             FROM messages
-            WHERE display IS NOT NULL AND instr(display, '\"blob_ref\"') > 0
-        "})?;
+            WHERE display IS NOT NULL AND instr(display, '"blob_ref"') > 0
+        "#})?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -344,7 +345,7 @@ fn find_orphan_blobs(
             }
         }
     }
-    {
+    if schema.has_file_snapshots {
         let mut stmt = tx.prepare(indoc! {"
             SELECT session_id, pre_blob_sha256
             FROM file_snapshots

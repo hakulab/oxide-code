@@ -76,13 +76,9 @@ impl Tool for PluginTool {
             .await
         {
             Ok(output) => Ok(output),
-
             Err(PluginError::Cancelled) => Ok(ToolOutput::error(crate::CANCELLED_BY_USER_MESSAGE)),
-
             Err(PluginError::Timeout(ms)) => Err(ToolError::Timeout(ms.div_ceil(1000))),
-
             Err(PluginError::Io(io_err)) => Err(ToolError::Io(io_err)),
-
             Err(other) => Err(ToolError::PreconditionFailed(other.to_string())),
         }
     }

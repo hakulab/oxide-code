@@ -7,18 +7,18 @@ use std::path::Path;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-pub use cache::{
-    PermissionCacheTarget, PermissionDecisionScope, PermissionRuleKey, SessionPermissionCache,
-    classify_permission_target,
-};
-pub use ox_protocol::plugin::SessionMode;
-
 use crate::agent::PermissionHandler;
 use crate::hooks::{
     HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision, PermissionHookOutcome,
     PermissionHookStage,
 };
 use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
+
+pub use cache::{
+    PermissionCacheTarget, PermissionDecisionScope, PermissionRuleKey, SessionPermissionCache,
+    classify_permission_target,
+};
+pub use ox_protocol::plugin::SessionMode;
 
 /// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
 /// permission classifier.

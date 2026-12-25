@@ -133,10 +133,6 @@ pub enum ConfigError {
 /// Default maximum attachment payload size in bytes (20 MiB).
 pub const DEFAULT_MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 
-const fn default_max_attachment_bytes() -> usize {
-    DEFAULT_MAX_ATTACHMENT_BYTES
-}
-
 /// Resolution policy for non-text attachments sent to a model.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -317,6 +313,10 @@ pub fn deep_merge_table(base: &mut toml::Table, overlay: toml::Table) {
     }
 }
 
+const fn default_max_attachment_bytes() -> usize {
+    DEFAULT_MAX_ATTACHMENT_BYTES
+}
+
 fn format_toml_parse_error(input: Option<&str>, err: &toml::de::Error) -> String {
     let message = redact_serde_string_literals(err.message());
     match (input, err.span()) {
@@ -331,22 +331,14 @@ fn format_toml_parse_error(input: Option<&str>, err: &toml::de::Error) -> String
     }
 }
 
-fn extract_toml_key_path(err: &toml::de::Error) -> Option<String> {
-    err.to_string()
-        .lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("in `") && line.ends_with('`'))
-        .map(str::to_owned)
-}
-
 fn redact_serde_string_literals(message: &str) -> String {
-    const PREFIX: &str = "string \"";
+    const PREFIX: &str = r#"string ""#;
     let mut out = String::with_capacity(message.len());
     let mut rest = message;
 
     while let Some(pos) = rest.find(PREFIX) {
         out.push_str(&rest[..pos]);
-        out.push_str("string \"<redacted>\"");
+        out.push_str(r#"string "<redacted>""#);
         let after_open = &rest[pos + PREFIX.len()..];
         let mut escaped = false;
         let mut end = after_open.len();
@@ -383,6 +375,14 @@ fn line_col_at_offset(input: &str, byte_offset: usize) -> (usize, usize) {
         }
     }
     (line, col)
+}
+
+fn extract_toml_key_path(err: &toml::de::Error) -> Option<String> {
+    err.to_string()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("in `") && line.ends_with('`'))
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

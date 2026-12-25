@@ -531,6 +531,8 @@ async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
     let chunk = indoc! {r#"
         data: {"candidates":[{"content":{"role":"model","parts":[{"thoughtSignature":"sig-only"}]}}]}
 
+        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"sig-empty-no-flag"}]}}]}
+
         data: {"candidates":[{"content":{"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":"sig-empty-text"}]},"finishReason":"STOP"}]}
 
     "#};
@@ -549,6 +551,10 @@ async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
             ResponseEvent::ReasoningDelta {
                 text: String::new(),
                 signature: Some("sig-only".into()),
+            },
+            ResponseEvent::ReasoningDelta {
+                text: String::new(),
+                signature: Some("sig-empty-no-flag".into()),
             },
             ResponseEvent::ReasoningDelta {
                 text: String::new(),

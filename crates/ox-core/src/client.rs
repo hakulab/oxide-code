@@ -173,11 +173,13 @@ impl Usage {
 
 impl AddAssign for Usage {
     fn add_assign(&mut self, rhs: Self) {
-        self.input_tokens += rhs.input_tokens;
-        self.output_tokens += rhs.output_tokens;
-        self.cache_read_tokens += rhs.cache_read_tokens;
-        self.cache_write_tokens += rhs.cache_write_tokens;
-        self.reasoning_tokens += rhs.reasoning_tokens;
+        self.input_tokens = self.input_tokens.saturating_add(rhs.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(rhs.output_tokens);
+        self.cache_read_tokens = self.cache_read_tokens.saturating_add(rhs.cache_read_tokens);
+        self.cache_write_tokens = self
+            .cache_write_tokens
+            .saturating_add(rhs.cache_write_tokens);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(rhs.reasoning_tokens);
     }
 }
 
@@ -303,8 +305,8 @@ fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientE
 /// validating `extra_headers` eagerly, and restricting redirects to same-origin 307 / 308
 /// responses.
 ///
-/// Request headers (including `extra_headers`) are merged per request in [`auth`] so higher-priority
-/// credentials can suppress conflicting static auth headers.
+/// Request headers (including `extra_headers`) are merged per request in [`auth`] so
+/// higher-priority credentials can suppress conflicting static auth headers.
 pub(crate) fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, ClientError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(DEFAULT_CONNECT_TIMEOUT)

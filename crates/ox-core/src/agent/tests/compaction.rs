@@ -277,6 +277,66 @@ async fn detached_compact_and_commit_compaction_persists_epoch_and_updates_messa
 }
 
 #[tokio::test]
+async fn commit_compaction_rejects_stale_history_without_overwriting_messages_or_db() {
+    let dir = tempdir().expect("create tempdir");
+    let initial = vec![
+        Message::user("first"),
+        Message::assistant("reply"),
+        Message::user("second"),
+    ];
+    let store = SessionSeed::new("session-stale-commit")
+        .title("Stale Commit")
+        .messages(initial.clone())
+        .into_shared_store();
+    let plugins = compactor_plugin("## Goal\nDetached summary").await;
+
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.compaction.keep_recent_tokens = 0;
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .config(cfg)
+        .build()
+        .with_session(Arc::clone(&store), "session-stale-commit")
+        .with_plugins(plugins);
+
+    let prepared = agent
+        .compact_detached(
+            initial.clone(),
+            CompactionTrigger::Manual,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .expect("not cancelled")
+        .expect("prepare detached compaction");
+
+    let mut newer_history = initial;
+    newer_history.push(Message::assistant("newer reply"));
+    let snapshot_before = newer_history.clone();
+
+    let err = agent
+        .commit_compaction(prepared, &mut newer_history)
+        .expect_err("stale prepared compaction must fail");
+    assert!(matches!(
+        err,
+        CompactionError::Session(crate::session::SessionError::ConcurrentWrite { .. })
+    ));
+    assert_eq!(
+        newer_history, snapshot_before,
+        "stale commit must not overwrite newer in-memory messages"
+    );
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .latest_compaction("session-stale-commit")
+            .expect("latest compaction"),
+        None,
+        "stale commit must not persist a compaction record"
+    );
+}
+
+#[tokio::test]
 async fn auto_compact_respects_threshold_and_enabled_flag() {
     let cases = [
         (

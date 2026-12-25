@@ -20,54 +20,6 @@ pub const DEFAULT_KEEP_RECENT_TOKENS: u64 = 20_000;
 /// Default maximum number of automatic compaction attempts before giving up.
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 
-const fn default_enabled() -> bool {
-    true
-}
-
-const fn default_auto_compact_pct() -> u8 {
-    DEFAULT_AUTO_COMPACT_PCT
-}
-
-const fn default_threshold_tokens() -> u64 {
-    DEFAULT_THRESHOLD_TOKENS
-}
-
-const fn default_reserve_tokens() -> u64 {
-    DEFAULT_RESERVE_TOKENS
-}
-
-const fn default_keep_recent_tokens() -> u64 {
-    DEFAULT_KEEP_RECENT_TOKENS
-}
-
-const fn default_max_attempts() -> u32 {
-    DEFAULT_MAX_ATTEMPTS
-}
-
-fn deserialize_auto_compact_pct<'de, D>(deserializer: D) -> Result<u8, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = u8::deserialize(deserializer)?;
-    if value > 100 {
-        return Err(de::Error::custom(
-            "auto_compact_pct must be between 0 and 100",
-        ));
-    }
-    Ok(value)
-}
-
-fn deserialize_max_attempts<'de, D>(deserializer: D) -> Result<u32, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let value = u32::deserialize(deserializer)?;
-    if value == 0 {
-        return Err(de::Error::custom("max_attempts must be at least 1"));
-    }
-    Ok(value)
-}
-
 /// Conversation compaction settings (`[compaction]` in `config.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,6 +112,54 @@ impl CompactionConfig {
             threshold
         }
     }
+}
+
+const fn default_enabled() -> bool {
+    true
+}
+
+const fn default_auto_compact_pct() -> u8 {
+    DEFAULT_AUTO_COMPACT_PCT
+}
+
+const fn default_threshold_tokens() -> u64 {
+    DEFAULT_THRESHOLD_TOKENS
+}
+
+const fn default_reserve_tokens() -> u64 {
+    DEFAULT_RESERVE_TOKENS
+}
+
+const fn default_keep_recent_tokens() -> u64 {
+    DEFAULT_KEEP_RECENT_TOKENS
+}
+
+const fn default_max_attempts() -> u32 {
+    DEFAULT_MAX_ATTEMPTS
+}
+
+fn deserialize_auto_compact_pct<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = u8::deserialize(deserializer)?;
+    if value > 100 {
+        return Err(de::Error::custom(
+            "auto_compact_pct must be between 0 and 100",
+        ));
+    }
+    Ok(value)
+}
+
+fn deserialize_max_attempts<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = u32::deserialize(deserializer)?;
+    if value == 0 {
+        return Err(de::Error::custom("max_attempts must be at least 1"));
+    }
+    Ok(value)
 }
 
 #[cfg(test)]

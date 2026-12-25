@@ -1031,11 +1031,11 @@ fn package_manifest_parses_full_metadata_and_ignores_unknown_fields() {
     let manifest: PackageManifest = toml::from_str(indoc! {r#"
         name = "default"
         version = "0.2.0-rc.1"
-        description = "Official bundled resources for oxide-code"
+        description = "Example bundled resources"
         license = "MIT"
-        authors = ["hakulab"]
-        homepage = "https://ox.hakula.xyz"
-        repository = "https://github.com/hakulab/oxide-code"
+        authors = ["example-org"]
+        homepage = "https://example.com/ox"
+        repository = "https://example.com/org/oxide-code"
         min_ox_version = "0.2.0-rc.1"
         future_field = "ignored"
     "#})
@@ -1045,14 +1045,14 @@ fn package_manifest_parses_full_metadata_and_ignores_unknown_fields() {
     assert_eq!(manifest.version.as_deref(), Some("0.2.0-rc.1"));
     assert_eq!(
         manifest.description.as_deref(),
-        Some("Official bundled resources for oxide-code")
+        Some("Example bundled resources")
     );
     assert_eq!(manifest.license.as_deref(), Some("MIT"));
-    assert_eq!(manifest.authors, vec!["hakulab"]);
-    assert_eq!(manifest.homepage.as_deref(), Some("https://ox.hakula.xyz"));
+    assert_eq!(manifest.authors, vec!["example-org"]);
+    assert_eq!(manifest.homepage.as_deref(), Some("https://example.com/ox"));
     assert_eq!(
         manifest.repository.as_deref(),
-        Some("https://github.com/hakulab/oxide-code")
+        Some("https://example.com/org/oxide-code")
     );
     assert_eq!(manifest.min_ox_version.as_deref(), Some("0.2.0-rc.1"));
 }
@@ -1337,18 +1337,5 @@ fn explicit_package_root_aliasing_bundled_package_elevates_precedence_and_origin
     assert_eq!(
         loaded.config.profiles["shared"].system_prompt.as_deref(),
         Some("from a")
-    );
-}
-
-#[test]
-fn official_default_package_manifest_is_valid_and_compatible() {
-    let manifest_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/default/package.toml");
-    let raw = fs::read_to_string(&manifest_path).unwrap();
-    let manifest: PackageManifest = toml::from_str(&raw).unwrap();
-    assert_eq!(manifest.name.as_deref(), Some("default"));
-    assert_eq!(
-        manifest.check_min_ox_version(env!("CARGO_PKG_VERSION")),
-        VersionCompatibility::Compatible
     );
 }

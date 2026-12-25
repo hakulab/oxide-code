@@ -36,17 +36,10 @@ impl fmt::Debug for ResolvedRequestAuth {
     }
 }
 
-#[cfg(test)]
-type EnvLookup = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
 /// Per-wire credential cache with TTL early-refresh and single-flight HTTP 401 refresh.
 #[derive(Clone)]
 pub(crate) struct CredentialCache {
     state: Arc<Mutex<CacheState>>,
-    #[cfg(test)]
-    pub(crate) now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
-    #[cfg(test)]
-    pub(crate) env_lookup: EnvLookup,
 }
 
 #[derive(Default)]
@@ -68,14 +61,10 @@ impl fmt::Debug for CredentialCache {
 }
 
 impl CredentialCache {
-    /// Creates an empty credential cache using the system clock.
+    /// Creates an empty credential cache.
     pub(crate) fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(CacheState::default())),
-            #[cfg(test)]
-            now: Arc::new(SystemTime::now),
-            #[cfg(test)]
-            env_lookup: Arc::new(|var| std::env::var(var).ok()),
         }
     }
 
@@ -84,6 +73,17 @@ impl CredentialCache {
     pub(crate) async fn resolve(
         &self,
         config: &ProviderConfig,
+    ) -> Result<ResolvedRequestAuth, ClientError> {
+        self.resolve_with(config, SystemTime::now, |var| std::env::var(var).ok())
+            .await
+    }
+
+    /// Resolves request headers for `config` using custom clock and environment lookup hooks.
+    async fn resolve_with(
+        &self,
+        config: &ProviderConfig,
+        now: impl FnOnce() -> SystemTime,
+        env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
         if config.auth_command.is_none()
             && has_existing_auth_header(config, config.wire.auth_header_names())
@@ -96,7 +96,7 @@ impl CredentialCache {
             });
         }
 
-        self.resolve_or_refresh(config, None).await
+        self.resolve_or_refresh(config, None, now, env_lookup).await
     }
 
     /// Refreshes credentials after an HTTP 401 response using single-flight deduplication keyed by
@@ -106,20 +106,21 @@ impl CredentialCache {
         config: &ProviderConfig,
         failed_generation: u64,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        self.resolve_or_refresh(config, Some(failed_generation))
-            .await
+        self.resolve_or_refresh(config, Some(failed_generation), SystemTime::now, |var| {
+            std::env::var(var).ok()
+        })
+        .await
     }
 
     async fn resolve_or_refresh(
         &self,
         config: &ProviderConfig,
         failed_generation: Option<u64>,
+        now: impl FnOnce() -> SystemTime,
+        env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let mut guard = self.state.lock().await;
-        #[cfg(test)]
-        let now = (self.now)();
-        #[cfg(not(test))]
-        let now = SystemTime::now();
+        let now = now();
         if failed_generation != Some(guard.generation)
             && let Some(cached) = &guard.entry
             && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
@@ -138,23 +139,18 @@ impl CredentialCache {
         if failed_generation.is_some() {
             guard.entry = None;
         }
-        self.refresh_locked(&mut guard, config).await
+        self.refresh_locked(&mut guard, config, env_lookup).await
     }
 
     async fn refresh_locked(
         &self,
         guard: &mut CacheState,
         config: &ProviderConfig,
+        env_lookup: impl FnOnce(&str) -> Option<String>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
-        #[cfg(test)]
         let resolved =
-            resolve_with_env_fallback(config, || (self.env_lookup)(config.wire.fallback_env_var()))
+            resolve_with_env_fallback(config, || env_lookup(config.wire.fallback_env_var()))
                 .await?;
-        #[cfg(not(test))]
-        let resolved = resolve_with_env_fallback(config, || {
-            std::env::var(config.wire.fallback_env_var()).ok()
-        })
-        .await?;
         if let Some((credential, from_auth_command)) = resolved {
             let headers = build_request_headers(config, Some((&credential, from_auth_command)))?;
             guard.generation = guard.generation.wrapping_add(1);
@@ -177,11 +173,10 @@ impl CredentialCache {
     }
 }
 
-fn wire_default_headers(wire: ProviderWire) -> &'static [(&'static str, &'static str)] {
-    match wire {
-        ProviderWire::Anthropic => &[("anthropic-version", DEFAULT_ANTHROPIC_VERSION)],
-        ProviderWire::Google | ProviderWire::OpenAi => &[],
-    }
+fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&str]) -> bool {
+    existing_auth_headers
+        .iter()
+        .any(|name| has_extra_header(config, name))
 }
 
 /// Builds per-request headers in unified precedence order:
@@ -244,10 +239,11 @@ fn build_request_headers(
     Ok(headers)
 }
 
-fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&str]) -> bool {
-    existing_auth_headers
-        .iter()
-        .any(|name| has_extra_header(config, name))
+fn wire_default_headers(wire: ProviderWire) -> &'static [(&'static str, &'static str)] {
+    match wire {
+        ProviderWire::Anthropic => &[("anthropic-version", DEFAULT_ANTHROPIC_VERSION)],
+        ProviderWire::Google | ProviderWire::OpenAi => &[],
+    }
 }
 
 pub(crate) async fn resolve_with_env_fallback(
@@ -294,9 +290,9 @@ mod tests {
         let counter = dir.path().join("count");
         let cfg = counter_config(&counter, None, None);
         let clock = Arc::new(AtomicU64::new(1_700_000_000));
-        let cache = cache_with_clock(&clock);
+        let cache = CredentialCache::new();
 
-        let first = cache.resolve(&cfg).await.unwrap();
+        let first = resolve_at(&cache, &cfg, &clock).await.unwrap();
         assert!(first.from_auth_command);
         assert_eq!(first.generation, 1);
         assert_eq!(
@@ -307,7 +303,7 @@ mod tests {
         );
 
         clock.store(2_000_000_000, Ordering::SeqCst);
-        let second = cache.resolve(&cfg).await.unwrap();
+        let second = resolve_at(&cache, &cfg, &clock).await.unwrap();
         assert_eq!(second.generation, 1);
         assert_eq!(
             header_map(&second.headers)
@@ -325,9 +321,9 @@ mod tests {
         let exp = 1_700_000_000u64;
         let cfg = counter_config(&counter, None, Some(exp));
         let clock = Arc::new(AtomicU64::new(exp - 120));
-        let cache = cache_with_clock(&clock);
+        let cache = CredentialCache::new();
 
-        let initial = cache.resolve(&cfg).await.unwrap();
+        let initial = resolve_at(&cache, &cfg, &clock).await.unwrap();
         assert_eq!(
             header_map(&initial.headers)
                 .get("authorization")
@@ -337,7 +333,7 @@ mod tests {
         assert_eq!(read_counter(&counter), 1);
 
         clock.store(exp - 61, Ordering::SeqCst);
-        let still_fresh = cache.resolve(&cfg).await.unwrap();
+        let still_fresh = resolve_at(&cache, &cfg, &clock).await.unwrap();
         assert_eq!(still_fresh.generation, 1);
         assert_eq!(
             header_map(&still_fresh.headers)
@@ -348,7 +344,7 @@ mod tests {
         assert_eq!(read_counter(&counter), 1);
 
         clock.store(exp - 60, Ordering::SeqCst);
-        let refreshed = cache.resolve(&cfg).await.unwrap();
+        let refreshed = resolve_at(&cache, &cfg, &clock).await.unwrap();
         assert_eq!(refreshed.generation, 2);
         assert_eq!(
             header_map(&refreshed.headers)
@@ -532,10 +528,13 @@ mod tests {
             extra_headers,
             ..test_provider_config(ProviderWire::Google)
         };
-        let mut cache = CredentialCache::new();
-        cache.env_lookup = Arc::new(|var| (var == "GEMINI_API_KEY").then(|| "env-key".into()));
-
-        let resolved = cache.resolve(&cfg).await.unwrap();
+        let cache = CredentialCache::new();
+        let resolved = cache
+            .resolve_with(&cfg, SystemTime::now, |var| {
+                (var == "GEMINI_API_KEY").then(|| "env-key".into())
+            })
+            .await
+            .unwrap();
 
         assert!(!resolved.from_auth_command);
         assert_eq!(resolved.headers["x-goog-api-key"], "env-key");
@@ -689,12 +688,15 @@ mod tests {
         }
     }
 
-    fn cache_with_clock(clock_secs: &Arc<AtomicU64>) -> CredentialCache {
-        let clock = Arc::clone(clock_secs);
-        let mut cache = CredentialCache::new();
-        cache.now =
-            Arc::new(move || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)));
+    async fn resolve_at(
+        cache: &CredentialCache,
+        cfg: &ProviderConfig,
+        clock_secs: &AtomicU64,
+    ) -> Result<ResolvedRequestAuth, ClientError> {
+        let now = UNIX_EPOCH + Duration::from_secs(clock_secs.load(Ordering::SeqCst));
         cache
+            .resolve_with(cfg, || now, |var| std::env::var(var).ok())
+            .await
     }
 
     fn header_map(headers: &HeaderMap) -> BTreeMap<String, String> {

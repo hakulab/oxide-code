@@ -6,6 +6,7 @@ use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
 
 use super::{
     DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookError, HookInput, HookSpecificOutput,
@@ -41,6 +42,7 @@ pub(super) struct ExecutedHook {
 pub(super) async fn execute_hook(
     hook: &HookConfig,
     input: &HookInput,
+    cancel: Option<&CancellationToken>,
 ) -> Result<ExecutedHook, HookError> {
     let (program, args) = hook.command.split_first().ok_or(HookError::EmptyCommand)?;
     let payload = serde_json::to_vec(input)?;
@@ -62,7 +64,7 @@ pub(super) async fn execute_hook(
         .wait_with_bounded_output(
             Some(&payload),
             Some(hook.timeout()),
-            None,
+            cancel,
             MAX_HOOK_OUTPUT_BYTES,
         )
         .await
@@ -71,10 +73,15 @@ pub(super) async fn execute_hook(
             source,
         })? {
         ProcessOutput::Completed(output) => output,
-        ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+        ProcessOutput::TimedOut => {
             return Err(HookError::Timeout {
                 program: program.clone(),
                 timeout_ms,
+            });
+        }
+        ProcessOutput::Cancelled => {
+            return Err(HookError::Cancelled {
+                program: program.clone(),
             });
         }
     };

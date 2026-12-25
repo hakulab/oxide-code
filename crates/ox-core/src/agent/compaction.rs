@@ -127,7 +127,7 @@ impl Agent {
             focus,
         ))
         .await?;
-        self.apply_and_persist_compaction(None, output, messages)
+        self.apply_and_persist_compaction(output, messages)
     }
 
     /// Runs cancellable compaction without borrowing `self`, returning a [`PreparedCompaction`]
@@ -161,32 +161,35 @@ impl Agent {
     }
 
     /// Persists and applies a [`PreparedCompaction`] produced by [`Agent::compact_detached`].
+    ///
+    /// Returns [`CompactionError::Session`] wrapping [`SessionError::ConcurrentWrite`] when
+    /// `messages` diverged from the history snapshot `prepared` was computed from.
     pub fn commit_compaction(
         &mut self,
         prepared: PreparedCompaction,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
-        let PreparedCompaction {
-            original_messages,
-            output,
-        } = prepared;
-        self.apply_and_persist_compaction(Some(&original_messages), output, messages)
+        if !prepared.matches_history(messages) {
+            let session_id = self
+                .runtime
+                .session_id()
+                .unwrap_or_else(|| "<ephemeral>".to_owned());
+            return Err(CompactionError::Session(SessionError::ConcurrentWrite {
+                session_id,
+                expected_prefix_len: prepared.original_messages.len(),
+                actual_len: messages.len(),
+            }));
+        }
+        self.apply_and_persist_compaction(prepared.output, messages)
     }
 
     fn apply_and_persist_compaction(
         &mut self,
-        original_messages: Option<&[Message]>,
         mut output: CompactOutput,
         messages: &mut Vec<Message>,
     ) -> Result<CompactionOutcome, CompactionError> {
         if let Some((store, session_id)) = &self.runtime.session {
-            persist_compaction(
-                store,
-                session_id,
-                original_messages.unwrap_or(messages.as_slice()),
-                None,
-                &mut output,
-            )?;
+            persist_compaction(store, session_id, messages.as_slice(), None, &mut output)?;
         }
 
         *messages = output.next_messages;
@@ -471,56 +474,29 @@ fn persist_compaction(
     output: &mut CompactOutput,
 ) -> Result<(), SessionError> {
     let guard = lock_unpoisoned(store);
-    let already_persisted = match persisted_prefix_len {
-        Some(len) => len,
-        None => guard.load_active_messages(session_id)?.len(),
-    };
-    for message in pre_compaction_messages.iter().skip(already_persisted) {
-        guard.append_message(session_id, message)?;
-    }
-
-    let stored = guard.load_messages(session_id)?;
-    let latest = guard.latest_compaction(session_id)?;
-
-    let up_to_seq = if let Some(prev) = latest {
-        // Active history had [prev_summary, ...stored[seq > prev.up_to_seq]].
-        // `compacted_prefix_len` includes the leading summary message at index 0.
-        let tail_count = output.outcome.compacted_prefix_len.saturating_sub(1);
-        if tail_count == 0 {
-            prev.up_to_seq
-        } else {
-            stored
-                .iter()
-                .filter(|m| m.seq > prev.up_to_seq)
-                .nth(tail_count - 1)
-                .map_or(prev.up_to_seq, |m| m.seq)
-        }
-    } else {
-        let idx = output.outcome.compacted_prefix_len.saturating_sub(1);
-        let Some(msg) = stored.get(idx) else {
-            return Ok(());
-        };
-        msg.seq
-    };
-
-    let start_seq = stored.first().map_or(0, |m| m.seq);
-    output.outcome.metadata.archived_session_id = Some(session_id.to_owned());
-    output.outcome.metadata.archived_seq_range = Some((start_seq, up_to_seq));
-
-    _ = guard.record_compaction_structured(
+    let Some(record) = guard.persist_compaction(
         session_id,
-        up_to_seq,
+        pre_compaction_messages,
+        persisted_prefix_len,
+        output.outcome.compacted_prefix_len,
         &CompactionInsert {
             summary: &output.outcome.metadata.summary,
             trigger: output.outcome.trigger.as_str(),
             active_skills: &output.outcome.active_skills,
             active_skills_block: output.outcome.metadata.active_skills_block.as_deref(),
-            archived_seq_range: output.outcome.metadata.archived_seq_range,
+            archived_seq_range: None,
             subagent_outputs: &output.outcome.metadata.subagent_outputs,
             modified_files: &output.outcome.metadata.modified_files,
             read_files: &output.outcome.metadata.read_files,
         },
-    )?;
+    )?
+    else {
+        return Ok(());
+    };
+
+    output.outcome.metadata.archived_session_id = Some(session_id.to_owned());
+    output.outcome.metadata.archived_seq_range =
+        record.archived_start_seq.zip(record.archived_end_seq);
 
     let rendered = render_compaction_summary(&output.outcome.metadata);
     output.outcome.summary.clone_from(&rendered);

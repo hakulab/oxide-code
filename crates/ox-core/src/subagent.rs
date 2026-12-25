@@ -18,8 +18,8 @@ use ox_sys::sync::{lock_unpoisoned, read_unpoisoned};
 use self::progress::{DEFAULT_PROGRESS_THROTTLE, MAX_PROGRESS_DETAIL_CHARS};
 use self::progress::{SubagentProgressTracker, next_event_with_progress};
 use crate::agent::{
-    Agent, AgentConfig, AgentEvent, DEFAULT_MAX_STOP_BLOCKS, PermissionHandler, RunOptions,
-    append_system_context,
+    Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS, PermissionHandler,
+    RunOptions, append_system_context,
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
@@ -314,117 +314,68 @@ impl AgentSpawner {
     /// progress updates to `progress` while running to completion.
     pub async fn spawn_with_progress(
         &self,
-        spec: SpawnSpec,
+        mut spec: SpawnSpec,
         options: RunOptions,
         progress: Option<ToolProgressSink>,
     ) -> Result<SpawnResult, SpawnError> {
-        let subagent_cwd = spec.cwd.clone();
-        let effective_trust = spec.trusted.or(self.trusted);
-        let spec_session_id = spec.session_id.clone();
-        let lifecycle = spec.lifecycle;
-        let fire_hooks = spec.fire_hooks;
         let is_new_session = matches!(spec.persistence, SpawnPersistence::PersistNew { .. });
         let prefix_len = spec.context.history_len();
-
-        let SpawnRun {
-            mut stream,
-            session_id,
-            model,
-            pricing: _,
-            provider,
-            resolution,
-        } = self.spawn_stream(spec, options)?;
-
+        let (_, mut run) = self.start_agent(&mut spec, options)?;
         let mut progress = progress.map(SubagentProgressTracker::started);
 
-        let mut usage = Usage::default();
-        let mut has_completed_turn = false;
-        let mut fallback_text = String::new();
-        let mut compacted = false;
-        let mut outcome = Err(SpawnError::UnexpectedEnd);
-
-        while let Some(event) = next_event_with_progress(&mut stream, progress.as_mut()).await {
-            if let Some(tracker) = &mut progress {
-                tracker.observe(&event);
-            }
-
-            match event {
-                AgentEvent::TextDelta(delta) => fallback_text.push_str(&delta),
-
-                AgentEvent::TurnUsage(turn_usage) => {
-                    usage += turn_usage;
-                    has_completed_turn = true;
+        let step = drive_spawn_stream(
+            self,
+            &mut run,
+            false,
+            &mut progress,
+            || false,
+            |event, tracker| {
+                if let Some(tracker) = tracker {
+                    tracker.observe(event);
                 }
+            },
+        )
+        .await;
 
-                AgentEvent::ToolResult { .. } => has_completed_turn = true,
-
-                AgentEvent::Compacted { .. } => compacted = true,
-
-                AgentEvent::Done {
-                    reason,
+        let outcome = match step.outcome {
+            SpawnStreamOutcome::Done {
+                model,
+                reason,
+                turns,
+                usage,
+                messages,
+                fallback_text,
+            } => self
+                .persist_completed_spawn(
+                    run.session_id.as_deref(),
+                    &messages,
+                    is_new_session,
+                    prefix_len,
+                    step.compacted,
+                )
+                .map(|()| SpawnResult {
+                    model,
+                    text: extract_final_assistant_text(&messages).unwrap_or(fallback_text),
+                    usage,
                     turns,
-                    messages,
-                } => {
-                    outcome = self
-                        .persist_completed_spawn(
-                            session_id.as_deref(),
-                            &messages,
-                            is_new_session,
-                            prefix_len,
-                            compacted,
-                        )
-                        .map(|()| SpawnResult {
-                            model,
-                            text: extract_final_assistant_text(&messages).unwrap_or(fallback_text),
-                            usage,
-                            turns,
-                            stop_reason: reason,
-                            messages: match lifecycle {
-                                SpawnLifecycle::OneShot => Vec::new(),
-                                SpawnLifecycle::Persistent => messages,
-                            },
-                            session_id: session_id.clone(),
-                        });
-                    break;
-                }
+                    stop_reason: reason,
+                    messages: match spec.lifecycle {
+                        SpawnLifecycle::OneShot => Vec::new(),
+                        SpawnLifecycle::Persistent => messages,
+                    },
+                    session_id: run.session_id.clone(),
+                }),
+            SpawnStreamOutcome::Failed(err) => Err(SpawnError::AgentError(err)),
+            SpawnStreamOutcome::UnexpectedEnd => Err(SpawnError::UnexpectedEnd),
+        };
 
-                AgentEvent::PromptRejected { reason } => {
-                    outcome = Err(SpawnError::AgentError(format!("Blocked by hook: {reason}")));
-                    break;
-                }
-
-                AgentEvent::Error(err) => {
-                    let formatted = self.format_agent_error(
-                        err,
-                        has_completed_turn,
-                        &resolution,
-                        provider.as_deref(),
-                    );
-                    outcome = Err(SpawnError::AgentError(formatted));
-                    break;
-                }
-
-                AgentEvent::ThinkingDelta(_)
-                | AgentEvent::ToolCallStart { .. }
-                | AgentEvent::ToolProgress { .. }
-                | AgentEvent::SteeringInjected { .. }
-                | AgentEvent::SteeringRejected { .. }
-                | AgentEvent::Compacting { .. }
-                | AgentEvent::CompactionFailed { .. }
-                | AgentEvent::CompactionWarning(_)
-                | AgentEvent::SessionModeChanged(_) => {}
-            }
-        }
-
-        if fire_hooks {
-            self.finish_subagent_stop_hook(
-                &subagent_cwd,
-                effective_trust,
-                session_id.as_deref().or(spec_session_id.as_deref()),
-                &outcome,
-            )
+        let last_assistant_message = outcome
+            .as_ref()
+            .ok()
+            .filter(|result| !result.text.is_empty())
+            .map(|result| result.text.clone());
+        self.run_subagent_stop_for_spec(&spec, run.session_id.as_deref(), last_assistant_message)
             .await;
-        }
 
         outcome
     }
@@ -621,21 +572,26 @@ impl AgentSpawner {
         )
     }
 
-    async fn finish_subagent_stop_hook(
+    pub(super) async fn run_subagent_stop_for_spec(
         &self,
-        cwd: &Path,
-        trusted: Option<bool>,
+        spec: &SpawnSpec,
         session_id: Option<&str>,
-        outcome: &Result<SpawnResult, SpawnError>,
+        last_assistant_message: Option<String>,
     ) {
-        let last_assistant_message = outcome
-            .as_ref()
-            .ok()
-            .filter(|result| !result.text.is_empty())
-            .map(|result| result.text.clone());
-        let hook_session_id = session_id.or(self.session_id.as_deref());
-        self.run_subagent_stop_hook(cwd, trusted, hook_session_id, last_assistant_message)
-            .await;
+        if !spec.fire_hooks {
+            return;
+        }
+        let effective_trust = spec.trusted.or(self.trusted);
+        let hook_session_id = session_id
+            .or(spec.session_id.as_deref())
+            .or(self.session_id.as_deref());
+        self.run_subagent_stop_hook(
+            &spec.cwd,
+            effective_trust,
+            hook_session_id,
+            last_assistant_message,
+        )
+        .await;
     }
 
     async fn run_subagent_stop_hook(
@@ -883,6 +839,113 @@ impl SpawnRun {
             provider: target.provider,
             resolution: target.resolution,
         }
+    }
+}
+
+struct SpawnStreamStep {
+    outcome: SpawnStreamOutcome,
+    compacted: bool,
+}
+
+enum SpawnStreamOutcome {
+    Done {
+        model: String,
+        reason: AgentStopReason,
+        turns: usize,
+        usage: Usage,
+        messages: Vec<Message>,
+        fallback_text: String,
+    },
+    Failed(String),
+    UnexpectedEnd,
+}
+
+async fn drive_spawn_stream(
+    spawner: &AgentSpawner,
+    run: &mut SpawnRun,
+    prior_turn_completed: bool,
+    progress: &mut Option<SubagentProgressTracker>,
+    is_cancelled: impl Fn() -> bool,
+    mut on_event: impl FnMut(&AgentEvent, &mut Option<SubagentProgressTracker>),
+) -> SpawnStreamStep {
+    let mut usage = Usage::default();
+    let mut has_completed_turn = prior_turn_completed;
+    let mut fallback_text = String::new();
+    let mut compacted = false;
+
+    while let Some(event) = next_event_with_progress(&mut run.stream, progress.as_mut()).await {
+        let event = match event {
+            AgentEvent::Error(err) if !is_cancelled() => {
+                AgentEvent::Error(spawner.format_agent_error(
+                    err,
+                    has_completed_turn,
+                    &run.resolution,
+                    run.provider.as_deref(),
+                ))
+            }
+            other => other,
+        };
+        on_event(&event, progress);
+
+        match event {
+            AgentEvent::TextDelta(delta) => fallback_text.push_str(&delta),
+
+            AgentEvent::TurnUsage(turn_usage) => {
+                usage += turn_usage;
+                has_completed_turn = true;
+            }
+
+            AgentEvent::ToolResult { .. } => has_completed_turn = true,
+
+            AgentEvent::Compacted { .. } => compacted = true,
+
+            AgentEvent::Done {
+                reason,
+                turns,
+                messages,
+            } => {
+                return SpawnStreamStep {
+                    outcome: SpawnStreamOutcome::Done {
+                        model: run.model.clone(),
+                        reason,
+                        turns,
+                        usage,
+                        messages,
+                        fallback_text,
+                    },
+                    compacted,
+                };
+            }
+
+            AgentEvent::PromptRejected { reason } => {
+                return SpawnStreamStep {
+                    outcome: SpawnStreamOutcome::Failed(format!("Blocked by hook: {reason}")),
+                    compacted,
+                };
+            }
+
+            AgentEvent::Error(err) => {
+                return SpawnStreamStep {
+                    outcome: SpawnStreamOutcome::Failed(err),
+                    compacted,
+                };
+            }
+
+            AgentEvent::ThinkingDelta(_)
+            | AgentEvent::ToolCallStart { .. }
+            | AgentEvent::ToolProgress { .. }
+            | AgentEvent::SteeringInjected { .. }
+            | AgentEvent::SteeringRejected { .. }
+            | AgentEvent::Compacting { .. }
+            | AgentEvent::CompactionFailed { .. }
+            | AgentEvent::CompactionWarning(_)
+            | AgentEvent::SessionModeChanged(_) => {}
+        }
+    }
+
+    SpawnStreamStep {
+        outcome: SpawnStreamOutcome::UnexpectedEnd,
+        compacted,
     }
 }
 

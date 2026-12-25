@@ -806,4 +806,30 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn execute_load_tool_schemas_respects_plan_mode_read_only_filter() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool::new("mcp__read").deferred().read_only()));
+        registry.register(Arc::new(StubTool::new("mcp__write").deferred()));
+
+        let (partial_out, partial_activated) = execute_load_tool_schemas_filtered(
+            &json!({ "names": ["mcp__read", "mcp__write"] }),
+            &registry,
+            true,
+        );
+        assert!(!partial_out.is_error);
+        assert_eq!(partial_activated, vec!["mcp__read"]);
+        assert!(partial_out.content.contains("mcp__read"));
+        assert!(partial_out.content.contains("Unknown tools: mcp__write"));
+
+        let (blocked_out, blocked_activated) = execute_load_tool_schemas_filtered(
+            &json!({ "names": ["mcp__write"] }),
+            &registry,
+            true,
+        );
+        assert!(blocked_out.is_error);
+        assert_eq!(blocked_activated, Vec::<String>::new());
+        assert!(blocked_out.content.contains("mcp__write"));
+    }
 }

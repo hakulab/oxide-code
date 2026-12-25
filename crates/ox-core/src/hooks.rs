@@ -15,7 +15,6 @@ use tokio_util::sync::CancellationToken;
 
 use self::exec::{ExecutedHook, ExecutedOutcome, execute_hook, executed_hook_from_plugin};
 use crate::budget::truncate_chars_with_marker;
-use crate::cancelled_or_pending;
 use crate::plugin::{PluginClient, PluginError};
 
 pub use ox_protocol::plugin::{
@@ -128,6 +127,12 @@ pub enum HookError {
         program: String,
         /// Timeout duration in milliseconds.
         timeout_ms: u64,
+    },
+    /// Hook execution was cancelled before completion.
+    #[error("hook `{program}` cancelled")]
+    Cancelled {
+        /// Executable name.
+        program: String,
     },
     /// Hook process exited with a non-zero status other than `2`.
     #[error("hook `{program}` exited with status {status}: {message}")]
@@ -286,8 +291,9 @@ impl HookRunner {
 
     /// Runs all hooks matching `input` in order while observing `cancel`.
     ///
-    /// When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and aborts
-    /// remaining hooks cleanly without logging a warning.
+    /// When `cancel` fires, terminates any in-flight command-hook process group, sends
+    /// `$/cancelRequest` to any in-flight plugin hook, and aborts remaining hooks cleanly without
+    /// logging a warning.
     pub async fn run_cancellable(
         &self,
         input: &HookInput,
@@ -344,8 +350,8 @@ impl HookRunner {
     /// When `stage` is `Some`, command hooks run only when `stage != Some(Classifier)` and plugin
     /// subscriptions are filtered to those whose [`PluginHookSubscription::effective_stage`]
     /// matches `stage`. The flag records whether a classifier ran, even if it returned no
-    /// decision. When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and
-    /// aborts cleanly without logging a warning.
+    /// decision. When `cancel` fires, terminates any active command-hook process group, sends
+    /// `$/cancelRequest` to any active plugin hook, and aborts cleanly without a warning.
     pub(crate) async fn evaluate_permission_cancellable(
         &self,
         input: &HookInput,
@@ -398,20 +404,19 @@ impl HookRunner {
                 }
 
                 let started = Instant::now();
-                let raw = tokio::select! {
-                    biased;
-                    () = cancelled_or_pending(cancel) => {
-                        tracing::debug!(
-                            event = hook_event_name(input.event),
-                            tool = input.tool_name.as_deref(),
-                            source_kind = "command",
-                            "hook cancelled"
-                        );
-                        return None;
-                    }
-                    res = execute_hook(hook, input.as_ref()) => res,
-                };
+                let raw = execute_hook(hook, input.as_ref(), cancel).await;
                 let duration_ms = elapsed_millis(started);
+                if matches!(raw, Err(HookError::Cancelled { .. })) {
+                    tracing::debug!(
+                        event = hook_event_name(input.event),
+                        tool = input.tool_name.as_deref(),
+                        source_kind = "command",
+                        source = %format_command_source(&hook.command),
+                        duration_ms,
+                        "hook cancelled"
+                    );
+                    return None;
+                }
                 let exit_code = log_exit_code(&raw);
                 let executed = raw.map_err(|err| err.to_string());
                 let outcome = on_executed(&mut input, executed, hook.on_error, None);

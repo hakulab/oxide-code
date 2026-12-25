@@ -26,7 +26,9 @@ use self::hooks::{
     TurnEndTelemetry, last_role_text, message_text, run_session_end_for_runtime,
     run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
-use self::tools::{ToolBatchParams, execute_tools, load_pinned_skills, preloaded_skills};
+use self::tools::{
+    ToolBatchParams, ToolBatchResult, execute_tools, load_pinned_skills, preloaded_skills,
+};
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::{AttachmentResolver, decode_text_attachments_in_messages};
 use crate::catalog::{CatalogModel, ModelPricing};
@@ -35,7 +37,7 @@ use crate::compaction::{CompactionTrigger, collect_loaded_skill_names};
 use crate::config::{AttachmentsConfig, CompactionConfig};
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
-use crate::message::{Message, MessageDisplay, Role, ToolSpec};
+use crate::message::{ContentBlock, Message, MessageDisplay, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::{SessionLease, SessionStore, generate_session_id};
@@ -1133,6 +1135,7 @@ impl LoopState {
         }
         self.session_start_context = start.session_start_context;
         self.sync_system_and_loaded_skills(true);
+        discard_stale_unlinked_snapshots(&self.ctx);
 
         while self.has_remaining_turns() {
             match self.step_turn().await {
@@ -1287,6 +1290,11 @@ impl LoopState {
             .await;
 
         if is_cancelled(self.external_cancel.as_ref()) {
+            if !turn.tool_calls.is_empty() {
+                let call_ids: Vec<String> =
+                    turn.tool_calls.into_iter().map(|(id, _, _)| id).collect();
+                self.append_cancelled_tool_results(&call_ids, Vec::new(), Vec::new());
+            }
             return StepOutcome::Aborted;
         }
 
@@ -1386,8 +1394,13 @@ impl LoopState {
         tool_calls: Vec<(String, String, Value)>,
         cancel: Option<&CancellationToken>,
     ) -> StepOutcome {
+        let call_ids: Vec<String> = tool_calls.iter().map(|(id, _, _)| id.clone()).collect();
         let last_assistant_message = last_role_text(&self.messages, Role::Assistant);
-        let Some((tool_results, batch_loaded_skills)) = execute_tools(
+        let ToolBatchResult {
+            tool_results,
+            batch_loaded_skills,
+            closed,
+        } = execute_tools(
             &self.ctx,
             ToolBatchParams {
                 loaded_skills: &mut self.loaded_skills,
@@ -1400,12 +1413,10 @@ impl LoopState {
                 detach: self.detach.as_ref(),
             },
         )
-        .await
-        else {
-            return StepOutcome::Aborted;
-        };
+        .await;
 
-        if is_cancelled(self.external_cancel.as_ref()) {
+        if closed || is_cancelled(self.external_cancel.as_ref()) {
+            self.append_cancelled_tool_results(&call_ids, tool_results, batch_loaded_skills);
             return StepOutcome::Aborted;
         }
 
@@ -1417,6 +1428,35 @@ impl LoopState {
         }
 
         StepOutcome::Continue
+    }
+
+    fn append_cancelled_tool_results(
+        &mut self,
+        tool_call_ids: &[String],
+        mut tool_results: Vec<ContentBlock>,
+        batch_loaded_skills: Vec<String>,
+    ) {
+        let completed_ids: HashSet<String> = tool_results
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        for call_id in tool_call_ids {
+            if !completed_ids.contains(call_id) {
+                tool_results.push(ContentBlock::ToolResult {
+                    call_id: call_id.clone(),
+                    content: crate::CANCELLED_BY_USER_MESSAGE.to_owned(),
+                    is_error: true,
+                });
+            }
+        }
+        if !tool_results.is_empty() {
+            self.messages.push(
+                Message::new(Role::User, tool_results).with_loaded_skills(batch_loaded_skills),
+            );
+        }
     }
 }
 
@@ -1461,6 +1501,20 @@ fn build_turn_request(
 
 pub(crate) const MAX_PERMISSION_USER_PROMPT_BYTES: usize = 2 * 1024;
 const USER_PROMPT_TRUNCATED_SUFFIX: &str = " [truncated]";
+
+fn discard_stale_unlinked_snapshots(ctx: &RunContext) {
+    let Some((store, session_id)) = &ctx.runtime.session else {
+        return;
+    };
+    let guard = lock_unpoisoned(store);
+    if let Err(err) = guard.discard_unlinked_file_snapshots(session_id) {
+        tracing::warn!(
+            session_id = %session_id,
+            error = %err,
+            "failed to discard stale unlinked file snapshots"
+        );
+    }
+}
 
 pub(super) fn extract_user_prompt(msg: &Message) -> Option<String> {
     if !crate::session::is_user_turn(msg)

@@ -6,11 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub use ox_protocol::sandbox::LinuxSandboxBackend;
 use ox_protocol::sandbox::SandboxSpec;
 use ox_sys::fs::{canonicalize_best_effort, expand_tilde};
 use ox_sys::xdg::{cache_home_from, config_home_from, data_home_from, state_home_from};
 use serde::{Deserialize, Serialize};
+
+pub use ox_protocol::sandbox::LinuxSandboxBackend;
 
 const BUILTIN_SANDBOX_TOML: &str = include_str!("../../config/sandbox.toml");
 
