@@ -4,6 +4,44 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0-alpha.2] - 2026-12-25
+
+### Highlights
+
+- An opt-in local session host daemon (`ox daemon`, disabled by default) hosts multi-client ACP and headless sessions over a peer-verified Unix socket with `ox attach`, `ox run --daemon`, `ox acp --daemon`, event replay, observer isolation, and automatic workspace lifecycle cleanup.
+- Permission evaluation splits into two stages (`Policy` before the session cache and `Classifier` after it) so deterministic `ask` rules remain enforced while cached decisions short-circuit LLM classifiers, `Auto` mode can evaluate unsandboxed `bash` calls against their stated `reason`, and `ox-plugin-guard` gains concurrent `hook/invoke` dispatch with host-side deadlines and per-rule circuit breaking.
+- The interactive TUI adds an ephemeral startup welcome screen with clickable recent sessions, configurable multi-row statuslines with built-in `dir`, `git`, `cost`, and `mode` segments (keeping a single-row default), Markdown rendering for subagent results, raw `$skill` prompt display, a configurable `clear-input` command (`Alt+U`), and smarter contextual tips that retire once used.
+- Sandbox ergonomics improve with `$XDG_*_HOME` path expansion, home-redacted denial hints on foreground and background `bash` failures, and bundled `bubblewrap` in the Linux Nix runtime wrapper, alongside prompt-cache stability fixes, WSL UTF-8 clipboard support, and CJK-safe bare URL autolinking.
+
+### Added
+
+- _(daemon,acp)_ Add an opt-in unified session host daemon (`ox daemon start|stop|status|restart`, `ox attach <session-id> [--observer]`, `ox run --daemon`, `ox acp --daemon`, and `[daemon]` config) with peer-UID-verified Unix sockets, multi-client event replay, per-session callback and mailbox isolation, observer mutation guards, and global `--config` support ([#1881](https://github.com/hakulab/oxide-code/pull/1881), [#1958](https://github.com/hakulab/oxide-code/pull/1958))
+- _(permissions,guard)_ Split `PermissionRequest` evaluation into `Policy` and `Classifier` stages around the session permission cache, let `Auto`-mode classifiers evaluate unsandboxed `bash` (`sandbox: false`) calls against `reason`, add host-side `host/complete` `timeout_ms` deadlines and bidirectional cancellation, and upgrade `ox-plugin-guard` with concurrent `hook/invoke` dispatch and per-rule, per-session circuit breaking with redacted diagnostics ([#1892](https://github.com/hakulab/oxide-code/pull/1892), [#1959](https://github.com/hakulab/oxide-code/pull/1959))
+- _(permissions)_ Honor configured and CLI initial session modes (gating `Auto` on an active classifier) and reload plugin and command-hook configuration without altering active session sandbox or attachment policies ([#1937](https://github.com/hakulab/oxide-code/pull/1937))
+- _(tui)_ Add an ephemeral high-density startup welcome screen (`[tui] show_welcome = true`) displaying version, active model, sandbox status, plugin and skill readiness, clickable recent directory sessions, and dynamic shortcut entry points ([#1904](https://github.com/hakulab/oxide-code/pull/1904))
+- _(statusline)_ Add built-in `dir`, `git` (with non-blocking stale-while-revalidate caching and green clean-repo styling), `cost`, and `mode` (with `YOLO` highlighting and narrow-terminal priority boost) segments, configurable multi-row layouts via `[[statusline.rows]]` with optional per-row `style` overrides (keeping a single-row default), transparent `plain` backgrounds, and semantic `powerline` segment colors ([#1889](https://github.com/hakulab/oxide-code/pull/1889), [#1896](https://github.com/hakulab/oxide-code/pull/1896), [#1903](https://github.com/hakulab/oxide-code/pull/1903))
+- _(core,tui)_ Track structured `MessageDisplay` metadata in SQLite `sessions.db` to preserve raw `$skill` prompts and user-only steering recall, unify background task notifications with status, model, and elapsed time, route plugin results to the initiating peer, and render subagent results as Markdown while keeping full transcripts accessible ([#1893](https://github.com/hakulab/oxide-code/pull/1893), [#1936](https://github.com/hakulab/oxide-code/pull/1936))
+- _(sandbox)_ Expand `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, `$XDG_CACHE_HOME`, and `$XDG_CONFIG_HOME` prefixes in `[sandbox]` path lists and append home-redacted denial diagnostics on foreground and background sandboxed `bash` failures ([#1894](https://github.com/hakulab/oxide-code/pull/1894), [#1935](https://github.com/hakulab/oxide-code/pull/1935))
+- _(subagent)_ Expose available deferred tools to fresh subagents, surface fork restriction notices, preserve teammate context across wake-ups, and attach redacted raw-model provider fallback diagnostics in subagent errors and `host/complete` ([#1891](https://github.com/hakulab/oxide-code/pull/1891), [#1933](https://github.com/hakulab/oxide-code/pull/1933), [#1935](https://github.com/hakulab/oxide-code/pull/1935))
+- _(tui)_ Add a configurable `clear-input` command (`Alt+U` by default) for the main composer and Side Chat with undo preservation, paired with a contextual tip when partial line kills leave text in a multiline draft ([#1882](https://github.com/hakulab/oxide-code/pull/1882), [#1897](https://github.com/hakulab/oxide-code/pull/1897))
+
+### Changed
+
+- _(tui,doctor)_ Slim `/mode` to focus on mode selection and live Auto-mode classifier status while moving structured hook and guard-rule inventories to `ox doctor` / `/doctor`, and unify session mode badges across all modes without duplicating the badge in the header when the composer border is visible ([#1890](https://github.com/hakulab/oxide-code/pull/1890), [#1895](https://github.com/hakulab/oxide-code/pull/1895))
+- _(tui)_ Prioritize running and waiting background tasks ahead of a collapsible finished-tasks summary row in the background task strip ([#1887](https://github.com/hakulab/oxide-code/pull/1887))
+- _(tui)_ Prefer contextual tips when general hints also qualify, cap non-contextual hints to one display, and retire built-in tips automatically once the user demonstrates the feature ([#1885](https://github.com/hakulab/oxide-code/pull/1885))
+- _(tui)_ Format minute-scale activity durations compactly (`1m`, `2m05s`, `1h01m`) with a keybinding-aware detach hint and `Esc` confirmation cancel, show Side Chat activity above its composer, lead scroll hints with arrow keys, sort completion items case-insensitively, and allow clicking session recap cards to toggle collapse ([#1888](https://github.com/hakulab/oxide-code/pull/1888), [#1934](https://github.com/hakulab/oxide-code/pull/1934))
+
+### Fixed
+
+- _(core,tui)_ Stabilize session prompt caches across turns and compaction by reusing session-start context, preserving first-use activated tool schema order, and sending session-specific OpenAI cache keys while isolating ephemeral subagent telemetry ([#1938](https://github.com/hakulab/oxide-code/pull/1938))
+- _(core,tools,mcp)_ Keep session loading and orphan-blob GC resilient to legacy or unknown `messages.display` rows, prevent concurrent-write conflicts on forked subagent prefixes, project concise provider HTTP error messages, stream foreground `bash` denial detection across background adoption, and guard `ox-plugin-mcp` tool resolution during bridge shutdown and reconnection ([#1956](https://github.com/hakulab/oxide-code/pull/1956))
+- _(tui,docs)_ Stop bare URL autolinking at CJK prose and punctuation while preserving balanced inner delimiters, finalize orphaned running tool rows and pending permission prompts on turn completion or error, keep task preview state synchronized across evictions, sanitize welcome and Markdown export labels, and align reference docs and migration skills with shipped behavior ([#1957](https://github.com/hakulab/oxide-code/pull/1957))
+- _(tui)_ Preserve UTF-8 text verbatim through WSL clipboard reads and writes via PowerShell fallback with bounded timeouts and serialized background writes ([#1883](https://github.com/hakulab/oxide-code/pull/1883))
+- _(nix)_ Bundle `bubblewrap` in the Linux `ox` runtime wrapper (`--suffix PATH`) so Nix installations can use the `bwrap` sandbox backend without a host-wide `bubblewrap` package ([#1932](https://github.com/hakulab/oxide-code/pull/1932))
+
+[0.3.0-alpha.2]: https://github.com/hakulab/oxide-code/compare/v0.3.0-alpha.1...v0.3.0-alpha.2
+
 ## [0.3.0-alpha.1] - 2026-12-23
 
 ### Highlights
