@@ -2660,11 +2660,11 @@ async fn attachments_only_first_prompt_uses_untitled_then_follow_up_text_updates
 #[tokio::test]
 async fn resumed_placeholder_session_auto_titles_on_next_prompt() {
     for placeholder in [INTERACTIVE_PLACEHOLDER_TITLE, DEFAULT_SESSION_TITLE, ""] {
-        let title = run_prompt_on_persisted_session_and_read_title(
+        let title = Box::pin(run_prompt_on_persisted_session_and_read_title(
             placeholder,
             None,
             "Audit SQLite lock handling",
-        )
+        ))
         .await;
         assert_eq!(
             title, "Audit SQLite lock handling",
@@ -2675,19 +2675,19 @@ async fn resumed_placeholder_session_auto_titles_on_next_prompt() {
 
 #[tokio::test]
 async fn manually_renamed_session_title_is_preserved_on_next_prompt() {
-    let custom_title = run_prompt_on_persisted_session_and_read_title(
+    let custom_title = Box::pin(run_prompt_on_persisted_session_and_read_title(
         "My custom title",
         None,
         "Do not overwrite custom title",
-    )
+    ))
     .await;
     assert_eq!(custom_title, "My custom title");
 
-    let renamed_title = run_prompt_on_persisted_session_and_read_title(
+    let renamed_title = Box::pin(run_prompt_on_persisted_session_and_read_title(
         INTERACTIVE_PLACEHOLDER_TITLE,
         Some("Manually renamed via /resume"),
         "Do not overwrite manual title",
-    )
+    ))
     .await;
     assert_eq!(renamed_title, "Manually renamed via /resume");
 }
