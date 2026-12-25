@@ -1452,10 +1452,10 @@ fn whitespace_subagent_output_and_empty_hunk_diff_stay_consistent_across_states(
             render_tool_call_with_action(&mut out, subagent_call, make_ctx(is_expanded), true);
         assert!(!res.toggleable);
         assert_eq!(out.len(), 1);
+        let header = line_text(&out[0]);
         assert!(
-            line_text(&out[0]).starts_with("   ✓ invoke_subagent"),
-            "whitespace-only subagent output (expanded={is_expanded}) must render blank marker: `{}`",
-            line_text(&out[0])
+            header.starts_with("   ✓ invoke_subagent"),
+            "whitespace-only subagent output (expanded={is_expanded}) must render blank marker: `{header}`"
         );
     }
 

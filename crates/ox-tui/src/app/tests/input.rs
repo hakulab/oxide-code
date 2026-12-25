@@ -3023,7 +3023,7 @@ fn unfinished_work_summary_covers_all_active_work_categories_and_list_joins() {
 }
 
 #[test]
-fn exit_guard_protects_unfinished_work_across_quit_ctrl_c_ctrl_d_and_active_permissions() {
+fn exit_guard_protects_unfinished_work_across_quit_ctrl_d_fullscreen_and_active_permissions() {
     let now = Instant::now();
 
     let mut busy_app = test_app();
