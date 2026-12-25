@@ -34,7 +34,7 @@ use self::hint_bar::{
 pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::render_fullscreen_notice_footer;
 pub(in crate::render) use self::primitives::{CHROME_LEFT_RAIL, inset_left};
-pub(crate) use self::side_pane::statusline_slot_width;
+pub use self::side_pane::statusline_slot_width;
 use self::task_strip::{plan_task_strip_for_viewport, render_background_task_strip};
 pub(crate) use self::transcript::is_focus_collapsible;
 use crate::app::{App, FullscreenMode, RewindState};

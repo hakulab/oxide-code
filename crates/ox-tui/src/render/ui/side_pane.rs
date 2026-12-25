@@ -131,7 +131,7 @@ pub(super) fn push_right_aligned_span(
 }
 
 #[must_use]
-pub(crate) fn statusline_slot_width(app: &App, terminal_width: u16) -> u16 {
+pub fn statusline_slot_width(app: &App, terminal_width: u16) -> u16 {
     let slot_width = if terminal_width >= WIDE_SPLIT_MIN_WIDTH
         && let Some(pane) = app.active_side_pane()
     {

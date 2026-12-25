@@ -6,7 +6,7 @@ use ox_plugin_statusline::git::GitInfo;
 use ox_plugin_statusline::protocol::parse_statusline_config;
 use ox_plugin_statusline::render::render_statusline_output_with_git;
 use ox_tui::App;
-use ox_tui::preview_support::{StatusLineInput, parse_ansi_lines};
+use ox_tui::preview_support::{StatusLineInput, parse_ansi_lines, statusline_slot_width};
 use ratatui::text::Line;
 
 pub fn populate_statusline(app: &mut App, width: u16) {
@@ -18,7 +18,7 @@ pub fn populate_statusline(app: &mut App, width: u16) {
 }
 
 pub fn populate_statusline_with_git(app: &mut App, width: u16, git_info: Option<&GitInfo>) {
-    let input = app.statusline_input(width);
+    let input = app.statusline_input(statusline_slot_width(app, width));
     let lines = render_statusline_lines(&input, git_info);
     app.set_statusline_lines(lines);
 }

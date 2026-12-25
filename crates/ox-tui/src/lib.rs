@@ -52,6 +52,7 @@ pub mod preview_support {
     pub use crate::render::plugin_view_types::CachedPluginView;
     pub use crate::render::statusline::{StatusLineInput, parse_ansi_lines, render_statusline};
     pub use crate::render::ui::render;
+    pub use crate::render::ui::statusline_slot_width;
 }
 
 pub(crate) const fn pluralize<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {

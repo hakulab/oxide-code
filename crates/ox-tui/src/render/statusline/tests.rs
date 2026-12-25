@@ -711,16 +711,16 @@ async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_comma
         .draw(|frame| crate::render::ui::render(&app, frame))
         .expect("render frame");
 
-    // Statusline is rendered on the bottom row (row 9).
+    // Statusline is rendered on the bottom row (row 9), inset by CHROME_LEFT_RAIL (2).
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: 8,
+        column: 10,
         row: 9,
         modifiers: KeyModifiers::NONE,
     };
     let release = MouseEvent {
         kind: MouseEventKind::Up(MouseButton::Left),
-        column: 8,
+        column: 10,
         row: 9,
         modifiers: KeyModifiers::NONE,
     };
