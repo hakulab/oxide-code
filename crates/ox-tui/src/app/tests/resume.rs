@@ -788,21 +788,27 @@ fn resume_picker_enforces_inherited_archive_guards_and_refreshes_recent_on_close
     open_resume_picker(&mut app);
     type_text(&mut app, "s-parent");
     app.handle_key(ctrl('a'));
-    assert!(resume_state(&app).is_effectively_archived("s-parent"));
-    assert!(resume_state(&app).is_effectively_archived("s-child"));
 
     // Clear query and switch to Archived filter: both parent and child are archived, and
     // unarchiving the child while its parent is archived warns without mutating state.
     app.handle_key(key(KeyCode::Esc));
     app.handle_key(key(KeyCode::BackTab));
     type_text(&mut app, "s-child");
+    let archived_rows = resume_state(&app).visible_rows(app.cwd());
+    assert!(archived_rows.iter().all(|row| matches!(
+        row,
+        ResumeRow::Session {
+            is_archived: true,
+            ..
+        }
+    )));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(ctrl('a'));
     assert_eq!(
         resume_state(&app).notice,
         Some(crate::app::LocalNotice::new(
             crate::notices::NoticeSeverity::Warn,
-            "Cannot unarchive while an ancestor session is archived. Unarchive the parent first.",
+            crate::app::ARCHIVED_ANCESTOR_UNARCHIVE_WARN,
         ))
     );
 
@@ -820,10 +826,7 @@ fn resume_picker_enforces_inherited_archive_guards_and_refreshes_recent_on_close
         .primary()
         .expect("expected archived-ancestor warning");
     assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
-    assert_eq!(
-        notice.message,
-        "Cannot unarchive while an ancestor session is archived. Unarchive the parent first."
-    );
+    assert_eq!(notice.message, crate::app::ARCHIVED_ANCESTOR_UNARCHIVE_WARN);
 }
 
 #[test]

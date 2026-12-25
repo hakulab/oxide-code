@@ -736,12 +736,10 @@ fn resume_picker_filter_chips_right_align_style_overrides_and_fallback_without_b
         app.theme().chrome.muted.fg.unwrap_or_default(),
         "default scope chip should use muted foreground"
     );
+    let search_row = row_text(&buf, 0);
     assert!(
-        row_text(&buf, 0)
-            .trim_end()
-            .ends_with(" Current Folder   Active  (3/4)"),
-        "chips and count should be right-aligned on search bar: {:?}",
-        row_text(&buf, 0)
+        search_row.ends_with(" Current Folder   Active  (3/4)"),
+        "chips and count should be right-aligned on search bar: {search_row:?}"
     );
 
     assert_eq!(app.click(left_click(scope_col, scope_row)), None);
@@ -756,7 +754,7 @@ fn resume_picker_filter_chips_right_align_style_overrides_and_fallback_without_b
     // No-bg theme falls back to bracketed labels without background fill.
     let mut no_bg_theme = app.theme().clone();
     no_bg_theme.chrome.status_bar.bg = None;
-    let mut no_bg_app = open_resume_app(store).with_theme(no_bg_theme);
+    let mut no_bg_app = open_resume_app(Arc::clone(&store)).with_theme(no_bg_theme);
     let buf = render_buffer(&no_bg_app, 120, 18);
     let (bracket_col, bracket_row) = find_text(&buf, "[Current Folder]");
     assert_eq!(
@@ -765,6 +763,53 @@ fn resume_picker_filter_chips_right_align_style_overrides_and_fallback_without_b
     );
     assert_eq!(no_bg_app.click(left_click(bracket_col, bracket_row)), None);
     assert!(resume_state(&no_bg_app).all_projects);
+
+    // VS16 emoji queries do not underflow search-bar padding and keep right-aligned chips intact.
+    let mut emoji_app = open_resume_app(store);
+    type_text(&mut emoji_app, &"⚠️❤️".repeat(25));
+    for width in [120u16, 80, 50, 40, 20] {
+        let buf = render_buffer(&emoji_app, width, 16);
+        let row0 = row_text(&buf, 0);
+        if width >= 50 {
+            assert!(
+                row0.ends_with(" Current Folder   Active  (0/4)"),
+                "width {width} should keep right-aligned chips for VS16 query: {row0:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn resume_picker_renders_inherited_archived_child_badge_and_unarchive_footer() {
+    let store = make_resume_store();
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_child_session(
+                "s-child",
+                "Inherited Child",
+                TEST_MODEL,
+                "/work/proj-a",
+                "s-second",
+            )
+            .unwrap();
+        guard.archive_session("s-second").unwrap();
+    }
+    let mut app = open_resume_app(store);
+    app.handle_key(key(KeyCode::BackTab));
+    type_text(&mut app, "Inherited Child");
+    app.handle_key(key(KeyCode::Down));
+
+    let buf = render_buffer(&app, 140, 18);
+    let text = buffer_text(&buf);
+    assert!(
+        text.contains("Inherited Child [fork] [archived]"),
+        "expected [archived] badge on inherited-archived child:\n{text}"
+    );
+    assert!(
+        text.contains("Ctrl+A unarchive"),
+        "expected unarchive footer hint for inherited-archived child:\n{text}"
+    );
 }
 
 #[test]

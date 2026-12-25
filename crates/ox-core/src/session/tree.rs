@@ -430,7 +430,10 @@ mod tests {
         root_archived.archived_at = Some(500);
         let child_inherited = make_summary("child", Some("root-arch"), 200);
         let grandchild_inherited = make_summary("grandchild", Some("child"), 300);
+        let child_after_archived_parent = make_summary("child-after-arch", Some("root-arch"), 250);
         let active_root = make_summary("root-active", None, 400);
+        let child_after_active_parent =
+            make_summary("child-after-active", Some("root-active"), 450);
         let orphan_active = make_summary("orphan-active", Some("missing-parent"), 500);
         let mut orphan_archived = make_summary("orphan-arch", Some("missing-parent"), 600);
         orphan_archived.archived_at = Some(700);
@@ -445,7 +448,9 @@ mod tests {
             grandchild_inherited,
             child_inherited,
             root_archived,
+            child_after_archived_parent,
             active_root,
+            child_after_active_parent,
             orphan_active,
             orphan_archived,
             self_loop,
@@ -458,7 +463,7 @@ mod tests {
         assert_eq!(
             effective_archived_flags(&sessions),
             vec![
-                true, true, true, false, false, true, false, false, false, true, true
+                true, true, true, true, false, false, false, true, false, false, false, true, true
             ]
         );
     }

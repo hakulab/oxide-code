@@ -621,7 +621,7 @@ fn run_sessions_prune_with_policy(
             )?;
             for session in &report.pruned_sessions {
                 let updated = format_timestamp_millis(session.updated_at);
-                let archived_tag = if policy.archived_only || session.archived_at.is_some() {
+                let archived_tag = if session.effectively_archived {
                     " [archived]"
                 } else {
                     ""
@@ -844,7 +844,7 @@ mod tests {
     use ox_core::agent::steering_channel;
     use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
-    use ox_core::session::{SessionArchiveFilter, SessionStore};
+    use ox_core::session::{PrunePolicy, SessionArchiveFilter, SessionStore};
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -853,8 +853,9 @@ mod tests {
         ActiveSession, SessionContext, SessionMode, format_byte_size, format_timestamp_millis,
         parse_duration_millis, prepare_session, resolve_session_db_path, run_sessions_archive,
         run_sessions_delete, run_sessions_list, run_sessions_live_in,
-        run_sessions_prune_with_excluded, run_sessions_prune_with_registry, run_sessions_show,
-        run_sessions_unarchive, run_sessions_vacuum,
+        run_sessions_prune_with_excluded, run_sessions_prune_with_policy,
+        run_sessions_prune_with_registry, run_sessions_show, run_sessions_unarchive,
+        run_sessions_vacuum,
     };
     use crate::{SessionPruneArgs, SessionShowArgs};
 
@@ -1884,6 +1885,73 @@ mod tests {
             !existing_lease_dir.dir().exists(),
             "dry-run must not create lease directory for existing db"
         );
+    }
+
+    #[test]
+    fn sessions_list_and_prune_dry_run_tag_inherited_archived_children() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("s-parent", "Parent", TEST_MODEL, "/work")
+            .expect("create parent");
+        store
+            .create_child_session("s-child", "Child", TEST_MODEL, "/work", "s-parent")
+            .expect("create child");
+        store
+            .create_session("s-active", "Active", TEST_MODEL, "/work")
+            .expect("create active");
+        store.archive_session("s-parent").expect("archive parent");
+        store.set_updated_at("s-parent", 1_000).unwrap();
+        store.set_updated_at("s-child", 2_000).unwrap();
+        store.set_updated_at("s-active", 3_000).unwrap();
+
+        let mut archived_list = Vec::new();
+        run_sessions_list(&store, SessionArchiveFilter::Archived, &mut archived_list)
+            .expect("list archived");
+        let archived_list = String::from_utf8(archived_list).expect("utf8");
+        assert!(
+            archived_list.contains("Child [archived]"),
+            "{archived_list}"
+        );
+        assert!(!archived_list.contains("s-active"), "{archived_list}");
+
+        let mut all_list = Vec::new();
+        run_sessions_list(&store, SessionArchiveFilter::All, &mut all_list).expect("list all");
+        let all_list = String::from_utf8(all_list).expect("utf8");
+        assert!(all_list.contains("Child [archived]"), "{all_list}");
+        assert!(!all_list.contains("Active [archived]"), "{all_list}");
+
+        let mut prune_archived = Vec::new();
+        run_sessions_prune_with_policy(
+            &store,
+            &PrunePolicy {
+                archived_only: true,
+                dry_run: true,
+                ..PrunePolicy::default()
+            },
+            &mut prune_archived,
+        )
+        .expect("dry-run archived prune");
+        let prune_archived = String::from_utf8(prune_archived).expect("utf8");
+        assert!(
+            prune_archived.contains("Child [archived]"),
+            "{prune_archived}"
+        );
+
+        let mut prune_all = Vec::new();
+        run_sessions_prune_with_policy(
+            &store,
+            &PrunePolicy {
+                older_than_ms: Some(1_000),
+                archived_only: false,
+                dry_run: true,
+                ..PrunePolicy::default()
+            },
+            &mut prune_all,
+        )
+        .expect("dry-run older-than prune");
+        let prune_all = String::from_utf8(prune_all).expect("utf8");
+        assert!(prune_all.contains("Child [archived]"), "{prune_all}");
+        assert!(!prune_all.contains("Active [archived]"), "{prune_all}");
     }
 
     fn run_prepare(

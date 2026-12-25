@@ -15,8 +15,8 @@ use ox_core::sqlite::now_millis;
 
 use super::events::messages_to_transcript_entries;
 use super::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode, LocalNotice, ResumePreviewTarget,
-    ResumeState, TopScrollState, TranscriptEntry,
+    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode,
+    LocalNotice, ResumePreviewTarget, ResumeState, TopScrollState, TranscriptEntry,
 };
 use crate::input::overlay::{clamp_move, handle_text_cursor_key};
 use crate::notices::NoticeSeverity;
@@ -40,6 +40,8 @@ pub enum ResumeRow<'a> {
         /// Vertical continuation guides for ancestors at depths `1..depth`.
         ancestor_continuations: Vec<bool>,
         is_last_sibling: bool,
+        /// Whether this session is effectively archived (directly or via an archived ancestor).
+        is_archived: bool,
         /// Shown only as dimmed ancestor context for a matching descendant during search.
         is_search_context: bool,
     },
@@ -145,16 +147,15 @@ impl ResumeState {
             .collect();
 
         if tokens.is_empty() {
+            let ctx = TreeRowsCtx {
+                tree: &tree,
+                children_by_tree: &children_by_tree,
+                scoped_indices: &scoped_indices,
+                effectively_archived: &effectively_archived,
+            };
             let mut rows = Vec::with_capacity(tree.len());
             for &root_idx in &root_indices {
-                self.emit_tree_rows(
-                    root_idx,
-                    None,
-                    &tree,
-                    &children_by_tree,
-                    &scoped_indices,
-                    &mut rows,
-                );
+                self.emit_tree_rows(&ctx, root_idx, None, &mut rows);
             }
             return rows;
         }
@@ -165,6 +166,7 @@ impl ResumeState {
             &children_by_tree,
             &root_indices,
             &scoped_indices,
+            &effectively_archived,
         )
     }
 
@@ -215,15 +217,11 @@ impl ResumeState {
             .any(|session| session.archived_at.is_some())
     }
 
-    #[must_use]
-    pub(crate) fn is_effectively_archived(&self, id: &str) -> bool {
-        let Some(session) = self.sessions.iter().find(|s| s.id == id) else {
-            return false;
-        };
-        session.archived_at.is_some() || self.archived_ancestor_id(id).is_some()
-    }
-
-    fn archived_ancestor_id(&self, id: &str) -> Option<&str> {
+    fn find_ancestor(
+        &self,
+        id: &str,
+        mut pred: impl FnMut(&SessionSummary) -> bool,
+    ) -> Option<&SessionSummary> {
         let mut current = self
             .sessions
             .iter()
@@ -237,36 +235,22 @@ impl ResumeState {
                 return None;
             }
             let parent = self.sessions.iter().find(|s| s.id == parent_id)?;
-            if parent.archived_at.is_some() {
-                return Some(parent.id.as_str());
+            if pred(parent) {
+                return Some(parent);
             }
             current = parent.parent_session_id.as_deref();
         }
         None
     }
 
+    fn archived_ancestor_id(&self, id: &str) -> Option<&str> {
+        self.find_ancestor(id, |parent| parent.archived_at.is_some())
+            .map(|parent| parent.id.as_str())
+    }
+
     fn is_ancestor_of(&self, ancestor_id: &str, descendant_id: &str) -> bool {
-        let mut current = self
-            .sessions
-            .iter()
-            .find(|s| s.id == descendant_id)
-            .and_then(|s| s.parent_session_id.as_deref());
-        let mut visited = HashSet::new();
-        _ = visited.insert(descendant_id);
-        while let Some(parent_id) = current {
-            if parent_id == ancestor_id {
-                return true;
-            }
-            if !visited.insert(parent_id) {
-                return false;
-            }
-            current = self
-                .sessions
-                .iter()
-                .find(|s| s.id == parent_id)
-                .and_then(|s| s.parent_session_id.as_deref());
-        }
-        false
+        self.find_ancestor(descendant_id, |parent| parent.id == ancestor_id)
+            .is_some()
     }
 
     const fn matches_archive_filter(&self, is_archived: bool) -> bool {
@@ -279,15 +263,14 @@ impl ResumeState {
 
     fn emit_tree_rows<'a>(
         &'a self,
+        ctx: &TreeRowsCtx<'_>,
         tree_idx: usize,
         parent_row: Option<usize>,
-        tree: &[SessionTreeNode],
-        children_by_tree: &[Vec<usize>],
-        scoped_indices: &[usize],
         out: &mut Vec<ResumeRow<'a>>,
     ) {
-        let node = &tree[tree_idx];
-        let summary = &self.sessions[scoped_indices[node.summary_index]];
+        let node = &ctx.tree[tree_idx];
+        let session_idx = ctx.scoped_indices[node.summary_index];
+        let summary = &self.sessions[session_idx];
         let expandable = node.has_children || summary.compaction_count > 0;
         let expanded = expandable && self.expanded_sessions.contains(&summary.id);
         let row_idx = out.len();
@@ -301,6 +284,7 @@ impl ResumeState {
             descendant_count: node.descendant_count,
             ancestor_continuations: node.ancestor_continuations.clone(),
             is_last_sibling: node.is_last_sibling,
+            is_archived: ctx.effectively_archived[session_idx],
             is_search_context: false,
         });
 
@@ -308,7 +292,7 @@ impl ResumeState {
             return;
         }
 
-        let child_sessions = &children_by_tree[tree_idx];
+        let child_sessions = &ctx.children_by_tree[tree_idx];
         let archived_epochs: Vec<&'a SessionEpoch> = self
             .cached_epochs
             .get(&summary.id)
@@ -336,14 +320,7 @@ impl ResumeState {
         }
 
         for &child_tree_idx in child_sessions {
-            self.emit_tree_rows(
-                child_tree_idx,
-                Some(row_idx),
-                tree,
-                children_by_tree,
-                scoped_indices,
-                out,
-            );
+            self.emit_tree_rows(ctx, child_tree_idx, Some(row_idx), out);
         }
     }
 
@@ -354,6 +331,7 @@ impl ResumeState {
         children_by_tree: &[Vec<usize>],
         root_indices: &[usize],
         scoped_indices: &[usize],
+        effectively_archived: &[bool],
     ) -> Vec<ResumeRow<'a>> {
         let mut match_tier: Vec<Option<u8>> = Vec::with_capacity(tree.len());
         for node in tree {
@@ -396,6 +374,7 @@ impl ResumeState {
             tree,
             children_by_tree,
             scoped_indices,
+            effectively_archived,
             match_tier: &match_tier,
             best_tier: &best_tier,
         };
@@ -887,16 +866,20 @@ impl ResumeState {
         active_session_id: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) {
-        let Some(id) = self.selected_session(cwd).map(|session| session.id.clone()) else {
+        let Some((id, directly_archived)) = self
+            .selected_session(cwd)
+            .map(|session| (session.id.clone(), session.archived_at.is_some()))
+        else {
             return;
         };
-        let is_archived = self.is_effectively_archived(&id);
+        let has_archived_ancestor = self.archived_ancestor_id(&id).is_some();
+        let is_archived = directly_archived || has_archived_ancestor;
 
         if is_archived {
-            if self.archived_ancestor_id(&id).is_some() {
+            if has_archived_ancestor {
                 self.notice = Some(LocalNotice::new(
                     NoticeSeverity::Warn,
-                    "Cannot unarchive while an ancestor session is archived. Unarchive the parent first.",
+                    ARCHIVED_ANCESTOR_UNARCHIVE_WARN,
                 ));
                 return;
             }
@@ -1084,11 +1067,19 @@ impl ResumeState {
     }
 }
 
+struct TreeRowsCtx<'a> {
+    tree: &'a [SessionTreeNode],
+    children_by_tree: &'a [Vec<usize>],
+    scoped_indices: &'a [usize],
+    effectively_archived: &'a [bool],
+}
+
 struct SearchTreeCtx<'a, 'b> {
     sessions: &'a [SessionSummary],
     tree: &'b [SessionTreeNode],
     children_by_tree: &'b [Vec<usize>],
     scoped_indices: &'b [usize],
+    effectively_archived: &'b [bool],
     match_tier: &'b [Option<u8>],
     best_tier: &'b [Option<u8>],
 }
@@ -1103,7 +1094,8 @@ fn emit_search_rows<'a>(
     out: &mut Vec<ResumeRow<'a>>,
 ) {
     let node = &ctx.tree[tree_idx];
-    let summary = &ctx.sessions[ctx.scoped_indices[node.summary_index]];
+    let session_idx = ctx.scoped_indices[node.summary_index];
+    let summary = &ctx.sessions[session_idx];
     let included_children: Vec<usize> = ctx.children_by_tree[tree_idx]
         .iter()
         .copied()
@@ -1121,6 +1113,7 @@ fn emit_search_rows<'a>(
         descendant_count: node.descendant_count,
         ancestor_continuations: ancestor_continuations.to_vec(),
         is_last_sibling,
+        is_archived: ctx.effectively_archived[session_idx],
         is_search_context: ctx.match_tier[tree_idx].is_none(),
     });
 

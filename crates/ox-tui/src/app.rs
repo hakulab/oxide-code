@@ -116,6 +116,8 @@ pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
 const SESSION_SWITCH_NOTICE_TTL: Duration = Duration::from_secs(8);
 const SESSION_MODE_NOTICE_KEY: &str = "session.mode";
 pub(crate) const SESSION_ARCHIVE_NOTICE_KEY: &str = "session.archive";
+pub(crate) const ARCHIVED_ANCESTOR_UNARCHIVE_WARN: &str =
+    "Cannot unarchive while an ancestor session is archived. Unarchive the ancestor first.";
 const YOLO_MODE_NOTICE_KEY: &str = "session.mode.yolo";
 pub(crate) const BUSY_COMMAND_NOTICE_KEY: &str = "command.busy";
 const COMPACT_QUEUED_NOTICE_KEY: &str = "compact.queued";

@@ -24,6 +24,9 @@ use crate::render::wrapping::{ellipsis_str, truncate_to_width, wrap_markdown_lin
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
+const SEARCH_CHIP_MIN_GAP: usize = 2;
+const SEARCH_COUNT_MIN_GAP: usize = 1;
+
 #[derive(Clone, Copy)]
 pub(super) struct ResumeRenderCtx<'a> {
     pub(super) app: &'a App,
@@ -96,8 +99,10 @@ pub(super) fn render_resume(
     let selected_is_epoch = matches!(selected_row, Some(ResumeRow::Epoch { .. }));
     let selected_is_archived = matches!(
         selected_row,
-        Some(ResumeRow::Session { summary, .. })
-            if view.state.is_effectively_archived(&summary.id)
+        Some(ResumeRow::Session {
+            is_archived: true,
+            ..
+        })
     );
     render_resume_footer(
         view,
@@ -198,7 +203,6 @@ fn render_search_bar(
             area,
             icon_w,
             after_icon,
-            both_cluster_w,
             is_empty,
             query,
             cursor: view.state.query_cursor,
@@ -223,14 +227,10 @@ fn render_search_bar(
     }
 }
 
-const SEARCH_CHIP_MIN_GAP: usize = 2;
-const SEARCH_COUNT_MIN_GAP: usize = 1;
-
 struct SearchBarFit<'a> {
     area: Rect,
     icon_w: usize,
     after_icon: usize,
-    both_cluster_w: usize,
     is_empty: bool,
     query: &'a str,
     cursor: usize,
@@ -250,6 +250,8 @@ fn fit_search_bar_content<'a>(
     spans: &mut Vec<Span<'a>>,
     hits: &mut HitMap,
 ) -> usize {
+    let both_cluster_w =
+        fit.scope_badge.width() + 1 + fit.archive_badge.width() + 1 + fit.count_text.width();
     let scope_cluster_w = fit.scope_badge.width() + 1 + fit.count_text.width();
     let count_w = fit.count_text.width();
     let fit_query = |budget: usize| -> (String, usize) {
@@ -260,10 +262,12 @@ fn fit_search_bar_content<'a>(
         }
     };
 
-    if SEARCH_CHIP_MIN_GAP + fit.both_cluster_w + fit.min_query_w <= fit.after_icon {
-        let budget = fit.after_icon - SEARCH_CHIP_MIN_GAP - fit.both_cluster_w;
+    if SEARCH_CHIP_MIN_GAP + both_cluster_w + fit.min_query_w <= fit.after_icon {
+        let budget = fit.after_icon - SEARCH_CHIP_MIN_GAP - both_cluster_w;
         let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit.after_icon - fitted_query.width() - fit.both_cluster_w;
+        let pad = fit
+            .after_icon
+            .saturating_sub(fitted_query.width() + both_cluster_w);
         push_search_badges(
             SearchBarBadges {
                 area: fit.area,
@@ -271,8 +275,7 @@ fn fit_search_bar_content<'a>(
                 fitted_query,
                 query_style: fit.query_style,
                 pad,
-                scope_badge: fit.scope_badge,
-                scope_style: fit.scope_style,
+                scope_badge: Some((fit.scope_badge, fit.scope_style)),
                 archive_badge: Some((fit.archive_badge, fit.archive_style)),
                 count_text: fit.count_text,
             },
@@ -284,7 +287,9 @@ fn fit_search_bar_content<'a>(
     } else if SEARCH_CHIP_MIN_GAP + scope_cluster_w + 4 <= fit.after_icon {
         let budget = fit.after_icon - SEARCH_CHIP_MIN_GAP - scope_cluster_w;
         let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit.after_icon - fitted_query.width() - scope_cluster_w;
+        let pad = fit
+            .after_icon
+            .saturating_sub(fitted_query.width() + scope_cluster_w);
         push_search_badges(
             SearchBarBadges {
                 area: fit.area,
@@ -292,8 +297,7 @@ fn fit_search_bar_content<'a>(
                 fitted_query,
                 query_style: fit.query_style,
                 pad,
-                scope_badge: fit.scope_badge,
-                scope_style: fit.scope_style,
+                scope_badge: Some((fit.scope_badge, fit.scope_style)),
                 archive_badge: None,
                 count_text: fit.count_text,
             },
@@ -305,13 +309,24 @@ fn fit_search_bar_content<'a>(
     } else if SEARCH_COUNT_MIN_GAP + count_w + 4 <= fit.after_icon {
         let budget = fit.after_icon - SEARCH_COUNT_MIN_GAP - count_w;
         let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit.after_icon - fitted_query.width() - count_w;
-        spans.push(Span::styled(fitted_query, fit.query_style));
-        spans.push(Span::styled(
-            " ".repeat(pad),
-            view.render.theme.chrome.muted,
-        ));
-        spans.push(Span::styled(fit.count_text, view.render.theme.chrome.muted));
+        let pad = fit
+            .after_icon
+            .saturating_sub(fitted_query.width() + count_w);
+        push_search_badges(
+            SearchBarBadges {
+                area: fit.area,
+                icon_w: fit.icon_w,
+                fitted_query,
+                query_style: fit.query_style,
+                pad,
+                scope_badge: None,
+                archive_badge: None,
+                count_text: fit.count_text,
+            },
+            view,
+            spans,
+            hits,
+        );
         rel_cursor
     } else {
         let (fitted_query, rel_cursor) = fit_query(fit.after_icon);
@@ -326,8 +341,7 @@ struct SearchBarBadges<'a> {
     fitted_query: String,
     query_style: Style,
     pad: usize,
-    scope_badge: &'a str,
-    scope_style: Style,
+    scope_badge: Option<(&'a str, Style)>,
     archive_badge: Option<(&'a str, Style)>,
     count_text: String,
 }
@@ -339,32 +353,34 @@ fn push_search_badges<'a>(
     hits: &mut HitMap,
 ) {
     let right_start = badges.icon_w + badges.fitted_query.width() + badges.pad;
-    hits.push_row_span(
-        badges.area,
-        0,
-        right_start,
-        badges.scope_badge.width(),
-        HitTarget::ResumeScopeToggle,
-    );
     spans.push(Span::styled(badges.fitted_query, badges.query_style));
     spans.push(Span::styled(
         " ".repeat(badges.pad),
         view.render.theme.chrome.muted,
     ));
-    spans.push(Span::styled(badges.scope_badge, badges.scope_style));
-    if let Some((badge, style)) = badges.archive_badge {
-        let archive_col = right_start + badges.scope_badge.width() + 1;
+    if let Some((scope_badge, scope_style)) = badges.scope_badge {
         hits.push_row_span(
             badges.area,
             0,
-            archive_col,
-            badge.width(),
-            HitTarget::ResumeArchiveToggle,
+            right_start,
+            scope_badge.width(),
+            HitTarget::ResumeScopeToggle,
         );
+        spans.push(Span::styled(scope_badge, scope_style));
+        if let Some((badge, style)) = badges.archive_badge {
+            let archive_col = right_start + scope_badge.width() + 1;
+            hits.push_row_span(
+                badges.area,
+                0,
+                archive_col,
+                badge.width(),
+                HitTarget::ResumeArchiveToggle,
+            );
+            spans.push(Span::styled(" ", view.render.theme.chrome.muted));
+            spans.push(Span::styled(badge, style));
+        }
         spans.push(Span::styled(" ", view.render.theme.chrome.muted));
-        spans.push(Span::styled(badge, style));
     }
-    spans.push(Span::styled(" ", view.render.theme.chrome.muted));
     spans.push(Span::styled(
         badges.count_text,
         view.render.theme.chrome.muted,
@@ -479,6 +495,7 @@ fn render_resume_row(
             descendant_count,
             ancestor_continuations,
             is_last_sibling,
+            is_archived,
             is_search_context,
             ..
         } => {
@@ -490,6 +507,7 @@ fn render_resume_row(
             let (title_line, chevron_span) = build_session_title_line(
                 view,
                 summary,
+                *is_archived,
                 SessionTitleLayout {
                     depth: *depth,
                     fold,
@@ -551,12 +569,12 @@ struct SessionTitleLayout<'a> {
 fn build_session_title_line(
     view: ResumeRenderCtx<'_>,
     session: &SessionSummary,
+    is_archived: bool,
     layout: SessionTitleLayout<'_>,
 ) -> (Line<'static>, Option<(usize, usize)>) {
     let ascii = view.config.glyphs.is_ascii();
     let is_current = view.app.session_id() == Some(session.id.as_str());
     let is_fork = session.parent_session_id.is_some();
-    let is_archived = view.state.is_effectively_archived(&session.id);
     let clean_title = crate::sanitize_body_line(&session.title);
     let title = if clean_title.trim().is_empty() {
         "(untitled)"

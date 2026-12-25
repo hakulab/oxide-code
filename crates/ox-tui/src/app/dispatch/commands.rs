@@ -10,9 +10,9 @@ use ox_core::permissions::SessionMode;
 use ox_core::session::SessionError;
 
 use crate::app::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface, EFFORT_SWITCH_NOTICE_KEY,
-    MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, OverlayKind, SESSION_ARCHIVE_NOTICE_KEY,
-    with_session_store,
+    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface,
+    EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, OverlayKind,
+    SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
     CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
@@ -194,8 +194,12 @@ impl App {
             let Some(record) = s.get_session(&session_id)? else {
                 return Ok::<_, SessionError>(UnarchiveOutcome::Missing);
             };
-            if record.archived_at.is_none() && s.archived_ancestor_id(&session_id)?.is_none() {
-                return Ok(UnarchiveOutcome::AlreadyActive);
+            if record.archived_at.is_none() {
+                return if s.archived_ancestor_id(&session_id)?.is_some() {
+                    Ok(UnarchiveOutcome::BlockedByAncestor)
+                } else {
+                    Ok(UnarchiveOutcome::AlreadyActive)
+                };
             }
             match s.unarchive_session(&session_id) {
                 Ok(()) => Ok(UnarchiveOutcome::Unarchived),
@@ -225,7 +229,7 @@ impl App {
             Ok(UnarchiveOutcome::BlockedByAncestor) => self.push_notice(
                 SESSION_ARCHIVE_NOTICE_KEY,
                 NoticeSeverity::Warn,
-                "Cannot unarchive while an ancestor session is archived. Unarchive the parent first.",
+                ARCHIVED_ANCESTOR_UNARCHIVE_WARN,
             ),
             Err(err) => self.push_notice(
                 SESSION_ARCHIVE_NOTICE_KEY,

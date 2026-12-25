@@ -3286,11 +3286,6 @@ fn archive_state_inherits_to_descendants_and_blocks_child_unarchive() {
         vec!["other"]
     );
 
-    assert!(store.is_effectively_archived("root").unwrap());
-    assert!(store.is_effectively_archived("child").unwrap());
-    assert!(store.is_effectively_archived("grandchild").unwrap());
-    assert!(!store.is_effectively_archived("other").unwrap());
-    assert!(!store.is_effectively_archived("missing").unwrap());
     assert_eq!(store.archived_ancestor_id("root").unwrap(), None);
     assert_eq!(
         store.archived_ancestor_id("child").unwrap().as_deref(),
@@ -3300,6 +3295,8 @@ fn archive_state_inherits_to_descendants_and_blocks_child_unarchive() {
         store.archived_ancestor_id("grandchild").unwrap().as_deref(),
         Some("root")
     );
+    assert_eq!(store.archived_ancestor_id("other").unwrap(), None);
+    assert_eq!(store.archived_ancestor_id("missing").unwrap(), None);
 
     let err = store
         .unarchive_session("grandchild")
@@ -3320,18 +3317,78 @@ fn archive_state_inherits_to_descendants_and_blocks_child_unarchive() {
             i64::MAX,
         )
         .expect("dry-run archived prune");
+    assert!(prune.pruned_sessions.iter().all(|s| s.effectively_archived));
     let mut pruned_ids: Vec<String> = prune.pruned_sessions.into_iter().map(|s| s.id).collect();
     pruned_ids.sort();
     assert_eq!(pruned_ids, vec!["child", "grandchild", "root"]);
 
     store.unarchive_session("root").expect("unarchive root");
-    assert!(!store.is_effectively_archived("grandchild").unwrap());
+    assert_eq!(store.archived_ancestor_id("grandchild").unwrap(), None);
     assert_eq!(
         store
             .list_sessions(SessionArchiveFilter::Active)
             .unwrap()
             .len(),
         4
+    );
+}
+
+#[test]
+fn append_message_and_turn_preserve_archived_state_under_archived_ancestor() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("root", "Root", TEST_MODEL, "/work")
+        .expect("create root");
+    store
+        .create_child_session("child", "Child", TEST_MODEL, "/work", "root")
+        .expect("create child");
+    store.archive_session("child").expect("archive child");
+    store.archive_session("root").expect("archive root");
+
+    store
+        .append_message("child", &Message::user("first"))
+        .expect("append message under archived ancestor");
+    assert!(
+        store
+            .get_session("child")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some(),
+        "append_message must not clear child archived_at while ancestor is archived"
+    );
+    assert!(
+        store
+            .get_session("root")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some(),
+        "append_message on child must not unarchive ancestor"
+    );
+
+    let turn = vec![Message::user("first"), Message::assistant("reply")];
+    store
+        .append_turn_messages("child", &turn, 1, false)
+        .expect("append turn under archived ancestor");
+    assert!(
+        store
+            .get_session("child")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some(),
+        "append_turn_messages must not clear child archived_at while ancestor is archived"
+    );
+
+    // Once the ancestor is unarchived, appending to a directly archived child unarchives it.
+    store.unarchive_session("root").expect("unarchive root");
+    store
+        .append_message("child", &Message::user("after root unarchived"))
+        .expect("append message after root unarchived");
+    assert_eq!(
+        store.get_session("child").unwrap().unwrap().archived_at,
+        None
     );
 }
 

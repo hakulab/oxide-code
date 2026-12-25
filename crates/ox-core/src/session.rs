@@ -202,7 +202,7 @@ impl SessionArchiveFilter {
         }
     }
 
-    const fn sql_predicate(self, qualified: bool) -> &'static str {
+    pub(super) const fn sql_predicate(self, qualified: bool) -> &'static str {
         match (self, qualified) {
             (Self::Active, false) => "id NOT IN (SELECT id FROM effective_archived)",
             (Self::Archived, false) => "id IN (SELECT id FROM effective_archived)",
@@ -745,18 +745,6 @@ impl SessionStore {
         archived_ancestor_id_conn(&self.conn, id)
     }
 
-    /// Returns `true` when session `id` is directly archived or descends from an archived
-    /// ancestor, or `false` when active or absent.
-    pub fn is_effectively_archived(&self, id: &str) -> Result<bool, SessionError> {
-        let Some(session) = self.get_session(id)? else {
-            return Ok(false);
-        };
-        if session.archived_at.is_some() {
-            return Ok(true);
-        }
-        Ok(self.archived_ancestor_id(id)?.is_some())
-    }
-
     /// Clears a session's `archived_at` timestamp, restoring it to active listings.
     ///
     /// Returns [`SessionError::ArchivedAncestor`] when any ancestor session is still archived.
@@ -859,7 +847,8 @@ impl SessionStore {
     }
 
     /// Appends a message to an existing session, assigning the next sequence number, bumping the
-    /// session's `updated_at` timestamp, and clearing `archived_at` if the session was archived.
+    /// session's `updated_at` timestamp, and clearing `archived_at` when the session was directly
+    /// archived with no archived ancestor.
     ///
     /// Inline base64 attachments are decoded, deduplicated into the `blobs` table by SHA-256, and
     /// persisted as [`AttachmentSource::BlobRef`] blocks.
@@ -871,11 +860,18 @@ impl SessionStore {
         let now = now_millis();
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-
-        let updated = tx.execute(
-            "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
-            params![now, session_id],
-        )?;
+        let clear_archived = archived_ancestor_id_conn(&tx, session_id)?.is_none();
+        let updated = if clear_archived {
+            tx.execute(
+                "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
+                params![now, session_id],
+            )?
+        } else {
+            tx.execute(
+                "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                params![now, session_id],
+            )?
+        };
         if updated == 0 {
             return Err(SessionError::NotFound {
                 id: session_id.to_owned(),
@@ -955,10 +951,17 @@ impl SessionStore {
         let new_messages = &messages[persisted_len..];
         if !new_messages.is_empty() {
             let now = now_millis();
-            tx.execute(
-                "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
-                params![now, session_id],
-            )?;
+            if archived_ancestor_id_conn(&tx, session_id)?.is_none() {
+                tx.execute(
+                    "UPDATE sessions SET updated_at = ?1, archived_at = NULL WHERE id = ?2",
+                    params![now, session_id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+                    params![now, session_id],
+                )?;
+            }
 
             let start_seq: i64 = tx.query_row(
                 "SELECT COALESCE(MAX(seq), -1) + 1 FROM messages WHERE session_id = ?1",
