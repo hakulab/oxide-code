@@ -34,8 +34,9 @@ use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, 
 use crate::workspace::{
     AssembleAgentInputs, InitialSessionMode, PluginApplyInputs, PluginChannels,
     PreparedSinglePlugin, PreparedWorkspacePlugins, ResolveWorkspaceOptions, WorkspaceHostCallback,
-    WorkspaceRuntime, discover_skills, resolve_initial_session_mode, shutdown_plugins,
-    start_peer_session_handle,
+    WorkspaceRuntime, discover_skills, flatten_plugin_prompt_sections,
+    resolve_initial_session_mode, shutdown_plugins, start_peer_session_handle,
+    update_plugin_prompt_section_cache,
 };
 
 pub(super) type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
@@ -138,7 +139,7 @@ pub(super) async fn build_chat_agent(
             return Err(err);
         }
     };
-    let app = finalize_chat_app(app, &mailbox, &ws, session_title)
+    let app = finalize_chat_app(app, &mailbox, &ws, session_title, interactive)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
         .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
             ws,
@@ -172,6 +173,7 @@ async fn resolve_chat_workspace(
         ResolveWorkspaceOptions {
             interactive,
             clear_reasoning_effort: false,
+            bundled_package_dirs: (!interactive).then(Vec::new),
         },
     )
     .await?;
@@ -282,8 +284,13 @@ fn finalize_chat_app(
     mailbox: &Arc<AgentMailbox>,
     ws: &WorkspaceRuntime,
     session_title: Option<String>,
+    enable_peer_ipc: bool,
 ) -> App {
-    attach_peer_session_handle(app, mailbox, &ws.workdir, session_title)
+    if enable_peer_ipc {
+        attach_peer_session_handle(app, mailbox, &ws.workdir, session_title)
+    } else {
+        app
+    }
 }
 
 fn attach_peer_session_handle(
@@ -466,16 +473,7 @@ impl WorkspacePluginReloader {
 
     fn collect_cached_prompt_sections(&self, clients: &[Arc<PluginClient>]) -> Vec<PromptSection> {
         let sections = lock_unpoisoned(&self.plugin_prompt_sections);
-        clients
-            .iter()
-            .flat_map(|client| {
-                sections
-                    .get(&client.manifest().name)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-            })
-            .collect()
+        flatten_plugin_prompt_sections(clients, &sections)
     }
 }
 
@@ -652,22 +650,15 @@ impl PluginReloader for WorkspacePluginReloader {
         refreshed_prompt_sections: Option<Vec<PromptSection>>,
     ) {
         let clients = lock_unpoisoned(&self.active_plugins).clone();
-        if let Some(sections) = refreshed_prompt_sections {
-            lock_unpoisoned(&self.plugin_prompt_sections).insert(plugin_name.to_owned(), sections);
-        } else if let Some(client) = clients
-            .iter()
-            .find(|client| client.manifest().name == plugin_name)
-            && !client
-                .negotiated_protocol()
-                .capabilities
-                .dynamic_prompt_sections
-        {
-            lock_unpoisoned(&self.plugin_prompt_sections).insert(
-                plugin_name.to_owned(),
-                client.manifest().prompt_sections.clone(),
-            );
-        }
-        let prompt_sections = self.collect_cached_prompt_sections(&clients);
+        let prompt_sections = {
+            let mut cache = lock_unpoisoned(&self.plugin_prompt_sections);
+            update_plugin_prompt_section_cache(
+                &mut cache,
+                &clients,
+                plugin_name,
+                refreshed_prompt_sections,
+            )
+        };
         self.ws
             .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs());
     }

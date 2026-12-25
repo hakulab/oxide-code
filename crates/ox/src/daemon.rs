@@ -16,7 +16,7 @@ use ox_acp::{
 use ox_core::agent::CancellationToken;
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::hooks::HookRunner;
-use ox_core::plugin::{PluginClient, PluginLifecycleEvent};
+use ox_core::plugin::{PluginClient, PluginConfig, PluginLifecycleEvent};
 use ox_core::session::SessionStore;
 use ox_daemon::{
     DaemonAttachMode, DaemonClient, DaemonConfig, DaemonFrame, DaemonServer, DaemonServerConfig,
@@ -25,7 +25,7 @@ use ox_daemon::{
 };
 use ox_jsonrpc::LineReader;
 use serde_json::{Value, json};
-use tokio::io::{AsyncWriteExt as _, BufReader};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
@@ -39,9 +39,9 @@ use crate::workspace::{
     WorkspacePlugins, WorkspaceRuntime, is_daemon_global_plugin, shutdown_plugins,
     spawn_plugins_and_hooks, start_peer_session_handle,
 };
-use crate::{ProviderArgs, RunArgs, WorkspaceArgs};
+use crate::{ProviderArgs, RunArgs, SessionStorageArgs, WorkspaceArgs};
 
-const DAEMON_START_WAIT: Duration = Duration::from_secs(5);
+const DAEMON_START_WAIT: Duration = Duration::from_secs(10);
 const DAEMON_STOP_WAIT: Duration = Duration::from_secs(5);
 const WORKSPACE_POOL_DRAIN_INTERVAL: Duration = Duration::from_secs(60);
 const WORKSPACE_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
@@ -284,17 +284,15 @@ pub(crate) async fn run_headless_via_daemon(
     mut stdout: impl Write,
     mut stderr: impl Write,
 ) -> Result<()> {
-    validate_daemon_workspace_overrides(&args.workspace, DaemonOverrideMode::Run)?;
+    validate_daemon_client_overrides(
+        &args.workspace,
+        &args.session.storage,
+        DaemonOverrideMode::Run,
+    )?;
     let workdir = resolve_workdir(args.workspace.cwd.clone())?;
     let prompt_blocks =
         build_daemon_prompt_blocks(&args.prompt, &args.attach, attachment_max_bytes)?;
-    let extra_args = build_autostart_args(
-        args.workspace.provider.config.as_deref(),
-        args.session.storage.session_db.as_deref(),
-        args.session.storage.no_session,
-        args.workspace.trust,
-    );
-    let mut client = DaemonClient::connect_or_autostart(socket_path, None, &extra_args).await?;
+    let mut client = DaemonClient::connect_or_autostart(socket_path, None, &[]).await?;
     _ = client.initialize(None).await?;
 
     let (session_id, created_new) =
@@ -389,10 +387,42 @@ pub(crate) enum DaemonOverrideMode {
     AcpBridge,
 }
 
-pub(crate) fn validate_daemon_workspace_overrides(
+pub(crate) fn validate_daemon_client_overrides(
     workspace: &WorkspaceArgs,
+    storage: &SessionStorageArgs,
     mode: DaemonOverrideMode,
 ) -> Result<()> {
+    let context = match mode {
+        DaemonOverrideMode::Run => "per run in daemon mode",
+        DaemonOverrideMode::AcpBridge => "in ACP daemon bridge mode",
+    };
+
+    if workspace.trust {
+        bail!(
+            "--trust cannot be passed {context} because it would widen trust across the shared daemon \
+             (add the directory to $XDG_STATE_HOME/ox/trusted.toml, start the daemon explicitly with \
+             `ox daemon start --trust`, or pass --no-daemon to run standalone)"
+        );
+    }
+
+    let mut daemon_startup_only = Vec::new();
+    if workspace.provider.config.is_some() {
+        daemon_startup_only.push("--config");
+    }
+    if storage.session_db.is_some() {
+        daemon_startup_only.push("--session-db");
+    }
+    if storage.no_session {
+        daemon_startup_only.push("--no-session");
+    }
+    if !daemon_startup_only.is_empty() {
+        bail!(
+            "{} cannot be overridden {context} \
+             (configure them on `ox daemon start` / `ox daemon restart`, or pass --no-daemon to run standalone)",
+            daemon_startup_only.join(", ")
+        );
+    }
+
     let mut unsupported = Vec::new();
     if mode == DaemonOverrideMode::AcpBridge {
         if workspace.cwd.is_some() {
@@ -424,10 +454,6 @@ pub(crate) fn validate_daemon_workspace_overrides(
         unsupported.push("--max-turns");
     }
     if !unsupported.is_empty() {
-        let context = match mode {
-            DaemonOverrideMode::Run => "per run in daemon mode",
-            DaemonOverrideMode::AcpBridge => "in ACP daemon bridge mode",
-        };
         bail!(
             "{} cannot be overridden {context} (pass --no-daemon to run standalone)",
             unsupported.join(", ")
@@ -589,15 +615,8 @@ fn build_daemon_prompt_blocks(
 ///
 /// Client EOF or `shutdown` closes only this client connection on the daemon without killing live
 /// hosted sessions.
-pub(crate) async fn run_acp_daemon_bridge(
-    socket_path: &Path,
-    config_path: Option<&Path>,
-    session_db: Option<&Path>,
-    no_session: bool,
-    trust: bool,
-) -> Result<()> {
-    let extra_args = build_autostart_args(config_path, session_db, no_session, trust);
-    let stream = DaemonClient::connect_or_autostart_stream(socket_path, None, &extra_args).await?;
+pub(crate) async fn run_acp_daemon_bridge(socket_path: &Path) -> Result<()> {
+    let stream = DaemonClient::connect_or_autostart_stream(socket_path, None, &[]).await?;
     bridge_stdio_to_unix(tokio::io::stdin(), tokio::io::stdout(), stream).await
 }
 
@@ -612,7 +631,7 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     let (sock_read, mut sock_write) = stream.into_split();
-    let mut stdin_reader = LineReader::new(BufReader::new(stdin));
+    let mut stdin_reader = LineReader::new(stdin);
     let mut sock_reader = LineReader::new(sock_read);
 
     let to_daemon = async {
@@ -664,6 +683,7 @@ async fn run_daemon_foreground(
         ResolveWorkspaceOptions {
             interactive: false,
             clear_reasoning_effort: true,
+            bundled_package_dirs: None,
         },
     )
     .await?;
@@ -673,13 +693,14 @@ async fn run_daemon_foreground(
 
     let (plugin_lifecycle_tx, plugin_lifecycle_rx) = mpsc::unbounded_channel();
 
-    // Start daemon-global plugins once for the lifetime of the daemon.
+    // Start daemon-global plugins once for the lifetime of the daemon, paired with their
+    // effective startup config so workspaces that disable or override them are isolated.
     let global_plugin_configs: Vec<_> = base_ws
         .runtime
         .extensions
         .plugins
         .iter()
-        .filter(|p| is_daemon_global_plugin(&p.name))
+        .filter(|p| is_daemon_global_plugin(&p.name) && p.is_enabled())
         .cloned()
         .collect();
     let (global_cb, _global_hooks, global_plugins) = spawn_plugins_and_hooks(PluginSpawnInputs {
@@ -694,6 +715,10 @@ async fn run_daemon_foreground(
         task_event_tx: None,
     })
     .await?;
+    let base_global_plugins: Vec<(PluginConfig, Arc<PluginClient>)> = global_plugin_configs
+        .into_iter()
+        .zip(global_plugins.iter().cloned())
+        .collect();
 
     let workspace_pool = Arc::new(WorkspacePool::<PooledWorkspace>::new());
     let factory = Arc::new(DaemonSessionFactory {
@@ -702,7 +727,7 @@ async fn run_daemon_foreground(
         session_db,
         trust_flag,
         global_cb,
-        global_plugins: global_plugins.clone(),
+        base_global_plugins,
         workspace_pool: Arc::clone(&workspace_pool),
         plugin_lifecycle_tx,
     });
@@ -780,7 +805,7 @@ struct DaemonSessionFactory {
     session_db: Option<PathBuf>,
     trust_flag: bool,
     global_cb: Arc<WorkspaceHostCallback>,
-    global_plugins: Vec<Arc<PluginClient>>,
+    base_global_plugins: Vec<(PluginConfig, Arc<PluginClient>)>,
     workspace_pool: Arc<WorkspacePool<PooledWorkspace>>,
     plugin_lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
 }
@@ -804,34 +829,41 @@ impl SessionFactory for DaemonSessionFactory {
             ResolveWorkspaceOptions {
                 interactive: false,
                 clear_reasoning_effort: true,
+                bundled_package_dirs: None,
             },
         )
         .await?;
         let canonical_workdir =
             std::fs::canonicalize(&ws.workdir).unwrap_or_else(|_| ws.workdir.clone());
 
+        let (shared_globals, pooled_plugin_configs) = partition_daemon_session_plugins(
+            &ws.runtime.extensions.plugins,
+            &self.base_global_plugins,
+        );
         let lease = self
-            .acquire_workspace_lease(&ws, &canonical_workdir)
+            .acquire_workspace_lease(&ws, &canonical_workdir, pooled_plugin_configs)
             .await?;
 
         let mut combined_clients =
-            Vec::with_capacity(self.global_plugins.len() + lease.get().workspace_clients.len());
-        combined_clients.extend(self.global_plugins.iter().cloned());
+            Vec::with_capacity(shared_globals.len() + lease.get().workspace_clients.len());
+        combined_clients.extend(shared_globals.iter().cloned());
         combined_clients.extend(lease.get().workspace_clients.iter().cloned());
         let combined_hook_runner = HookRunner::new(ws.runtime.extensions.hooks.clone())
             .with_plugins(combined_clients.clone());
-        let host_callbacks = SessionCallbackSet::from_callbacks([
-            Arc::clone(&lease.get().host_callback),
-            Arc::clone(&self.global_cb),
-        ]);
+        let host_callbacks = if shared_globals.is_empty() {
+            SessionCallbackSet::single(Arc::clone(&lease.get().host_callback))
+        } else {
+            SessionCallbackSet::from_callbacks([
+                Arc::clone(&lease.get().host_callback),
+                Arc::clone(&self.global_cb),
+            ])
+        };
         let acp_factory = AcpSessionFactory {
             ws,
             plugins: WorkspacePlugins {
                 host_callback: Arc::clone(&lease.get().host_callback),
                 hook_runner: combined_hook_runner,
                 clients: combined_clients,
-                prompt_sections: Vec::new(),
-                attachment_resolver: None,
             },
             session_store: self.session_store.clone(),
             session_db: self.session_db.clone(),
@@ -854,26 +886,45 @@ impl SessionFactory for DaemonSessionFactory {
     }
 }
 
+/// Splits a workspace's effective plugins into (unchanged daemon-global singletons, workspace-pooled
+/// plugin configs). Disabled global plugins are omitted completely, and global plugins whose
+/// effective config differs from daemon startup are pooled per workspace config hash.
+fn partition_daemon_session_plugins<C: Clone>(
+    effective_plugins: &[PluginConfig],
+    base_globals: &[(PluginConfig, C)],
+) -> (Vec<C>, Vec<PluginConfig>) {
+    let mut shared_globals = Vec::new();
+    let mut pooled_configs = Vec::new();
+
+    for cfg in effective_plugins {
+        if !cfg.is_enabled() {
+            continue;
+        }
+        if is_daemon_global_plugin(&cfg.name)
+            && let Some((_, client)) = base_globals.iter().find(|(base_cfg, _)| base_cfg == cfg)
+        {
+            shared_globals.push(client.clone());
+            continue;
+        }
+        pooled_configs.push(cfg.clone());
+    }
+
+    (shared_globals, pooled_configs)
+}
+
 impl DaemonSessionFactory {
     async fn acquire_workspace_lease(
         &self,
         ws: &WorkspaceRuntime,
         canonical_workdir: &Path,
+        pooled_plugin_configs: Vec<PluginConfig>,
     ) -> Result<ox_daemon::WorkspaceLease<PooledWorkspace>> {
-        let workspace_plugin_configs: Vec<_> = ws
-            .runtime
-            .extensions
-            .plugins
-            .iter()
-            .filter(|p| !is_daemon_global_plugin(&p.name))
-            .cloned()
-            .collect();
         let sandbox_spec = ws.runtime.extensions.sandbox.resolve(canonical_workdir);
         let pool_key = WorkspacePoolKey::new(
             canonical_workdir.to_path_buf(),
             ws.trust,
             &sandbox_spec,
-            &workspace_plugin_configs,
+            &pooled_plugin_configs,
             &ws.runtime.extensions.hooks,
         )?;
 
@@ -889,7 +940,7 @@ impl DaemonSessionFactory {
                 let (host_callback, _hook_runner, workspace_clients) =
                     spawn_plugins_and_hooks(PluginSpawnInputs {
                         workdir: &workdir_for_pool,
-                        plugins: &workspace_plugin_configs,
+                        plugins: &pooled_plugin_configs,
                         hooks,
                         wire: &wire_for_pool,
                         wire_model: &wire_model_for_pool,
@@ -945,7 +996,7 @@ async fn start_daemon_background(
         return Ok(());
     }
 
-    let extra_args = build_autostart_args(config_path, session_db, no_session, trust);
+    let extra_args = build_daemon_start_args(config_path, session_db, no_session, trust);
     spawn_detached_daemon(socket_path, None, false, &extra_args)?;
     let mut client = wait_for_daemon_connect(socket_path, DAEMON_START_WAIT).await?;
     let status = client.status().await?;
@@ -1176,7 +1227,7 @@ async fn handle_daemon_stream_frame(
     Ok(())
 }
 
-fn build_autostart_args(
+fn build_daemon_start_args(
     config_path: Option<&Path>,
     session_db: Option<&Path>,
     no_session: bool,
@@ -1202,12 +1253,14 @@ fn build_autostart_args(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::time::Duration;
 
     use clap::Parser as _;
     use indoc::indoc;
     use ox_core::permissions::SessionMode as PermissionMode;
+    use ox_core::plugin::PluginConfig;
     use ox_jsonrpc::unix::bind_private_unix_listener;
     use ox_jsonrpc::{LineReader, Response, write_message};
     use serde_json::json;
@@ -1215,9 +1268,10 @@ mod tests {
 
     use super::{
         DaemonCommand, DaemonOverrideMode, load_daemon_and_attachment_config_from,
-        stop_daemon_with_timeout, validate_daemon_workspace_overrides,
+        partition_daemon_session_plugins, stop_daemon_with_timeout,
+        validate_daemon_client_overrides,
     };
-    use crate::{Cli, Command, ProviderArgs, WorkspaceArgs};
+    use crate::{Cli, Command, ProviderArgs, SessionStorageArgs, WorkspaceArgs};
 
     #[test]
     fn load_daemon_and_attachment_config_reads_config_d_without_config_toml() {
@@ -1283,7 +1337,8 @@ mod tests {
     }
 
     #[test]
-    fn validate_daemon_workspace_overrides_enforces_run_and_acp_bridge_rules() {
+    fn validate_daemon_client_overrides_enforces_run_and_acp_bridge_rules() {
+        let storage = SessionStorageArgs::default();
         let mut ws = WorkspaceArgs {
             provider: ProviderArgs {
                 model: Some("fast".to_owned()),
@@ -1291,26 +1346,88 @@ mod tests {
             },
             cwd: Some(PathBuf::from("/tmp")),
             max_turns: None,
-            trust: true,
+            trust: false,
             mode: Some(PermissionMode::Plan),
         };
-        validate_daemon_workspace_overrides(&ws, DaemonOverrideMode::Run)
-            .expect("run mode allows cwd, model, mode, and trust");
+        validate_daemon_client_overrides(&ws, &storage, DaemonOverrideMode::Run)
+            .expect("run mode allows cwd, model, and mode");
 
-        let acp_err = validate_daemon_workspace_overrides(&ws, DaemonOverrideMode::AcpBridge)
-            .expect_err("acp bridge rejects cwd, model, and mode");
+        let acp_err =
+            validate_daemon_client_overrides(&ws, &storage, DaemonOverrideMode::AcpBridge)
+                .expect_err("acp bridge rejects cwd, model, and mode");
         let acp_msg = acp_err.to_string();
         assert!(acp_msg.contains("--cwd"));
         assert!(acp_msg.contains("--model"));
         assert!(acp_msg.contains("--mode"));
 
+        // `--trust` is rejected in both run and ACP bridge modes to avoid widening daemon trust.
+        ws.trust = true;
+        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+            let err = validate_daemon_client_overrides(&ws, &storage, mode)
+                .expect_err("daemon client mode must reject --trust");
+            let msg = err.to_string();
+            assert!(msg.contains("--trust"), "{msg}");
+            assert!(msg.contains("trusted.toml"), "{msg}");
+            assert!(msg.contains("--no-daemon"), "{msg}");
+        }
+        ws.trust = false;
+
+        // `--config`, `--session-db`, and `--no-session` are daemon-startup-only flags.
+        let mut cfg_ws = WorkspaceArgs::default();
+        cfg_ws.provider.config = Some(PathBuf::from("/tmp/ox.toml"));
+        let custom_storage = SessionStorageArgs {
+            no_session: true,
+            session_db: Some(PathBuf::from("/tmp/sessions.db")),
+        };
+        for mode in [DaemonOverrideMode::Run, DaemonOverrideMode::AcpBridge] {
+            let err = validate_daemon_client_overrides(&cfg_ws, &custom_storage, mode)
+                .expect_err("daemon client mode must reject startup-only overrides");
+            let msg = err.to_string();
+            assert!(msg.contains("--config"), "{msg}");
+            assert!(msg.contains("--session-db"), "{msg}");
+            assert!(msg.contains("--no-session"), "{msg}");
+            assert!(msg.contains("ox daemon start"), "{msg}");
+        }
+
         ws.provider.profile = Some("reviewer".to_owned());
         ws.max_turns = Some(5);
-        let run_err = validate_daemon_workspace_overrides(&ws, DaemonOverrideMode::Run)
+        let run_err = validate_daemon_client_overrides(&ws, &storage, DaemonOverrideMode::Run)
             .expect_err("run mode rejects profile and max-turns");
         let run_msg = run_err.to_string();
         assert!(run_msg.contains("--profile"));
         assert!(run_msg.contains("--max-turns"));
+    }
+
+    #[test]
+    fn partition_daemon_session_plugins_respects_disabled_and_overridden_global_plugins() {
+        let make_plugin = |name: &str, config: serde_json::Value| PluginConfig {
+            name: name.to_owned(),
+            command: vec![format!("ox-plugin-{name}")],
+            enabled: Some(true),
+            timeout_ms: None,
+            startup_timeout_ms: None,
+            env: BTreeMap::new(),
+            config,
+        };
+
+        let base_compaction = make_plugin("compaction", serde_json::Value::Null);
+        let base_stats = make_plugin("stats", serde_json::Value::Null);
+        let base_memory = make_plugin("memory", serde_json::Value::Null);
+        let base_globals = vec![
+            (base_compaction.clone(), "global-compaction"),
+            (base_stats, "global-stats"),
+            (base_memory, "global-memory"),
+        ];
+
+        // Workspace keeps compaction unchanged, overrides stats config, disables memory (omitted
+        // by resolve_effective_plugins), and includes workspace-scoped tools.
+        let overridden_stats = make_plugin("stats", json!({ "db_path": "/custom/stats.db" }));
+        let tools = make_plugin("tools", serde_json::Value::Null);
+        let effective = vec![base_compaction, overridden_stats.clone(), tools.clone()];
+
+        let (shared, pooled) = partition_daemon_session_plugins(&effective, &base_globals);
+        assert_eq!(shared, vec!["global-compaction"]);
+        assert_eq!(pooled, vec![overridden_stats, tools]);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
 //! Plugin prompt section collection and flattening.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -21,12 +21,12 @@ pub(crate) async fn collect_plugin_prompt_sections_by_plugin(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
     trust: TrustDecision,
-) -> HashMap<String, Vec<PromptSection>> {
+) -> BTreeMap<String, Vec<PromptSection>> {
     let params = PromptSectionsParams {
         cwd: Some(workdir.to_path_buf()),
         trusted: Some(trust == TrustDecision::Allowed),
     };
-    let mut by_plugin = HashMap::with_capacity(plugins.len());
+    let mut by_plugin = BTreeMap::new();
     for client in plugins {
         let name = client.manifest().name.clone();
         let plugin_sections = match client.prompt_sections(&params).await {
@@ -46,9 +46,33 @@ pub(crate) async fn collect_plugin_prompt_sections_by_plugin(
     by_plugin
 }
 
+pub(crate) fn update_plugin_prompt_section_cache(
+    cache: &mut BTreeMap<String, Vec<PromptSection>>,
+    clients: &[Arc<PluginClient>],
+    plugin_name: &str,
+    refreshed_prompt_sections: Option<Vec<PromptSection>>,
+) -> Vec<PromptSection> {
+    if let Some(sections) = refreshed_prompt_sections {
+        cache.insert(plugin_name.to_owned(), sections);
+    } else if let Some(client) = clients
+        .iter()
+        .find(|client| client.manifest().name == plugin_name)
+        && !client
+            .negotiated_protocol()
+            .capabilities
+            .dynamic_prompt_sections
+    {
+        cache.insert(
+            plugin_name.to_owned(),
+            client.manifest().prompt_sections.clone(),
+        );
+    }
+    flatten_plugin_prompt_sections(clients, cache)
+}
+
 pub(crate) fn flatten_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
-    by_plugin: &HashMap<String, Vec<PromptSection>>,
+    by_plugin: &BTreeMap<String, Vec<PromptSection>>,
 ) -> Vec<PromptSection> {
     plugins
         .iter()
@@ -56,7 +80,7 @@ pub(crate) fn flatten_plugin_prompt_sections(
             by_plugin
                 .get(&client.manifest().name)
                 .cloned()
-                .unwrap_or_default()
+                .unwrap_or_else(|| client.manifest().prompt_sections.clone())
         })
         .collect()
 }

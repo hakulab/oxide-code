@@ -33,8 +33,8 @@ use super::storage::{
 };
 use super::workspace::{PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts};
 use super::{
-    CheckStatus, DiagnosticCheck, DoctorArgs, DoctorReport, DoctorSummary, collect_report,
-    run_doctor, write_report,
+    CheckStatus, DiagnosticCheck, DoctorArgs, DoctorEnv, DoctorReport, DoctorSummary,
+    collect_report_with_env, run_doctor_with_env, write_report,
 };
 use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
@@ -89,7 +89,7 @@ async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db(
     };
 
     let mut human_out = Vec::new();
-    run_doctor(args, &mut human_out)
+    run_doctor_with_env(args, &DoctorEnv::isolated(), &mut human_out)
         .await
         .expect("doctor should pass");
     let human = String::from_utf8(human_out).expect("utf8");
@@ -111,7 +111,7 @@ async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db(
     );
 
     let mut json_out = Vec::new();
-    run_doctor(
+    run_doctor_with_env(
         DoctorArgs {
             config: Some(config_path),
             cwd: Some(workdir),
@@ -120,6 +120,7 @@ async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db(
             stats_db: Some(stats_db),
             json: true,
         },
+        &DoctorEnv::isolated(),
         &mut json_out,
     )
     .await
@@ -159,14 +160,17 @@ async fn run_doctor_fails_on_invalid_ca_cert_bundle() {
 
     let session_db = dir.path().join("sessions.db");
     let stats_db = dir.path().join("stats.db");
-    let report = collect_report(&DoctorArgs {
-        config: Some(config_path.clone()),
-        cwd: Some(workdir.clone()),
-        trust: true,
-        session_db: Some(session_db.clone()),
-        stats_db: Some(stats_db.clone()),
-        json: false,
-    })
+    let report = collect_report_with_env(
+        &DoctorArgs {
+            config: Some(config_path.clone()),
+            cwd: Some(workdir.clone()),
+            trust: true,
+            session_db: Some(session_db.clone()),
+            stats_db: Some(stats_db.clone()),
+            json: false,
+        },
+        &DoctorEnv::isolated(),
+    )
     .await
     .expect("collect report");
     assert!(report.summary.fail >= 1);
@@ -186,7 +190,7 @@ async fn run_doctor_fails_on_invalid_ca_cert_bundle() {
     );
 
     let mut out = Vec::new();
-    let err = run_doctor(
+    let err = run_doctor_with_env(
         DoctorArgs {
             config: Some(config_path),
             cwd: Some(workdir),
@@ -195,6 +199,7 @@ async fn run_doctor_fails_on_invalid_ca_cert_bundle() {
             stats_db: Some(stats_db),
             json: false,
         },
+        &DoctorEnv::isolated(),
         &mut out,
     )
     .await
@@ -236,14 +241,17 @@ async fn run_doctor_fails_on_broken_plugin_and_malformed_models_catalog() {
 
     let session_db = dir.path().join("missing-sessions.db");
     let stats_db = dir.path().join("missing-stats.db");
-    let report = collect_report(&DoctorArgs {
-        config: Some(config_path.clone()),
-        cwd: Some(workdir.clone()),
-        trust: true,
-        session_db: Some(session_db.clone()),
-        stats_db: Some(stats_db.clone()),
-        json: false,
-    })
+    let report = collect_report_with_env(
+        &DoctorArgs {
+            config: Some(config_path.clone()),
+            cwd: Some(workdir.clone()),
+            trust: true,
+            session_db: Some(session_db.clone()),
+            stats_db: Some(stats_db.clone()),
+            json: false,
+        },
+        &DoctorEnv::isolated(),
+    )
     .await
     .expect("collect report");
 
@@ -271,7 +279,7 @@ async fn run_doctor_fails_on_broken_plugin_and_malformed_models_catalog() {
     );
 
     let mut out = Vec::new();
-    let err = run_doctor(
+    let err = run_doctor_with_env(
         DoctorArgs {
             config: Some(config_path),
             cwd: Some(workdir),
@@ -280,6 +288,7 @@ async fn run_doctor_fails_on_broken_plugin_and_malformed_models_catalog() {
             stats_db: Some(stats_db),
             json: false,
         },
+        &DoctorEnv::isolated(),
         &mut out,
     )
     .await
@@ -428,14 +437,17 @@ async fn run_doctor_honors_stats_plugin_config_db_path_and_cli_override() {
     )
     .expect("write config");
 
-    let from_config = collect_report(&DoctorArgs {
-        config: Some(config_path.clone()),
-        cwd: Some(workdir.clone()),
-        trust: true,
-        session_db: Some(session_db.clone()),
-        stats_db: None,
-        json: false,
-    })
+    let from_config = collect_report_with_env(
+        &DoctorArgs {
+            config: Some(config_path.clone()),
+            cwd: Some(workdir.clone()),
+            trust: true,
+            session_db: Some(session_db.clone()),
+            stats_db: None,
+            json: false,
+        },
+        &DoctorEnv::isolated(),
+    )
     .await
     .expect("collect report with configured stats db");
     let stats_check = from_config
@@ -451,14 +463,17 @@ async fn run_doctor_honors_stats_plugin_config_db_path_and_cli_override() {
             .contains(&format!("path: {}", configured_stats_db.display()))
     );
 
-    let from_cli = collect_report(&DoctorArgs {
-        config: Some(config_path),
-        cwd: Some(workdir),
-        trust: true,
-        session_db: Some(session_db),
-        stats_db: Some(cli_stats_db.clone()),
-        json: false,
-    })
+    let from_cli = collect_report_with_env(
+        &DoctorArgs {
+            config: Some(config_path),
+            cwd: Some(workdir),
+            trust: true,
+            session_db: Some(session_db),
+            stats_db: Some(cli_stats_db.clone()),
+            json: false,
+        },
+        &DoctorEnv::isolated(),
+    )
     .await
     .expect("collect report with --stats-db override");
     let stats_check = from_cli
@@ -492,13 +507,16 @@ async fn collect_report_flags_invalid_inline_plugin_table() {
     )
     .expect("write config");
 
-    let report = collect_report(&DoctorArgs {
-        config: Some(cfg_path),
-        cwd: Some(dir.path().to_path_buf()),
-        session_db: Some(dir.path().join("sessions.db")),
-        stats_db: Some(dir.path().join("stats.db")),
-        ..DoctorArgs::default()
-    })
+    let report = collect_report_with_env(
+        &DoctorArgs {
+            config: Some(cfg_path),
+            cwd: Some(dir.path().to_path_buf()),
+            session_db: Some(dir.path().join("sessions.db")),
+            stats_db: Some(dir.path().join("stats.db")),
+            ..DoctorArgs::default()
+        },
+        &DoctorEnv::isolated(),
+    )
     .await
     .expect("collect report");
 

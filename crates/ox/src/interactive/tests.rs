@@ -84,8 +84,6 @@ async fn acp_session_factory_gates_project_overrides_on_cwd_trust() {
                 )),
                 hook_runner: HookRunner::new(Vec::new()),
                 clients: Vec::new(),
-                prompt_sections: Vec::new(),
-                attachment_resolver: None,
             },
             session_store: None,
             session_db: None,
@@ -159,8 +157,6 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
             host_callback: Arc::clone(&host_callback),
             hook_runner: HookRunner::new(Vec::new()),
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: None,
         },
         session_store: None,
         session_db: None,
@@ -284,8 +280,6 @@ async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
             host_callback: Arc::clone(&host_callback),
             hook_runner: allow_load_skill,
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: None,
         },
         session_store: None,
         session_db: None,
@@ -358,8 +352,6 @@ async fn acp_session_factory_persists_sessions_loadable_by_chat_resume() {
             host_callback,
             hook_runner: HookRunner::new(Vec::new()),
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: None,
         },
         session_store: Some(Arc::clone(&store)),
         session_db: None,
@@ -445,8 +437,6 @@ async fn acp_session_factory_isolates_session_mode_across_sessions_and_prompts()
             host_callback: Arc::clone(&host_callback),
             hook_runner: HookRunner::new(Vec::new()),
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: None,
         },
         session_store: Some(store),
         session_db: None,
@@ -549,8 +539,6 @@ async fn acp_set_config_option_updates_host_callback_live_model_and_mode_handles
             host_callback: Arc::clone(&host_callback),
             hook_runner: HookRunner::new(Vec::new()),
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: None,
         },
         session_store: None,
         session_db: None,
@@ -2324,8 +2312,6 @@ async fn acp_session_factory_doctor_ignores_directory_source_path() {
             )),
             hook_runner: HookRunner::new(Vec::new()),
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: None,
         },
         session_store: None,
         session_db: Some(dir.path().join("sessions.db")),
@@ -2512,8 +2498,6 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
             host_callback: Arc::clone(&host_callback),
             hook_runner,
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: None,
         },
         session_store: None,
         session_db: None,
@@ -2621,11 +2605,7 @@ fn build_startup_catalog_factory(startup_dir: &Path, wire: Arc<dyn Wire>) -> Acp
     runtime.model.context_window = Some(64_000);
     runtime.model.max_output_tokens = Some(4_096);
     runtime.model.pricing = startup_model.pricing;
-    runtime.model.catalog_model = Some(startup_model.clone());
-    let startup_resolver = Arc::new(ox_core::attachments::AttachmentResolver::new(
-        runtime.extensions.attachments.clone(),
-        startup_model,
-    ));
+    runtime.model.catalog_model = Some(startup_model);
     AcpSessionFactory {
         ws: WorkspaceRuntime {
             workdir: startup_dir.to_path_buf(),
@@ -2637,8 +2617,6 @@ fn build_startup_catalog_factory(startup_dir: &Path, wire: Arc<dyn Wire>) -> Acp
             host_callback,
             hook_runner: HookRunner::new(Vec::new()),
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver: Some(startup_resolver),
         },
         session_store: None,
         session_db: None,

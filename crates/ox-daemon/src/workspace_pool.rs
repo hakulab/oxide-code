@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use ox_core::trust::TrustDecision;
@@ -13,6 +13,7 @@ use ox_sys::sync::lock_unpoisoned;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::Instant;
 
 /// Isolation key for workspace-scoped plugin groups.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -245,10 +246,13 @@ impl<V> Drop for WorkspaceLease<V> {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use anyhow::anyhow;
     use ox_core::trust::TrustDecision;
+    use tokio::sync::Notify;
 
     use super::{WorkspacePool, WorkspacePoolKey};
 
@@ -331,5 +335,135 @@ mod tests {
         assert_eq!(evicted.len(), 1);
         assert_eq!(*evicted[0], 1);
         assert_eq!(pool.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn workspace_pool_serializes_concurrent_init_and_retries_after_failure() {
+        let pool = Arc::new(WorkspacePool::<usize>::new());
+        let key = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/concurrent"),
+            TrustDecision::Allowed,
+            &"s",
+            &"p",
+            &"h",
+        )
+        .expect("key");
+
+        // Concurrent callers for the same key run the builder at most once.
+        let builds = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let t1 = tokio::spawn({
+            let pool = Arc::clone(&pool);
+            let key = key.clone();
+            let builds = Arc::clone(&builds);
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            async move {
+                pool.acquire(key, move || async move {
+                    let id = builds.fetch_add(1, Ordering::AcqRel) + 1;
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(id)
+                })
+                .await
+            }
+        });
+
+        entered.notified().await;
+
+        let t2 = tokio::spawn({
+            let pool = Arc::clone(&pool);
+            let key = key.clone();
+            let builds = Arc::clone(&builds);
+            async move {
+                pool.acquire(key, move || async move {
+                    Ok(builds.fetch_add(1, Ordering::AcqRel) + 1)
+                })
+                .await
+            }
+        });
+
+        tokio::task::yield_now().await;
+        release.notify_one();
+
+        let l1 = t1.await.expect("join t1").expect("lease 1");
+        let l2 = t2.await.expect("join t2").expect("lease 2");
+        assert_eq!(*l1.get(), 1);
+        assert_eq!(*l2.get(), 1);
+        assert_eq!(builds.load(Ordering::Acquire), 1);
+
+        // Failed initialization does not poison the key; subsequent acquire retries and succeeds.
+        let retry_key = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/retry"),
+            TrustDecision::Untrusted,
+            &"s",
+            &"p",
+            &"h",
+        )
+        .expect("retry_key");
+        let err = pool
+            .acquire(retry_key.clone(), || async {
+                Err(anyhow!("transient init error"))
+            })
+            .await
+            .err()
+            .expect("first acquire fails");
+        assert!(err.to_string().contains("transient init error"));
+
+        let recovered = pool
+            .acquire(retry_key, || async { Ok(99) })
+            .await
+            .expect("retry succeeds");
+        assert_eq!(*recovered.get(), 99);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn workspace_pool_drain_all_ignores_stale_lease_drop_and_respects_nonzero_max_idle() {
+        let pool: WorkspacePool<usize> = WorkspacePool::new();
+        let key = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/idle"),
+            TrustDecision::Allowed,
+            &"s",
+            &"p",
+            &"h",
+        )
+        .expect("key");
+
+        // 1. Stale lease dropped after drain_all() must not decrement a newer replacement entry.
+        let stale_lease = pool
+            .acquire(key.clone(), || async { Ok(1) })
+            .await
+            .expect("l1");
+        let drained = pool.drain_all();
+        assert_eq!(drained.len(), 1);
+        assert_eq!(*drained[0], 1);
+        assert!(pool.is_empty());
+
+        let fresh_lease = pool
+            .acquire(key.clone(), || async { Ok(2) })
+            .await
+            .expect("l2");
+        drop(stale_lease);
+        assert_eq!(
+            pool.drain_idle(Duration::ZERO).len(),
+            0,
+            "dropping stale lease must not mark fresh replacement entry idle"
+        );
+
+        // 2. Non-zero max_idle retains idle entries until the TTL elapses.
+        drop(fresh_lease);
+        assert_eq!(pool.drain_idle(Duration::from_secs(60)).len(), 0);
+        assert_eq!(pool.len(), 1);
+
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert_eq!(pool.drain_idle(Duration::from_secs(60)).len(), 0);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let evicted = pool.drain_idle(Duration::from_secs(60));
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(*evicted[0], 2);
+        assert!(pool.is_empty());
     }
 }

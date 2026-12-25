@@ -30,8 +30,7 @@ const RUST_LOG_ENV: &str = "RUST_LOG";
 const OX_LOG_STDERR_ENV: &str = "OX_LOG_STDERR";
 
 /// Default `EnvFilter` directive: `info` for workspace crates, `warn` for dependencies.
-const DEFAULT_LOG_FILTER: &str =
-    "warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info";
+const DEFAULT_LOG_FILTER: &str = "warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info";
 
 /// Maximum size in bytes of `ox.log` before rotating (5 MiB).
 const MAX_LOG_FILE_BYTES: usize = 5 * 1024 * 1024;

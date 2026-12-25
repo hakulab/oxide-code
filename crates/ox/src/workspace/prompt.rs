@@ -37,6 +37,21 @@ pub(crate) fn collect_skill_roots(
     )
 }
 
+pub(crate) fn collect_skill_roots_without_global(
+    workdir: &Path,
+    trust: TrustDecision,
+    user_skills_dir: Option<&Path>,
+    package_skill_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+    assemble_skill_roots(
+        workdir,
+        trust,
+        vec![workdir.join(".ox").join("skills")],
+        user_skills_dir,
+        package_skill_dirs,
+    )
+}
+
 pub(crate) fn discover_skills(
     workdir: &Path,
     trust: TrustDecision,
@@ -185,8 +200,24 @@ mod tests {
 
     use super::{
         SystemPromptInputs, assemble_skill_roots, build_system_prompt_and_refresher,
-        build_system_prompt_with_breakdown, discover_skills,
+        build_system_prompt_with_breakdown,
     };
+
+    fn discover_isolated_skills(
+        workdir: &Path,
+        trust: TrustDecision,
+        user_skills_dir: Option<&Path>,
+        package_skill_dirs: &[std::path::PathBuf],
+    ) -> Arc<SkillRegistry> {
+        let roots = assemble_skill_roots(
+            workdir,
+            trust,
+            vec![workdir.join(".ox").join("skills")],
+            user_skills_dir,
+            package_skill_dirs,
+        );
+        Arc::new(SkillRegistry::discover(&roots))
+    }
 
     #[test]
     fn discover_skills_respects_multi_root_precedence_and_trust_gating() {
@@ -215,7 +246,7 @@ mod tests {
 
         let pkg_skill_dirs = vec![pkg_a, pkg_b];
 
-        let trusted = discover_skills(
+        let trusted = discover_isolated_skills(
             &workdir,
             TrustDecision::Allowed,
             Some(&user_skills),
@@ -239,7 +270,7 @@ mod tests {
         );
         assert!(trusted.get("project-only").is_some());
 
-        let untrusted = discover_skills(
+        let untrusted = discover_isolated_skills(
             &workdir,
             TrustDecision::Untrusted,
             Some(&user_skills),
@@ -320,7 +351,8 @@ mod tests {
         )
         .expect("write prompt override");
 
-        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
+        let trusted_skills =
+            discover_isolated_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         assert!(trusted_skills.get("demo").is_some());
         let (trusted_prompt, trusted_breakdown, refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
@@ -358,7 +390,8 @@ mod tests {
         assert!(!trusted_prompt.contains("Base instructions"));
         assert!(trusted_prompt.contains("- demo: Demo skill"));
 
-        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
+        let untrusted_skills =
+            discover_isolated_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         assert!(untrusted_skills.get("demo").is_none());
         let untrusted_prompt = build_system_prompt_with_breakdown(
             &SystemPromptInputs {

@@ -134,12 +134,38 @@ async fn sandbox_blocks_writes_to_read_only_subpaths_and_ancestor_renames() {
     );
     assert!(!hook_file.exists(), "protected hook file must not exist");
 
+    // Positive control: `mv` inside writable workdir must succeed via `/usr/bin/env mv` so the
+    // negative `.git` rename test below cannot falsely pass due to a missing binary path.
+    let mv_src = workdir.join("mv-src.txt");
+    let mv_dst = workdir.join("mv-dst.txt");
+    fs::write(&mv_src, "movable").expect("write mv control file");
+    let mv_ok_cmd = build_sandboxed_command(
+        &spec,
+        ox_bin,
+        "/usr/bin/env",
+        &[
+            "mv",
+            mv_src.to_str().expect("utf8 mv src"),
+            mv_dst.to_str().expect("utf8 mv dst"),
+        ],
+        &workdir,
+    )
+    .expect("build positive mv command");
+    let mv_ok_out = run_sandboxed_output(mv_ok_cmd, None).await;
+    assert!(
+        mv_ok_out.status.success(),
+        "renaming normal file inside workdir must succeed: stderr={}",
+        String::from_utf8_lossy(&mv_ok_out.stderr)
+    );
+    assert!(!mv_src.exists() && mv_dst.exists());
+
     let renamed_git = workdir.join(".git-renamed");
     let rename_cmd = build_sandboxed_command(
         &spec,
         ox_bin,
-        "/bin/mv",
+        "/usr/bin/env",
         &[
+            "mv",
             git_dir.to_str().expect("utf8 git dir"),
             renamed_git.to_str().expect("utf8 renamed git"),
         ],
@@ -244,9 +270,14 @@ async fn sandbox_blocks_outbound_tcp_when_network_disabled() {
         enforce_file_tools: true,
         linux_backend: LinuxSandboxBackend::Auto,
     };
-    let allow_cmd =
-        build_sandboxed_command(&allow_spec, ox_bin, "/bin/bash", &["-c", &script], &workdir)
-            .expect("build allow-network command");
+    let allow_cmd = build_sandboxed_command(
+        &allow_spec,
+        ox_bin,
+        "/usr/bin/env",
+        &["bash", "-c", &script],
+        &workdir,
+    )
+    .expect("build allow-network command");
     let allow_out = run_sandboxed_output(allow_cmd, None).await;
     assert!(
         allow_out.status.success(),
@@ -273,9 +304,14 @@ async fn sandbox_blocks_outbound_tcp_when_network_disabled() {
     );
     assert_eq!(String::from_utf8_lossy(&benign_out.stdout), "benign");
 
-    let deny_cmd =
-        build_sandboxed_command(&deny_spec, ox_bin, "/bin/bash", &["-c", &script], &workdir)
-            .expect("build no-network command");
+    let deny_cmd = build_sandboxed_command(
+        &deny_spec,
+        ox_bin,
+        "/usr/bin/env",
+        &["bash", "-c", &script],
+        &workdir,
+    )
+    .expect("build no-network command");
     let deny_out = run_sandboxed_output(deny_cmd, None).await;
     drop(listener);
     assert!(
@@ -308,7 +344,14 @@ async fn sandbox_exec_trampoline_reads_spec_redirects_stdin_and_reports_errors()
 
     let mut stdin_cmd = Command::new(ox_bin);
     stdin_cmd
-        .args([SANDBOX_EXEC_FLAG, SPEC_FD_FLAG, "0", "--", "/bin/cat"])
+        .args([
+            SANDBOX_EXEC_FLAG,
+            SPEC_FD_FLAG,
+            "0",
+            "--",
+            "/usr/bin/env",
+            "cat",
+        ])
         .current_dir(&workdir)
         .stdin(Stdio::piped());
     let stdin_out = run_sandboxed_output(stdin_cmd, Some(&spec_json)).await;
@@ -346,7 +389,14 @@ async fn sandbox_exec_trampoline_reads_spec_redirects_stdin_and_reports_errors()
 
     let mut bad_fd_cmd = Command::new(ox_bin);
     bad_fd_cmd
-        .args([SANDBOX_EXEC_FLAG, SPEC_FD_FLAG, "9", "--", "/usr/bin/true"])
+        .args([
+            SANDBOX_EXEC_FLAG,
+            SPEC_FD_FLAG,
+            "9",
+            "--",
+            "/usr/bin/env",
+            "true",
+        ])
         .stdin(Stdio::null());
     let bad_fd_out = run_sandboxed_output(bad_fd_cmd, None).await;
     assert!(
@@ -356,7 +406,7 @@ async fn sandbox_exec_trampoline_reads_spec_redirects_stdin_and_reports_errors()
 
     let mut missing_flag_cmd = Command::new(ox_bin);
     missing_flag_cmd
-        .args([SANDBOX_EXEC_FLAG, "--", "/usr/bin/true"])
+        .args([SANDBOX_EXEC_FLAG, "--", "/usr/bin/env", "true"])
         .stdin(Stdio::null());
     let missing_flag_out = run_sandboxed_output(missing_flag_cmd, None).await;
     assert!(
