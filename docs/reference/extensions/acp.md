@@ -161,5 +161,5 @@ Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbo
 [Session]: ../core/cli.md#session-flags
 [Sessions]: ../core/sessions.md
 [Skills]: skills.md
-[Subagent]: ./subagents.md
+[Subagent]: subagents.md
 [Workspace]: ../core/cli.md#workspace-flags

@@ -173,7 +173,7 @@ ox plugin test <target> [--config <path>] [--timeout-ms <ms>] \
 
 ## Session Database Path
 
-By default, `ox acp`, `ox chat`, `ox daemon`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
+By default, `ox acp`, `ox chat`, `ox daemon`, `ox doctor`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`

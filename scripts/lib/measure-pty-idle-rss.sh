@@ -22,6 +22,11 @@ cleanup() {
     return
   fi
   cleaned=1
+  trap '' INT TERM
+  if [[ -n "$sleep_pid" ]]; then
+    kill "$sleep_pid" 2>/dev/null || true
+    wait "$sleep_pid" 2>/dev/null || true
+  fi
   if [[ -n "$script_pid" ]]; then
     if [[ -z "$child_pid" ]]; then
       child_pid="$(find_child_pid "$script_pid")"
@@ -38,6 +43,7 @@ shift
 
 child_pid=""
 script_pid=""
+sleep_pid=""
 cleaned=0
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
@@ -49,9 +55,14 @@ fi
 
 SHELL="$BASH" TERM=xterm-256color script -q "${script_args[@]}" </dev/null >/dev/null 2>&1 &
 script_pid="$!"
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
-sleep "$wait_sec"
+sleep "$wait_sec" &
+sleep_pid="$!"
+wait "$sleep_pid"
+sleep_pid=""
 
 child_pid="$(find_child_pid "$script_pid")"
 rss=""

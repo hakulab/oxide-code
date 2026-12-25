@@ -32,9 +32,8 @@ def main [
 
   let tool_path = (
     resolve-nix-path $repo_root [
-      [cmd pkg];
-      ["tailwindcss" "nixpkgs#tailwindcss_4"]
-      ["prettier" "nixpkgs#prettier"]
+      "nixpkgs#tailwindcss_4"
+      "nixpkgs#prettier"
     ]
   )
 
@@ -54,7 +53,7 @@ def main [
         exit 1
       }
     } finally {
-      rm -rf $tmp_root
+      rm --recursive --force $tmp_root
     }
   } else {
     with-env {PATH: $tool_path} {

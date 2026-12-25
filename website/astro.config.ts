@@ -11,6 +11,8 @@ import { remarkRepoLinks } from './src/lib/remark-repo-links';
 
 const REPO_URL = 'https://github.com/hakulab/oxide-code';
 const DOCS_DIR = '../docs';
+const REPO_DIR = path.resolve(import.meta.dirname, '..');
+const DOCS_ROOT = path.resolve(import.meta.dirname, DOCS_DIR);
 
 export default defineConfig({
   site: 'https://ox.hakula.xyz',
@@ -51,13 +53,19 @@ export default defineConfig({
 
       plugins: [
         catppuccin({
-          dark: { flavor: 'mocha', accent: 'blue' },
-          light: { flavor: 'latte', accent: 'blue' },
+          dark: {
+            flavor: 'mocha',
+            accent: 'blue',
+          },
+          light: {
+            flavor: 'latte',
+            accent: 'blue',
+          },
         }),
       ],
 
-      // Starlight resolves `autogenerate.directory` against `entry.filePath`, which `glob({ base: '../docs' })`
-      // records under `../docs/`.
+      // Starlight resolves `autogenerate.directory` against `entry.filePath`, which
+      // `glob({ base: '../docs' })` records under `../docs/`.
       sidebar: [
         {
           label: 'Guides',
@@ -102,7 +110,15 @@ export default defineConfig({
   markdown: {
     processor: unified({
       remarkPlugins: [
-        [remarkRepoLinks, { docsDir: DOCS_DIR, repoDir: '..', repoUrl: REPO_URL, repoRef: 'main' }],
+        [
+          remarkRepoLinks,
+          {
+            docsDir: DOCS_ROOT,
+            repoDir: REPO_DIR,
+            repoUrl: REPO_URL,
+            repoRef: 'main',
+          },
+        ],
       ],
       rehypePlugins: [rehypeTableScroll],
     }),
@@ -111,7 +127,7 @@ export default defineConfig({
   vite: {
     server: {
       fs: {
-        allow: [path.resolve('..')],
+        allow: [REPO_DIR],
       },
     },
   },

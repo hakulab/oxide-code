@@ -14,9 +14,10 @@ sidebar:
 1. `<cwd>/.agents/skills` and `<cwd>/.ox/skills` (requires workspace trust, see [Project Trust])
 2. `<config-root>/skills` when `--config` or `OX_CONFIG` selects a custom configuration root
 3. `$XDG_CONFIG_HOME/ox/skills`
-4. `~/.agents/skills`
-5. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
-6. `<bundled_package>/skills` from auto-discovered bundled resource packages (see [Bundled Resource Packages])
+4. `~/.config/ox/skills` (fallback when `$XDG_CONFIG_HOME` differs from `~/.config`)
+5. `~/.agents/skills`
+6. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
+7. `<bundled_package>/skills` from auto-discovered bundled resource packages (see [Bundled Resource Packages])
 
 Official bundled resources live in the `packages/default/` native resource package and ship with `ox` packages. The bundled `/feedback` skill files bug reports and feature requests. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 

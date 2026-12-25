@@ -77,6 +77,12 @@ def encode-webp [
 
 # Regenerate deterministic light and dark WebP previews for `/stats report`.
 def main []: nothing -> nothing {
+  if $nu.os-info.name != "linux" {
+    error make {
+      msg: $"render-stats-previews.nu requires Linux for Fontconfig-pinned Chromium rendering \(current OS: ($nu.os-info.name)\)."
+    }
+  }
+
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
 
@@ -101,16 +107,13 @@ def main []: nothing -> nothing {
     render-screenshots $html_path $light_png $dark_png $fonts_conf
 
     let render_path = (
-      resolve-nix-path $repo_root [
-        [cmd pkg];
-        ["cwebp" "nixpkgs#libwebp"]
-      ]
+      resolve-nix-path $repo_root ["nixpkgs#libwebp"]
     )
     with-env {PATH: $render_path} {
       encode-webp $light_png $LIGHT_WEBP
       encode-webp $dark_png $DARK_WEBP
     }
   } finally {
-    rm -rf $tmp_root
+    rm --recursive --force $tmp_root
   }
 }

@@ -24,7 +24,7 @@ The compiled Tailwind CSS v4 stylesheet (`assets/report.css`) is checked in so R
 ./scripts/build-stats-css.nu --check
 ```
 
-To regenerate the deterministic light and dark HTML report previews in `docs/assets/plugins/` (requires `python3` with Playwright and Chromium on `PATH`):
+To regenerate the deterministic light and dark HTML report previews in `docs/assets/plugins/` (requires Linux, Nix, and `python3` with Playwright and Chromium on `PATH`):
 
 ```bash
 ./scripts/render-stats-previews.nu

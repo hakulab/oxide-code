@@ -21,9 +21,20 @@ File a bug report or feature request on `hakulab/oxide-code` with safe, redacted
 
    Skip this step for feature requests unless environment details are relevant. Run only read-only commands:
 
-   - Version: `if [ -n "${OX_VERSION:-}" ]; then printf 'ox %s\n' "$OX_VERSION"; else ox --version 2>&1; fi` (uses `OX_VERSION` from the running `ox` binary when set, falling back to `ox --version` on `PATH`).
+   - Version (uses `OX_VERSION` from the running `ox` binary when set, falling back to `ox --version` on `PATH`):
+
+     ```bash
+     if [ -n "${OX_VERSION:-}" ]; then
+       printf 'ox %s\n' "$OX_VERSION"
+     else
+       ox --version 2>&1
+     fi
+     ```
+
    - OS and architecture: `uname -srm`, plus `sw_vers -productVersion` on macOS or `PRETTY_NAME` from `/etc/os-release` on Linux. Note the install method if known.
+
    - Terminal and multiplexer: `$TERM_PROGRAM`, `$TERM_PROGRAM_VERSION`, `$TERM`, and whether `$TMUX` or `$ZELLIJ` is set. Never include raw `$TMUX` socket paths.
+
    - Log tail: last 40 to 60 relevant `WARN` or `ERROR` lines from `${XDG_STATE_HOME:-$HOME/.local/state}/ox/logs/ox.log` if it exists.
 
 3. **Redact secrets before drafting.**

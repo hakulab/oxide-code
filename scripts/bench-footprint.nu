@@ -9,6 +9,35 @@ const BYTES_PER_MIB = 1048576.0
 const KIB_PER_MIB = 1024.0
 const COMPARE_TARGETS = ["claude" "codex" "omp"]
 
+def cargo-target-dir [repo_root: path]: nothing -> path {
+  let meta = (
+    try {
+      do {
+        cd $repo_root
+        (
+          ^cargo metadata
+            --no-deps
+            --format-version 1
+          | complete
+        )
+      }
+    } catch {
+      null
+    }
+  )
+  if $meta != null and $meta.exit_code == 0 {
+    let parsed = (try { $meta.stdout | from json } catch { null })
+    if ($parsed | describe | str starts-with "record") {
+      let dir = ($parsed | get --optional target_directory | default "")
+      if ($dir | is-not-empty) {
+        return $dir
+      }
+    }
+  }
+
+  $repo_root | path join ($env.CARGO_TARGET_DIR? | default --empty "target")
+}
+
 # Run a cargo command inside `cwd` and fail with its stderr if it exits nonzero.
 def run-cargo [
   args: list<string>
@@ -23,7 +52,7 @@ def run-cargo [
 
   if $result.exit_code != 0 {
     if ($result.stderr | is-not-empty) {
-      print -e -n $result.stderr
+      print --stderr --no-newline $result.stderr
     }
     let joined = ($args | str join " ")
     error make {msg: $"cargo ($joined) failed with exit code ($result.exit_code)"}
@@ -65,8 +94,8 @@ def measure-startup [
   )
 
   {
-    median_ms: ($samples | math median | math round -p 2)
-    p95_ms: (percentile $samples 95.0 | math round -p 2)
+    median_ms: ($samples | math median | math round --precision 2)
+    p95_ms: (percentile $samples 95.0 | math round --precision 2)
   }
 }
 
@@ -81,7 +110,7 @@ def parse-peak-rss-mib [
   }
   let divisor = if $is_macos { $BYTES_PER_MIB } else { $KIB_PER_MIB }
 
-  let parsed = ($stderr | parse -r $pattern)
+  let parsed = ($stderr | parse --regex $pattern)
   if ($parsed | is-empty) {
     return null
   }
@@ -115,7 +144,7 @@ def measure-peak-rss [
     return null
   }
 
-  $values | math median | math round -p 2
+  $values | math median | math round --precision 2
 }
 
 # Launch `binary` in a PTY via `script`, sample RSS after `wait_sec` seconds, and clean up.
@@ -131,7 +160,7 @@ def measure-pty-idle-rss [
   )
   if $result.exit_code != 0 {
     if ($result.stderr | is-not-empty) {
-      print -e -n $result.stderr
+      print --stderr --no-newline $result.stderr
     }
     error make {msg: $"($probe) failed with exit code ($result.exit_code)"}
   }
@@ -145,7 +174,7 @@ def measure-pty-idle-rss [
   if $kib == null {
     return null
   }
-  ($kib / $KIB_PER_MIB) | math round -p 2
+  ($kib / $KIB_PER_MIB) | math round --precision 2
 }
 
 def version-string [binary: path]: nothing -> string {
@@ -160,13 +189,13 @@ def version-string [binary: path]: nothing -> string {
   | lines
   | each { $in | str trim }
   | where { ($in | is-not-empty) }
-  | get -o 0
+  | get --optional 0
   | default "unknown"
 }
 
 def binary-size-mib [binary: path]: nothing -> float {
-  let bytes = (ls -a $binary | get 0.size | into int)
-  ($bytes / $BYTES_PER_MIB) | math round -p 2
+  let bytes = (ls --all $binary | get 0.size | into int)
+  ($bytes / $BYTES_PER_MIB) | math round --precision 2
 }
 
 def measure-cli [
@@ -195,36 +224,45 @@ def measure-cli [
   }
 }
 
+def is-generic-runtime [target: path]: nothing -> bool {
+  let name = ($target | path basename)
+  (
+    $name in ["node" "bun" "deno" "sh" "bash" "dash" "zsh" "env"]
+    or ($name | str starts-with "python")
+  )
+}
+
 # Resolve a binary on PATH, following symlinks and up to 6 shell wrapper scripts.
 def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
-  let found = (which $cmd | where type == "external" | get -o 0.path)
+  let found = (which $cmd | where type == "external" | get --optional 0.path)
   if $found == null {
     return null
   }
 
-  let exec_re = r#'^\s*exec\s+(?:-a\s+\S+\s+)?(?:"(?<dq>[^"]+)"|'(?<sq>[^']+)'|(?<bare>\S+))'#
+  # Match a pass-through `exec` line with no positional script argument before `"$@"`.
+  let exec_re = r#'^\s*exec\s+(?:-a\s+\S+\s+)?(?:"(?<dq>[^"]+)"|'(?<sq>[^']+)'|(?<bare>\S+))(?:\s+(?:"\$@"|\$@|"\$\*"|\$\*))?\s*\z'#
   mut current = ($found | path expand)
 
   for _ in 0..<6 {
-    let size = (try { ls -a $current | get 0.size | into int } catch { 0 })
+    let size = (try { ls --all $current | get 0.size | into int } catch { 0 })
     if $size <= 0 or $size > 4096 {
       break
     }
 
-    let text = (try { open -r $current | into string } catch { null })
+    let text = (try { open --raw $current | into string } catch { null })
     if $text == null or not ($text | str starts-with "#!") {
       break
     }
 
     mut target_str: oneof<string, nothing> = null
     for line in ($text | lines) {
-      let parsed = ($line | parse -r $exec_re)
+      let parsed = ($line | parse --regex $exec_re)
       if ($parsed | is-not-empty) {
         let row = ($parsed | first)
         let candidate = (
           [$row.dq $row.sq $row.bare]
           | where { ($in | is-not-empty) }
-          | get -o 0
+          | get --optional 0
         )
         if $candidate != null {
           $target_str = $candidate
@@ -237,6 +275,9 @@ def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
     }
 
     let resolved = ($target_str | path expand)
+    if (is-generic-runtime $target_str) or (is-generic-runtime $resolved) {
+      break
+    }
     if $resolved == $current {
       break
     }
@@ -248,24 +289,27 @@ def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
 
 def format-ns [ns: float]: nothing -> string {
   if $ns < 1000.0 {
-    $"($ns | math round -p 1 | into string) ns"
+    $"($ns | math round --precision 1 | into string) ns"
   } else if $ns < 1000000.0 {
-    $"($ns / 1000.0 | math round -p 2 | into string) µs"
+    $"($ns / 1000.0 | math round --precision 2 | into string) µs"
   } else {
-    $"($ns / 1000000.0 | math round -p 2 | into string) ms"
+    $"($ns / 1000000.0 | math round --precision 2 | into string) ms"
   }
 }
 
-def run-criterion-benches [repo_root: path]: nothing -> list<record> {
+def run-criterion-benches [
+  repo_root: path
+  target_dir: path
+]: nothing -> list<record> {
   let started_at = ((date now) - 1sec)
   run-cargo ["bench" "-p" "ox-core" "--bench" "hot_paths"] $repo_root
   run-cargo ["bench" "-p" "ox-tui" "--bench" "render"] $repo_root
 
-  let pattern = ($repo_root | path join "target/criterion/ox_*/*/new/estimates.json")
+  let pattern = ($target_dir | path join "criterion/ox_*/*/new/estimates.json")
   let estimate_files = (glob $pattern | sort)
 
   $estimate_files
-  | where { (ls -a $in | get 0.modified) >= $started_at }
+  | where { (ls --all $in | get 0.modified) >= $started_at }
   | each {|estimate_file|
     let bench_dir = ($estimate_file | path dirname)
     let meta = (open ($bench_dir | path join "benchmark.json"))
@@ -275,7 +319,7 @@ def run-criterion-benches [repo_root: path]: nothing -> list<record> {
     {
       group: ($meta.group_id | into string)
       name: ($meta.function_id | into string)
-      median_ns: ($median_ns | math round -p 2)
+      median_ns: ($median_ns | math round --precision 2)
       median_human: (format-ns $median_ns)
     }
   }
@@ -316,12 +360,12 @@ def read-linux-cpu-model []: nothing -> oneof<string, nothing> {
     return null
   }
 
-  let text = (try { open -r "/proc/cpuinfo" | into string } catch { return null })
+  let text = (try { open --raw "/proc/cpuinfo" | into string } catch { return null })
   let line = (
     $text
     | lines
     | where { $in | str starts-with "model name" }
-    | get -o 0
+    | get --optional 0
   )
   if $line == null {
     return null
@@ -329,8 +373,8 @@ def read-linux-cpu-model []: nothing -> oneof<string, nothing> {
 
   let value = (
     $line
-    | split row -n 2 ":"
-    | get -o 1
+    | split row --number 2 ":"
+    | get --optional 1
     | default ""
     | str trim
   )
@@ -392,7 +436,7 @@ def collect-env-info [repo_root: path]: nothing -> record {
 # Measure ox binary size, startup latency, memory footprint, and optional Criterion hot-path
 # benchmarks, printing structured JSON to stdout.
 def main [
-  --build # Rebuild target/release/ox before measuring.
+  --build # Rebuild the release ox binary before measuring.
   --runs (-n): int = 20 # Number of --version invocations for startup timing.
   --compare # Compare against installed claude, codex, and omp binaries on PATH.
   --criterion # Run ox-core and ox-tui Criterion benchmarks and summarize medians.
@@ -402,13 +446,14 @@ def main [
   }
 
   let repo_root = ($SCRIPT_DIR | path dirname)
-  let ox_bin = ($repo_root | path join "target/release/ox")
+  let target_dir = (cargo-target-dir $repo_root)
+  let ox_bin = ($target_dir | path join "release/ox")
 
   if $build or not ($ox_bin | path exists) {
     run-cargo ["build" "--release" "-p" "ox"] $repo_root
   }
 
-  let bench_dir = (mktemp -d -t "ox-bench-XXXXXX")
+  let bench_dir = (mktemp --directory --tmpdir "ox-bench-XXXXXX")
   mut targets = try {
     let idle_config = ($bench_dir | path join "config.toml")
     (
@@ -425,7 +470,7 @@ def main [
       '
       | str dedent
     )
-    | save -f $idle_config
+    | save --force $idle_config
     let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
     let xdg_runtime = ($bench_dir | path join "xdg/runtime")
     mkdir $xdg_runtime
@@ -447,7 +492,7 @@ def main [
       }
     }
   } finally {
-    rm -rf $bench_dir
+    rm --recursive --force $bench_dir
   }
 
   if $compare {
@@ -460,7 +505,7 @@ def main [
   }
 
   let criterion = if $criterion {
-    run-criterion-benches $repo_root
+    run-criterion-benches $repo_root $target_dir
   } else {
     []
   }
@@ -472,5 +517,5 @@ def main [
     criterion: $criterion
   }
 
-  $report | to json -i 2 | print
+  $report | to json --indent 2 | print
 }

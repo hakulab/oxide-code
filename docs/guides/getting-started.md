@@ -1,8 +1,6 @@
 ---
 title: Getting Started
 description: Install ox, create a minimal configuration file, and run your first prompts.
-sidebar:
-  order: 1
 ---
 
 This guide walks through installing `ox`, creating a minimal configuration file, and running your first prompts.
