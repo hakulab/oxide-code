@@ -519,6 +519,7 @@ async fn run_adopted_task_with_capture(
                 command,
                 description: None,
                 timeout_secs: None,
+                session_id: None,
                 agent_id: None,
                 sandbox,
                 notifications: None,

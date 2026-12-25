@@ -982,6 +982,7 @@ async fn per_session_hooks_isolate_ask_permission_and_update_on_set_tools_for_se
                 event: HookEvent::PermissionRequest,
                 matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Block,
+                stage: None,
             }],
             ..PluginManifest::new("ox-plugin-session-guard", "0.1.0")
         })
