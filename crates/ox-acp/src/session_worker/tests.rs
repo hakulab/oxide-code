@@ -81,27 +81,30 @@ fn make_worker(
         AcpClientCapabilities::default(),
     );
     let agent = AgentTestBuilder::new(workdir).build();
+    let session = AcpSession::new(agent);
     let runtime_meta = Arc::new(Mutex::new(SessionRuntimeMeta {
         workdir: workdir.to_path_buf(),
-        tools: Arc::clone(agent.tools()),
+        tools: Arc::clone(session.agent().tools()),
         title: None,
-        model: agent.config().model.clone(),
-        mode: agent.session_mode(),
+        model: session.agent().config().model.clone(),
+        mode: session.agent().session_mode(),
         is_running: false,
         created_at_ms: 0,
         updated_at_ms: 0,
-        modes_json: json!({}),
-        config_options_json: json!([]),
+        modes_json: serde_json::to_value(crate::config::build_mode_state(session.agent()))
+            .expect("modes json"),
+        config_options_json: serde_json::to_value(crate::config::build_config_options(&session))
+            .expect("config options json"),
     }));
     let worker = SessionWorker {
         session_id: session_id.to_owned(),
-        session: AcpSession::new(agent),
+        session,
         messages,
         permission_rx,
         team: None,
         team_event_rx: None,
         cumulative_usage: Usage::default(),
-        cumulative_cost_usd: None,
+        cumulative_cost_micros: None,
         latest_context_tokens: 0,
         needs_title_update: true,
         command_catalog: HeadlessCommandCatalog::default(),

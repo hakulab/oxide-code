@@ -125,21 +125,26 @@ pub(crate) fn build_tool_result_updates(
     }
 }
 
-/// Builds an ACP `usage_update` notification payload from turn usage and accumulated session cost.
+/// Builds an ACP `usage_update` notification payload from context token usage and accumulated
+/// session cost in micro-dollars.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only USD conversion from accumulated micro-dollars"
+)]
 #[must_use]
 pub(crate) fn build_usage_update(
-    turn_usage: Usage,
+    used_tokens: u64,
     context_window: Option<u64>,
-    cumulative_cost_usd: Option<f64>,
+    cumulative_cost_micros: Option<i64>,
 ) -> Value {
     let mut update = json!({
         "sessionUpdate": "usage_update",
-        "used": turn_usage.context_fill(),
+        "used": used_tokens,
         "size": context_window.unwrap_or(0),
     });
-    if let Some(amount) = cumulative_cost_usd {
+    if let Some(micros) = cumulative_cost_micros {
         update["cost"] = json!({
-            "amount": amount,
+            "amount": (micros as f64) / 1_000_000.0,
             "currency": "USD",
         });
     }
@@ -680,15 +685,15 @@ mod tests {
             cache_write: 3.75,
         };
 
-        let cumulative_cost = pricing.estimate_cost_usd(&cumulative_usage);
-        let update = build_usage_update(turn_usage, Some(200_000), cumulative_cost);
+        let cumulative_cost = pricing.estimate_cost_micros(&cumulative_usage);
+        let update = build_usage_update(turn_usage.context_fill(), Some(200_000), cumulative_cost);
         assert_eq!(update["sessionUpdate"], "usage_update");
         assert_eq!(update["used"], 1_650);
         assert_eq!(update["size"], 200_000);
         assert_eq!(update["cost"]["currency"], "USD");
         assert!(update["cost"]["amount"].as_f64().is_some_and(|v| v > 0.0));
 
-        let no_pricing = build_usage_update(turn_usage, None, None);
+        let no_pricing = build_usage_update(turn_usage.context_fill(), None, None);
         assert_eq!(no_pricing["size"], 0);
         assert!(no_pricing.get("cost").is_none());
 

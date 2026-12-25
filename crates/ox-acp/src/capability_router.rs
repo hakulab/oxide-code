@@ -50,10 +50,8 @@ impl DynamicToolsMask {
         if caps.fs.read_text_file {
             bits |= Self::READ.0;
         }
-        if caps.fs.write_text_file {
-            bits |= Self::WRITE.0;
-        }
         if caps.fs.read_text_file && caps.fs.write_text_file {
+            bits |= Self::WRITE.0;
             bits |= Self::EDIT.0;
         }
         if caps.terminal {
@@ -144,23 +142,16 @@ impl CapabilityRouter {
         self.find_client_rpc(|caps| caps.fs.read_text_file)
     }
 
-    /// Returns the most recently attached client advertising `fs.writeTextFile`, if any.
-    pub(crate) fn rpc_for_write(&self) -> Option<(ClientId, ClientRpcHandle)> {
-        self.find_client_rpc(|caps| caps.fs.write_text_file)
-    }
-
     /// Returns the most recently attached client advertising both `fs.readTextFile` and
     /// `fs.writeTextFile`, if any.
     pub(crate) fn rpc_for_read_write(&self) -> Option<(ClientId, ClientRpcHandle)> {
         self.find_client_rpc(|caps| caps.fs.read_text_file && caps.fs.write_text_file)
     }
 
-    /// Returns `true` when the client owning `fs.writeTextFile` also supports `fs.readTextFile`.
-    pub(crate) fn write_client_can_read(&self, client_id: ClientId) -> bool {
-        lock_unpoisoned(&self.clients)
-            .iter()
-            .find(|c| c.client_id == client_id)
-            .is_some_and(|c| c.caps.fs.read_text_file)
+    /// Returns `true` when at least one attached client advertises `terminal` capability and
+    /// client proxying is enabled.
+    pub(crate) fn has_terminal_client(&self) -> bool {
+        self.rpc_for_terminal().is_some()
     }
 
     /// Returns the most recently attached client advertising `terminal`, if any.
@@ -219,7 +210,9 @@ impl CapabilityRouter {
         (tools, terminal_registry)
     }
 
-    /// Releases all tracked client terminals across attached clients (called on session shutdown).
+    /// Releases all tracked client terminals across attached clients (called on session shutdown)
+    /// and clears attached client handles so no [`OutboundWriter`](crate::writer::OutboundWriter)
+    /// is retained past session teardown.
     pub(crate) async fn release_all_terminals(&self) {
         let registry = lock_unpoisoned(&self.terminal_registry)
             .as_ref()
@@ -227,6 +220,7 @@ impl CapabilityRouter {
         if let Some(registry) = registry {
             registry.release_all().await;
         }
+        lock_unpoisoned(&self.clients).clear();
     }
 }
 

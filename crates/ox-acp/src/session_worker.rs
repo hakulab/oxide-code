@@ -146,6 +146,10 @@ pub(crate) enum SessionCommand {
         plugin_name: String,
         refreshed_prompt_sections: Option<Vec<PromptSection>>,
     },
+    PluginUnavailable {
+        plugin_name: String,
+        reason: String,
+    },
     CancelSession {
         id: Option<Value>,
         reply_to: OutboundWriter,
@@ -184,6 +188,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) client_rpc: Option<Arc<PendingClientRpcRegistry>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) session_lease: Option<SessionLease>,
+    pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -199,7 +204,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         team: init.team,
         team_event_rx: init.team_event_rx,
         cumulative_usage: Usage::default(),
-        cumulative_cost_usd: None,
+        cumulative_cost_micros: init.initial_cost_micros,
         latest_context_tokens: 0,
         needs_title_update: init.needs_title_update,
         command_catalog: init.command_catalog,
@@ -230,7 +235,7 @@ struct SessionWorker {
     team: Option<Arc<TeamHandle>>,
     team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     cumulative_usage: Usage,
-    cumulative_cost_usd: Option<f64>,
+    cumulative_cost_micros: Option<i64>,
     latest_context_tokens: u64,
     needs_title_update: bool,
     command_catalog: HeadlessCommandCatalog,
@@ -399,6 +404,11 @@ impl SessionWorker {
                     .await
                     == WriteStatus::Closed
             }
+
+            SessionCommand::PluginUnavailable {
+                plugin_name,
+                reason,
+            } => self.handle_plugin_unavailable(&plugin_name, &reason).await == WriteStatus::Closed,
 
             SessionCommand::CancelSession { id, reply_to } => {
                 self.in_flight_commands.cancel_all();
@@ -827,29 +837,11 @@ impl SessionWorker {
                 reply_to,
                 message,
                 mode,
-            } => {
-                let status = match steering_tx {
-                    Some(tx) if tx.send(message, mode).is_ok() => match id {
-                        Some(id) => self.send_result_to(&reply_to, id, json!({})).await,
-                        None => self.write_status(),
-                    },
-                    Some(_) => {
-                        let session_id = &self.session_id;
-                        let msg = format!(
-                            "session `{session_id}` prompt is no longer accepting steering"
-                        );
-                        self.send_error_to(&reply_to, id, RpcError::invalid_request(msg))
-                            .await
-                    }
-                    None => {
-                        let session_id = &self.session_id;
-                        let msg = format!("session `{session_id}` has no active prompt to steer");
-                        self.send_error_to(&reply_to, id, RpcError::invalid_request(msg))
-                            .await
-                    }
-                };
-                (status == WriteStatus::Closed).then_some(WorkerControl::OutputClosed)
-            }
+            } => (self
+                .handle_in_flight_steer(id, &reply_to, message, mode, steering_tx)
+                .await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
 
             SessionCommand::SetMode {
                 id,
@@ -879,6 +871,13 @@ impl SessionWorker {
             } => (self
                 .apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
                 .await
+                == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
+
+            SessionCommand::PluginUnavailable {
+                plugin_name,
+                reason,
+            } => (self.handle_plugin_unavailable(&plugin_name, &reason).await
                 == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
 
@@ -915,6 +914,34 @@ impl SessionWorker {
             SessionCommand::Close { id, reply_to } => Some(WorkerControl::Close(id, reply_to)),
 
             SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
+        }
+    }
+
+    async fn handle_in_flight_steer(
+        &mut self,
+        id: Option<Value>,
+        reply_to: &OutboundWriter,
+        message: SteeringMessage,
+        mode: SteeringMode,
+        steering_tx: Option<&SteeringSender>,
+    ) -> WriteStatus {
+        match steering_tx {
+            Some(tx) if tx.send(message, mode).is_ok() => match id {
+                Some(id) => self.send_result_to(reply_to, id, json!({})).await,
+                None => self.write_status(),
+            },
+            Some(_) => {
+                let session_id = &self.session_id;
+                let msg = format!("session `{session_id}` prompt is no longer accepting steering");
+                self.send_error_to(reply_to, id, RpcError::invalid_request(msg))
+                    .await
+            }
+            None => {
+                let session_id = &self.session_id;
+                let msg = format!("session `{session_id}` has no active prompt to steer");
+                self.send_error_to(reply_to, id, RpcError::invalid_request(msg))
+                    .await
+            }
         }
     }
 

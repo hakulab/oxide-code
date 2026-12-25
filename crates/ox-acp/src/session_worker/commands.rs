@@ -11,9 +11,11 @@ use ox_core::context::{
 use ox_core::doctor::{
     DOCTOR_UNAVAILABLE_MESSAGE, format_doctor_failed, format_doctor_report_markdown,
 };
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginClient, PluginCommandOutputMode, PromptSectionsParams};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::format_skill_prompt;
+use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -753,7 +755,75 @@ impl SessionWorker {
     ) -> WriteStatus {
         self.session
             .notify_plugin_manifest_refresh(plugin_name, refreshed_prompt_sections);
+        if self.sync_classifier_and_broadcast_mode_updates().await == WriteStatus::Closed {
+            return WriteStatus::Closed;
+        }
         self.refresh_commands().await
+    }
+
+    pub(super) async fn handle_plugin_unavailable(
+        &mut self,
+        plugin_name: &str,
+        reason: &str,
+    ) -> WriteStatus {
+        let was_auto = self.session.agent().session_mode() == SessionMode::Auto;
+        if self.sync_classifier_and_broadcast_mode_updates().await == WriteStatus::Closed {
+            return WriteStatus::Closed;
+        }
+        let downgraded = was_auto && self.session.agent().session_mode() == SessionMode::Manual;
+        let reason = reason.lines().next().unwrap_or("").trim();
+        let detail = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(" ({reason})")
+        };
+        let suffix = if downgraded {
+            "; session mode downgraded from auto to manual"
+        } else {
+            ""
+        };
+        let message = format!("Plugin `{plugin_name}` is unavailable{detail}{suffix}.");
+        self.write_warning_notice(&message, &message).await
+    }
+
+    async fn sync_classifier_and_broadcast_mode_updates(&mut self) -> WriteStatus {
+        let has_classifier = self.session.agent().hooks().has_permission_classifier();
+        if !has_classifier && self.session.agent().session_mode() == SessionMode::Auto {
+            self.session
+                .agent_mut()
+                .set_session_mode(SessionMode::Manual);
+        }
+
+        let (prev_mode, prev_modes_json, prev_config_options_json) = {
+            let meta = lock_unpoisoned(&self.runtime_meta);
+            (
+                meta.mode,
+                meta.modes_json.clone(),
+                meta.config_options_json.clone(),
+            )
+        };
+        self.sync_runtime_meta();
+        let (new_mode, modes_changed, config_changed) = {
+            let meta = lock_unpoisoned(&self.runtime_meta);
+            (
+                meta.mode,
+                meta.modes_json != prev_modes_json,
+                meta.config_options_json != prev_config_options_json,
+            )
+        };
+
+        if new_mode != prev_mode
+            && self.write_current_mode_update(new_mode).await == WriteStatus::Closed
+        {
+            return WriteStatus::Closed;
+        }
+        if config_changed || modes_changed {
+            let config_options = build_config_options(&self.session);
+            if self.write_config_option_update(&config_options).await == WriteStatus::Closed {
+                return WriteStatus::Closed;
+            }
+        }
+        self.write_status()
     }
 
     pub(super) async fn refresh_commands(&mut self) -> WriteStatus {
