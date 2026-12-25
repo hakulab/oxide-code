@@ -25,35 +25,36 @@ const COMPACTION_SECTIONS: &str = indoc! {"
 
 const COMPACTION_FORMAT_RULE: &str = "Output only the Markdown sections above without wrapping them in <compaction-summary>, <modified-files>, <read-files>, <active-skills>, or <subagent-outputs> XML tags.";
 
-pub(crate) fn resolve_compaction_prompt(
-    cwd: Option<&Path>,
-    trusted: bool,
-    model: Option<&str>,
-    prompt_file: Option<&Path>,
-    prompt_override: Option<&str>,
-    prompt_append: Option<&str>,
-    is_incremental: bool,
-) -> Result<String, RpcError> {
-    let default_prompt = default_compaction_prompt(is_incremental);
-    let cwd_str = cwd.map(|path| path.to_string_lossy());
+/// Inputs for resolving and rendering the compaction system prompt.
+#[derive(Default)]
+pub(crate) struct PromptInputs<'a> {
+    pub(crate) cwd: Option<&'a Path>,
+    pub(crate) trusted: bool,
+    pub(crate) model: Option<&'a str>,
+    pub(crate) prompt_file: Option<&'a Path>,
+    pub(crate) prompt_override: Option<&'a str>,
+    pub(crate) prompt_append: Option<&'a str>,
+    pub(crate) is_incremental: bool,
+}
+
+pub(crate) fn resolve_compaction_prompt(inputs: &PromptInputs<'_>) -> Result<String, RpcError> {
+    let default_prompt = default_compaction_prompt(inputs.is_incremental);
+    let cwd_str = inputs.cwd.map(|path| path.to_string_lossy());
     let mut vars = vec![("default", default_prompt.as_str())];
     if let Some(cwd_str) = cwd_str.as_deref() {
         vars.push(("cwd", cwd_str));
     }
-    if let Some(model) = model {
+    if let Some(model) = inputs.model {
         vars.push(("model", model));
     }
 
-    let base = resolve_base_prompt(
-        cwd,
-        trusted,
-        prompt_file,
-        prompt_override,
-        &default_prompt,
-        &vars,
-    )?;
+    let base = resolve_base_prompt(inputs, &default_prompt, &vars)?;
 
-    if let Some(append) = prompt_append.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(append) = inputs
+        .prompt_append
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let rendered = render_template(append, &vars);
         let base_trimmed = base.trim_end();
         return Ok(format!("{base_trimmed}\n\n{rendered}"));
@@ -83,14 +84,13 @@ fn default_compaction_prompt(is_incremental: bool) -> String {
 }
 
 fn resolve_base_prompt(
-    cwd: Option<&Path>,
-    trusted: bool,
-    prompt_file: Option<&Path>,
-    prompt_override: Option<&str>,
+    inputs: &PromptInputs<'_>,
     default_prompt: &str,
     vars: &[(&str, &str)],
 ) -> Result<String, RpcError> {
-    if trusted && let Some(cwd) = cwd {
+    if inputs.trusted
+        && let Some(cwd) = inputs.cwd
+    {
         let project_prompt = cwd.join(".ox/prompts/compact.md");
         if project_prompt.is_file()
             && let Some(template) = read_prompt_file(&project_prompt)?
@@ -99,14 +99,18 @@ fn resolve_base_prompt(
         }
     }
 
-    if let Some(prompt_file) = prompt_file {
-        let resolved = cwd.map_or_else(|| prompt_file.to_path_buf(), |dir| dir.join(prompt_file));
+    if let Some(prompt_file) = inputs.prompt_file
+        && (prompt_file.is_absolute() || inputs.trusted)
+    {
+        let resolved = inputs
+            .cwd
+            .map_or_else(|| prompt_file.to_path_buf(), |dir| dir.join(prompt_file));
         if let Some(template) = read_prompt_file(&resolved)? {
             return Ok(render_template(&template, vars));
         }
     }
 
-    if let Some(prompt) = prompt_override.filter(|s| !s.trim().is_empty()) {
+    if let Some(prompt) = inputs.prompt_override.filter(|s| !s.trim().is_empty()) {
         return Ok(render_template(prompt, vars));
     }
 
@@ -182,7 +186,7 @@ mod tests {
     use indoc::{formatdoc, indoc};
     use tempfile::tempdir;
 
-    use super::{render_template, resolve_compaction_prompt};
+    use super::{PromptInputs, render_template, resolve_compaction_prompt};
 
     #[test]
     fn resolve_compaction_prompt_follows_precedence_and_workspace_trust() {
@@ -190,58 +194,57 @@ mod tests {
         let custom_file = dir.path().join("custom.md");
         std::fs::write(&custom_file, "from prompt_file").expect("write custom prompt file");
 
-        let initial_default =
-            resolve_compaction_prompt(Some(dir.path()), true, None, None, None, None, false)
-                .expect("default initial prompt");
+        let initial_default = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            ..PromptInputs::default()
+        })
+        .expect("default initial prompt");
 
         assert!(initial_default.contains("compacting an ongoing coding agent conversation"));
         assert!(initial_default.contains("## Goal"));
         assert!(initial_default.contains("## Constraints"));
         assert!(initial_default.contains("<compaction-summary>"));
 
-        let incremental_default =
-            resolve_compaction_prompt(Some(dir.path()), true, None, None, None, None, true)
-                .expect("default incremental prompt");
+        let incremental_default = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            is_incremental: true,
+            ..PromptInputs::default()
+        })
+        .expect("default incremental prompt");
 
         assert!(incremental_default.contains("updating an existing compaction summary"));
         assert!(incremental_default.contains("## Goal"));
         assert!(incremental_default.contains("<compaction-summary>"));
 
-        let inline = resolve_compaction_prompt(
-            Some(dir.path()),
-            true,
-            None,
-            None,
-            Some("inline prompt"),
-            None,
-            false,
-        )
+        let inline = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            prompt_override: Some("inline prompt"),
+            ..PromptInputs::default()
+        })
         .expect("inline prompt override");
 
         assert_eq!(inline, "inline prompt");
 
-        let blank_override = resolve_compaction_prompt(
-            Some(dir.path()),
-            true,
-            None,
-            None,
-            Some("   \n\t "),
-            None,
-            false,
-        )
+        let blank_override = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            prompt_override: Some("   \n\t "),
+            ..PromptInputs::default()
+        })
         .expect("blank override falls back to default");
 
         assert_eq!(blank_override, initial_default);
 
-        let from_file = resolve_compaction_prompt(
-            Some(dir.path()),
-            true,
-            None,
-            Some(&custom_file),
-            Some("inline prompt"),
-            None,
-            false,
-        )
+        let from_file = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            prompt_file: Some(&custom_file),
+            prompt_override: Some("inline prompt"),
+            ..PromptInputs::default()
+        })
         .expect("prompt_file takes precedence over inline override");
 
         assert_eq!(from_file, "from prompt_file");
@@ -251,28 +254,24 @@ mod tests {
             .expect("create .ox/prompts");
         std::fs::write(&project_prompt, "from project").expect("write project prompt");
 
-        let untrusted_result = resolve_compaction_prompt(
-            Some(dir.path()),
-            false,
-            None,
-            Some(&custom_file),
-            Some("inline prompt"),
-            None,
-            false,
-        )
+        let untrusted_result = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: false,
+            prompt_file: Some(&custom_file),
+            prompt_override: Some("inline prompt"),
+            ..PromptInputs::default()
+        })
         .expect("untrusted workspace must ignore .ox/prompts/compact.md");
 
         assert_eq!(untrusted_result, "from prompt_file");
 
-        let trusted_result = resolve_compaction_prompt(
-            Some(dir.path()),
-            true,
-            None,
-            Some(&custom_file),
-            Some("inline prompt"),
-            None,
-            false,
-        )
+        let trusted_result = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            prompt_file: Some(&custom_file),
+            prompt_override: Some("inline prompt"),
+            ..PromptInputs::default()
+        })
         .expect("trusted project prompt takes highest precedence");
 
         assert_eq!(trusted_result, "from project");
@@ -288,66 +287,67 @@ mod tests {
         let custom_file = dir.path().join("custom.md");
         std::fs::write(&custom_file, "from prompt_file").expect("write custom prompt file");
 
-        let from_file = resolve_compaction_prompt(
-            Some(dir.path()),
-            true,
-            None,
-            Some(&custom_file),
-            Some("inline prompt"),
-            None,
-            false,
-        )
+        let from_file = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            prompt_file: Some(&custom_file),
+            prompt_override: Some("inline prompt"),
+            ..PromptInputs::default()
+        })
         .expect("blank project prompt falls through to prompt_file");
 
         assert_eq!(from_file, "from prompt_file");
 
         std::fs::write(&custom_file, "   \n  ").expect("overwrite custom prompt with whitespace");
 
-        let from_inline = resolve_compaction_prompt(
-            Some(dir.path()),
-            true,
-            None,
-            Some(&custom_file),
-            Some("inline prompt"),
-            None,
-            false,
-        )
+        let from_inline = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            prompt_file: Some(&custom_file),
+            prompt_override: Some("inline prompt"),
+            ..PromptInputs::default()
+        })
         .expect("blank prompt_file falls through to inline override");
 
         assert_eq!(from_inline, "inline prompt");
     }
 
     #[test]
-    fn resolve_compaction_prompt_resolves_relative_prompt_file_and_omitted_context() {
+    fn resolve_compaction_prompt_gates_relative_prompt_file_on_workspace_trust() {
         let dir = tempdir().expect("create tempdir");
         let nested = dir.path().join("prompts/custom.md");
         std::fs::create_dir_all(nested.parent().expect("prompts dir")).expect("create prompts dir");
         std::fs::write(&nested, "Relative for {{model}} in {{cwd}}.")
             .expect("write relative prompt");
 
-        let relative = resolve_compaction_prompt(
-            Some(dir.path()),
-            false,
-            Some("test-model"),
-            Some(Path::new("prompts/custom.md")),
-            None,
-            None,
-            false,
-        )
-        .expect("relative prompt_file resolves against cwd");
+        let untrusted = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: false,
+            model: Some("test-model"),
+            prompt_file: Some(Path::new("prompts/custom.md")),
+            prompt_override: Some("fallback override"),
+            ..PromptInputs::default()
+        })
+        .expect("untrusted relative prompt_file must be ignored");
+        assert_eq!(untrusted, "fallback override");
+
+        let trusted = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            trusted: true,
+            model: Some("test-model"),
+            prompt_file: Some(Path::new("prompts/custom.md")),
+            prompt_override: Some("fallback override"),
+            ..PromptInputs::default()
+        })
+        .expect("trusted relative prompt_file resolves against cwd");
         let cwd = dir.path().display();
 
-        assert_eq!(relative, format!("Relative for test-model in {cwd}."));
+        assert_eq!(trusted, format!("Relative for test-model in {cwd}."));
 
-        let without_context = resolve_compaction_prompt(
-            None,
-            false,
-            None,
-            None,
-            Some("CWD={{cwd}} MODEL={{model}}"),
-            None,
-            false,
-        )
+        let without_context = resolve_compaction_prompt(&PromptInputs {
+            prompt_override: Some("CWD={{cwd}} MODEL={{model}}"),
+            ..PromptInputs::default()
+        })
         .expect("omitted cwd and model leave placeholders literal");
 
         assert_eq!(without_context, "CWD={{cwd}} MODEL={{model}}");
@@ -358,15 +358,13 @@ mod tests {
         let dir = tempdir().expect("create tempdir");
         let cwd = dir.path().display();
 
-        let appended = resolve_compaction_prompt(
-            Some(dir.path()),
-            false,
-            Some("test-model"),
-            None,
-            Some("base prompt"),
-            Some("  Keep notes for {{model}} in {{cwd}}.  "),
-            false,
-        )
+        let appended = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            model: Some("test-model"),
+            prompt_override: Some("base prompt"),
+            prompt_append: Some("  Keep notes for {{model}} in {{cwd}}.  "),
+            ..PromptInputs::default()
+        })
         .expect("append prompt");
 
         assert_eq!(
@@ -378,15 +376,12 @@ mod tests {
             }
         );
 
-        let blank_append = resolve_compaction_prompt(
-            Some(dir.path()),
-            false,
-            None,
-            None,
-            Some("base prompt"),
-            Some("   \n\t "),
-            false,
-        )
+        let blank_append = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            prompt_override: Some("base prompt"),
+            prompt_append: Some("   \n\t "),
+            ..PromptInputs::default()
+        })
         .expect("blank append ignored");
 
         assert_eq!(blank_append, "base prompt");
@@ -396,16 +391,13 @@ mod tests {
     fn resolve_compaction_prompt_errors_on_missing_file() {
         let missing_dir = tempdir().expect("create tempdir for missing file");
 
-        let err = resolve_compaction_prompt(
-            Some(missing_dir.path()),
-            false,
-            None,
-            Some(Path::new("missing.md")),
-            None,
-            None,
-            false,
-        )
-        .expect_err("missing prompt_file should return RPC internal error");
+        let err = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(missing_dir.path()),
+            trusted: true,
+            prompt_file: Some(Path::new("missing.md")),
+            ..PromptInputs::default()
+        })
+        .expect_err("missing trusted relative prompt_file should return RPC internal error");
 
         assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR);
         assert!(err.message.contains("missing.md"));
@@ -421,15 +413,12 @@ mod tests {
             CWD={{cwd}} MODEL={{model}} ESC=\{{cwd}} UNKNOWN={{unknown}}"
         };
 
-        let rendered = resolve_compaction_prompt(
-            Some(dir.path()),
-            false,
-            Some("test-model"),
-            None,
-            Some(template),
-            None,
-            false,
-        )
+        let rendered = resolve_compaction_prompt(&PromptInputs {
+            cwd: Some(dir.path()),
+            model: Some("test-model"),
+            prompt_override: Some(template),
+            ..PromptInputs::default()
+        })
         .expect("render template");
 
         assert!(rendered.contains("compacting an ongoing coding agent conversation"));

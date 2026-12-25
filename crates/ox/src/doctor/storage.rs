@@ -14,6 +14,7 @@ use crate::sessions::{format_byte_size, resolve_session_db_path};
 use crate::workspace::fold_configured_plugins;
 
 pub(super) const SQLITE_WAL_WARN_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const EXPECTED_STATS_SCHEMA_VERSION: u32 = 2;
 
 pub(super) fn check_session_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
     let path = match resolve_session_db_path(override_path) {
@@ -51,7 +52,7 @@ pub(super) fn check_stats_storage(
         };
     };
 
-    let inspection = inspect_sqlite(&path, 1);
+    let inspection = inspect_sqlite(&path, EXPECTED_STATS_SCHEMA_VERSION);
     storage_check_from_inspection_with_wal_threshold(
         "storage:stats.db",
         &inspection,

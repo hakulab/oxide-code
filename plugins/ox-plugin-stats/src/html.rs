@@ -22,6 +22,7 @@ use crate::format::{
     format_filename_timestamp, format_int, format_opt, format_pct, format_tokens, format_tps,
 };
 use crate::metrics::optional_ratio_pct;
+use crate::resolve_override_path;
 
 const OX_STATS_REPORT_DIR_ENV: &str = "OX_STATS_REPORT_DIR";
 const REPORT_CSS: &str = include_str!("../assets/report.css");
@@ -33,17 +34,11 @@ pub fn default_report_dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn resolve_report_dir(config_report_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = config_report_dir
-        && !path.as_os_str().is_empty()
-    {
-        return Some(path.to_path_buf());
-    }
-    if let Some(env_path) = std::env::var_os(OX_STATS_REPORT_DIR_ENV)
-        && !env_path.is_empty()
-    {
-        return Some(PathBuf::from(env_path));
-    }
-    default_report_dir()
+    resolve_override_path(
+        config_report_dir,
+        OX_STATS_REPORT_DIR_ENV,
+        default_report_dir,
+    )
 }
 
 pub(crate) fn report_filename(range: StatsRange, now_ms: i64) -> String {

@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ox_sys::fs::normalize_lexical_path;
-use tokio::sync::{Mutex, RwLock, watch};
+use tokio::sync::RwLock;
 use tokio::time::Instant;
 
 use crate::commands::run_bounded_command;
+use crate::single_flight::{FlightWaiter, SingleFlight};
 
 /// Freshness window during which cached Git status is returned without background refresh.
 const DEFAULT_GIT_FRESH_TTL: Duration = Duration::from_secs(2);
@@ -84,13 +85,12 @@ struct CachedGitInfo {
 
 type GitCacheKey = (PathBuf, bool);
 type GitCacheEntries = HashMap<GitCacheKey, CachedGitInfo>;
-type GitInFlightMap = HashMap<GitCacheKey, watch::Receiver<Option<Option<GitInfo>>>>;
 
 /// Non-blocking stale-while-revalidate cache for Git repository status.
 #[derive(Debug, Clone)]
 pub(crate) struct GitCache {
     entries: Arc<RwLock<GitCacheEntries>>,
-    in_flight: Arc<Mutex<GitInFlightMap>>,
+    in_flight: SingleFlight<GitCacheKey, Option<GitInfo>>,
     fresh_ttl: Duration,
     max_stale: Duration,
     cmd_timeout: Duration,
@@ -107,7 +107,7 @@ impl GitCache {
     pub(crate) fn new() -> Self {
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            in_flight: SingleFlight::new(),
             fresh_ttl: DEFAULT_GIT_FRESH_TTL,
             max_stale: DEFAULT_GIT_MAX_STALE,
             cmd_timeout: DEFAULT_GIT_CMD_TIMEOUT,
@@ -123,7 +123,7 @@ impl GitCache {
     ) -> Self {
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            in_flight: SingleFlight::new(),
             fresh_ttl,
             max_stale,
             cmd_timeout,
@@ -168,7 +168,7 @@ impl GitCache {
                 return entry.info;
             }
             if mtime_matches && age < self.max_stale {
-                _ = self.start_or_join_refresh(loc, show_untracked).await;
+                _ = self.start_or_join_refresh(loc, show_untracked);
                 return entry.info;
             }
             (age < self.max_stale).then_some(entry.info).flatten()
@@ -176,61 +176,47 @@ impl GitCache {
             None
         };
 
-        let mut rx = self.start_or_join_refresh(loc, show_untracked).await;
-        match tokio::time::timeout(cold_wait, rx.wait_for(Option::is_some)).await {
-            Ok(Ok(val)) => val.clone().flatten(),
+        let mut waiter = self.start_or_join_refresh(loc, show_untracked);
+        match tokio::time::timeout(cold_wait, waiter.wait()).await {
+            Ok(Some(info)) => info,
             _ => stale_fallback,
         }
     }
 
-    async fn start_or_join_refresh(
+    fn start_or_join_refresh(
         &self,
         loc: &GitRepoLocation,
         show_untracked: bool,
-    ) -> watch::Receiver<Option<Option<GitInfo>>> {
+    ) -> FlightWaiter<Option<GitInfo>> {
         let key = (loc.repo_root.clone(), show_untracked);
-        let mut in_flight = self.in_flight.lock().await;
-        if let Some(existing) = in_flight.get(&key) {
-            return existing.clone();
-        }
+        self.in_flight.start_or_join(key, |task_key| {
+            let entries = Arc::clone(&self.entries);
+            let max_stale = self.max_stale;
+            let cmd_timeout = self.cmd_timeout;
+            let loc = loc.clone();
+            async move {
+                let mtime = probe_git_mtime(&loc.git_dir);
+                let info = query_git_status(&loc, show_untracked, cmd_timeout).await;
+                let fetched_at = Instant::now();
 
-        let (tx, rx) = watch::channel(None);
-        in_flight.insert(key.clone(), rx.clone());
-        drop(in_flight);
-
-        let entries = Arc::clone(&self.entries);
-        let in_flight_map = Arc::clone(&self.in_flight);
-        let max_stale = self.max_stale;
-        let cmd_timeout = self.cmd_timeout;
-        let loc = loc.clone();
-
-        tokio::spawn(async move {
-            let mtime = probe_git_mtime(&loc.git_dir);
-            let info = query_git_status(&loc, show_untracked, cmd_timeout).await;
-            let fetched_at = Instant::now();
-
-            {
                 let mut guard = entries.write().await;
                 guard.retain(|_, cached| fetched_at.duration_since(cached.fetched_at) < max_stale);
                 guard.insert(
-                    key.clone(),
+                    task_key,
                     CachedGitInfo {
                         info: info.clone(),
                         mtime,
                         fetched_at,
                     },
                 );
+                info
             }
+        })
+    }
 
-            {
-                let mut guard = in_flight_map.lock().await;
-                guard.remove(&key);
-            }
-
-            _ = tx.send(Some(info));
-        });
-
-        rx
+    #[cfg(test)]
+    async fn wait_in_flight(&self) {
+        self.in_flight.wait_idle().await;
     }
 }
 
@@ -693,16 +679,14 @@ mod tests {
         let stale_hit = cache.resolve(&repo, true, wait).await.expect("stale hit");
         assert_eq!(stale_hit.modified, 0);
 
-        let mut refreshed = None;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            let info = cache.resolve(&repo, true, wait).await;
-            if info.as_ref().is_some_and(|g| g.modified == 1) {
-                refreshed = info;
-                break;
-            }
-        }
-        assert_eq!(refreshed.map(|g| g.modified), Some(1));
+        tokio::time::timeout(Duration::from_secs(5), cache.wait_in_flight())
+            .await
+            .expect("background git refresh should complete");
+        let refreshed = cache
+            .resolve(&repo, true, wait)
+            .await
+            .expect("refreshed hit");
+        assert_eq!(refreshed.modified, 1);
 
         let cold_timeout_cache = GitCache::with_durations(
             Duration::from_secs(10),
@@ -713,6 +697,9 @@ mod tests {
             .resolve(&repo, true, Duration::ZERO)
             .await;
         assert_eq!(timed_out, None);
+        tokio::time::timeout(Duration::from_secs(5), cold_timeout_cache.wait_in_flight())
+            .await
+            .expect("detached cold git refresh should complete before tempdir drop");
     }
 
     fn bump_mtime(path: &Path, offset_secs: u64) {

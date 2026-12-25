@@ -75,42 +75,6 @@ mod tests {
     use super::{ToolTotals, active_days_count, summarize_tools, weighted_mean};
     use crate::db::{DailyActivity, ToolUsageSummary};
 
-    fn tool(
-        name: &str,
-        calls: u64,
-        error_count: u64,
-        duration: (Option<f64>, Option<i64>, u64),
-        output_bytes: (Option<f64>, u64),
-    ) -> ToolUsageSummary {
-        ToolUsageSummary {
-            tool_name: name.to_owned(),
-            calls,
-            share_pct: 0.0,
-            error_count,
-            error_pct: 0.0,
-            avg_duration_ms: duration.0,
-            max_duration_ms: duration.1,
-            duration_samples: duration.2,
-            avg_output_bytes: output_bytes.0,
-            output_bytes_samples: output_bytes.1,
-        }
-    }
-
-    #[test]
-    fn summarize_tools_handles_empty_slice() {
-        assert_eq!(
-            summarize_tools(&[]),
-            ToolTotals {
-                calls: 0,
-                errors: 0,
-                error_pct: None,
-                avg_duration_ms: None,
-                max_duration_ms: None,
-                avg_output_bytes: None,
-            }
-        );
-    }
-
     #[test]
     fn summarize_tools_weights_samples_and_ignores_none_or_zero_weights() {
         let tools = [
@@ -132,6 +96,21 @@ mod tests {
         assert_eq!(totals.avg_duration_ms, Some(325.0));
         assert_eq!(totals.max_duration_ms, Some(1200));
         assert_eq!(totals.avg_output_bytes, Some(1536.0));
+    }
+
+    #[test]
+    fn summarize_tools_handles_empty_slice() {
+        assert_eq!(
+            summarize_tools(&[]),
+            ToolTotals {
+                calls: 0,
+                errors: 0,
+                error_pct: None,
+                avg_duration_ms: None,
+                max_duration_ms: None,
+                avg_output_bytes: None,
+            }
+        );
     }
 
     #[test]
@@ -160,5 +139,26 @@ mod tests {
             },
         ];
         assert_eq!(active_days_count(&heatmap), 1);
+    }
+
+    fn tool(
+        name: &str,
+        calls: u64,
+        error_count: u64,
+        duration: (Option<f64>, Option<i64>, u64),
+        output_bytes: (Option<f64>, u64),
+    ) -> ToolUsageSummary {
+        ToolUsageSummary {
+            tool_name: name.to_owned(),
+            calls,
+            share_pct: 0.0,
+            error_count,
+            error_pct: 0.0,
+            avg_duration_ms: duration.0,
+            max_duration_ms: duration.1,
+            duration_samples: duration.2,
+            avg_output_bytes: output_bytes.0,
+            output_bytes_samples: output_bytes.1,
+        }
     }
 }

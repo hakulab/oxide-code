@@ -3,7 +3,7 @@
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-use super::discovery::discover_endpoints;
+use super::discovery::{allows_loopback_http, discover_endpoints};
 use super::token::refresh_access_token;
 use super::{OAuthError, resolve_client_secret, unix_now_secs};
 use crate::auth::token_store::{
@@ -207,7 +207,7 @@ async fn refresh_under_store_lock(
     let is_rejected = rejected.is_some_and(|bad| current.access_token == bad);
 
     // Another `ox` process may have already rotated the token while we waited for the
-    // cross-process lock; adopt it without double-spending the refresh token.
+    // cross-process lock, so adopt it without double-spending the refresh token.
     if !is_rejected && !needs_refresh(&current, now) {
         return Ok(current);
     }
@@ -230,14 +230,18 @@ async fn refresh_under_store_lock(
         .await
         .map_err(OAuthRefreshOutcome::Other)?;
 
-    let token_endpoint = match current.token_endpoint.clone() {
-        Some(ep) => ep,
-        None => {
-            discover_endpoints(http_client, server_url, oauth_config, cancel)
-                .await
-                .map_err(OAuthRefreshOutcome::Other)?
-                .token_endpoint
-        }
+    let (token_endpoint, allow_loopback_http) = if let Some(ep) = current.token_endpoint.clone() {
+        let allow =
+            allows_loopback_http(server_url, oauth_config).map_err(OAuthRefreshOutcome::Other)?;
+        (ep, allow)
+    } else {
+        let discovered = discover_endpoints(http_client, server_url, oauth_config, cancel)
+            .await
+            .map_err(OAuthRefreshOutcome::Other)?;
+        (
+            discovered.metadata.token_endpoint,
+            discovered.allow_loopback_http,
+        )
     };
 
     match refresh_access_token(
@@ -246,6 +250,7 @@ async fn refresh_under_store_lock(
         &refresh_token,
         &client_id,
         client_secret.as_deref(),
+        allow_loopback_http,
         cancel,
     )
     .await

@@ -26,66 +26,9 @@ use tokio::io::{AsyncBufRead, AsyncWriteExt as _, BufReader};
 use tokio_util::sync::CancellationToken;
 
 use super::serve;
-use crate::test_support::bash_fixture_dir;
-
-async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
-    connect_client_with_config(json!({})).await
-}
-
-async fn connect_client_with_config(
-    config: Value,
-) -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let (client_read, client_write) = tokio::io::split(client_io);
-    let (server_read, server_write) = tokio::io::split(server_io);
-
-    let server_task = tokio::spawn(serve(server_read, server_write));
-    let client = PluginClient::from_io(
-        client_read,
-        client_write,
-        config,
-        None,
-        Arc::new(NoopHostCallback),
-    )
-    .await
-    .expect("connect PluginClient");
-
-    (client, server_task)
-}
-
-fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
-    assert_eq!(manifest.name, "ox-plugin-tools");
-    assert!(manifest.capabilities.cancellation);
-    assert!(manifest.capabilities.background_tasks);
-    assert!(manifest.capabilities.task_detach);
-
-    let actual: Vec<(&str, bool, bool, bool, Option<&str>)> = manifest
-        .tools
-        .iter()
-        .map(|t| {
-            (
-                t.name.as_str(),
-                t.deferred,
-                t.read_only,
-                t.backgroundable,
-                t.display_arg.as_deref(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        actual,
-        vec![
-            ("read", false, true, false, Some("path")),
-            ("write", false, false, false, Some("path")),
-            ("edit", false, false, false, Some("path")),
-            ("glob", false, true, false, Some("pattern")),
-            ("grep", false, true, false, Some("pattern")),
-            ("bash", false, false, true, Some("command")),
-            ("bash_output", true, true, false, Some("task_id")),
-            ("bash_stop", true, false, false, Some("task_id")),
-        ]
-    );
-}
+use crate::test_support::{
+    WaitForRelease, bash_fixture_dir, cleanup_file_changes, wait_for_release_command,
+};
 
 #[tokio::test]
 async fn initialize_round_trip_and_cross_call_file_tracker_with_per_request_cwd() {
@@ -134,6 +77,7 @@ async fn initialize_round_trip_and_cross_call_file_tracker_with_per_request_cwd(
         )
         .await
         .expect("edit dir_a");
+    cleanup_file_changes(&edit_a.file_changes);
     assert!(!edit_a.is_error);
     assert_eq!(
         fs::read_to_string(dir_a.path().join("note.txt")).expect("read edited"),
@@ -236,6 +180,7 @@ async fn reading_a_file_only_authorizes_changes_in_the_same_session() {
         )
         .await
         .expect("edit in session-a");
+    cleanup_file_changes(&edit.file_changes);
     assert!(!edit.is_error);
 
     let stale = client
@@ -249,6 +194,7 @@ async fn reading_a_file_only_authorizes_changes_in_the_same_session() {
         .call_tool("write", overwrite, session_a)
         .await
         .expect("write after edit in session-a");
+    cleanup_file_changes(&write.file_changes);
     assert!(!write.is_error);
     assert_eq!(fs::read_to_string(&file).expect("read"), "replaced\n");
 
@@ -424,45 +370,6 @@ async fn failed_search_calls_attach_summary_only_display() {
     server_task.await.expect("join").expect("server ok");
 }
 
-fn assert_error_tool_result(
-    label: &str,
-    result: ToolOutput,
-    expected_content_prefix: &str,
-    expected_summary: Option<&str>,
-) {
-    assert!(result.is_error, "case `{label}`: expected error result");
-    let content = &result.content;
-    assert!(
-        content.starts_with(expected_content_prefix),
-        "case `{label}`: expected content starting with {expected_content_prefix:?}, got {content:?}"
-    );
-
-    if let Some(expected) = expected_summary {
-        let raw_display = result
-            .display
-            .unwrap_or_else(|| panic!("case `{label}`: expected display payload"));
-        let display: ToolDisplay = serde_json::from_value(raw_display)
-            .unwrap_or_else(|err| panic!("case `{label}`: parse ToolDisplay: {err}"));
-        assert_eq!(display.summary.as_deref(), Some(expected), "case `{label}`");
-        let preview = &display.preview;
-        assert!(
-            preview.is_none(),
-            "case `{label}`: expected no preview, got {preview:?}"
-        );
-        let blocks = &display.blocks;
-        assert!(
-            blocks.is_empty(),
-            "case `{label}`: expected no blocks, got {blocks:?}"
-        );
-    } else {
-        let display = &result.display;
-        assert!(
-            display.is_none(),
-            "case `{label}`: expected no display, got {display:?}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn wire_protocol_returns_standard_rpc_errors() {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -524,176 +431,6 @@ async fn wire_protocol_returns_standard_rpc_errors() {
     drop(client_lines);
     drop(client_write);
     server_task.await.expect("join").expect("server eof ok");
-}
-
-enum WireFrame {
-    Response(Response),
-    Notification(Notification),
-}
-
-async fn send_rpc<W: tokio::io::AsyncWrite + Unpin>(
-    writer: &mut W,
-    id: &str,
-    method: &str,
-    params: Value,
-) {
-    write_message(writer, &Request::new(id, method, params))
-        .await
-        .expect("write rpc request");
-}
-
-async fn read_wire_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> WireFrame {
-    let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader))
-        .await
-        .expect("timed out waiting for wire frame")
-        .expect("read wire frame")
-        .expect("non-eof wire frame");
-    let value: Value = serde_json::from_str(&line).expect("parse wire json");
-    if value.get("id").is_some() {
-        WireFrame::Response(serde_json::from_value(value).expect("parse response"))
-    } else {
-        WireFrame::Notification(serde_json::from_value(value).expect("parse notification"))
-    }
-}
-
-struct CollectedTaskRun {
-    call_result: ToolCallResult,
-    started: TaskStartedParams,
-    stdout: String,
-    stderr: String,
-    output_session_ids: Vec<Option<String>>,
-    finished: TaskFinishedParams,
-}
-
-async fn collect_background_run<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    req_id: &str,
-) -> CollectedTaskRun {
-    let mut started = None;
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    let mut output_session_ids = Vec::new();
-    let mut finished = None;
-    let mut call_result = None;
-
-    while finished.is_none() || call_result.is_none() {
-        match read_wire_frame(reader).await {
-            WireFrame::Response(resp) => {
-                assert_eq!(resp.id, json!(req_id));
-                let res = resp.into_result().expect("bash ok");
-                call_result = Some(serde_json::from_value(res).expect("parse ToolCallResult"));
-            }
-            WireFrame::Notification(note) => match note.method.as_str() {
-                METHOD_TASK_STARTED => {
-                    started = Some(
-                        serde_json::from_value(note.params.expect("started params"))
-                            .expect("parse TaskStartedParams"),
-                    );
-                }
-                METHOD_TASK_OUTPUT => {
-                    let out: TaskOutputParams =
-                        serde_json::from_value(note.params.expect("output params"))
-                            .expect("parse TaskOutputParams");
-                    output_session_ids.push(out.session_id);
-                    match out.stream {
-                        TaskOutputStream::Stdout => stdout.push_str(&out.chunk),
-                        TaskOutputStream::Stderr => stderr.push_str(&out.chunk),
-                    }
-                }
-                METHOD_TASK_FINISHED => {
-                    finished = Some(
-                        serde_json::from_value(note.params.expect("finished params"))
-                            .expect("parse TaskFinishedParams"),
-                    );
-                }
-                other => panic!("unexpected notification: {other}"),
-            },
-        }
-    }
-
-    CollectedTaskRun {
-        call_result: call_result.expect("tool/call response"),
-        started: started.expect("task/started emitted"),
-        stdout,
-        stderr,
-        output_session_ids,
-        finished: finished.expect("task/finished emitted"),
-    }
-}
-
-async fn start_trapped_bg<W, R>(
-    req_id: &str,
-    pid_file: &Path,
-    cwd: &Path,
-    writer: &mut W,
-    reader: &mut R,
-) -> TaskStartedParams
-where
-    W: tokio::io::AsyncWrite + Unpin,
-    R: AsyncBufRead + Unpin,
-{
-    let script = grandchild_command(pid_file, GrandchildMode::Trapped);
-    write_message(
-        writer,
-        &Request::new(
-            req_id,
-            "tool/call",
-            json!({
-                "name": "bash",
-                "arguments": { "command": script, "run_in_background": true },
-                "cwd": cwd,
-            }),
-        ),
-    )
-    .await
-    .expect("write bg bash");
-
-    let mut started = None;
-    let mut got_resp = false;
-    while started.is_none() || !got_resp {
-        match read_wire_frame(reader).await {
-            WireFrame::Response(resp) => {
-                assert_eq!(resp.id, json!(req_id));
-                resp.into_result().expect("bg start ok");
-                got_resp = true;
-            }
-            WireFrame::Notification(note) if note.method == METHOD_TASK_STARTED => {
-                started = Some(
-                    serde_json::from_value(note.params.expect("started params"))
-                        .expect("parse TaskStartedParams"),
-                );
-            }
-            WireFrame::Notification(_) => {}
-        }
-    }
-    started.expect("started")
-}
-
-async fn await_response_and_finished<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-    req_id: &str,
-) -> (Value, TaskFinishedParams) {
-    let mut response_value = None;
-    let mut finished = None;
-    while response_value.is_none() || finished.is_none() {
-        match read_wire_frame(reader).await {
-            WireFrame::Response(resp) => {
-                assert_eq!(resp.id, json!(req_id));
-                response_value = Some(resp.into_result().expect("request ok"));
-            }
-            WireFrame::Notification(note) if note.method == METHOD_TASK_FINISHED => {
-                finished = Some(
-                    serde_json::from_value(note.params.expect("finished params"))
-                        .expect("parse finished"),
-                );
-            }
-            WireFrame::Notification(_) => {}
-        }
-    }
-    (
-        response_value.expect("response"),
-        finished.expect("finished"),
-    )
 }
 
 #[tokio::test]
@@ -769,6 +506,7 @@ async fn background_bash_emits_task_notifications_writes_output_path_and_reads_v
                 "name": "bash_output",
                 "arguments": { "task_id": run.started.task_id, "tail_lines": 1 },
                 "cwd": dir.path(),
+                "session_id": "session-bg-1",
             }),
         ),
     )
@@ -906,6 +644,110 @@ async fn background_bash_stop_task_cancel_and_shutdown_terminate_process_groups(
 }
 
 #[tokio::test]
+async fn task_cancel_and_background_tools_enforce_session_isolation() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, mut client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+    let mut client_lines = BufReader::new(client_read);
+    let server_task = tokio::spawn(serve(server_read, server_write));
+
+    let dir = tempdir().expect("tempdir");
+    let pid_file_a = dir.path().join("iso-a.pid");
+    let task_a = start_trapped_bg_for_session(
+        "req-iso-a",
+        &pid_file_a,
+        dir.path(),
+        Some("session-a"),
+        &mut client_write,
+        &mut client_lines,
+    )
+    .await;
+    let pid_a = wait_for_pid_file(&pid_file_a).await;
+
+    send_rpc(
+        &mut client_write,
+        "req-cross-out",
+        "tool/call",
+        json!({
+            "name": "bash_output",
+            "arguments": { "task_id": task_a.task_id },
+            "cwd": dir.path(),
+            "session_id": "session-b",
+        }),
+    )
+    .await;
+    let WireFrame::Response(cross_out_resp) = read_wire_frame(&mut client_lines).await else {
+        panic!("expected response to cross-session bash_output");
+    };
+    let cross_out: ToolCallResult =
+        serde_json::from_value(cross_out_resp.into_result().expect("bash_output ok"))
+            .expect("parse bash_output");
+    assert!(cross_out.is_error);
+    let task_id = &task_a.task_id;
+    assert_eq!(
+        cross_out.content,
+        format!("unknown background task: {task_id}")
+    );
+
+    send_rpc(
+        &mut client_write,
+        "req-cross-cancel",
+        METHOD_TASK_CANCEL,
+        json!({ "task_id": task_a.task_id, "session_id": "session-b" }),
+    )
+    .await;
+    let WireFrame::Response(cross_cancel_resp) = read_wire_frame(&mut client_lines).await else {
+        panic!("expected response to cross-session task/cancel");
+    };
+    let cross_cancel: TaskCancelResult =
+        serde_json::from_value(cross_cancel_resp.into_result().expect("task/cancel ok"))
+            .expect("parse TaskCancelResult");
+    assert_eq!(cross_cancel, TaskCancelResult { cancelled: false });
+
+    cancel_task_and_assert_reaped(
+        "req-own-cancel",
+        json!({ "task_id": task_a.task_id, "session_id": "session-a" }),
+        pid_a,
+        "matching-session task/cancel should reap grandchild",
+        &mut client_write,
+        &mut client_lines,
+    )
+    .await;
+
+    let pid_file_b = dir.path().join("iso-b.pid");
+    let task_b = start_trapped_bg_for_session(
+        "req-iso-b",
+        &pid_file_b,
+        dir.path(),
+        Some("session-a"),
+        &mut client_write,
+        &mut client_lines,
+    )
+    .await;
+    let pid_b = wait_for_pid_file(&pid_file_b).await;
+
+    cancel_task_and_assert_reaped(
+        "req-host-cancel",
+        json!({ "task_id": task_b.task_id }),
+        pid_b,
+        "session-agnostic task/cancel should reap grandchild",
+        &mut client_write,
+        &mut client_lines,
+    )
+    .await;
+
+    send_rpc(&mut client_write, "req-sd-iso", "shutdown", json!({})).await;
+    _ = read_wire_frame(&mut client_lines).await;
+    server_task.await.expect("join").expect("server ok");
+    for path in [task_a.output_path, task_b.output_path]
+        .into_iter()
+        .flatten()
+    {
+        _ = fs::remove_file(path);
+    }
+}
+
+#[tokio::test]
 async fn shutdown_reaps_in_flight_bash_process_group() {
     let (client, server_task) = connect_client().await;
     let client = Arc::new(client);
@@ -962,10 +804,14 @@ async fn plugin_client_detaches_live_bash() {
     let dir = tempdir().expect("tempdir");
     let ready = dir.path().join("ready");
     let release = dir.path().join("release");
-    let script = format!(
-        "printf 'pre-detach\\n'; touch '{}'; until [ -f '{}' ]; do sleep 0.02; done; printf 'post-detach\\n'",
-        ready.display(),
-        release.display(),
+    let script = wait_for_release_command(
+        &release,
+        &WaitForRelease {
+            before_stdout: Some("pre-detach"),
+            ready: Some(&ready),
+            after_stdout: Some("post-detach"),
+            ..WaitForRelease::default()
+        },
     );
 
     let detach = CancellationToken::new();
@@ -1101,50 +947,6 @@ async fn task_detach_returns_false_for_completed_or_unknown_request_id() {
         .expect("server ok");
 }
 
-struct SandboxFixture {
-    _dir: tempfile::TempDir,
-    workdir: std::path::PathBuf,
-    secrets: std::path::PathBuf,
-    outside: std::path::PathBuf,
-    spec: ox_protocol::sandbox::SandboxSpec,
-}
-
-fn create_sandbox_fixture() -> SandboxFixture {
-    let dir = tempdir().expect("tempdir");
-    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
-    let workdir = canonical_root.join("work");
-    let hooks = workdir.join(".git/hooks");
-    let private_dir = workdir.join("private");
-    let secrets = canonical_root.join("secrets");
-    let outside = canonical_root.join("outside");
-    fs::create_dir_all(&hooks).expect("create hooks");
-    fs::create_dir_all(&private_dir).expect("create private");
-    fs::create_dir_all(&secrets).expect("create secrets");
-    fs::create_dir_all(&outside).expect("create outside");
-
-    fs::write(workdir.join("hello.txt"), "needle in workdir\n").expect("write hello");
-    fs::write(private_dir.join("token.txt"), "needle in private\n").expect("write private token");
-    fs::write(hooks.join("pre-commit"), "echo hook\n").expect("write hook");
-    fs::write(secrets.join("id_ed25519"), "SECRET-KEY\n").expect("write secret");
-
-    let spec = ox_protocol::sandbox::SandboxSpec {
-        workdir: workdir.clone(),
-        writable_roots: vec![workdir.clone()],
-        read_only_subpaths: vec![hooks],
-        deny_read_paths: vec![secrets.clone(), private_dir],
-        allow_network: true,
-        enforce_file_tools: true,
-        linux_backend: ox_protocol::sandbox::LinuxSandboxBackend::Auto,
-    };
-    SandboxFixture {
-        _dir: dir,
-        workdir,
-        secrets,
-        outside,
-        spec,
-    }
-}
-
 #[tokio::test]
 async fn initialize_with_sandbox_enforces_file_tool_boundaries() {
     let fx = create_sandbox_fixture();
@@ -1175,6 +977,7 @@ async fn initialize_with_sandbox_enforces_file_tool_boundaries() {
         )
         .await
         .expect("write ok");
+    cleanup_file_changes(&write_ok.file_changes);
     assert!(!write_ok.is_error);
     let write_outside = client
         .call_tool(
@@ -1545,6 +1348,367 @@ async fn task_finished_summary_includes_sandbox_hint_only_for_sandboxed_permissi
     server_task.await.expect("join server").expect("server ok");
 }
 
+async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    connect_client_with_config(json!({})).await
+}
+
+async fn connect_client_with_config(
+    config: Value,
+) -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, server_write) = tokio::io::split(server_io);
+
+    let server_task = tokio::spawn(serve(server_read, server_write));
+    let client = PluginClient::from_io(
+        client_read,
+        client_write,
+        config,
+        None,
+        Arc::new(NoopHostCallback),
+    )
+    .await
+    .expect("connect PluginClient");
+
+    (client, server_task)
+}
+
+fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
+    assert_eq!(manifest.name, "ox-plugin-tools");
+    assert!(manifest.capabilities.cancellation);
+    assert!(manifest.capabilities.background_tasks);
+    assert!(manifest.capabilities.task_detach);
+
+    let actual: Vec<(&str, bool, bool, bool, Option<&str>)> = manifest
+        .tools
+        .iter()
+        .map(|t| {
+            (
+                t.name.as_str(),
+                t.deferred,
+                t.read_only,
+                t.backgroundable,
+                t.display_arg.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        vec![
+            ("read", false, true, false, Some("path")),
+            ("write", false, false, false, Some("path")),
+            ("edit", false, false, false, Some("path")),
+            ("glob", false, true, false, Some("pattern")),
+            ("grep", false, true, false, Some("pattern")),
+            ("bash", false, false, true, Some("command")),
+            ("bash_output", true, true, false, Some("task_id")),
+            ("bash_stop", true, false, false, Some("task_id")),
+        ]
+    );
+}
+
+fn assert_error_tool_result(
+    label: &str,
+    result: ToolOutput,
+    expected_content_prefix: &str,
+    expected_summary: Option<&str>,
+) {
+    assert!(result.is_error, "case `{label}`: expected error result");
+    let content = &result.content;
+    assert!(
+        content.starts_with(expected_content_prefix),
+        "case `{label}`: expected content starting with {expected_content_prefix:?}, got {content:?}"
+    );
+
+    if let Some(expected) = expected_summary {
+        let raw_display = result
+            .display
+            .unwrap_or_else(|| panic!("case `{label}`: expected display payload"));
+        let display: ToolDisplay = serde_json::from_value(raw_display)
+            .unwrap_or_else(|err| panic!("case `{label}`: parse ToolDisplay: {err}"));
+        assert_eq!(display.summary.as_deref(), Some(expected), "case `{label}`");
+        let preview = &display.preview;
+        assert!(
+            preview.is_none(),
+            "case `{label}`: expected no preview, got {preview:?}"
+        );
+        let blocks = &display.blocks;
+        assert!(
+            blocks.is_empty(),
+            "case `{label}`: expected no blocks, got {blocks:?}"
+        );
+    } else {
+        let display = &result.display;
+        assert!(
+            display.is_none(),
+            "case `{label}`: expected no display, got {display:?}"
+        );
+    }
+}
+
+struct CollectedTaskRun {
+    call_result: ToolCallResult,
+    started: TaskStartedParams,
+    stdout: String,
+    stderr: String,
+    output_session_ids: Vec<Option<String>>,
+    finished: TaskFinishedParams,
+}
+
+async fn collect_background_run<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    req_id: &str,
+) -> CollectedTaskRun {
+    let mut started = None;
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut output_session_ids = Vec::new();
+    let mut finished = None;
+    let mut call_result = None;
+
+    while finished.is_none() || call_result.is_none() {
+        match read_wire_frame(reader).await {
+            WireFrame::Response(resp) => {
+                assert_eq!(resp.id, json!(req_id));
+                let res = resp.into_result().expect("bash ok");
+                call_result = Some(serde_json::from_value(res).expect("parse ToolCallResult"));
+            }
+            WireFrame::Notification(note) => match note.method.as_str() {
+                METHOD_TASK_STARTED => {
+                    started = Some(
+                        serde_json::from_value(note.params.expect("started params"))
+                            .expect("parse TaskStartedParams"),
+                    );
+                }
+                METHOD_TASK_OUTPUT => {
+                    let out: TaskOutputParams =
+                        serde_json::from_value(note.params.expect("output params"))
+                            .expect("parse TaskOutputParams");
+                    output_session_ids.push(out.session_id);
+                    match out.stream {
+                        TaskOutputStream::Stdout => stdout.push_str(&out.chunk),
+                        TaskOutputStream::Stderr => stderr.push_str(&out.chunk),
+                    }
+                }
+                METHOD_TASK_FINISHED => {
+                    finished = Some(
+                        serde_json::from_value(note.params.expect("finished params"))
+                            .expect("parse TaskFinishedParams"),
+                    );
+                }
+                other => panic!("unexpected notification: {other}"),
+            },
+        }
+    }
+
+    CollectedTaskRun {
+        call_result: call_result.expect("tool/call response"),
+        started: started.expect("task/started emitted"),
+        stdout,
+        stderr,
+        output_session_ids,
+        finished: finished.expect("task/finished emitted"),
+    }
+}
+
+enum WireFrame {
+    Response(Response),
+    Notification(Notification),
+}
+
+async fn read_wire_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> WireFrame {
+    let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader))
+        .await
+        .expect("timed out waiting for wire frame")
+        .expect("read wire frame")
+        .expect("non-eof wire frame");
+    let value: Value = serde_json::from_str(&line).expect("parse wire json");
+    if value.get("id").is_some() {
+        WireFrame::Response(serde_json::from_value(value).expect("parse response"))
+    } else {
+        WireFrame::Notification(serde_json::from_value(value).expect("parse notification"))
+    }
+}
+
+async fn start_trapped_bg<W, R>(
+    req_id: &str,
+    pid_file: &Path,
+    cwd: &Path,
+    writer: &mut W,
+    reader: &mut R,
+) -> TaskStartedParams
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+{
+    start_trapped_bg_for_session(req_id, pid_file, cwd, None, writer, reader).await
+}
+
+async fn start_trapped_bg_for_session<W, R>(
+    req_id: &str,
+    pid_file: &Path,
+    cwd: &Path,
+    session_id: Option<&str>,
+    writer: &mut W,
+    reader: &mut R,
+) -> TaskStartedParams
+where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+{
+    let script = grandchild_command(pid_file, GrandchildMode::Trapped);
+    let mut params = json!({
+        "name": "bash",
+        "arguments": { "command": script, "run_in_background": true },
+        "cwd": cwd,
+    });
+    if let Some(session_id) = session_id {
+        params["session_id"] = json!(session_id);
+    }
+    write_message(writer, &Request::new(req_id, "tool/call", params))
+        .await
+        .expect("write bg bash");
+
+    let mut started = None;
+    let mut got_resp = false;
+    while started.is_none() || !got_resp {
+        match read_wire_frame(reader).await {
+            WireFrame::Response(resp) => {
+                assert_eq!(resp.id, json!(req_id));
+                resp.into_result().expect("bg start ok");
+                got_resp = true;
+            }
+            WireFrame::Notification(note) if note.method == METHOD_TASK_STARTED => {
+                started = Some(
+                    serde_json::from_value(note.params.expect("started params"))
+                        .expect("parse TaskStartedParams"),
+                );
+            }
+            WireFrame::Notification(_) => {}
+        }
+    }
+    started.expect("started")
+}
+
+async fn send_rpc<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    id: &str,
+    method: &str,
+    params: Value,
+) {
+    write_message(writer, &Request::new(id, method, params))
+        .await
+        .expect("write rpc request");
+}
+
+async fn await_response_and_finished<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    req_id: &str,
+) -> (Value, TaskFinishedParams) {
+    let mut response_value = None;
+    let mut finished = None;
+    while response_value.is_none() || finished.is_none() {
+        match read_wire_frame(reader).await {
+            WireFrame::Response(resp) => {
+                assert_eq!(resp.id, json!(req_id));
+                response_value = Some(resp.into_result().expect("request ok"));
+            }
+            WireFrame::Notification(note) if note.method == METHOD_TASK_FINISHED => {
+                finished = Some(
+                    serde_json::from_value(note.params.expect("finished params"))
+                        .expect("parse finished"),
+                );
+            }
+            WireFrame::Notification(_) => {}
+        }
+    }
+    (
+        response_value.expect("response"),
+        finished.expect("finished"),
+    )
+}
+
+async fn cancel_task_and_assert_reaped<W, R>(
+    req_id: &str,
+    params: Value,
+    pid: u32,
+    reap_msg: &str,
+    writer: &mut W,
+    reader: &mut R,
+) where
+    W: tokio::io::AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+{
+    send_rpc(writer, req_id, METHOD_TASK_CANCEL, params).await;
+    let (cancel_val, finished) = await_response_and_finished(reader, req_id).await;
+    let cancel_result: TaskCancelResult =
+        serde_json::from_value(cancel_val).expect("parse TaskCancelResult");
+    assert_eq!(cancel_result, TaskCancelResult { cancelled: true });
+    assert_eq!(finished.state, TaskFinalState::Cancelled);
+    assert_process_exits(pid, reap_msg).await;
+}
+
+struct SandboxFixture {
+    _dir: tempfile::TempDir,
+    workdir: std::path::PathBuf,
+    secrets: std::path::PathBuf,
+    outside: std::path::PathBuf,
+    spec: ox_protocol::sandbox::SandboxSpec,
+}
+
+fn create_sandbox_fixture() -> SandboxFixture {
+    let dir = tempdir().expect("tempdir");
+    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+    let workdir = canonical_root.join("work");
+    let hooks = workdir.join(".git/hooks");
+    let private_dir = workdir.join("private");
+    let secrets = canonical_root.join("secrets");
+    let outside = canonical_root.join("outside");
+    fs::create_dir_all(&hooks).expect("create hooks");
+    fs::create_dir_all(&private_dir).expect("create private");
+    fs::create_dir_all(&secrets).expect("create secrets");
+    fs::create_dir_all(&outside).expect("create outside");
+
+    fs::write(workdir.join("hello.txt"), "needle in workdir\n").expect("write hello");
+    fs::write(private_dir.join("token.txt"), "needle in private\n").expect("write private token");
+    fs::write(hooks.join("pre-commit"), "echo hook\n").expect("write hook");
+    fs::write(secrets.join("id_ed25519"), "SECRET-KEY\n").expect("write secret");
+
+    let spec = ox_protocol::sandbox::SandboxSpec {
+        workdir: workdir.clone(),
+        writable_roots: vec![workdir.clone()],
+        read_only_subpaths: vec![hooks],
+        deny_read_paths: vec![secrets.clone(), private_dir],
+        allow_network: true,
+        enforce_file_tools: true,
+        linux_backend: ox_protocol::sandbox::LinuxSandboxBackend::Auto,
+    };
+    SandboxFixture {
+        _dir: dir,
+        workdir,
+        secrets,
+        outside,
+        spec,
+    }
+}
+
+fn extract_display_field(output: &ToolOutput, key: &str) -> String {
+    output
+        .display
+        .as_ref()
+        .and_then(|value| serde_json::from_value::<ToolDisplay>(value.clone()).ok())
+        .and_then(|d| {
+            d.blocks.iter().find_map(|block| match block {
+                DisplayBlock::Fields { fields, .. } => fields
+                    .iter()
+                    .find(|f| f.key == key)
+                    .map(|f| f.value.clone()),
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| panic!("background bash display must include {key} field"))
+}
+
 async fn run_wire_bg_bash<W, R>(
     writer: &mut W,
     reader: &mut R,
@@ -1569,21 +1733,4 @@ where
         _ = fs::remove_file(path);
     }
     run.finished.summary.expect("task/finished summary")
-}
-
-fn extract_display_field(output: &ToolOutput, key: &str) -> String {
-    output
-        .display
-        .as_ref()
-        .and_then(|value| serde_json::from_value::<ToolDisplay>(value.clone()).ok())
-        .and_then(|d| {
-            d.blocks.iter().find_map(|block| match block {
-                DisplayBlock::Fields { fields, .. } => fields
-                    .iter()
-                    .find(|f| f.key == key)
-                    .map(|f| f.value.clone()),
-                _ => None,
-            })
-        })
-        .unwrap_or_else(|| panic!("background bash display must include {key} field"))
 }

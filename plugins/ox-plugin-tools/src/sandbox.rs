@@ -53,12 +53,24 @@ pub(crate) struct ToolsPluginConfig {
 pub(crate) struct SandboxRuntime {
     spec: SandboxSpec,
     ox_bin: Option<PathBuf>,
+    case_insensitive: bool,
 }
 
 impl SandboxRuntime {
     /// Creates a [`SandboxRuntime`] from `spec` and an optional `ox` executable path.
     pub(crate) fn new(spec: SandboxSpec, ox_bin: Option<PathBuf>) -> Self {
-        Self { spec, ox_bin }
+        Self {
+            spec,
+            ox_bin,
+            case_insensitive: cfg!(target_os = "macos"),
+        }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_case_insensitive(mut self, case_insensitive: bool) -> Self {
+        self.case_insensitive = case_insensitive;
+        self
     }
 
     /// Parses [`ToolsPluginConfig`] from `initialize.params.config`, returning `Ok(None)` when
@@ -128,7 +140,7 @@ impl SandboxRuntime {
             .spec
             .read_only_subpaths
             .iter()
-            .any(|ro| path_starts_with(&canonical, ro))
+            .any(|ro| self.path_starts_with(&canonical, ro))
         {
             return Err(ToolError::PreconditionFailed(format!(
                 "sandbox blocked write to '{display_path}': path is inside read_only_subpaths"
@@ -138,7 +150,7 @@ impl SandboxRuntime {
             .spec
             .writable_roots
             .iter()
-            .any(|root| path_starts_with(&canonical, root))
+            .any(|root| self.path_starts_with(&canonical, root))
         {
             return Err(ToolError::PreconditionFailed(format!(
                 "sandbox blocked write to '{display_path}': path is outside writable_roots"
@@ -197,18 +209,15 @@ impl SandboxRuntime {
         self.spec
             .deny_read_paths
             .iter()
-            .any(|denied| path_starts_with(canonical, denied))
+            .any(|denied| self.path_starts_with(canonical, denied))
     }
-}
 
-fn path_starts_with(path: &Path, prefix: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        ox_sys::fs::path_starts_with_case_insensitive(path, prefix)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        path.starts_with(prefix)
+    fn path_starts_with(&self, path: &Path, prefix: &Path) -> bool {
+        if self.case_insensitive {
+            ox_sys::fs::path_starts_with_case_insensitive(path, prefix)
+        } else {
+            path.starts_with(prefix)
+        }
     }
 }
 
@@ -391,9 +400,8 @@ mod tests {
             .expect("write allowed when enforce_file_tools is false");
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
-    fn check_paths_match_case_insensitively_on_macos_including_missing_subpaths() {
+    fn check_paths_match_case_insensitively_including_missing_subpaths() {
         let dir = tempdir().expect("tempdir");
         let work = dir.path().join("work");
         let hooks = work.join(".git/hooks");
@@ -401,20 +409,42 @@ mod tests {
         fs::create_dir_all(&hooks).expect("create hooks");
         fs::create_dir_all(&secrets).expect("create secrets");
 
-        let runtime = SandboxRuntime::new(sample_spec(dir.path()), None);
+        let runtime =
+            SandboxRuntime::new(sample_spec(dir.path()), None).with_case_insensitive(true);
 
-        assert!(matches!(
-            runtime.check_write(&work.join(".GIT/hooks/pre-commit"), ".GIT/hooks/pre-commit"),
-            Err(ToolError::PreconditionFailed(_))
-        ));
-        assert!(matches!(
-            runtime.check_write(&work.join(".OX/config.toml"), ".OX/config.toml"),
-            Err(ToolError::PreconditionFailed(_))
-        ));
-        assert!(matches!(
-            runtime.check_read(&dir.path().join("SECRETS/id_ed25519"), "SECRETS/id_ed25519"),
-            Err(ToolError::PreconditionFailed(_))
-        ));
+        let git_err = runtime
+            .check_write(&work.join(".GIT/hooks/pre-commit"), ".GIT/hooks/pre-commit")
+            .expect_err("case-mismatched .git/hooks write must fail");
+        assert!(
+            matches!(git_err, ToolError::PreconditionFailed(ref msg) if msg.contains("read_only_subpaths")),
+            "expected read_only_subpaths error, got {git_err:?}"
+        );
+
+        let ox_err = runtime
+            .check_write(&work.join(".OX/config.toml"), ".OX/config.toml")
+            .expect_err("case-mismatched missing .ox write must fail");
+        assert!(
+            matches!(ox_err, ToolError::PreconditionFailed(ref msg) if msg.contains("read_only_subpaths")),
+            "expected read_only_subpaths error, got {ox_err:?}"
+        );
+
+        let secret_err = runtime
+            .check_read(&dir.path().join("SECRETS/id_ed25519"), "SECRETS/id_ed25519")
+            .expect_err("case-mismatched deny_read_paths read must fail");
+        assert!(
+            matches!(secret_err, ToolError::PreconditionFailed(ref msg) if msg.contains("deny_read_paths")),
+            "expected deny_read_paths error, got {secret_err:?}"
+        );
+
+        runtime
+            .check_write(&dir.path().join("WORK/src.rs"), "WORK/src.rs")
+            .expect("case-mismatched writable_roots write must be allowed");
+
+        let case_sensitive =
+            SandboxRuntime::new(sample_spec(dir.path()), None).with_case_insensitive(false);
+        case_sensitive
+            .check_write(&work.join(".OX/config.toml"), ".OX/config.toml")
+            .expect("case-sensitive runtime must permit missing case-mismatched subpath");
     }
 
     #[test]

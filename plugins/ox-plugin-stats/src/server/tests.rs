@@ -22,188 +22,6 @@ use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_m
 use crate::open::ReportLauncher;
 use crate::test_support::{AttributionRow, read_attribution_rows};
 
-struct RecordingLauncher {
-    opened: Mutex<Vec<PathBuf>>,
-    fail_message: Option<String>,
-}
-
-impl RecordingLauncher {
-    fn ok() -> Arc<Self> {
-        Arc::new(Self {
-            opened: Mutex::new(Vec::new()),
-            fail_message: None,
-        })
-    }
-
-    fn failing(message: &str) -> Arc<Self> {
-        Arc::new(Self {
-            opened: Mutex::new(Vec::new()),
-            fail_message: Some(message.to_owned()),
-        })
-    }
-
-    fn opened_paths(&self) -> Vec<PathBuf> {
-        self.opened.lock().expect("lock opened").clone()
-    }
-}
-
-impl ReportLauncher for RecordingLauncher {
-    fn open<'a>(
-        &'a self,
-        path: &'a Path,
-    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>> {
-        self.opened
-            .lock()
-            .expect("lock opened")
-            .push(path.to_path_buf());
-        let result = match &self.fail_message {
-            Some(msg) => Err(io::Error::other(msg.clone())),
-            None => Ok(()),
-        };
-        Box::pin(async move { result })
-    }
-}
-
-struct StatsTestClient {
-    tx: WriteHalf<DuplexStream>,
-    rx: BufReader<ReadHalf<DuplexStream>>,
-    server: tokio::task::JoinHandle<Result<()>>,
-}
-
-impl StatsTestClient {
-    fn spawn() -> Self {
-        let (client_io, server_io) = duplex(64 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, client_tx) = tokio::io::split(client_io);
-        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
-        Self {
-            tx: client_tx,
-            rx: BufReader::new(client_rx),
-            server,
-        }
-    }
-
-    fn spawn_with_launcher<L: ReportLauncher + 'static>(launcher: Arc<L>) -> Self {
-        let (client_io, server_io) = duplex(64 * 1024);
-        let (server_rx, server_tx) = tokio::io::split(server_io);
-        let (client_rx, client_tx) = tokio::io::split(client_io);
-        let server =
-            tokio::spawn(async move { serve_with_launcher(server_rx, server_tx, launcher).await });
-        Self {
-            tx: client_tx,
-            rx: BufReader::new(client_rx),
-            server,
-        }
-    }
-
-    async fn rpc(&mut self, id: i64, method: &str, params: Value) -> Response {
-        let req = Request::new(id, method, params);
-        write_message(&mut self.tx, &req)
-            .await
-            .expect("write request should succeed");
-        let line = read_line(&mut self.rx)
-            .await
-            .expect("read response line should succeed")
-            .expect("response line should be present");
-        serde_json::from_str(&line).expect("response should be valid JSON-RPC")
-    }
-
-    async fn initialize(&mut self, db_path: &Path) -> Response {
-        self.rpc(
-            1,
-            "initialize",
-            json!({
-                "protocol_version": 1,
-                "config": { "db_path": db_path }
-            }),
-        )
-        .await
-    }
-
-    async fn initialize_with_report_dir(&mut self, db_path: &Path, report_dir: &Path) -> Response {
-        self.rpc(
-            1,
-            "initialize",
-            json!({
-                "protocol_version": 1,
-                "config": { "db_path": db_path, "report_dir": report_dir }
-            }),
-        )
-        .await
-    }
-
-    async fn shutdown(mut self, id: i64) {
-        let resp = self.rpc(id, "shutdown", json!({})).await;
-        assert!(resp.error.is_none());
-        self.server
-            .await
-            .expect("server task should join")
-            .expect("server should exit cleanly");
-    }
-}
-
-fn seed_state_store() -> (TempDir, PathBuf) {
-    let dir = TempDir::new().expect("tempdir should be created");
-    let db_path = dir.path().join("stats.db");
-    let store = StatsStore::open(&db_path).expect("stats store should open");
-    let now = now_millis();
-
-    store
-        .record_usage(&UsageEvent {
-            ts_ms: now - 1_000,
-            session_id: Some("s1".to_owned()),
-            provider: "test-provider".to_owned(),
-            model: "test-model".to_owned(),
-            input_tokens: 1_000,
-            output_tokens: 500,
-            cache_read_tokens: 200,
-            cache_write_tokens: 100,
-            reasoning_tokens: 50,
-            cost_micros: Some(12_500),
-            duration_ms: Some(900),
-            ttft_ms: Some(150),
-            is_error: false,
-            project_root: None,
-            is_subagent: false,
-            agent_profile: None,
-        })
-        .expect("recent usage event should record");
-
-    store
-        .record_usage(&UsageEvent {
-            ts_ms: now - 10 * MS_PER_DAY,
-            session_id: Some("s0".to_owned()),
-            provider: "test-provider".to_owned(),
-            model: "test-model-alt".to_owned(),
-            input_tokens: 3_000,
-            output_tokens: 1_000,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-            cost_micros: Some(50_000),
-            duration_ms: Some(1_200),
-            ttft_ms: Some(250),
-            is_error: false,
-            project_root: None,
-            is_subagent: false,
-            agent_profile: None,
-        })
-        .expect("older usage event should record");
-
-    store
-        .record_tool_event(&ToolEvent {
-            ts_ms: now - 500,
-            session_id: Some("s1".to_owned()),
-            tool_name: "read".to_owned(),
-            is_error: false,
-            duration_ms: Some(15),
-            output_bytes: Some(2_048),
-        })
-        .expect("recent tool event should record");
-
-    (dir, db_path)
-}
-
 #[test]
 fn parse_command_args_handles_view_report_flags_and_errors() {
     let valid_cases = [
@@ -866,4 +684,186 @@ async fn serve_records_turn_end_attribution_and_legacy_defaults() {
             },
         ]
     );
+}
+
+fn seed_state_store() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("stats.db");
+    let store = StatsStore::open(&db_path).expect("stats store should open");
+    let now = now_millis();
+
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now - 1_000,
+            session_id: Some("s1".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cache_read_tokens: 200,
+            cache_write_tokens: 100,
+            reasoning_tokens: 50,
+            cost_micros: Some(12_500),
+            duration_ms: Some(900),
+            ttft_ms: Some(150),
+            is_error: false,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
+        })
+        .expect("recent usage event should record");
+
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now - 10 * MS_PER_DAY,
+            session_id: Some("s0".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model-alt".to_owned(),
+            input_tokens: 3_000,
+            output_tokens: 1_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: Some(50_000),
+            duration_ms: Some(1_200),
+            ttft_ms: Some(250),
+            is_error: false,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
+        })
+        .expect("older usage event should record");
+
+    store
+        .record_tool_event(&ToolEvent {
+            ts_ms: now - 500,
+            session_id: Some("s1".to_owned()),
+            tool_name: "read".to_owned(),
+            is_error: false,
+            duration_ms: Some(15),
+            output_bytes: Some(2_048),
+        })
+        .expect("recent tool event should record");
+
+    (dir, db_path)
+}
+
+struct StatsTestClient {
+    tx: WriteHalf<DuplexStream>,
+    rx: BufReader<ReadHalf<DuplexStream>>,
+    server: tokio::task::JoinHandle<Result<()>>,
+}
+
+impl StatsTestClient {
+    fn spawn() -> Self {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (server_rx, server_tx) = tokio::io::split(server_io);
+        let (client_rx, client_tx) = tokio::io::split(client_io);
+        let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
+        Self {
+            tx: client_tx,
+            rx: BufReader::new(client_rx),
+            server,
+        }
+    }
+
+    fn spawn_with_launcher<L: ReportLauncher + 'static>(launcher: Arc<L>) -> Self {
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (server_rx, server_tx) = tokio::io::split(server_io);
+        let (client_rx, client_tx) = tokio::io::split(client_io);
+        let server =
+            tokio::spawn(async move { serve_with_launcher(server_rx, server_tx, launcher).await });
+        Self {
+            tx: client_tx,
+            rx: BufReader::new(client_rx),
+            server,
+        }
+    }
+
+    async fn rpc(&mut self, id: i64, method: &str, params: Value) -> Response {
+        let req = Request::new(id, method, params);
+        write_message(&mut self.tx, &req)
+            .await
+            .expect("write request should succeed");
+        let line = read_line(&mut self.rx)
+            .await
+            .expect("read response line should succeed")
+            .expect("response line should be present");
+        serde_json::from_str(&line).expect("response should be valid JSON-RPC")
+    }
+
+    async fn initialize(&mut self, db_path: &Path) -> Response {
+        self.rpc(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": { "db_path": db_path }
+            }),
+        )
+        .await
+    }
+
+    async fn initialize_with_report_dir(&mut self, db_path: &Path, report_dir: &Path) -> Response {
+        self.rpc(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": { "db_path": db_path, "report_dir": report_dir }
+            }),
+        )
+        .await
+    }
+
+    async fn shutdown(mut self, id: i64) {
+        let resp = self.rpc(id, "shutdown", json!({})).await;
+        assert!(resp.error.is_none());
+        self.server
+            .await
+            .expect("server task should join")
+            .expect("server should exit cleanly");
+    }
+}
+
+struct RecordingLauncher {
+    opened: Mutex<Vec<PathBuf>>,
+    fail_message: Option<String>,
+}
+
+impl RecordingLauncher {
+    fn ok() -> Arc<Self> {
+        Arc::new(Self {
+            opened: Mutex::new(Vec::new()),
+            fail_message: None,
+        })
+    }
+
+    fn failing(message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            opened: Mutex::new(Vec::new()),
+            fail_message: Some(message.to_owned()),
+        })
+    }
+
+    fn opened_paths(&self) -> Vec<PathBuf> {
+        self.opened.lock().expect("lock opened").clone()
+    }
+}
+
+impl ReportLauncher for RecordingLauncher {
+    fn open<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>> {
+        self.opened
+            .lock()
+            .expect("lock opened")
+            .push(path.to_path_buf());
+        let result = match &self.fail_message {
+            Some(msg) => Err(io::Error::other(msg.clone())),
+            None => Ok(()),
+        };
+        Box::pin(async move { result })
+    }
 }

@@ -11,128 +11,10 @@ use super::theme::{
     ASCII_GLYPHS, Breakpoint, DrawCtx, RenderContext, StatsTheme, UNICODE_GLYPHS,
     resolve_theme_style,
 };
-use super::{StatsView, build_stats_view, rounded_share_cells};
+use super::{StatsView, build_stats_view};
 use crate::db::{
     DailyActivity, ModelUsageSummary, StatsRange, StatsReport, ToolUsageSummary, UsageSummary,
 };
-
-fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            _ = chars.next();
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-fn tab_plain(view: &StatsView, tab_idx: usize) -> String {
-    view.tabs.as_deref().expect("stats view tabs")[tab_idx]
-        .lines
-        .iter()
-        .map(|l| strip_ansi(l))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn render_context_tab(snapshot: &SessionContextSnapshot) -> String {
-    tab_plain(
-        &build_stats_view(
-            StatsRange::Month,
-            &StatsReport::default(),
-            Some(snapshot),
-            &RenderContext::default(),
-        ),
-        3,
-    )
-}
-
-fn sample_report() -> StatsReport {
-    StatsReport {
-        usage: UsageSummary {
-            sessions: 4,
-            turns: 12,
-            error_turns: 1,
-            input_tokens: 120_000,
-            output_tokens: 30_000,
-            cache_read_tokens: 80_000,
-            cache_write_tokens: 10_000,
-            cache_hit_pct: Some(38.1),
-            avg_duration_ms: Some(1_850.0),
-            avg_ttft_ms: Some(320.0),
-            output_tps: Some(45.2),
-            cost_micros: Some(1_250_000),
-            priced_turns: 12,
-            by_model: vec![ModelUsageSummary {
-                model: "test-model".to_owned(),
-                turns: 12,
-                error_turns: 1,
-                share_pct: 100.0,
-                input_tokens: 120_000,
-                output_tokens: 30_000,
-                cache_read_tokens: 80_000,
-                cache_write_tokens: 10_000,
-                cache_hit_pct: Some(38.1),
-                output_tps: Some(45.2),
-                avg_duration_ms: Some(1_850.0),
-                avg_ttft_ms: Some(320.0),
-                cost_micros: Some(1_250_000),
-                priced_turns: 12,
-            }],
-        },
-        tools: vec![ToolUsageSummary {
-            tool_name: "read".to_owned(),
-            calls: 9,
-            share_pct: 100.0,
-            error_count: 0,
-            error_pct: 0.0,
-            avg_duration_ms: Some(14.0),
-            max_duration_ms: Some(28),
-            duration_samples: 9,
-            avg_output_bytes: Some(2_048.0),
-            output_bytes_samples: 9,
-        }],
-        heatmap: vec![DailyActivity {
-            date: "2026-12-01".to_owned(),
-            value: 15_000,
-            level: 3,
-        }],
-        daily_trends: Vec::new(),
-        current_streak_days: 3,
-        longest_streak_days: 5,
-        peak_day: Some(("2026-12-01".to_owned(), 15_000)),
-        favorite_model: Some(("test-model".to_owned(), 100.0)),
-    }
-}
-
-fn sample_session_context(used: u64, window: u64) -> SessionContextSnapshot {
-    SessionContextSnapshot {
-        model: "test-model".to_owned(),
-        provider: Some("test-provider".to_owned()),
-        context_window: Some(window),
-        latest_context_tokens: used,
-        auto_compact_threshold_pct: Some(80),
-        system_tokens: 4_000,
-        tool_schema_tokens: 6_000,
-        user_tokens: 10_000,
-        assistant_tokens: 15_000,
-        tool_output_tokens: 12_000,
-        reasoning_tokens: 3_000,
-        user_turns: 4,
-        assistant_messages: 5,
-        tool_count: 10,
-        tool_result_count: 7,
-        ..SessionContextSnapshot::default()
-    }
-}
 
 #[test]
 fn render_context_parses_theme_and_falls_back_on_missing_fields() {
@@ -740,13 +622,13 @@ fn meter_threshold_pins_pointer_and_flips_label_at_right_edge() {
         glyphs: &UNICODE_GLYPHS,
         breakpoint: Breakpoint::Wide,
     };
-    for (name, pct, width, expect_right_label) in [
-        ("10_pct_wide", 10.0, 102u16, true),
-        ("80_pct_wide", 80.0, 102u16, true),
-        ("90_pct_wide", 90.0, 102u16, false),
-        ("100_pct_wide", 100.0, 102u16, false),
-        ("80_pct_narrow", 80.0, 30u16, false),
-        ("50_pct_tiny", 50.0, 10u16, false),
+    for (name, pct, width, expected_col, expect_right_label) in [
+        ("10_pct_wide", 10.0, 102u16, 10usize, true),
+        ("80_pct_wide", 80.0, 102u16, 81usize, true),
+        ("90_pct_wide", 90.0, 102u16, 91usize, false),
+        ("100_pct_wide", 100.0, 102u16, 101usize, false),
+        ("80_pct_narrow", 80.0, 30u16, 23usize, false),
+        ("50_pct_tiny", 50.0, 10u16, 5usize, false),
     ] {
         let rendered = render_widget_to_ansi(width, 1, |f| {
             f.render_widget(
@@ -759,7 +641,6 @@ fn meter_threshold_pins_pointer_and_flips_label_at_right_edge() {
             plain.width() <= usize::from(width),
             "case `{name}` overflowed width {width}: `{plain}`"
         );
-        let expected_col = rounded_share_cells(pct / 100.0, width - 1);
         let pointer_byte = plain
             .find('▾')
             .unwrap_or_else(|| panic!("case `{name}` missing pointer in `{plain}`"));
@@ -796,8 +677,7 @@ fn context_meter_uses_effective_threshold_pct_when_capped_below_configured_pct()
         .find(|line| line.contains('▾'))
         .expect("Context tab should render threshold marker line");
     let pointer_byte = marker_line.find('▾').expect("marker line should contain ▾");
-    let expected_col = rounded_share_cells(0.4, ctx.width.saturating_sub(1));
-    assert_eq!(marker_line[..pointer_byte].width(), expected_col);
+    assert_eq!(marker_line[..pointer_byte].width(), 40);
 }
 
 #[test]
@@ -1106,4 +986,122 @@ fn tools_footer_weights_averages_by_non_null_sample_counts() {
 
     assert!(footer.contains("250ms"), "expected 250ms in `{footer}`");
     assert!(footer.contains("400 B"), "expected 400 B in `{footer}`");
+}
+
+fn sample_report() -> StatsReport {
+    StatsReport {
+        usage: UsageSummary {
+            sessions: 4,
+            turns: 12,
+            error_turns: 1,
+            input_tokens: 120_000,
+            output_tokens: 30_000,
+            cache_read_tokens: 80_000,
+            cache_write_tokens: 10_000,
+            cache_hit_pct: Some(38.1),
+            avg_duration_ms: Some(1_850.0),
+            avg_ttft_ms: Some(320.0),
+            output_tps: Some(45.2),
+            cost_micros: Some(1_250_000),
+            priced_turns: 12,
+            by_model: vec![ModelUsageSummary {
+                model: "test-model".to_owned(),
+                turns: 12,
+                error_turns: 1,
+                share_pct: 100.0,
+                input_tokens: 120_000,
+                output_tokens: 30_000,
+                cache_read_tokens: 80_000,
+                cache_write_tokens: 10_000,
+                cache_hit_pct: Some(38.1),
+                output_tps: Some(45.2),
+                avg_duration_ms: Some(1_850.0),
+                avg_ttft_ms: Some(320.0),
+                cost_micros: Some(1_250_000),
+                priced_turns: 12,
+            }],
+        },
+        tools: vec![ToolUsageSummary {
+            tool_name: "read".to_owned(),
+            calls: 9,
+            share_pct: 100.0,
+            error_count: 0,
+            error_pct: 0.0,
+            avg_duration_ms: Some(14.0),
+            max_duration_ms: Some(28),
+            duration_samples: 9,
+            avg_output_bytes: Some(2_048.0),
+            output_bytes_samples: 9,
+        }],
+        heatmap: vec![DailyActivity {
+            date: "2026-12-01".to_owned(),
+            value: 15_000,
+            level: 3,
+        }],
+        daily_trends: Vec::new(),
+        current_streak_days: 3,
+        longest_streak_days: 5,
+        peak_day: Some(("2026-12-01".to_owned(), 15_000)),
+        favorite_model: Some(("test-model".to_owned(), 100.0)),
+    }
+}
+
+fn sample_session_context(used: u64, window: u64) -> SessionContextSnapshot {
+    SessionContextSnapshot {
+        model: "test-model".to_owned(),
+        provider: Some("test-provider".to_owned()),
+        context_window: Some(window),
+        latest_context_tokens: used,
+        auto_compact_threshold_pct: Some(80),
+        system_tokens: 4_000,
+        tool_schema_tokens: 6_000,
+        user_tokens: 10_000,
+        assistant_tokens: 15_000,
+        tool_output_tokens: 12_000,
+        reasoning_tokens: 3_000,
+        user_turns: 4,
+        assistant_messages: 5,
+        tool_count: 10,
+        tool_result_count: 7,
+        ..SessionContextSnapshot::default()
+    }
+}
+
+fn tab_plain(view: &StatsView, tab_idx: usize) -> String {
+    view.tabs.as_deref().expect("stats view tabs")[tab_idx]
+        .lines
+        .iter()
+        .map(|l| strip_ansi(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            _ = chars.next();
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn render_context_tab(snapshot: &SessionContextSnapshot) -> String {
+    tab_plain(
+        &build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(snapshot),
+            &RenderContext::default(),
+        ),
+        3,
+    )
 }

@@ -11,61 +11,6 @@ use tokio::process::Command;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-async fn start_mock_http_server() -> MockServer {
-    let http_server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(|req: &wiremock::Request| {
-            let body: Value = serde_json::from_slice(&req.body).expect("json body");
-            let rpc_method = body["method"].as_str().unwrap_or("");
-            let id = body.get("id").cloned().unwrap_or(Value::Null);
-            match rpc_method {
-                "initialize" => ResponseTemplate::new(200).set_body_json(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "mock-http", "version": "0.1.0"}
-                    }
-                })),
-
-                "notifications/initialized" => ResponseTemplate::new(202),
-
-                "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "tools": [{
-                            "name": "fail",
-                            "description": "Returns an error result",
-                            "inputSchema": {"type": "object"}
-                        }]
-                    }
-                })),
-
-                "tools/call" => ResponseTemplate::new(200).set_body_raw(
-                    format!(
-                        "event: message\ndata: {}\n\n",
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "result": {
-                                "content": [{"type": "text", "text": "http-err"}],
-                                "isError": true
-                            }
-                        })
-                    ),
-                    "text/event-stream",
-                ),
-
-                _ => ResponseTemplate::new(400),
-            }
-        })
-        .mount(&http_server)
-        .await;
-    http_server
-}
-
 #[tokio::test]
 async fn binary_bridges_stdio_and_http_mcp_servers() {
     let http_server = start_mock_http_server().await;
@@ -164,4 +109,59 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
 
     let status = child.wait().await.expect("wait child");
     assert!(status.success());
+}
+
+async fn start_mock_http_server() -> MockServer {
+    let http_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("json body");
+            let rpc_method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match rpc_method {
+                "initialize" => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "mock-http", "version": "0.1.0"}
+                    }
+                })),
+
+                "notifications/initialized" => ResponseTemplate::new(202),
+
+                "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "fail",
+                            "description": "Returns an error result",
+                            "inputSchema": {"type": "object"}
+                        }]
+                    }
+                })),
+
+                "tools/call" => ResponseTemplate::new(200).set_body_raw(
+                    format!(
+                        "event: message\ndata: {}\n\n",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{"type": "text", "text": "http-err"}],
+                                "isError": true
+                            }
+                        })
+                    ),
+                    "text/event-stream",
+                ),
+
+                _ => ResponseTemplate::new(400),
+            }
+        })
+        .mount(&http_server)
+        .await;
+    http_server
 }

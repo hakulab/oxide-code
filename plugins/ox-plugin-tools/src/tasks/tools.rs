@@ -8,7 +8,7 @@ use ox_protocol::plugin::{TaskFinalState, ToolDefinition};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{CancelTaskOutcome, TaskRunStatus, TaskSnapshot};
+use super::{CancelTaskOutcome, TaskRunStatus, TaskSessionFilter, TaskSnapshot};
 use crate::display::clamped_text_block;
 use crate::{
     DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, ToolContext, ToolDisplay, ToolError, ToolOutput,
@@ -114,7 +114,10 @@ pub(crate) async fn execute_output(
         )));
     }
 
-    let Some(entry) = ctx.tasks.get_entry(task_id) else {
+    let Some(entry) = ctx
+        .tasks
+        .get_entry(task_id, TaskSessionFilter::Exact(ctx.session_id.as_deref()))
+    else {
         return Err(ToolError::PreconditionFailed(format!(
             "unknown background task: {task_id}"
         )));
@@ -145,7 +148,11 @@ pub(crate) async fn execute_stop(ctx: &ToolContext, args: Value) -> Result<ToolO
         return Err(ToolError::InvalidArgs("task_id must not be empty".into()));
     }
 
-    match ctx.tasks.cancel_task(task_id).await {
+    match ctx
+        .tasks
+        .cancel_task(task_id, TaskSessionFilter::Exact(ctx.session_id.as_deref()))
+        .await
+    {
         CancelTaskOutcome::Cancelled => {
             let display = ToolDisplay::default()
                 .with_summary(task_id.to_owned())
@@ -272,21 +279,18 @@ pub(super) fn format_task_output(
     ToolOutput::ok(content).with_display(display)
 }
 
-fn slice_tail_lines(text: &str, tail_lines: Option<usize>) -> (&str, bool) {
+pub(super) fn slice_tail_lines(text: &str, tail_lines: Option<usize>) -> (&str, bool) {
     let Some(limit) = tail_lines else {
         return (text, false);
     };
-    let mut starts: Vec<usize> = Vec::new();
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        starts.push(offset);
-        offset += line.len();
+    if limit == 0 {
+        return ("", !text.is_empty());
     }
-    if starts.len() <= limit {
-        return (text, false);
+    let search = text.strip_suffix('\n').unwrap_or(text);
+    match search.rmatch_indices('\n').nth(limit - 1) {
+        Some((idx, _)) => (&text[idx + 1..], true),
+        None => (text, false),
     }
-    let start = starts[starts.len() - limit];
-    (&text[start..], true)
 }
 
 fn format_bounded_task_content(

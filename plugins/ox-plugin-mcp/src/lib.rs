@@ -6,7 +6,7 @@ mod config;
 mod mcp;
 mod protocol;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
-pub use crate::bridge::{authenticate_server_cli, serve};
-pub use crate::config::McpConfig;
+pub use self::bridge::{authenticate_server_cli, serve};
+pub use self::config::McpConfig;

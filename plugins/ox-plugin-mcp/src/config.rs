@@ -12,7 +12,7 @@ use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 
 /// Default per-request timeout for MCP server calls (30 seconds).
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
-/// Default per-server startup timeout for connecting and discovering tools and prompts (30 seconds).
+/// Default per-server startup timeout for connecting and discovery (30 seconds).
 const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 30_000;
 /// Default maximum number of paginated `tools/list` or `prompts/list` pages fetched per call.
 const DEFAULT_MAX_LIST_PAGES: usize = 64;
@@ -127,6 +127,16 @@ impl McpServerConfig {
     }
 }
 
+/// Command specification accepting either a single executable string or an argv array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CommandSpec {
+    /// Full argv array (`["npx", "-y", "server"]`).
+    List(Vec<String>),
+    /// Single executable string (`"npx"`), typically paired with `args`.
+    Single(String),
+}
+
 /// Configuration for a stdio MCP server.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StdioServerConfig {
@@ -135,7 +145,7 @@ pub struct StdioServerConfig {
     /// Additional arguments appended after `command`.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Extra environment variables passed to the server process (values redacted in [`fmt::Debug`]).
+    /// Extra environment variables passed to the server process (redacted in [`fmt::Debug`]).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// Environment variables loaded from secret files whose trimmed UTF-8 contents provide values.
@@ -180,16 +190,6 @@ impl fmt::Debug for StdioServerConfig {
             .field("subagent_only", &self.subagent_only)
             .finish()
     }
-}
-
-/// Command specification accepting either a single executable string or an argv array.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum CommandSpec {
-    /// Full argv array (`["npx", "-y", "server"]`).
-    List(Vec<String>),
-    /// Single executable string (`"npx"`), typically paired with `args`.
-    Single(String),
 }
 
 impl StdioServerConfig {
@@ -265,8 +265,7 @@ pub struct HttpServerConfig {
     pub header_files: BTreeMap<String, PathBuf>,
     /// Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>`.
     pub bearer_token_file: Option<PathBuf>,
-    /// Command printing a bearer token (or JSON token object) to stdout (args redacted in
-    /// [`fmt::Debug`]).
+    /// Command printing a bearer token or JSON token object to stdout (redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
     /// Cache TTL in seconds for tokens returned by `auth_command` when the command does not emit
     /// an explicit expiry.
@@ -390,8 +389,7 @@ impl McpConfigOverlay {
 }
 
 impl McpConfig {
-    /// Validates and merges `overlay` onto `self` without overwriting fields omitted from the
-    /// overlay.
+    /// Validates and merges `overlay` onto `self`, preserving fields omitted from `overlay`.
     pub(crate) fn apply_overlay(&mut self, overlay: McpConfigOverlay) -> Result<(), ConfigError> {
         let candidate = Self {
             defer_tools: overlay.defer_tools.unwrap_or(self.defer_tools),
@@ -516,28 +514,48 @@ impl McpConfig {
         resolved
     }
 
+    /// Formats an error message naming `server` alongside currently configured MCP servers.
+    pub(crate) fn unknown_server_message(&self, server: &str) -> String {
+        let configured: Vec<&str> = self.servers.keys().map(String::as_str).collect();
+        let detail = if configured.is_empty() {
+            "no MCP servers are configured".to_owned()
+        } else {
+            let names = configured.join(", ");
+            format!("configured servers: {names}")
+        };
+        format!("unknown MCP server `{server}` ({detail})")
+    }
+
     /// Validates top-level settings and all configured server entries.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.timeout_ms == Some(0) {
-            return Err(ConfigError::InvalidConfig(
-                "timeout_ms must be >= 1".to_owned(),
-            ));
-        }
-        if self.startup_timeout_ms == Some(0) {
-            return Err(ConfigError::InvalidConfig(
-                "startup_timeout_ms must be >= 1".to_owned(),
-            ));
-        }
-        if self.max_list_pages == Some(0) {
-            return Err(ConfigError::InvalidConfig(
-                "max_list_pages must be >= 1".to_owned(),
-            ));
-        }
+        validate_positive_limits(
+            self.timeout_ms,
+            self.startup_timeout_ms,
+            self.max_list_pages,
+        )
+        .map_err(|reason| ConfigError::InvalidConfig(reason.to_owned()))?;
         for (name, server) in &self.servers {
             validate_server(name, server)?;
         }
         Ok(())
     }
+}
+
+fn validate_positive_limits(
+    timeout_ms: Option<u64>,
+    startup_timeout_ms: Option<u64>,
+    max_list_pages: Option<usize>,
+) -> Result<(), &'static str> {
+    if timeout_ms == Some(0) {
+        return Err("timeout_ms must be >= 1");
+    }
+    if startup_timeout_ms == Some(0) {
+        return Err("startup_timeout_ms must be >= 1");
+    }
+    if max_list_pages == Some(0) {
+        return Err("max_list_pages must be >= 1");
+    }
+    Ok(())
 }
 
 fn validate_server(name: &str, server: &McpServerConfig) -> Result<(), ConfigError> {
@@ -580,15 +598,12 @@ fn validate_stdio_server(name: &str, stdio: &StdioServerConfig) -> Result<(), Co
         }
     }
 
-    if stdio.timeout_ms == Some(0) {
-        return Err(invalid_server(name, "timeout_ms must be >= 1"));
-    }
-    if stdio.startup_timeout_ms == Some(0) {
-        return Err(invalid_server(name, "startup_timeout_ms must be >= 1"));
-    }
-    if stdio.max_list_pages == Some(0) {
-        return Err(invalid_server(name, "max_list_pages must be >= 1"));
-    }
+    validate_positive_limits(
+        stdio.timeout_ms,
+        stdio.startup_timeout_ms,
+        stdio.max_list_pages,
+    )
+    .map_err(|reason| invalid_server(name, reason))?;
 
     Ok(())
 }
@@ -682,15 +697,12 @@ fn validate_http_server(name: &str, http: &HttpServerConfig) -> Result<(), Confi
         }
     }
 
-    if http.timeout_ms == Some(0) {
-        return Err(invalid_server(name, "timeout_ms must be >= 1"));
-    }
-    if http.startup_timeout_ms == Some(0) {
-        return Err(invalid_server(name, "startup_timeout_ms must be >= 1"));
-    }
-    if http.max_list_pages == Some(0) {
-        return Err(invalid_server(name, "max_list_pages must be >= 1"));
-    }
+    validate_positive_limits(
+        http.timeout_ms,
+        http.startup_timeout_ms,
+        http.max_list_pages,
+    )
+    .map_err(|reason| invalid_server(name, reason))?;
 
     Ok(())
 }

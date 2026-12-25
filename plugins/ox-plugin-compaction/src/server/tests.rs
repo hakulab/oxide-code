@@ -1,10 +1,14 @@
+use std::time::Duration;
+
 use indoc::indoc;
-use ox_jsonrpc::{Request, Response, RpcError, read_line, write_message};
+use ox_jsonrpc::{
+    Notification, REQUEST_CANCELLED, Request, Response, RpcError, read_line, write_message,
+};
 use ox_protocol::plugin::{
     CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
     HostCompleteResult, PROTOCOL_VERSION, PluginManifest, WireContentBlock, WireMessage, WireRole,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{BufReader, duplex};
 
 use super::serve;
@@ -52,7 +56,31 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             req_id: 5,
             params: CompactionRpcParams {
                 previous_summary: Some("   \n\t ".to_owned()),
-                ..sample_compaction_params(vec![user_text("Compact this")], "manual")
+                previous_modified_files: vec!["src/prev_mod.rs".to_owned()],
+                previous_read_files: vec!["src/prev_read.rs".to_owned()],
+                ..sample_compaction_params(
+                    vec![
+                        user_text("Compact this"),
+                        WireMessage {
+                            role: WireRole::Assistant,
+                            content: vec![
+                                WireContentBlock::ToolCall {
+                                    id: "w1".to_owned(),
+                                    name: "write".to_owned(),
+                                    arguments: json!({ "path": "src/new_mod.rs" }),
+                                    thought_signature: None,
+                                },
+                                WireContentBlock::ToolCall {
+                                    id: "r1".to_owned(),
+                                    name: "read".to_owned(),
+                                    arguments: json!({ "path": "src/new_read.rs" }),
+                                    thought_signature: None,
+                                },
+                            ],
+                        },
+                    ],
+                    "manual",
+                )
             },
             sys_needle: "compacting an ongoing coding agent conversation",
             prompt_needles: &["Compact this"],
@@ -96,6 +124,95 @@ async fn serve_propagates_host_complete_error() {
     let err_resp: Response = read_json(&mut client_rx).await;
     let rpc_err = err_resp.error.expect("host error should propagate");
     assert!(rpc_err.message.contains("provider rate limited"));
+
+    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+}
+
+#[tokio::test]
+async fn serve_cancels_in_flight_compaction_forwards_cancel_to_host_and_stays_healthy() {
+    let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
+
+    let params = sample_compaction_params(vec![user_text("Slow compaction")], "manual");
+    write_message(
+        &mut client_tx,
+        &Request::new(
+            10,
+            "compaction/compact",
+            serde_json::to_value(&params).expect("params should serialize"),
+        ),
+    )
+    .await
+    .expect("write compaction request should succeed");
+
+    let host_req: Request = read_json(&mut client_rx).await;
+    assert_eq!(host_req.method, HOST_METHOD_COMPLETE);
+    let host_req_id = host_req.id.expect("host request should have id");
+
+    write_message(
+        &mut client_tx,
+        &Notification::new("$/cancelRequest", json!({ "id": 10 })),
+    )
+    .await
+    .expect("write $/cancelRequest should succeed");
+
+    let mut saw_forwarded_cancel = false;
+    let mut saw_cancelled_response = false;
+    while !saw_forwarded_cancel || !saw_cancelled_response {
+        let frame: Value = read_json(&mut client_rx).await;
+        if frame.get("method").and_then(Value::as_str) == Some("$/cancelRequest") {
+            let note: Notification =
+                serde_json::from_value(frame).expect("cancel notification should deserialize");
+            let cancelled_id = note
+                .params
+                .as_ref()
+                .and_then(|params| params.get("id"))
+                .cloned();
+            assert_eq!(cancelled_id, Some(host_req_id.clone()));
+            saw_forwarded_cancel = true;
+        } else {
+            let resp: Response =
+                serde_json::from_value(frame).expect("response should deserialize");
+            assert_eq!(resp.id, json!(10));
+            let err = resp.error.expect("cancelled compaction must return error");
+            assert_eq!(err.code, REQUEST_CANCELLED);
+            saw_cancelled_response = true;
+        }
+    }
+
+    let follow_up_params = sample_compaction_params(vec![user_text("Follow-up turn")], "manual");
+    write_message(
+        &mut client_tx,
+        &Request::new(
+            11,
+            "compaction/compact",
+            serde_json::to_value(&follow_up_params).expect("follow-up params should serialize"),
+        ),
+    )
+    .await
+    .expect("write follow-up compaction should succeed");
+
+    let follow_up_host_req: Request = read_json(&mut client_rx).await;
+    assert_eq!(follow_up_host_req.method, HOST_METHOD_COMPLETE);
+    write_message(
+        &mut client_tx,
+        &Response::ok(
+            follow_up_host_req.id.expect("follow-up host id"),
+            serde_json::to_value(HostCompleteResult {
+                content: "## Goal\nRecovered cleanly.".to_owned(),
+                stop_reason: None,
+            })
+            .expect("follow-up result should serialize"),
+        ),
+    )
+    .await
+    .expect("write follow-up host response should succeed");
+
+    let follow_up_resp: Response = read_json(&mut client_rx).await;
+    assert_eq!(follow_up_resp.id, json!(11));
+    let follow_up_result: CompactionRpcResult =
+        serde_json::from_value(follow_up_resp.result.expect("follow-up should succeed"))
+            .expect("follow-up result should deserialize");
+    assert_eq!(follow_up_result.summary, "## Goal\nRecovered cleanly.");
 
     shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
 }
@@ -418,6 +535,7 @@ async fn spawn_initialized_plugin(
     assert_eq!(manifest.name, "ox-plugin-compaction");
     assert_eq!(manifest.protocol_version, Some(PROTOCOL_VERSION));
     assert!(manifest.compaction);
+    assert!(manifest.capabilities.cancellation);
 
     (client_tx, client_rx, server)
 }
@@ -442,8 +560,9 @@ async fn shutdown_plugin(
 async fn read_json<T: serde::de::DeserializeOwned>(
     reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
 ) -> T {
-    let line = read_line(reader)
+    let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader))
         .await
+        .expect("read line should not time out")
         .expect("read line should succeed")
         .expect("line should be present");
     serde_json::from_str(&line).expect("payload should deserialize")

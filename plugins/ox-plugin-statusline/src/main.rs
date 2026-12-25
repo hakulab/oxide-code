@@ -32,7 +32,7 @@ struct Cli {
         value_parser = OsStringValueParser::new().try_map(parse_non_empty_path)
     )]
     socket: Option<PathBuf>,
-    /// Exit socket server after inactivity in seconds with zero connected clients (requires --socket).
+    /// Exit after idle seconds with no connected clients (requires `--socket`).
     #[arg(long, value_name = "SECONDS", requires = "socket")]
     idle_timeout: Option<u64>,
 }
@@ -113,6 +113,29 @@ where
     ExitCode::SUCCESS
 }
 
+fn parse_args<I, T>(args: I) -> Result<Mode, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    Cli::try_parse_from(
+        std::iter::once(OsString::from("ox-plugin-statusline"))
+            .chain(args.into_iter().map(Into::into)),
+    )
+    .map(Mode::from)
+}
+
+async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Result<(), String> {
+    stdout
+        .write_all(bytes)
+        .await
+        .map_err(|err| format!("failed to write stdout: {err}"))?;
+    stdout
+        .flush()
+        .await
+        .map_err(|err| format!("failed to write stdout: {err}"))
+}
+
 async fn run<R, W>(mode: Mode, mut stdin: R, mut stdout: W) -> Result<(), String>
 where
     R: AsyncRead + Unpin,
@@ -149,29 +172,6 @@ where
     }
 }
 
-async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Result<(), String> {
-    stdout
-        .write_all(bytes)
-        .await
-        .map_err(|err| format!("failed to write stdout: {err}"))?;
-    stdout
-        .flush()
-        .await
-        .map_err(|err| format!("failed to write stdout: {err}"))
-}
-
-fn parse_args<I, T>(args: I) -> Result<Mode, clap::Error>
-where
-    I: IntoIterator<Item = T>,
-    T: Into<OsString>,
-{
-    Cli::try_parse_from(
-        std::iter::once(OsString::from("ox-plugin-statusline"))
-            .chain(args.into_iter().map(Into::into)),
-    )
-    .map(Mode::from)
-}
-
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -186,36 +186,6 @@ mod tests {
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
     use super::{Mode, execute, parse_args};
-
-    struct FailingIo;
-
-    impl AsyncRead for FailingIo {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            _buf: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::other("simulated read failure")))
-        }
-    }
-
-    impl AsyncWrite for FailingIo {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-            _buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Err(io::Error::other("simulated write failure")))
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Err(io::Error::other("simulated flush failure")))
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
 
     #[tokio::test]
     async fn execute_once_renders_valid_input() {
@@ -546,6 +516,36 @@ mod tests {
             let owned: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
             let err = parse_args(owned).expect_err("invalid args should fail");
             assert_ne!(err.exit_code(), 0, "args {args:?} should fail");
+        }
+    }
+
+    struct FailingIo;
+
+    impl AsyncRead for FailingIo {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::other("simulated read failure")))
+        }
+    }
+
+    impl AsyncWrite for FailingIo {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(io::Error::other("simulated write failure")))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(io::Error::other("simulated flush failure")))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
         }
     }
 }

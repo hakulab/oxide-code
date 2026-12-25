@@ -21,60 +21,6 @@ use crate::protocol::{
     TranscriptViewMode, resolve_theme,
 };
 
-pub(super) fn sample_input() -> StatusLineInput {
-    StatusLineInput {
-        cwd: String::new(),
-        model: ModelInput {
-            id: "test-model".to_owned(),
-            display_name: Some("Test Model".to_owned()),
-        },
-        reasoning_effort: None,
-        context: ContextInput {
-            used_tokens: 42_000,
-            window_size: Some(200_000),
-        },
-        cost_usd: None,
-        output_tokens_per_sec: None,
-        status: "idle".to_owned(),
-        session_mode: None,
-        active_tasks: None,
-        width: 50,
-        expanded: true,
-        transcript_view: None,
-        view_hints: None,
-        theme: ThemeInput::default(),
-        glyphs: GlyphsInput::default(),
-        config: Value::Null,
-    }
-}
-
-pub(super) fn strip_ansi(s: &str) -> String {
-    parse_ansi_spans(s)
-        .into_iter()
-        .map(|span| span.text)
-        .collect()
-}
-
-pub(super) fn assert_no_pua_chrome(text: &str) {
-    for glyph in [
-        '\u{e0a0}',
-        '\u{e0b0}',
-        '\u{e0b1}',
-        '\u{e0b2}',
-        '\u{e0b3}',
-        '\u{e0b4}',
-        '\u{e0b6}',
-        '\u{f024b}',
-        '\u{f062c}',
-    ] {
-        let code = u32::from(glyph);
-        assert!(
-            !text.contains(glyph),
-            "unexpected Nerd Font PUA glyph U+{code:04X} in {text:?}"
-        );
-    }
-}
-
 #[test]
 fn three_layer_color_overrides_and_wcag_contrast_fg() {
     let mut input = sample_input();
@@ -169,167 +115,6 @@ fn mode_segment_renders_all_modes_and_none_across_styles_and_glyphs() {
     powerline ascii   yolo  : | Test Model > ! YOLO > Ctx: 21% >                       |
     "
     );
-}
-
-fn collect_mode_matrix_rows() -> Vec<String> {
-    let theme = resolve_theme(&ThemeInput::default());
-    let modes = [
-        ("none", None),
-        ("auto", Some(SessionMode::Auto)),
-        ("plan", Some(SessionMode::Plan)),
-        ("manual", Some(SessionMode::Manual)),
-        ("yolo", Some(SessionMode::Yolo)),
-    ];
-
-    let mut rows = Vec::new();
-    for (style_label, style) in [
-        ("pill", StatusLineStyle::Pill),
-        ("plain", StatusLineStyle::Plain),
-        ("powerline", StatusLineStyle::Powerline),
-    ] {
-        let cfg = StatusLineConfig::with_segments(
-            vec![
-                StatusSegment::model(),
-                StatusSegment::mode(),
-                StatusSegment::context(),
-            ],
-            vec![StatusSegment::expanded()],
-        )
-        .with_style(style);
-        for (glyph_label, nerd, ascii) in [
-            ("unicode", false, false),
-            ("nerd", true, false),
-            ("ascii", false, true),
-        ] {
-            for (mode_label, mode) in modes {
-                let mut input = sample_input();
-                input.width = 56;
-                input.expanded = false;
-                input.glyphs.nerd = nerd;
-                input.glyphs.ascii = ascii;
-                input.session_mode = mode;
-
-                let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
-                let plain = strip_ansi(&line);
-                if ascii || !nerd {
-                    assert_no_pua_chrome(&plain);
-                }
-
-                let spans = parse_ansi_spans(&line);
-                if let Some(mode) = mode {
-                    assert_mode_span_style(
-                        &spans,
-                        style,
-                        mode,
-                        nerd,
-                        ascii,
-                        &theme,
-                        &format!("{style_label}/{glyph_label}/{mode_label}"),
-                    );
-                } else {
-                    for forbidden in ["Auto", "Plan", "Manual", "YOLO"] {
-                        assert!(
-                            !plain.contains(forbidden),
-                            "session_mode=None must omit {forbidden} in {style_label}/{glyph_label}: {plain:?}"
-                        );
-                    }
-                }
-
-                rows.push(format!(
-                    "{style_label:9} {glyph_label:7} {mode_label:6}: |{plain}|"
-                ));
-            }
-        }
-    }
-    rows
-}
-
-fn assert_mode_span_style(
-    spans: &[StyledSpan],
-    style: StatusLineStyle,
-    mode: SessionMode,
-    nerd: bool,
-    ascii: bool,
-    theme: &ResolvedTheme,
-    case: &str,
-) {
-    let label = format_mode_label(mode, ascii);
-    let mode_idx = spans
-        .iter()
-        .position(|s| s.text.contains(label))
-        .unwrap_or_else(|| panic!("missing mode span {label:?} for {case}: {spans:?}"));
-    let mode_span = &spans[mode_idx];
-    let is_yolo = mode == SessionMode::Yolo;
-    let expected_text_fg = match mode {
-        SessionMode::Auto => theme.muted.fg,
-        SessionMode::Plan => theme.border_focused.fg,
-        SessionMode::Manual => theme.tool_running.fg,
-        SessionMode::Yolo => theme.tool_error.fg,
-    };
-
-    match style {
-        StatusLineStyle::Pill => {
-            let expected_bg = match mode {
-                SessionMode::Auto => theme.border.fg,
-                SessionMode::Plan => theme.border_focused.fg,
-                SessionMode::Manual => theme.tool_running.fg,
-                SessionMode::Yolo => theme.tool_error.fg,
-            };
-            assert_eq!(mode_span.style.bg, expected_bg, "pill bg for {case}");
-            assert_eq!(
-                mode_span.style.add_effects.contains(Effects::BOLD),
-                is_yolo,
-                "pill bold for {case}"
-            );
-        }
-        StatusLineStyle::Plain => {
-            assert_eq!(mode_span.style.fg, expected_text_fg, "plain fg for {case}");
-            assert_eq!(mode_span.style.bg, None, "plain bg for {case}");
-            assert_eq!(
-                mode_span.style.add_effects.contains(Effects::BOLD),
-                is_yolo,
-                "plain bold for {case}"
-            );
-        }
-        StatusLineStyle::Powerline => {
-            let expected_bg = match mode {
-                SessionMode::Auto => theme.border.fg,
-                SessionMode::Plan => theme.border_focused.fg,
-                SessionMode::Manual => theme.tool_running.fg,
-                SessionMode::Yolo => theme.tool_error.fg,
-            };
-            assert_eq!(mode_span.style.bg, expected_bg, "powerline bg for {case}");
-            assert_ne!(
-                mode_span.style.fg, expected_bg,
-                "powerline contrast for {case}"
-            );
-            assert_eq!(
-                mode_span.style.add_effects.contains(Effects::BOLD),
-                is_yolo,
-                "powerline bold for {case}"
-            );
-            if is_yolo {
-                let chevron = if !ascii && nerd { "\u{e0b0}" } else { ">" };
-                let prev = spans[..mode_idx]
-                    .iter()
-                    .rev()
-                    .find(|s| s.text == chevron)
-                    .expect("preceding powerline chevron");
-                let next = spans[mode_idx + 1..]
-                    .iter()
-                    .find(|s| s.text == chevron)
-                    .expect("following powerline chevron");
-                assert_eq!(
-                    prev.style.bg, theme.tool_error.fg,
-                    "incoming chevron bg for {case}"
-                );
-                assert_eq!(
-                    next.style.fg, theme.tool_error.fg,
-                    "outgoing chevron fg for {case}"
-                );
-            }
-        }
-    }
 }
 
 #[test]
@@ -1514,6 +1299,221 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     ));
     assert!(!blank_plain.contains("expand"));
     assert!(!blank_plain.contains("focus"));
+}
+
+pub(super) fn sample_input() -> StatusLineInput {
+    StatusLineInput {
+        cwd: String::new(),
+        model: ModelInput {
+            id: "test-model".to_owned(),
+            display_name: Some("Test Model".to_owned()),
+        },
+        reasoning_effort: None,
+        context: ContextInput {
+            used_tokens: 42_000,
+            window_size: Some(200_000),
+        },
+        cost_usd: None,
+        output_tokens_per_sec: None,
+        status: "idle".to_owned(),
+        session_mode: None,
+        active_tasks: None,
+        width: 50,
+        expanded: true,
+        transcript_view: None,
+        view_hints: None,
+        theme: ThemeInput::default(),
+        glyphs: GlyphsInput::default(),
+        config: Value::Null,
+    }
+}
+
+fn collect_mode_matrix_rows() -> Vec<String> {
+    let theme = resolve_theme(&ThemeInput::default());
+    let modes = [
+        ("none", None),
+        ("auto", Some(SessionMode::Auto)),
+        ("plan", Some(SessionMode::Plan)),
+        ("manual", Some(SessionMode::Manual)),
+        ("yolo", Some(SessionMode::Yolo)),
+    ];
+
+    let mut rows = Vec::new();
+    for (style_label, style) in [
+        ("pill", StatusLineStyle::Pill),
+        ("plain", StatusLineStyle::Plain),
+        ("powerline", StatusLineStyle::Powerline),
+    ] {
+        let cfg = StatusLineConfig::with_segments(
+            vec![
+                StatusSegment::model(),
+                StatusSegment::mode(),
+                StatusSegment::context(),
+            ],
+            vec![StatusSegment::expanded()],
+        )
+        .with_style(style);
+        for (glyph_label, nerd, ascii) in [
+            ("unicode", false, false),
+            ("nerd", true, false),
+            ("ascii", false, true),
+        ] {
+            for (mode_label, mode) in modes {
+                let mut input = sample_input();
+                input.width = 56;
+                input.expanded = false;
+                input.glyphs.nerd = nerd;
+                input.glyphs.ascii = ascii;
+                input.session_mode = mode;
+
+                let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+                let plain = strip_ansi(&line);
+                if ascii || !nerd {
+                    assert_no_pua_chrome(&plain);
+                }
+
+                let spans = parse_ansi_spans(&line);
+                if let Some(mode) = mode {
+                    assert_mode_span_style(
+                        &spans,
+                        style,
+                        mode,
+                        nerd,
+                        ascii,
+                        &theme,
+                        &format!("{style_label}/{glyph_label}/{mode_label}"),
+                    );
+                } else {
+                    for forbidden in ["Auto", "Plan", "Manual", "YOLO"] {
+                        assert!(
+                            !plain.contains(forbidden),
+                            "session_mode=None must omit {forbidden} in {style_label}/{glyph_label}: {plain:?}"
+                        );
+                    }
+                }
+
+                rows.push(format!(
+                    "{style_label:9} {glyph_label:7} {mode_label:6}: |{plain}|"
+                ));
+            }
+        }
+    }
+    rows
+}
+
+pub(super) fn strip_ansi(s: &str) -> String {
+    parse_ansi_spans(s)
+        .into_iter()
+        .map(|span| span.text)
+        .collect()
+}
+
+pub(super) fn assert_no_pua_chrome(text: &str) {
+    for glyph in [
+        '\u{e0a0}',
+        '\u{e0b0}',
+        '\u{e0b1}',
+        '\u{e0b2}',
+        '\u{e0b3}',
+        '\u{e0b4}',
+        '\u{e0b6}',
+        '\u{f024b}',
+        '\u{f062c}',
+    ] {
+        let code = u32::from(glyph);
+        assert!(
+            !text.contains(glyph),
+            "unexpected Nerd Font PUA glyph U+{code:04X} in {text:?}"
+        );
+    }
+}
+
+fn assert_mode_span_style(
+    spans: &[StyledSpan],
+    style: StatusLineStyle,
+    mode: SessionMode,
+    nerd: bool,
+    ascii: bool,
+    theme: &ResolvedTheme,
+    case: &str,
+) {
+    let label = format_mode_label(mode, ascii);
+    let mode_idx = spans
+        .iter()
+        .position(|s| s.text.contains(label))
+        .unwrap_or_else(|| panic!("missing mode span {label:?} for {case}: {spans:?}"));
+    let mode_span = &spans[mode_idx];
+    let is_yolo = mode == SessionMode::Yolo;
+    let expected_text_fg = match mode {
+        SessionMode::Auto => theme.muted.fg,
+        SessionMode::Plan => theme.border_focused.fg,
+        SessionMode::Manual => theme.tool_running.fg,
+        SessionMode::Yolo => theme.tool_error.fg,
+    };
+
+    match style {
+        StatusLineStyle::Pill => {
+            let expected_bg = match mode {
+                SessionMode::Auto => theme.border.fg,
+                SessionMode::Plan => theme.border_focused.fg,
+                SessionMode::Manual => theme.tool_running.fg,
+                SessionMode::Yolo => theme.tool_error.fg,
+            };
+            assert_eq!(mode_span.style.bg, expected_bg, "pill bg for {case}");
+            assert_eq!(
+                mode_span.style.add_effects.contains(Effects::BOLD),
+                is_yolo,
+                "pill bold for {case}"
+            );
+        }
+        StatusLineStyle::Plain => {
+            assert_eq!(mode_span.style.fg, expected_text_fg, "plain fg for {case}");
+            assert_eq!(mode_span.style.bg, None, "plain bg for {case}");
+            assert_eq!(
+                mode_span.style.add_effects.contains(Effects::BOLD),
+                is_yolo,
+                "plain bold for {case}"
+            );
+        }
+        StatusLineStyle::Powerline => {
+            let expected_bg = match mode {
+                SessionMode::Auto => theme.border.fg,
+                SessionMode::Plan => theme.border_focused.fg,
+                SessionMode::Manual => theme.tool_running.fg,
+                SessionMode::Yolo => theme.tool_error.fg,
+            };
+            assert_eq!(mode_span.style.bg, expected_bg, "powerline bg for {case}");
+            assert_ne!(
+                mode_span.style.fg, expected_bg,
+                "powerline contrast for {case}"
+            );
+            assert_eq!(
+                mode_span.style.add_effects.contains(Effects::BOLD),
+                is_yolo,
+                "powerline bold for {case}"
+            );
+            if is_yolo {
+                let chevron = if !ascii && nerd { "\u{e0b0}" } else { ">" };
+                let prev = spans[..mode_idx]
+                    .iter()
+                    .rev()
+                    .find(|s| s.text == chevron)
+                    .expect("preceding powerline chevron");
+                let next = spans[mode_idx + 1..]
+                    .iter()
+                    .find(|s| s.text == chevron)
+                    .expect("following powerline chevron");
+                assert_eq!(
+                    prev.style.bg, theme.tool_error.fg,
+                    "incoming chevron bg for {case}"
+                );
+                assert_eq!(
+                    next.style.fg, theme.tool_error.fg,
+                    "outgoing chevron fg for {case}"
+                );
+            }
+        }
+    }
 }
 
 fn assert_context_region(

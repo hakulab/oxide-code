@@ -128,6 +128,34 @@ struct ReadSlice {
     single_line_truncated: bool,
 }
 
+async fn sniff_binary_prefix(
+    file: &mut tokio::fs::File,
+    display_path: &str,
+) -> Result<Vec<u8>, ToolError> {
+    let mut buf = vec![0u8; BINARY_SNIFF_BYTES];
+    let mut len = 0usize;
+
+    while len < BINARY_SNIFF_BYTES {
+        let read = file
+            .read(&mut buf[len..])
+            .await
+            .map_err(|err| ToolError::path_io(display_path, err))?;
+        if read == 0 {
+            break;
+        }
+        len += read;
+    }
+
+    buf.truncate(len);
+    if buf.contains(&0) {
+        return Err(ToolError::PreconditionFailed(format!(
+            "cannot read binary file: {display_path}"
+        )));
+    }
+
+    Ok(buf)
+}
+
 async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
     mut reader: R,
     start_idx: usize,
@@ -286,6 +314,36 @@ async fn read_line_capped<R: AsyncBufRead + Unpin>(
     Ok(saw_any.then_some(truncated))
 }
 
+async fn count_remaining_lines<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> Result<usize, std::io::Error> {
+    let mut lines = 0usize;
+    let mut saw_any = false;
+    let mut last_byte = b'\n';
+
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            break;
+        }
+        saw_any = true;
+        for &byte in chunk {
+            if byte == b'\n' {
+                lines += 1;
+            }
+        }
+        last_byte = chunk[chunk.len() - 1];
+        let consumed = chunk.len();
+        reader.consume(consumed);
+    }
+
+    if saw_any && last_byte != b'\n' {
+        lines += 1;
+    }
+
+    Ok(lines)
+}
+
 fn decode_line_utf8(buf: &mut Vec<u8>, truncated: bool) -> Result<&str, io::Error> {
     if truncated
         && let Err(err) = std::str::from_utf8(buf)
@@ -330,64 +388,6 @@ fn build_read_display(path: &str, start_idx: usize, read: &ReadSlice) -> ToolDis
         });
     }
     display
-}
-
-async fn sniff_binary_prefix(
-    file: &mut tokio::fs::File,
-    display_path: &str,
-) -> Result<Vec<u8>, ToolError> {
-    let mut buf = vec![0u8; BINARY_SNIFF_BYTES];
-    let mut len = 0usize;
-
-    while len < BINARY_SNIFF_BYTES {
-        let read = file
-            .read(&mut buf[len..])
-            .await
-            .map_err(|err| ToolError::path_io(display_path, err))?;
-        if read == 0 {
-            break;
-        }
-        len += read;
-    }
-
-    buf.truncate(len);
-    if buf.contains(&0) {
-        return Err(ToolError::PreconditionFailed(format!(
-            "cannot read binary file: {display_path}"
-        )));
-    }
-
-    Ok(buf)
-}
-
-async fn count_remaining_lines<R: AsyncBufRead + Unpin>(
-    reader: &mut R,
-) -> Result<usize, std::io::Error> {
-    let mut lines = 0usize;
-    let mut saw_any = false;
-    let mut last_byte = b'\n';
-
-    loop {
-        let chunk = reader.fill_buf().await?;
-        if chunk.is_empty() {
-            break;
-        }
-        saw_any = true;
-        for &byte in chunk {
-            if byte == b'\n' {
-                lines += 1;
-            }
-        }
-        last_byte = chunk[chunk.len() - 1];
-        let consumed = chunk.len();
-        reader.consume(consumed);
-    }
-
-    if saw_any && last_byte != b'\n' {
-        lines += 1;
-    }
-
-    Ok(lines)
 }
 
 #[cfg(test)]

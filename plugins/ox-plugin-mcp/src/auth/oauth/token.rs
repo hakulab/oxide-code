@@ -28,32 +28,38 @@ pub(super) struct ParsedTokenResponse {
     pub(super) scopes: Option<Vec<String>>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "OAuth 2.1 authorization code exchange parameters are distinct protocol fields"
-)]
+/// Parameters for exchanging an OAuth 2.1 authorization code for access and refresh tokens.
+pub(super) struct AuthCodeExchange<'a> {
+    pub(super) token_endpoint: &'a str,
+    pub(super) code: &'a str,
+    pub(super) redirect_uri: &'a str,
+    pub(super) client_id: &'a str,
+    pub(super) client_secret: Option<&'a str>,
+    pub(super) code_verifier: &'a str,
+    pub(super) allow_loopback_http: bool,
+}
+
 pub(super) async fn exchange_authorization_code(
     http_client: &reqwest::Client,
-    token_endpoint: &str,
-    code: &str,
-    redirect_uri: &str,
-    client_id: &str,
-    client_secret: Option<&str>,
-    code_verifier: &str,
+    exchange: &AuthCodeExchange<'_>,
     cancel: &CancellationToken,
 ) -> Result<ParsedTokenResponse, OAuthError> {
-    validate_oauth_endpoint_url(token_endpoint, "token_endpoint")?;
+    validate_oauth_endpoint_url(
+        exchange.token_endpoint,
+        "token_endpoint",
+        exchange.allow_loopback_http,
+    )?;
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "authorization_code"),
-        ("code", code),
-        ("redirect_uri", redirect_uri),
-        ("client_id", client_id),
-        ("code_verifier", code_verifier),
+        ("code", exchange.code),
+        ("redirect_uri", exchange.redirect_uri),
+        ("client_id", exchange.client_id),
+        ("code_verifier", exchange.code_verifier),
     ];
-    if let Some(secret) = client_secret {
+    if let Some(secret) = exchange.client_secret {
         form.push(("client_secret", secret));
     }
-    post_token_endpoint(http_client, token_endpoint, &form, cancel).await
+    post_token_endpoint(http_client, exchange.token_endpoint, &form, cancel).await
 }
 
 pub(super) async fn refresh_access_token(
@@ -62,9 +68,10 @@ pub(super) async fn refresh_access_token(
     refresh_token: &str,
     client_id: &str,
     client_secret: Option<&str>,
+    allow_loopback_http: bool,
     cancel: &CancellationToken,
 ) -> Result<ParsedTokenResponse, OAuthError> {
-    validate_oauth_endpoint_url(token_endpoint, "token_endpoint")?;
+    validate_oauth_endpoint_url(token_endpoint, "token_endpoint", allow_loopback_http)?;
     let mut form: Vec<(&str, &str)> = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
@@ -131,7 +138,9 @@ async fn post_token_endpoint(
 
     let now = unix_now_secs();
     let ttl_secs = raw.expires_in.filter(|&secs| secs > 0);
-    let expires_at = ttl_secs.map(|ttl| now.saturating_add(i64::try_from(ttl).unwrap_or(i64::MAX)));
+    let expires_at = raw
+        .expires_in
+        .map(|secs| now.saturating_add(i64::try_from(secs).unwrap_or(i64::MAX)));
     let scopes = raw.scope.map(|s| {
         s.split_whitespace()
             .filter(|part| !part.is_empty())

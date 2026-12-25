@@ -3,10 +3,10 @@ use std::path::Path;
 use indoc::indoc;
 use tempfile::TempDir;
 
-use super::queries::{compute_streaks, format_days_to_ymd, quantize_intensity};
+use super::queries::{compute_streaks, format_days_to_ymd, parse_ymd, quantize_intensity};
 use super::{
-    CostCoverage, HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange, StatsReport, StatsStore,
-    ToolEvent, UsageEvent, parse_ymd, query_stats_report, resolve_db_path,
+    CURRENT_SCHEMA_VERSION, CostCoverage, HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange,
+    StatsReport, StatsStore, ToolEvent, UsageEvent, query_stats_report, resolve_db_path,
 };
 use crate::test_support::{AttributionRow, read_attribution_rows};
 
@@ -40,6 +40,145 @@ fn resolve_db_path_prefers_config_path_and_ignores_empty() {
 }
 
 #[test]
+fn stats_store_fresh_open_initializes_v2_schema() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("fresh-v2.db");
+
+    let store = StatsStore::open(&db_path).expect("open fresh v2 store");
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("inspect fresh sqlite");
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read user_version");
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    let has_index: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_events_project_root_ts_ms'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("check project_root index");
+    assert_eq!(has_index, 1);
+}
+
+#[test]
+fn stats_store_upgrades_legacy_v1_schema_in_place_without_losing_rows() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("legacy-v1.db");
+    let now_ms = 1_750_000_000_000_i64;
+    seed_legacy_v1_db(&db_path, now_ms);
+
+    let pre_upgrade_report = query_stats_report(&db_path, StatsRange::All, now_ms)
+        .expect("read-only query_stats_report on un-migrated v1 db");
+    assert_eq!(pre_upgrade_report.usage.turns, 1);
+    assert_eq!(pre_upgrade_report.usage.input_tokens, 300);
+    assert_eq!(pre_upgrade_report.usage.output_tokens, 150);
+    let pre_conn = rusqlite::Connection::open(&db_path).expect("inspect un-migrated v1 sqlite");
+    let pre_version: u32 = pre_conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read un-migrated user_version");
+    assert_eq!(pre_version, 1);
+    drop(pre_conn);
+
+    let store = StatsStore::open(&db_path).expect("upgrade legacy v1 store");
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now_ms - 1_000,
+            session_id: Some("new-session".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 700,
+            output_tokens: 350,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: Some(5_000),
+            duration_ms: Some(1_000),
+            ttft_ms: Some(100),
+            is_error: false,
+            project_root: Some("/workspace/app".to_owned()),
+            is_subagent: true,
+            agent_profile: Some("reviewer".to_owned()),
+        })
+        .expect("record usage after upgrade");
+    drop(store);
+    _ = StatsStore::open(&db_path).expect("reopen upgraded v2 store");
+
+    assert_eq!(
+        read_attribution_rows(&db_path),
+        vec![
+            AttributionRow {
+                session_id: Some("legacy-session".to_owned()),
+                project_root: None,
+                is_subagent: 0,
+                agent_profile: None,
+            },
+            AttributionRow {
+                session_id: Some("new-session".to_owned()),
+                project_root: Some("/workspace/app".to_owned()),
+                is_subagent: 1,
+                agent_profile: Some("reviewer".to_owned()),
+            },
+        ]
+    );
+    let conn = rusqlite::Connection::open(&db_path).expect("inspect upgraded sqlite");
+    let upgraded_version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read upgraded user_version");
+    assert_eq!(upgraded_version, CURRENT_SCHEMA_VERSION);
+    let has_index: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_events_project_root_ts_ms'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("check project_root index");
+    assert_eq!(has_index, 1);
+
+    let report = query_stats_report(&db_path, StatsRange::All, now_ms)
+        .expect("read-only query_stats_report after upgrade");
+    assert_eq!(report.usage.turns, 2);
+    assert_eq!(report.usage.sessions, 2);
+    assert_eq!(report.usage.input_tokens, 1_000);
+    assert_eq!(report.usage.output_tokens, 500);
+}
+
+#[test]
+fn stats_store_upgrades_partial_alpha_v1_schema_idempotently() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("partial-alpha-v1.db");
+    let now_ms = 1_750_000_000_000_i64;
+    seed_legacy_v1_db(&db_path, now_ms);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("open partial alpha sqlite");
+    conn.execute_batch(indoc! {"
+        ALTER TABLE usage_events ADD COLUMN project_root TEXT;
+        UPDATE usage_events SET project_root = '/workspace/alpha' WHERE session_id = 'legacy-session';
+    "})
+    .expect("simulate alpha v1 partial column");
+    drop(conn);
+
+    let store = StatsStore::open(&db_path).expect("upgrade partial alpha v1 store");
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&db_path).expect("inspect upgraded partial alpha sqlite");
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read upgraded user_version");
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(
+        read_attribution_rows(&db_path),
+        vec![AttributionRow {
+            session_id: Some("legacy-session".to_owned()),
+            project_root: Some("/workspace/alpha".to_owned()),
+            is_subagent: 0,
+            agent_profile: None,
+        }]
+    );
+}
+
+#[test]
 fn stats_store_rejects_future_schema_version() {
     let dir = TempDir::new().expect("tempdir should be created");
     let db_path = dir.path().join("future.db");
@@ -67,72 +206,6 @@ fn stats_store_rejects_future_schema_version() {
     let empty = query_stats_report(&uninit_path, StatsRange::All, 0)
         .expect("uninitialized db should return default report");
     assert_eq!(empty, StatsReport::default());
-}
-
-#[test]
-fn stats_store_upgrades_legacy_v1_schema_in_place_without_losing_rows() {
-    let dir = TempDir::new().expect("tempdir should be created");
-    let db_path = dir.path().join("legacy-v1.db");
-    let now_ms = 1_750_000_000_000_i64;
-    seed_legacy_v1_db(&db_path, now_ms);
-
-    let store = StatsStore::open(&db_path).expect("upgrade legacy v1 store");
-    store
-        .record_usage(&UsageEvent {
-            ts_ms: now_ms - 1_000,
-            session_id: Some("new-session".to_owned()),
-            provider: "test-provider".to_owned(),
-            model: "test-model".to_owned(),
-            input_tokens: 700,
-            output_tokens: 350,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-            cost_micros: Some(5_000),
-            duration_ms: Some(1_000),
-            ttft_ms: Some(100),
-            is_error: false,
-            project_root: Some("/workspace/app".to_owned()),
-            is_subagent: true,
-            agent_profile: Some("reviewer".to_owned()),
-        })
-        .expect("record usage after upgrade");
-    drop(store);
-    _ = StatsStore::open(&db_path).expect("reopen upgraded v1 store");
-
-    assert_eq!(
-        read_attribution_rows(&db_path),
-        vec![
-            AttributionRow {
-                session_id: Some("legacy-session".to_owned()),
-                project_root: None,
-                is_subagent: 0,
-                agent_profile: None,
-            },
-            AttributionRow {
-                session_id: Some("new-session".to_owned()),
-                project_root: Some("/workspace/app".to_owned()),
-                is_subagent: 1,
-                agent_profile: Some("reviewer".to_owned()),
-            },
-        ]
-    );
-    let conn = rusqlite::Connection::open(&db_path).expect("inspect upgraded sqlite");
-    let has_index: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_events_project_root_ts_ms'",
-            [],
-            |row| row.get(0),
-        )
-        .expect("check project_root index");
-    assert_eq!(has_index, 1);
-
-    let report = query_stats_report(&db_path, StatsRange::All, now_ms)
-        .expect("read-only query_stats_report after upgrade");
-    assert_eq!(report.usage.turns, 2);
-    assert_eq!(report.usage.sessions, 2);
-    assert_eq!(report.usage.input_tokens, 1_000);
-    assert_eq!(report.usage.output_tokens, 500);
 }
 
 #[test]
@@ -391,7 +464,7 @@ fn quantize_intensity_handles_sparse_and_quartile_distributions() {
 
 #[test]
 fn streaks_count_consecutive_days_and_allow_yesterday_anchor() {
-    let (today, _) = parse_ymd("2026-06-10").expect("date should parse");
+    let today = parse_ymd("2026-06-10").expect("date should parse");
     let yesterday_anchored = [
         today - 10,
         today - 9,
@@ -456,7 +529,7 @@ fn civil_date_roundtrip_handles_leap_years_and_boundaries() {
         "2025-12-31",
         "2026-01-01",
     ] {
-        let (days, _) = parse_ymd(date).expect("valid date should parse");
+        let days = parse_ymd(date).expect("valid date should parse");
         assert_eq!(format_days_to_ymd(days), date);
     }
     for invalid in [

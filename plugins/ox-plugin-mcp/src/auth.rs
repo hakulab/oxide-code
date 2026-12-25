@@ -854,31 +854,42 @@ mod tests {
         assert!(matches!(err, StreamableHttpError::AuthRequired(_)));
 
         // OAuth provider: persistent 401 after refresh maps to StreamableHttpError::AuthRequired.
+        let base_uri = server.uri();
         let key = token_store_key(&uri, None);
         store
             .save(
                 &key,
                 StoredToken {
                     access_token: "stale-oauth-tok".to_owned(),
-                    refresh_token: None,
+                    refresh_token: Some("refresh-tok-1".to_owned()),
                     expires_at: None,
                     ttl_secs: None,
-                    client_id: None,
+                    client_id: Some("oauth-client".to_owned()),
                     client_secret: None,
-                    token_endpoint: None,
+                    token_endpoint: Some(format!("{base_uri}/token")),
                     scopes: None,
                 },
             )
             .await
             .expect("save oauth token");
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "refreshed-oauth-tok",
+                "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
         Mock::given(method("DELETE"))
             .and(path("/mcp-oauth-401"))
             .respond_with(ResponseTemplate::new(401))
+            .expect(2)
             .mount(&server)
             .await;
         let err = oauth_client
             .delete_session(
-                Arc::from(format!("{}/mcp-oauth-401", server.uri())),
+                Arc::from(format!("{base_uri}/mcp-oauth-401")),
                 Arc::from("session-1"),
                 None,
                 HashMap::new(),

@@ -16,15 +16,35 @@ mod server;
 pub(crate) mod test_support;
 mod view;
 
-pub use db::{
-    CostCoverage, DailyActivity, DailyTrendPoint, ModelUsageSummary, StatsDbError, StatsRange,
-    StatsReport, StatsStore, ToolEvent, ToolUsageSummary, UsageEvent, UsageSummary,
-    default_stats_db_path, query_stats_report,
+use std::path::{Path, PathBuf};
+
+pub use self::db::{
+    CURRENT_SCHEMA_VERSION, CostCoverage, DailyActivity, DailyTrendPoint, ModelUsageSummary,
+    StatsDbError, StatsRange, StatsReport, StatsStore, ToolEvent, ToolUsageSummary, UsageEvent,
+    UsageSummary, default_stats_db_path, query_stats_report,
 };
-pub use html::{default_report_dir, render_html_report};
-pub use report::format_usage_markdown;
-pub use server::serve;
-pub use view::{
+pub use self::html::{default_report_dir, render_html_report};
+pub use self::report::format_usage_markdown;
+pub use self::server::serve;
+pub use self::view::{
     RenderContext, SessionContextSnapshot, StatsTheme, StatsView, ViewFilter, ViewTab,
     build_stats_view,
 };
+
+pub(crate) fn resolve_override_path(
+    config_path: Option<&Path>,
+    env_var: &str,
+    default_path: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(path) = config_path
+        && !path.as_os_str().is_empty()
+    {
+        return Some(path.to_path_buf());
+    }
+    if let Some(env_path) = std::env::var_os(env_var)
+        && !env_path.is_empty()
+    {
+        return Some(PathBuf::from(env_path));
+    }
+    default_path()
+}

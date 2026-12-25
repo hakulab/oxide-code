@@ -85,11 +85,10 @@ pub(crate) fn compute_cache_hit_pct(
     }
 }
 
-pub(crate) fn parse_ymd(ymd: &str) -> Option<(i64, u32)> {
+pub(super) fn parse_ymd(ymd: &str) -> Option<i64> {
     let parsed: Date = ymd.parse().ok()?;
     let days = i64::from(parsed.since(EPOCH_DATE).ok()?.get_days());
-    let month = u32::try_from(parsed.month()).ok()?;
-    Some((days, month))
+    Some(days)
 }
 
 #[expect(
@@ -303,7 +302,7 @@ fn query_daily_activity(
         {
             peak_day = Some((day_str.clone(), range_tokens));
         }
-        if let Some((epoch_day, _)) = parse_ymd(&day_str) {
+        if let Some(epoch_day) = parse_ymd(&day_str) {
             tokens_by_day.insert(epoch_day, all_tokens);
             if all_tokens > 0 {
                 active_days.push(epoch_day);
@@ -311,7 +310,7 @@ fn query_daily_activity(
         }
     }
 
-    let Some((today_epoch, _)) = parse_ymd(&today_str) else {
+    let Some(today_epoch) = parse_ymd(&today_str) else {
         return Ok((Vec::new(), 0, 0, peak_day));
     };
     let (current_streak, longest_streak) = compute_streaks(&active_days, today_epoch);

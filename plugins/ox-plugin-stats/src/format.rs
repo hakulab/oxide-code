@@ -131,29 +131,15 @@ fn format_count(count: u64, singular: &str, plural: &str) -> String {
 }
 
 pub(crate) fn format_display_timestamp(now_ms: i64) -> String {
-    let dt = timestamp_to_datetime(now_ms);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-        dt.year(),
-        dt.month(),
-        dt.day(),
-        dt.hour(),
-        dt.minute(),
-        dt.second()
-    )
+    timestamp_to_datetime(now_ms)
+        .strftime("%Y-%m-%d %H:%M:%S UTC")
+        .to_string()
 }
 
 pub(crate) fn format_filename_timestamp(now_ms: i64) -> String {
-    let dt = timestamp_to_datetime(now_ms);
-    format!(
-        "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        dt.year(),
-        dt.month(),
-        dt.day(),
-        dt.hour(),
-        dt.minute(),
-        dt.second()
-    )
+    timestamp_to_datetime(now_ms)
+        .strftime("%Y%m%d-%H%M%S")
+        .to_string()
 }
 
 fn timestamp_to_datetime(now_ms: i64) -> jiff::civil::DateTime {

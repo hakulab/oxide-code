@@ -1,11 +1,10 @@
 //! Tool-specific presentation builders backed by [`ox_protocol::display`].
 
-use similar::{ChangeTag, DiffTag, TextDiff};
-
 pub(crate) use ox_protocol::display::{
     DisplayBlock, DisplayField, MAX_DIFF_TEXT_BYTES, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES,
     ToolDisplay, lang_from_path, sanitize_single_line, truncate_display_text,
 };
+use similar::{ChangeTag, DiffTag, TextDiff};
 
 const DIFF_CONTEXT_LINES: usize = 3;
 

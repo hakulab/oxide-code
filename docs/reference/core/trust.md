@@ -16,6 +16,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **Agent profiles**: Project-local TOML and Markdown profiles under `.ox/profiles/` (see [Configuration] and [Subagents]).
 - **Plugin prompt sections**: Plugins receive `trusted` in `prompt/sections` requests so external plugins can gate workspace-local resources (see [Plugin Methods]).
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).
+- **Compaction prompts**: Project-local `.ox/prompts/compact.md` and relative `[compaction].prompt_file` paths resolved against `cwd` (see [Compaction]).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models]).
 - **Guard rules**: `.ox/guard.toml` discovered for `ox-plugin-guard` auto-enablement (see [Guard Plugin]).
 - **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin]).
@@ -54,6 +55,7 @@ trusted_roots = [
 - **Tool execution permissions**: Workspace trust gates project-local configuration discovery, while the unified permission gate handles per-call tool authorization separately (see [Permissions]).
 
 [CLI]: cli.md
+[Compaction]: compaction.md
 [Configuration]: configuration.md#profiles
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md

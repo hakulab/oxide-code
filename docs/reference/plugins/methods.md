@@ -432,7 +432,7 @@ Response:
   "jsonrpc": "2.0",
   "id": 10,
   "result": {
-    "cancelled": true // false when no active task matches `task_id`
+    "cancelled": true // false when no active task matches `task_id` (or `session_id`, when provided)
   }
 }
 ```
