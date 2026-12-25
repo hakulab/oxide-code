@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{HostCallback, PluginConfig, PluginError};
-use crate::cancelled_or_pending;
+use crate::{cancelled_or_pending, sleep_or_pending};
 
 const MAX_CANCELLED_IDS: usize = 1024;
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
@@ -319,8 +319,9 @@ impl PluginTransport {
                         self.spawn_detach_request(detach_id, call.id);
                     }
                 }
-                timeout_ms = &mut timeout => {
+                elapsed = &mut timeout => {
                     guard.cancel_now();
+                    let timeout_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
                     break Err(PluginError::Timeout(timeout_ms));
                 }
             }
@@ -720,16 +721,6 @@ fn frame_message<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, serde_js
     let mut bytes = serde_json::to_vec(payload)?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-
-async fn sleep_or_pending(timeout: Option<Duration>) -> u64 {
-    match timeout {
-        Some(duration) => {
-            tokio::time::sleep(duration).await;
-            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-        }
-        None => std::future::pending().await,
-    }
 }
 
 async fn forward_stderr_lines<R>(stderr: R, name: String, tail: StderrTail)

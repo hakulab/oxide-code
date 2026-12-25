@@ -10,19 +10,22 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::*;
+use crate::agent::{Agent, AgentConfig};
 use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::ContentBlock;
 use crate::permissions::SessionMode;
+use crate::plugin::{PluginManager, PluginManifest};
 use crate::session::{SessionArchiveFilter, SessionStore};
 use crate::subagent::tests::test_target;
 use crate::subagent::{ConfigModelResolver, ModelResolution, SpawnContext};
 use crate::test_support::{
-    RoutingWire, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, command_hook,
-    error_turn, find_tool_result, mock_hook_command, text_turn_with_usage, tool_call_turn,
+    RoutingWire, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, StubTool, TEST_MODEL,
+    TEST_MODEL_ALT, command_hook, error_turn, events_turn, find_tool_result, mock_hook_command,
+    test_manifest, text_turn_with_usage, tool_call_turn,
 };
-use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
+use crate::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolContext, ToolRegistry};
 
 #[tokio::test]
 async fn teammates_exchange_messages_and_wake_idle_peer() {
@@ -1334,6 +1337,13 @@ fn subagent_notification_summaries_extract_json_errors_and_fall_back_safely() {
         "API error 429: Rate limit exceeded"
     );
     assert_eq!(
+        super::summarize_subagent_error(indoc! {r#"
+            provider returned HTTP 400: {"error":{"message":"unknown model: raw-fast-wire-id","details":"extra"}}
+            Note: `raw-fast-wire-id` is not a configured `[models.<key>]` alias, so it was sent as a raw wire model ID."#
+        }),
+        "provider returned HTTP 400: unknown model: raw-fast-wire-id"
+    );
+    assert_eq!(
         super::summarize_subagent_error(r#"{"message":"bad gateway"}"#),
         "bad gateway"
     );
@@ -1355,4 +1365,350 @@ fn subagent_notification_summaries_extract_json_errors_and_fall_back_safely() {
         super::summarize_subagent_completion("", ""),
         "completed with no text output"
     );
+}
+
+#[tokio::test]
+async fn promoted_foreground_subagent_persists_wire_model_id_for_cataloged_model() {
+    struct CatalogedResolver {
+        wire: Arc<dyn Wire>,
+        wire_model: String,
+        display_name: String,
+    }
+
+    impl crate::subagent::ModelResolver for CatalogedResolver {
+        fn resolve(
+            &self,
+            _profile: Option<&str>,
+            _model: Option<&str>,
+            _reasoning_effort: Option<crate::client::ReasoningEffort>,
+        ) -> Result<crate::subagent::ResolvedModelTarget, SpawnError> {
+            let mut target = test_target(
+                &self.wire,
+                &self.wire_model,
+                "openai",
+                ModelResolution::Inherited,
+            );
+            target.display_name = Some(self.display_name.clone());
+            Ok(target)
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let wire: Arc<dyn Wire> = Arc::new(PromoteGatedWire {
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    });
+
+    let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store))
+        .with_model_resolver(Arc::new(CatalogedResolver {
+            wire: Arc::clone(&wire),
+            wire_model: TEST_MODEL_ALT.to_owned(),
+            display_name: "Friendly Display Name".to_owned(),
+        }));
+    let team = TeamHandle::new(spawner);
+
+    let mut handle = team
+        .spawn_foreground(
+            TeamSpawnOptions {
+                name: Some("worker".into()),
+                description: Some("Audit".into()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("Check catalog model", dir.path()),
+            None,
+        )
+        .expect("spawn foreground");
+    assert_eq!(handle.model(), "Friendly Display Name");
+
+    started.notified().await;
+    let PromoteOutcome::Promoted {
+        session_id: Some(session_id),
+        ..
+    } = handle.promote_to_background(None)
+    else {
+        panic!("expected promotion with created session_id");
+    };
+    gate.notify_one();
+
+    let done = wait_for_snapshot(&team, "worker", |s| s.state == TeammateState::Completed).await;
+    assert_eq!(done.model, "Friendly Display Name");
+
+    let record = lock_unpoisoned(&store)
+        .get_session(&session_id)
+        .expect("read promoted child session")
+        .expect("promoted child session must exist");
+    assert_eq!(record.model, TEST_MODEL_ALT);
+
+    _ = team.shutdown().await;
+}
+
+#[tokio::test]
+async fn team_fork_with_persist_new_persists_across_oneshot_persistent_and_promoted_runs() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+    lock_unpoisoned(&store)
+        .create_session(
+            "parent-session",
+            "Parent",
+            TEST_MODEL,
+            &dir.path().to_string_lossy(),
+        )
+        .expect("create parent session");
+
+    let fork_history = vec![
+        Message::user("parent question"),
+        Message::assistant("parent answer"),
+    ];
+
+    assert_forked_oneshot_persists(dir.path(), &store, fork_history.clone()).await;
+    assert_forked_persistent_persists(dir.path(), &store, fork_history.clone()).await;
+    assert_forked_persistent_compacted_followup_persists(dir.path(), &store, fork_history.clone())
+        .await;
+    assert_forked_promoted_persists(dir.path(), &store, fork_history).await;
+}
+
+async fn assert_forked_oneshot_persists(
+    cwd: &std::path::Path,
+    store: &Arc<Mutex<SessionStore>>,
+    fork_history: Vec<Message>,
+) {
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "oneshot reply",
+        5,
+        3,
+    )]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(store));
+    let team = TeamHandle::new(spawner);
+
+    let mut spec = SpawnSpec::new("oneshot prompt", cwd);
+    spec.context = SpawnContext::Fork(fork_history);
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("parent-session".into()),
+        title: Some("Forked oneshot".into()),
+    };
+    team.spawn_agent(
+        TeamSpawnOptions {
+            name: Some("oneshot".into()),
+            ..TeamSpawnOptions::default()
+        },
+        spec,
+    )
+    .expect("spawn forked oneshot");
+
+    let snap = wait_for_snapshot(&team, "oneshot", |s| s.state == TeammateState::Completed).await;
+    let sid = snap.session_id.expect("oneshot session id");
+    let msgs = lock_unpoisoned(store)
+        .load_hydrated_active_messages(&sid)
+        .expect("load oneshot messages");
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0], Message::user("oneshot prompt"));
+    assert_eq!(msgs[1], Message::assistant("oneshot reply"));
+    _ = team.shutdown().await;
+}
+
+async fn assert_forked_persistent_persists(
+    cwd: &std::path::Path,
+    store: &Arc<Mutex<SessionStore>>,
+    fork_history: Vec<Message>,
+) {
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("turn 1 reply", 5, 3),
+        text_turn_with_usage("turn 2 reply", 6, 4),
+    ]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(store));
+    let team = TeamHandle::new(spawner);
+
+    let mut spec = SpawnSpec::new("persistent turn 1", cwd);
+    spec.context = SpawnContext::Fork(fork_history);
+    spec.lifecycle = SpawnLifecycle::Persistent;
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("parent-session".into()),
+        title: Some("Forked persistent".into()),
+    };
+    team.spawn_agent(
+        TeamSpawnOptions {
+            name: Some("worker".into()),
+            ..TeamSpawnOptions::default()
+        },
+        spec,
+    )
+    .expect("spawn forked persistent");
+
+    let turn1 = wait_for_snapshot(&team, "worker", |s| {
+        s.state == TeammateState::Waiting && s.turns == 1
+    })
+    .await;
+    let sid = turn1.session_id.expect("persistent session id");
+    team.mailbox()
+        .send("lead", "worker", "persistent turn 2")
+        .expect("send turn 2 message");
+    _ = wait_for_snapshot(&team, "worker", |s| {
+        s.state == TeammateState::Waiting && s.turns == 2
+    })
+    .await;
+
+    let msgs = lock_unpoisoned(store)
+        .load_hydrated_active_messages(&sid)
+        .expect("load persistent messages");
+    assert_eq!(msgs.len(), 4);
+    assert_eq!(msgs[0], Message::user("persistent turn 1"));
+    assert_eq!(msgs[1], Message::assistant("turn 1 reply"));
+    assert_eq!(msgs[3], Message::assistant("turn 2 reply"));
+    _ = team.shutdown().await;
+}
+
+async fn assert_forked_persistent_compacted_followup_persists(
+    cwd: &std::path::Path,
+    store: &Arc<Mutex<SessionStore>>,
+    fork_history: Vec<Message>,
+) {
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", |_| {
+            ScriptedReply::Result(json!({ "summary": "## Goal\nCompacted fork summary" }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
+
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::ToolCall {
+                id: "call_read".into(),
+                name: "read".into(),
+                arguments: json!({}),
+                thought_signature: None,
+            },
+            ResponseEvent::Usage(Usage {
+                input_tokens: 9_000,
+                output_tokens: 20,
+                ..Usage::default()
+            }),
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn_with_usage("compacted turn 1 reply", 100, 10),
+        text_turn_with_usage("post-compaction turn 2 reply", 120, 12),
+    ]));
+
+    let mut parent_cfg = AgentConfig::new(TEST_MODEL);
+    parent_cfg.context_window = Some(10_000);
+    parent_cfg.compaction.enabled = true;
+    parent_cfg.compaction.auto_compact_pct = 80;
+    parent_cfg.compaction.reserve_tokens = 1_000;
+    parent_cfg.compaction.keep_recent_tokens = 0;
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(StubTool::new("read").read_only()));
+
+    let parent = Agent::new(wire, Arc::new(tools), ToolContext::new(cwd), parent_cfg)
+        .with_plugins(plugins)
+        .with_session(Arc::clone(store), "parent-session");
+
+    let team = TeamHandle::new(AgentSpawner::from_agent(&parent));
+    let mut spec = SpawnSpec::new("compactable fork turn 1", cwd);
+    spec.context = SpawnContext::Fork(fork_history);
+    spec.lifecycle = SpawnLifecycle::Persistent;
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("parent-session".into()),
+        title: Some("Forked compacted".into()),
+    };
+    team.spawn_agent(
+        TeamSpawnOptions {
+            name: Some("compacted-worker".into()),
+            ..TeamSpawnOptions::default()
+        },
+        spec,
+    )
+    .expect("spawn compacted forked persistent");
+
+    let turn1 = wait_for_snapshot(&team, "compacted-worker", |s| {
+        s.state == TeammateState::Waiting && s.turns >= 2
+    })
+    .await;
+    let sid = turn1.session_id.expect("compacted session id");
+    let turns_after_t1 = turn1.turns;
+
+    team.mailbox()
+        .send("lead", "compacted-worker", "post-compaction turn 2")
+        .expect("send post-compaction follow-up");
+    _ = wait_for_snapshot(&team, "compacted-worker", |s| {
+        s.state == TeammateState::Waiting && s.turns > turns_after_t1
+    })
+    .await;
+
+    let msgs = lock_unpoisoned(store)
+        .load_hydrated_active_messages(&sid)
+        .expect("load compacted persistent messages");
+    assert!(
+        msgs.iter().any(|m| {
+            m.content.iter().any(|b| {
+                matches!(b, ContentBlock::Text { text } if text.contains("Compacted fork summary"))
+            })
+        }),
+        "expected compaction summary in active history: {msgs:?}"
+    );
+    assert_eq!(
+        msgs.last(),
+        Some(&Message::assistant("post-compaction turn 2 reply"))
+    );
+    _ = team.shutdown().await;
+}
+
+async fn assert_forked_promoted_persists(
+    cwd: &std::path::Path,
+    store: &Arc<Mutex<SessionStore>>,
+    fork_history: Vec<Message>,
+) {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let wire: Arc<dyn Wire> = Arc::new(PromoteGatedWire {
+        started: Arc::clone(&started),
+        gate: Arc::clone(&gate),
+    });
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(store));
+    let team = TeamHandle::new(spawner);
+
+    let mut spec = SpawnSpec::new("promoted fork prompt", cwd);
+    spec.context = SpawnContext::Fork(fork_history);
+    let mut handle = team
+        .spawn_foreground(
+            TeamSpawnOptions {
+                name: Some("promoted".into()),
+                description: Some("Forked fg".into()),
+                ..TeamSpawnOptions::default()
+            },
+            spec,
+            None,
+        )
+        .expect("spawn forked foreground");
+    started.notified().await;
+    let PromoteOutcome::Promoted {
+        session_id: Some(sid),
+        ..
+    } = handle.promote_to_background(None)
+    else {
+        panic!("expected promoted session id");
+    };
+    gate.notify_one();
+    _ = wait_for_snapshot(&team, "promoted", |s| s.state == TeammateState::Completed).await;
+
+    let msgs = lock_unpoisoned(store)
+        .load_hydrated_active_messages(&sid)
+        .expect("load promoted messages");
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0], Message::user("promoted fork prompt"));
+    assert_eq!(msgs[1], Message::assistant("working... done!"));
+    _ = team.shutdown().await;
 }

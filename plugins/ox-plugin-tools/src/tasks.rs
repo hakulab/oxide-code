@@ -26,7 +26,7 @@ use self::runner::{BackgroundTaskRun, emit_notification, emit_task_output, run_b
 pub(crate) use self::tools::{execute_output, execute_stop, output_spec, stop_spec};
 use crate::bash::{MAX_SPILL_BYTES, StreamCapture, build_bash_command};
 use crate::sandbox::DenialDetector;
-use crate::{BoundedLogWriter, SandboxRuntime, ToolError, sanitize_single_line};
+use crate::{BoundedLogWriter, SandboxRuntime, ToolError, push_tail_bytes, sanitize_single_line};
 
 /// Maximum number of concurrently running background bash tasks.
 pub(crate) const MAX_CONCURRENT_TASKS: usize = 16;
@@ -222,8 +222,15 @@ impl BackgroundTaskStore {
             MAX_SPILL_BYTES,
         )));
 
-        let mut stdout_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES, req.sandbox.is_some());
-        let mut stderr_tail = TailRingBuffer::new(TAIL_BUFFER_BYTES, req.sandbox.is_some());
+        let sandboxed = req.sandbox.is_some();
+        let mut stdout_tail = TailRingBuffer::new(
+            TAIL_BUFFER_BYTES,
+            sandboxed && req.stdout_capture.denial.is_none(),
+        );
+        let mut stderr_tail = TailRingBuffer::new(
+            TAIL_BUFFER_BYTES,
+            sandboxed && req.stderr_capture.denial.is_none(),
+        );
         let mut log_capped = false;
 
         let initial_stdout = seed_stream_capture(
@@ -240,6 +247,12 @@ impl BackgroundTaskStore {
             &mut log_capped,
         )
         .await;
+        if let Some(denial) = req.stdout_capture.denial {
+            stdout_tail.attach_denial(denial);
+        }
+        if let Some(denial) = req.stderr_capture.denial {
+            stderr_tail.attach_denial(denial);
+        }
         log_writer.lock().await.flush().await;
 
         Ok(self.register_process(
@@ -597,6 +610,10 @@ impl TailRingBuffer {
         }
     }
 
+    fn attach_denial(&mut self, denial: DenialDetector) {
+        self.denial = Some(denial);
+    }
+
     fn push(&mut self, data: &[u8]) {
         if data.is_empty() {
             return;
@@ -604,20 +621,9 @@ impl TailRingBuffer {
         if let Some(denial) = &mut self.denial {
             denial.observe(data);
         }
-        if data.len() >= self.max_bytes {
-            if !self.buf.is_empty() || data.len() > self.max_bytes {
-                self.truncated = true;
-            }
-            self.buf.clear();
-            self.buf.extend(&data[data.len() - self.max_bytes..]);
-            return;
-        }
-        let overflow = (self.buf.len() + data.len()).saturating_sub(self.max_bytes);
-        if overflow > 0 {
-            self.buf.drain(..overflow);
+        if push_tail_bytes(&mut self.buf, data, self.max_bytes) {
             self.truncated = true;
         }
-        self.buf.extend(data);
     }
 
     fn saw_denial(&self) -> bool {

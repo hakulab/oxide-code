@@ -30,6 +30,7 @@ pub mod trust;
 
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
@@ -56,6 +57,17 @@ pub(crate) fn escape_xml_attr(value: &str) -> String {
 pub(crate) async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
     match cancel {
         Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Sleeps for `duration` and returns it, or pends forever when no duration is provided.
+pub(crate) async fn sleep_or_pending(duration: Option<Duration>) -> Duration {
+    match duration {
+        Some(duration) => {
+            tokio::time::sleep(duration).await;
+            duration
+        }
         None => std::future::pending().await,
     }
 }

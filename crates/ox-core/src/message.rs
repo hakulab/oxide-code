@@ -177,7 +177,7 @@ pub enum BackgroundNotification {
 
 /// Host-tracked display metadata for rendering a [`Message`] in frontends without altering the
 /// wire content sent to model providers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MessageDisplay {
     /// Raw user prompt blocks preserved before inline skill expansion.
@@ -190,6 +190,44 @@ pub enum MessageDisplay {
         /// Ordered background notifications carried by this message.
         notifications: Vec<BackgroundNotification>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum MessageDisplayWire {
+    UserPrompt {
+        content: Vec<ContentBlock>,
+    },
+    BackgroundNotifications {
+        notifications: Vec<BackgroundNotification>,
+    },
+    /// Legacy tag persisted before background subagent and task notifications were unified.
+    SubagentNotifications {
+        notifications: Vec<SubagentNotification>,
+    },
+}
+
+impl<'de> Deserialize<'de> for MessageDisplay {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = MessageDisplayWire::deserialize(deserializer)?;
+        Ok(match wire {
+            MessageDisplayWire::UserPrompt { content } => Self::UserPrompt { content },
+            MessageDisplayWire::BackgroundNotifications { notifications } => {
+                Self::BackgroundNotifications { notifications }
+            }
+            MessageDisplayWire::SubagentNotifications { notifications } => {
+                Self::BackgroundNotifications {
+                    notifications: notifications
+                        .into_iter()
+                        .map(BackgroundNotification::Subagent)
+                        .collect(),
+                }
+            }
+        })
+    }
 }
 
 impl MessageDisplay {

@@ -286,6 +286,7 @@ fn cancelled_bash_drops_spill_files_instead_of_leaking() {
             path: tmp.into_temp_path(),
             capped: false,
         }),
+        denial: None,
     };
 
     let output = build_tool_output(
@@ -615,6 +616,7 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: b"touch: /outside/file: Operation not permitted\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         Termination::Exited(1),
         Some(&runtime),
@@ -640,11 +642,13 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: vec![b'a'; MAX_OUTPUT_BYTES + 128],
             truncated: true,
             spill: None,
+            denial: None,
         },
         StreamCapture {
             bytes: b"Permission denied\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         Termination::Exited(1),
         Some(&runtime),
@@ -664,6 +668,7 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: b"Permission denied\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         Termination::Exited(1),
         None,
@@ -686,6 +691,7 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
             bytes: b"Permission denied\n".to_vec(),
             truncated: false,
             spill: None,
+            denial: None,
         },
         StreamCapture::default(),
         Termination::Exited(0),
@@ -693,6 +699,60 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
     );
     assert!(!succeeded.is_error);
     assert!(!succeeded.content.contains("[sandbox:"));
+}
+
+#[tokio::test]
+async fn foreground_readers_stream_denial_detector_past_tail_window() {
+    let dir = bash_fixture_dir();
+    let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
+    let runtime = SandboxRuntime::new(
+        SandboxSpec {
+            workdir: canonical_root.clone(),
+            writable_roots: vec![canonical_root],
+            read_only_subpaths: Vec::new(),
+            deny_read_paths: Vec::new(),
+            allow_network: true,
+            enforce_file_tools: true,
+            linux_backend: LinuxSandboxBackend::Auto,
+        },
+        None,
+    );
+
+    let mut cmd = build_bash_command(
+        "printf 'Permission ' >&2; sh command.sh permission-denied",
+        dir.path(),
+        None,
+        None,
+    )
+    .expect("build cmd");
+    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+    let mut readers = super::capture::ForegroundReaders::spawn(&mut child, true);
+    let status = readers.wait_for_exit(&mut child).await.expect("wait exit");
+    let (stdout_capture, mut stderr_capture) = readers.take_captures().expect("take captures");
+    assert!(
+        stderr_capture.truncated,
+        "fixture stderr should exceed MAX_OUTPUT_BYTES"
+    );
+    assert!(
+        !String::from_utf8_lossy(&stderr_capture.bytes).contains("Permission denied"),
+        "denial line should have rolled out of 64 KiB tail window"
+    );
+    // Drop spill file before build_tool_output so no temp log is left in /tmp.
+    stderr_capture.spill = None;
+
+    let output = build_tool_output(
+        "sh command.sh permission-denied",
+        stdout_capture,
+        stderr_capture,
+        Termination::from_exit_status(status),
+        Some(&runtime),
+    );
+    assert!(output.is_error);
+    assert!(
+        output.content.contains("[sandbox: Command ran inside the "),
+        "foreground streaming detector should preserve sandbox hint past 64 KiB: {}",
+        output.content
+    );
 }
 
 async fn wait_for_marker(path: &Path) {

@@ -368,23 +368,31 @@ const fn resolve_max_list_pages(max_list_pages: Option<usize>) -> usize {
     }
 }
 
-impl McpConfig {
-    /// Parses a JSON overlay and merges any explicitly set fields and server definitions onto
-    /// `self` without overwriting `defer_tools` when omitted from the overlay.
-    pub fn merge_json_overlay(&mut self, raw: &str) -> Result<(), ConfigError> {
-        #[derive(Deserialize)]
-        struct JsonOverlay {
-            defer_tools: Option<bool>,
-            timeout_ms: Option<u64>,
-            startup_timeout_ms: Option<u64>,
-            max_list_pages: Option<usize>,
-            #[serde(default, alias = "mcpServers")]
-            servers: BTreeMap<String, McpServerConfig>,
-        }
+/// Partial MCP configuration overlay used for JSON file overlays and inline `initialize` config.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct McpConfigOverlay {
+    defer_tools: Option<bool>,
+    timeout_ms: Option<u64>,
+    startup_timeout_ms: Option<u64>,
+    max_list_pages: Option<usize>,
+    #[serde(default, alias = "mcpServers")]
+    servers: BTreeMap<String, McpServerConfig>,
+}
 
-        let overlay: JsonOverlay = serde_json::from_str(raw).map_err(|err| {
-            ConfigError::ParseJson(redact_serde_string_literals(&err.to_string()))
-        })?;
+impl McpConfigOverlay {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.defer_tools.is_none()
+            && self.timeout_ms.is_none()
+            && self.startup_timeout_ms.is_none()
+            && self.max_list_pages.is_none()
+            && self.servers.is_empty()
+    }
+}
+
+impl McpConfig {
+    /// Validates and merges `overlay` onto `self` without overwriting fields omitted from the
+    /// overlay.
+    pub(crate) fn apply_overlay(&mut self, overlay: McpConfigOverlay) -> Result<(), ConfigError> {
         let candidate = Self {
             defer_tools: overlay.defer_tools.unwrap_or(self.defer_tools),
             timeout_ms: overlay.timeout_ms.or(self.timeout_ms),
@@ -399,6 +407,15 @@ impl McpConfig {
         self.max_list_pages = candidate.max_list_pages;
         self.servers.extend(candidate.servers);
         Ok(())
+    }
+
+    /// Parses a JSON overlay and merges any explicitly set fields and server definitions onto
+    /// `self` without overwriting `defer_tools` when omitted from the overlay.
+    pub fn merge_json_overlay(&mut self, raw: &str) -> Result<(), ConfigError> {
+        let overlay: McpConfigOverlay = serde_json::from_str(raw).map_err(|err| {
+            ConfigError::ParseJson(redact_serde_string_literals(&err.to_string()))
+        })?;
+        self.apply_overlay(overlay)
     }
 
     /// Loads configuration from a JSON or TOML file based on extension, falling back to content.

@@ -131,6 +131,7 @@ pub enum PromoteOutcome {
 pub struct ForegroundSubagentHandle {
     name: String,
     model: String,
+    wire_model: String,
     cancel: CancellationToken,
     agents: Arc<Mutex<BTreeMap<String, AgentEntry>>>,
     event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
@@ -204,7 +205,7 @@ impl ForegroundSubagentHandle {
             };
             match self
                 .spawner
-                .resolve_session_id(&persistence, prompt, &self.model, cwd)
+                .resolve_session_id(&persistence, prompt, &self.wire_model, cwd)
             {
                 Ok(id) => id,
                 Err(err) => {
@@ -406,6 +407,7 @@ impl TeamHandle {
         let handle = ForegroundSubagentHandle {
             name: prepared.name.clone(),
             model: prepared.initial_run.model.clone(),
+            wire_model: prepared.agent.wire_model().to_owned(),
             cancel: prepared.cancel.clone(),
             agents: Arc::clone(&self.agents),
             event_tx: self.event_tx.clone(),
@@ -900,11 +902,19 @@ async fn run_agent_loop(
     mut ctx: AgentTaskContext,
     mut agent: Agent,
     mut current_run: SpawnRun,
-    mut prefix_len: usize,
+    prefix_len: usize,
     mut cancelled_messages: Arc<Mutex<Option<Vec<Message>>>>,
     progress: Option<ToolProgressSink>,
 ) {
     let initial_session_id = current_run.session_id.clone();
+    let is_new_session = matches!(
+        ctx.base_spec.persistence,
+        SpawnPersistence::PersistNew { .. }
+    ) || ctx.foreground.is_some();
+    let mut prefix = PersistPrefix {
+        len: prefix_len,
+        unpersisted: if is_new_session { prefix_len } else { 0 },
+    };
     let mut progress_tracker = progress.map(SubagentProgressTracker::started);
     let mut last_assistant_message: Option<String> = None;
     let mut total_turns = 0usize;
@@ -938,18 +948,19 @@ async fn run_agent_loop(
                 fallback_text,
                 ..
             } => {
-                if let Err(err) = ctx.spawner.persist_spawn_messages_with_compaction(
+                let text = match persist_completed_turn(
+                    &ctx,
                     session_id.as_deref(),
                     &messages,
-                    prefix_len,
+                    &mut prefix,
                     compacted,
+                    turns,
+                    fallback_text,
                 ) {
-                    let msg = err.to_string();
-                    break (TeammateState::Failed(msg.clone()), Some(Err(msg)));
-                }
+                    Ok(text) => text,
+                    Err(msg) => break (TeammateState::Failed(msg.clone()), Some(Err(msg))),
+                };
                 total_turns += turns;
-                add_turns(&ctx.agents, &ctx.name, turns);
-                let text = super::extract_final_assistant_text(&messages).unwrap_or(fallback_text);
                 if !text.is_empty() {
                     last_assistant_message = Some(text.clone());
                 }
@@ -959,13 +970,7 @@ async fn run_agent_loop(
                 messages,
                 compacted,
             } => {
-                flush_cancelled_messages(
-                    &ctx,
-                    session_id.as_deref(),
-                    &messages,
-                    prefix_len,
-                    compacted,
-                );
+                flush_cancelled_messages(&ctx, session_id.as_deref(), &messages, prefix, compacted);
                 break (cancelled_state(&ctx), None);
             }
             TurnOutcome::Failed(err) => {
@@ -984,7 +989,7 @@ async fn run_agent_loop(
         match next_persistent_run(&ctx, &mut agent, messages).await {
             Ok(Some((run, next_prefix, next_sink))) => {
                 current_run = run;
-                prefix_len = next_prefix;
+                prefix.len = next_prefix;
                 cancelled_messages = next_sink;
             }
             Ok(None) => break (cancelled_state(&ctx), None),
@@ -1008,17 +1013,51 @@ async fn run_agent_loop(
     .await;
 }
 
+#[derive(Clone, Copy)]
+struct PersistPrefix {
+    len: usize,
+    unpersisted: usize,
+}
+
+fn persist_completed_turn(
+    ctx: &AgentTaskContext,
+    session_id: Option<&str>,
+    messages: &[Message],
+    prefix: &mut PersistPrefix,
+    compacted: bool,
+    turns: usize,
+    fallback_text: String,
+) -> Result<String, String> {
+    ctx.spawner
+        .persist_spawn_messages_with_unpersisted_prefix(
+            session_id,
+            messages,
+            prefix.len,
+            prefix.unpersisted,
+            compacted,
+        )
+        .map_err(|err| err.to_string())?;
+    if compacted {
+        prefix.unpersisted = 0;
+    }
+    add_turns(&ctx.agents, &ctx.name, turns);
+    Ok(super::extract_final_assistant_text(messages).unwrap_or(fallback_text))
+}
+
 fn flush_cancelled_messages(
     ctx: &AgentTaskContext,
     session_id: Option<&str>,
     messages: &[Message],
-    prefix_len: usize,
+    prefix: PersistPrefix,
     compacted: bool,
 ) {
-    if let Err(err) = ctx
-        .spawner
-        .persist_spawn_messages_with_compaction(session_id, messages, prefix_len, compacted)
-    {
+    if let Err(err) = ctx.spawner.persist_spawn_messages_with_unpersisted_prefix(
+        session_id,
+        messages,
+        prefix.len,
+        prefix.unpersisted,
+        compacted,
+    ) {
         tracing::warn!(
             agent = %ctx.name,
             session_id = ?session_id,
@@ -1444,16 +1483,11 @@ fn summarize_subagent_completion(text: &str, description: &str) -> String {
 
 fn summarize_subagent_error(err: &str) -> String {
     if let Some(idx) = err.find('{')
-        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&err[idx..])
-        && let Some(message) = val
-            .get("error")
-            .and_then(|inner| inner.get("message"))
-            .or_else(|| val.get("message"))
-            .and_then(serde_json::Value::as_str)
+        && let Some(message) = crate::client::extract_json_error_message(&err[idx..])
     {
         let prefix = err[..idx].trim();
         let combined = if prefix.is_empty() {
-            message.to_owned()
+            message
         } else {
             format!("{prefix} {message}")
         };

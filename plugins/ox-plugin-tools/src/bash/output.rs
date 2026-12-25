@@ -7,6 +7,7 @@ use indoc::formatdoc;
 
 use super::capture::{SpillFile, SpillResult, StreamCapture};
 use crate::display::clamped_text_block;
+use crate::sandbox::DenialDetector;
 use crate::tasks::StartedTask;
 use crate::{
     DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, SandboxRuntime, TRUNCATION_NOTICE, ToolDisplay,
@@ -121,7 +122,21 @@ pub(super) fn build_tool_output(
     );
     let sandbox_hint = sandbox
         .filter(|_| termination.exited_unsuccessfully())
-        .and_then(|runtime| runtime.bash_failure_hint(&stdout, &stderr));
+        .and_then(|runtime| {
+            if stdout_capture.denial.is_some() || stderr_capture.denial.is_some() {
+                let denied = stdout_capture
+                    .denial
+                    .as_ref()
+                    .is_some_and(DenialDetector::matched)
+                    || stderr_capture
+                        .denial
+                        .as_ref()
+                        .is_some_and(DenialDetector::matched);
+                denied.then(|| runtime.bash_denial_hint())
+            } else {
+                runtime.bash_failure_hint(&stdout, &stderr)
+            }
+        });
     let sandbox_footer = sandbox_hint
         .as_deref()
         .map(|hint| format!("[sandbox: {hint}]"));

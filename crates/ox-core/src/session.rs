@@ -960,7 +960,7 @@ impl SessionStore {
             let role = role_from_str(&role_raw)?;
             let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
             let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
-            let display = decode_message_display(display_raw.as_deref())?;
+            let display = decode_message_display(&session_id, display_raw.as_deref());
             messages.push(StoredMessage {
                 id,
                 session_id,
@@ -1042,7 +1042,7 @@ impl SessionStore {
                 row.get::<_, Option<String>>(3)?,
             ))
         })?;
-        let mut messages = decode_message_rows(rows)?;
+        let mut messages = decode_message_rows(session_id, rows)?;
 
         messages.reverse();
         if let Some(record) = compaction
@@ -1271,11 +1271,22 @@ fn persist_message_display(
     Ok((Some(Box::new(persisted)), Some(json)))
 }
 
-fn decode_message_display(raw: Option<&str>) -> Result<Option<Box<MessageDisplay>>, SessionError> {
-    raw.map(serde_json::from_str)
-        .transpose()
-        .map(|opt| opt.map(Box::new))
-        .map_err(SessionError::from)
+pub(super) fn decode_message_display(
+    session_id: &str,
+    raw: Option<&str>,
+) -> Option<Box<MessageDisplay>> {
+    let raw = raw?;
+    match serde_json::from_str::<MessageDisplay>(raw) {
+        Ok(display) => Some(Box::new(display)),
+        Err(error) => {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %error,
+                "ignoring unrecognized persisted message display metadata"
+            );
+            None
+        }
+    }
 }
 
 fn load_active_history_conn(
@@ -1304,7 +1315,7 @@ fn load_active_history_conn(
             row.get::<_, Option<String>>(3)?,
         ))
     })?;
-    let tail = decode_message_rows(rows)?;
+    let tail = decode_message_rows(session_id, rows)?;
 
     match latest_compaction {
         Some(record) => {
@@ -1399,6 +1410,7 @@ fn format_concurrent_write_error(
 type RawMessageRow = (String, String, String, Option<String>);
 
 fn decode_message_rows(
+    session_id: &str,
     rows: impl Iterator<Item = rusqlite::Result<RawMessageRow>>,
 ) -> Result<Vec<Message>, SessionError> {
     let mut messages = Vec::new();
@@ -1407,7 +1419,7 @@ fn decode_message_rows(
         let role = role_from_str(&role_raw)?;
         let content: Vec<ContentBlock> = serde_json::from_str(&content_raw)?;
         let loaded_skills: Vec<String> = serde_json::from_str(&loaded_skills_raw)?;
-        let display = decode_message_display(display_raw.as_deref())?;
+        let display = decode_message_display(session_id, display_raw.as_deref());
         messages.push(Message {
             role,
             content,

@@ -566,6 +566,28 @@ impl AgentSpawner {
             .map_err(|err| SpawnError::SessionError(err.to_string()))
     }
 
+    pub(super) fn persist_spawn_messages_with_unpersisted_prefix(
+        &self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+        unpersisted_prefix_len: usize,
+        compacted: bool,
+    ) -> Result<(), SpawnError> {
+        let (to_persist, persisted_prefix_len) = if compacted || unpersisted_prefix_len == 0 {
+            (messages, prefix_len)
+        } else {
+            let skip = unpersisted_prefix_len.min(messages.len());
+            (&messages[skip..], prefix_len.saturating_sub(skip))
+        };
+        self.persist_spawn_messages_with_compaction(
+            session_id,
+            to_persist,
+            persisted_prefix_len,
+            compacted,
+        )
+    }
+
     fn persist_completed_spawn(
         &self,
         session_id: Option<&str>,
@@ -574,16 +596,12 @@ impl AgentSpawner {
         prefix_len: usize,
         compacted: bool,
     ) -> Result<(), SpawnError> {
-        let (to_persist, persisted_prefix_len) = if is_new_session && !compacted {
-            let skip = prefix_len.min(messages.len());
-            (&messages[skip..], 0)
-        } else {
-            (messages, prefix_len)
-        };
-        self.persist_spawn_messages_with_compaction(
+        let unpersisted_prefix_len = if is_new_session { prefix_len } else { 0 };
+        self.persist_spawn_messages_with_unpersisted_prefix(
             session_id,
-            to_persist,
-            persisted_prefix_len,
+            messages,
+            prefix_len,
+            unpersisted_prefix_len,
             compacted,
         )
     }

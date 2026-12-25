@@ -1125,3 +1125,45 @@ async fn http_error_formats_nested_source_cause_chain() {
         "expected nested .source() cause beyond `{plain}`, got `{wrapped}`"
     );
 }
+
+#[test]
+fn http_status_display_projects_json_error_message() {
+    let cases = [
+        (
+            "nested_error_message",
+            400,
+            json!({
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "model not found",
+                    "details": "x".repeat(4096),
+                }
+            })
+            .to_string(),
+            "provider returned HTTP 400: model not found",
+        ),
+        (
+            "top_level_message",
+            429,
+            r#"{"message":"rate limit exceeded","retry_after":30}"#.to_owned(),
+            "provider returned HTTP 429: rate limit exceeded",
+        ),
+        (
+            "array_wrapped_error_message",
+            400,
+            r#"[{"error":{"code":400,"message":"API key invalid"}}]"#.to_owned(),
+            "provider returned HTTP 400: API key invalid",
+        ),
+        (
+            "plain_text_fallback",
+            502,
+            "bad gateway".to_owned(),
+            "provider returned HTTP 502: bad gateway",
+        ),
+    ];
+
+    for (label, status, body, expected) in cases {
+        let err = ClientError::HttpStatus { status, body };
+        assert_eq!(err.to_string(), expected, "case `{label}`");
+    }
+}

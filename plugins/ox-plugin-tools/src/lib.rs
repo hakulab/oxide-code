@@ -17,6 +17,7 @@ mod tasks;
 mod test_support;
 mod write;
 
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -549,6 +550,26 @@ pub(crate) async fn commit_tracked_write(
     Ok((canonical, post_sha256))
 }
 
+/// Appends `data` into a bounded tail buffer capped at `max_bytes`, returning `true` when older
+/// bytes were evicted or dropped.
+pub(crate) fn push_tail_bytes(buf: &mut VecDeque<u8>, data: &[u8], max_bytes: usize) -> bool {
+    if data.is_empty() || max_bytes == 0 {
+        return false;
+    }
+    if data.len() >= max_bytes {
+        let truncated = !buf.is_empty() || data.len() > max_bytes;
+        buf.clear();
+        buf.extend(&data[data.len() - max_bytes..]);
+        return truncated;
+    }
+    let overflow = (buf.len() + data.len()).saturating_sub(max_bytes);
+    if overflow > 0 {
+        buf.drain(..overflow);
+    }
+    buf.extend(data);
+    overflow > 0
+}
+
 /// Buffered async log file writer enforcing a hard byte cap and tolerating I/O failures.
 pub(crate) struct BoundedLogWriter {
     writer: Option<BufWriter<tokio::fs::File>>,
@@ -599,6 +620,28 @@ impl BoundedLogWriter {
             self.capped = true;
         }
         self.capped
+    }
+
+    /// Writes `data` atomically only when the entire slice fits within the remaining byte budget,
+    /// without marking the writer capped or writing a partial slice.
+    pub(crate) async fn write_chunk_if_fits(&mut self, data: &[u8]) -> bool {
+        if self.failed || self.capped || data.is_empty() {
+            return false;
+        }
+        let remaining = self.max_bytes.saturating_sub(self.written);
+        if data.len() > remaining {
+            return false;
+        }
+        let Some(writer) = self.writer.as_mut() else {
+            return false;
+        };
+        if writer.write_all(data).await.is_err() {
+            self.writer = None;
+            self.failed = true;
+            return false;
+        }
+        self.written += data.len();
+        true
     }
 
     pub(crate) async fn flush(&mut self) {
@@ -772,5 +815,28 @@ mod tests {
             "unexpected error: {err:?}"
         );
         assert_eq!(fs::read_to_string(&existing).expect("read"), "original");
+    }
+
+    #[tokio::test]
+    async fn bounded_log_writer_write_chunk_if_fits_is_atomic_and_preserves_uncapped_state() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("bounded.log");
+        let file = tokio::fs::File::create(&path).await.expect("create log");
+        let mut writer = BoundedLogWriter::new(file, 10);
+
+        assert!(!writer.write_chunk(b"123456").await);
+        assert!(
+            !writer.write_chunk_if_fits("ééé".as_bytes()).await,
+            "6-byte UTF-8 footer must not be partially written into 4 remaining bytes"
+        );
+        assert!(
+            !writer.is_capped(),
+            "rejected write_chunk_if_fits must not mark writer capped"
+        );
+        assert!(writer.write_chunk_if_fits(b"7890").await);
+        assert!(!writer.is_capped());
+        assert!(writer.finish().await);
+
+        assert_eq!(fs::read_to_string(&path).expect("read log"), "1234567890");
     }
 }

@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use indoc::indoc;
 use rusqlite::{Transaction, TransactionBehavior, params};
 
-use super::{SessionError, SessionStore};
-use crate::message::{AttachmentSource, ContentBlock, MessageDisplay};
+use super::{SessionError, SessionStore, decode_message_display};
+use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite::{now_millis, sqlite_file_sizes};
 
 /// Retention criteria and safety guards for [`SessionStore::prune_sessions`].
@@ -329,9 +329,12 @@ fn find_orphan_blobs(
             if pruned_session_ids.contains(session_id.as_str()) {
                 continue;
             }
-            let display: MessageDisplay = serde_json::from_str(&display_json)?;
-            if let Some(blocks) = display.as_user_prompt() {
-                collect_blob_refs(blocks, &mut referenced);
+            if let Some(display) = decode_message_display(&session_id, Some(&display_json)) {
+                if let Some(blocks) = display.as_user_prompt() {
+                    collect_blob_refs(blocks, &mut referenced);
+                }
+            } else if let Ok(value) = serde_json::from_str::<serde_json::Value>(&display_json) {
+                collect_json_blob_refs(&value, &mut referenced);
             }
         }
     }
@@ -368,5 +371,26 @@ fn collect_blob_refs(blocks: &[ContentBlock], referenced: &mut HashSet<String>) 
         {
             referenced.insert(sha256.clone());
         }
+    }
+}
+
+fn collect_json_blob_refs(value: &serde_json::Value, referenced: &mut HashSet<String>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_blob_refs(item, referenced);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if map.get("kind").and_then(serde_json::Value::as_str) == Some("blob_ref")
+                && let Some(sha256) = map.get("sha256").and_then(serde_json::Value::as_str)
+            {
+                referenced.insert(sha256.to_owned());
+            }
+            for child in map.values() {
+                collect_json_blob_refs(child, referenced);
+            }
+        }
+        _ => {}
     }
 }

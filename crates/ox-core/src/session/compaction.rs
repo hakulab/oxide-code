@@ -231,7 +231,7 @@ impl SessionStore {
                 row.get::<_, Option<String>>(3)?,
             ))
         })?;
-        decode_message_rows(rows)
+        decode_message_rows(session_id, rows)
     }
 }
 

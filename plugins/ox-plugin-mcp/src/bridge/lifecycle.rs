@@ -8,7 +8,6 @@ use futures_util::future::join_all;
 use indoc::indoc;
 use ox_jsonrpc::parse_optional_params;
 use ox_protocol::display::sanitize_single_line;
-use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -16,23 +15,13 @@ use tokio_util::sync::CancellationToken;
 use super::commands::mcp_management_command;
 use super::{McpBridge, ServerFailure, warn_host_log};
 use crate::auth::token_store::TokenStore;
-use crate::config::{McpConfig, McpServerConfig, redact_serde_string_literals};
+use crate::config::{McpConfigOverlay, McpServerConfig, redact_serde_string_literals};
 use crate::mcp::{McpClient, McpError, format_stderr_suffix};
 use crate::protocol::{
     HostLogParams, InitializeParams, PluginCapabilities, PluginCommand, PluginManifest,
     PluginServiceState, PluginServiceStatus, PromptSection, RpcError, ToolDefinition,
     split_tool_name,
 };
-
-#[derive(Debug, Default, Deserialize)]
-struct InlineMcpConfig {
-    defer_tools: Option<bool>,
-    timeout_ms: Option<u64>,
-    startup_timeout_ms: Option<u64>,
-    max_list_pages: Option<usize>,
-    #[serde(default, alias = "mcpServers")]
-    servers: BTreeMap<String, McpServerConfig>,
-}
 
 struct ServerInitOutput {
     client: McpClient,
@@ -341,7 +330,7 @@ impl McpBridge {
     }
 
     pub(super) fn merge_initialize_config(&mut self, params: Value) -> Result<(), RpcError> {
-        let parsed: InitializeParams<Option<InlineMcpConfig>> =
+        let parsed: InitializeParams<Option<McpConfigOverlay>> =
             parse_optional_params("initialize", params).map_err(|mut err| {
                 err.message = redact_serde_string_literals(&err.message);
                 err
@@ -349,32 +338,12 @@ impl McpBridge {
         let Some(inline) = parsed.config else {
             return Ok(());
         };
-        if inline.defer_tools.is_none()
-            && inline.timeout_ms.is_none()
-            && inline.startup_timeout_ms.is_none()
-            && inline.max_list_pages.is_none()
-            && inline.servers.is_empty()
-        {
+        if inline.is_empty() {
             return Ok(());
         }
-
-        let candidate = McpConfig {
-            defer_tools: inline.defer_tools.unwrap_or(self.config.defer_tools),
-            timeout_ms: inline.timeout_ms.or(self.config.timeout_ms),
-            startup_timeout_ms: inline.startup_timeout_ms.or(self.config.startup_timeout_ms),
-            max_list_pages: inline.max_list_pages.or(self.config.max_list_pages),
-            servers: inline.servers,
-        };
-        candidate
-            .validate()
-            .map_err(|err| RpcError::invalid_params(format!("invalid initialize config: {err}")))?;
-
-        self.config.defer_tools = candidate.defer_tools;
-        self.config.timeout_ms = candidate.timeout_ms;
-        self.config.startup_timeout_ms = candidate.startup_timeout_ms;
-        self.config.max_list_pages = candidate.max_list_pages;
-        self.config.servers.extend(candidate.servers);
-        Ok(())
+        self.config
+            .apply_overlay(inline)
+            .map_err(|err| RpcError::invalid_params(format!("invalid initialize config: {err}")))
     }
 
     fn rebuild_tools(&mut self) {

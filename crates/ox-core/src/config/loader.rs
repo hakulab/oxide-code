@@ -450,11 +450,7 @@ fn load_layered_root(
     let mut resolved_explicit = Vec::with_capacity(user_package_roots.len());
     let mut explicit_canonical = BTreeSet::new();
     for raw_pkg_path in &user_package_roots {
-        let resolved = if raw_pkg_path.is_absolute() {
-            raw_pkg_path.clone()
-        } else {
-            root_dir.join(raw_pkg_path)
-        };
+        let resolved = root_dir.join(raw_pkg_path);
         let canonical = fs::canonicalize(&resolved).map_err(|source| ConfigError::ReadDir {
             path: resolved.clone(),
             source,

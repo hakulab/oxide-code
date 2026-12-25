@@ -28,6 +28,21 @@ const SANDBOX_ERROR_PATTERNS: &[&str] = &[
     "erofs",
 ];
 
+const fn max_pattern_bytes(patterns: &[&str]) -> usize {
+    let mut max = 1;
+    let mut idx = 0;
+    while idx < patterns.len() {
+        let len = patterns[idx].len();
+        if len > max {
+            max = len;
+        }
+        idx += 1;
+    }
+    max
+}
+
+const MAX_DENIAL_PATTERN_BYTES: usize = max_pattern_bytes(SANDBOX_ERROR_PATTERNS);
+
 /// Typed configuration payload delivered to `ox-plugin-tools` in `initialize.params.config`.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ToolsPluginConfig {
@@ -234,12 +249,10 @@ impl DenialDetector {
         self.overlap.extend_from_slice(chunk);
         self.matched = looks_like_sandbox_denial(&String::from_utf8_lossy(&self.overlap));
         // A pattern can straddle the foreground handoff or any two stream reads.
-        let longest = SANDBOX_ERROR_PATTERNS
-            .iter()
-            .map(|s| s.len())
-            .max()
-            .unwrap_or(1);
-        let discard = self.overlap.len().saturating_sub(longest - 1);
+        let discard = self
+            .overlap
+            .len()
+            .saturating_sub(MAX_DENIAL_PATTERN_BYTES - 1);
         self.overlap.drain(..discard);
     }
 

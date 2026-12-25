@@ -780,3 +780,38 @@ async fn mount_flaky_mid_session_server(
 
     (init_calls, tool_calls, prompt_calls)
 }
+
+#[test]
+fn resolve_client_reports_reconnecting_and_shutdown_errors() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "docs".to_owned(),
+        http_server_config("http://127.0.0.1:9999/mcp".to_owned()),
+    );
+    let mut bridge = McpBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+
+    let reconnecting = bridge
+        .resolve_client("docs")
+        .err()
+        .expect("configured server without active client should report reconnecting");
+    assert_eq!(reconnecting.code, ox_jsonrpc::INTERNAL_ERROR);
+    assert_eq!(reconnecting.message, "MCP server `docs` is reconnecting");
+
+    let unknown = bridge
+        .resolve_client("missing")
+        .err()
+        .expect("unknown server should report invalid params");
+    assert_eq!(unknown.code, ox_jsonrpc::INVALID_PARAMS);
+    assert_eq!(unknown.message, "unknown MCP server `missing`");
+
+    bridge.shutting_down = true;
+    let shutting_down = bridge
+        .resolve_client("docs")
+        .err()
+        .expect("shutting down bridge should reject client resolution");
+    assert_eq!(shutting_down.code, ox_jsonrpc::INVALID_REQUEST);
+    assert_eq!(shutting_down.message, "bridge is shutting down");
+}

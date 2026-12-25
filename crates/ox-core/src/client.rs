@@ -5,6 +5,7 @@ mod auth;
 pub mod google;
 pub mod openai;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::ops::AddAssign;
@@ -44,7 +45,7 @@ pub enum ClientError {
     #[error("HTTP error: {}", format_http_error(.0))]
     Http(#[from] reqwest::Error),
     /// Server returned a non-success HTTP status.
-    #[error("provider returned HTTP {status}: {body}")]
+    #[error("provider returned HTTP {status}: {}", format_http_status_body(.body))]
     HttpStatus {
         /// Numeric HTTP status code.
         status: u16,
@@ -87,6 +88,32 @@ fn format_http_error(err: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     out
+}
+
+fn format_http_status_body(body: &str) -> Cow<'_, str> {
+    let trimmed = body.trim();
+    if let Some(message) = extract_json_error_message(trimmed) {
+        return Cow::Owned(message);
+    }
+    Cow::Borrowed(body)
+}
+
+pub(crate) fn extract_json_error_message(raw: &str) -> Option<String> {
+    let value = serde_json::Deserializer::from_str(raw)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    let target = value
+        .as_array()
+        .and_then(|items| items.first())
+        .unwrap_or(&value);
+    let message = target
+        .get("error")
+        .and_then(|inner| inner.get("message"))
+        .or_else(|| target.get("message"))
+        .and_then(Value::as_str)?
+        .trim();
+    (!message.is_empty()).then(|| message.to_owned())
 }
 
 /// Reason a model stopped generating tokens.

@@ -238,9 +238,7 @@ async fn finish_log_with_sandbox_hint(
     let mut writer = log_writer.lock().await;
     if let Some(hint) = &sandbox_hint {
         let footer = format!("\n[sandbox: {hint}]\n");
-        if writer.write_chunk(footer.as_bytes()).await {
-            lock_unpoisoned(&entry.state).log_capped = true;
-        }
+        _ = writer.write_chunk_if_fits(footer.as_bytes()).await;
     }
     _ = writer.finish().await;
     sandbox_hint

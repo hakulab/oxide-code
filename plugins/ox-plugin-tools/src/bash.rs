@@ -202,7 +202,7 @@ async fn execute_foreground(
         active_sandbox,
     )?;
     let mut child = ProcessGroupChild::spawn(&mut cmd).map_err(ToolError::Io)?;
-    let mut readers = ForegroundReaders::spawn(&mut child);
+    let mut readers = ForegroundReaders::spawn(&mut child, active_sandbox.is_some());
 
     let sleep = tokio::time::sleep(timeout_duration);
     tokio::pin!(sleep);

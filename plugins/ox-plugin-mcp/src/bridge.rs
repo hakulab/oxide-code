@@ -324,6 +324,9 @@ impl McpBridge {
     }
 
     fn resolve_client(&self, server_name: &str) -> Result<Arc<McpClient>, RpcError> {
+        if self.shutting_down {
+            return Err(RpcError::invalid_request("bridge is shutting down"));
+        }
         if let Some(client) = self.clients.get(server_name) {
             return Ok(Arc::clone(client));
         }
@@ -331,6 +334,11 @@ impl McpBridge {
             return Err(RpcError::internal_error(format!(
                 "MCP server `{server_name}` is unavailable: {}",
                 failure.message
+            )));
+        }
+        if self.config.servers.contains_key(server_name) {
+            return Err(RpcError::internal_error(format!(
+                "MCP server `{server_name}` is reconnecting"
             )));
         }
         Err(RpcError::invalid_params(format!(
