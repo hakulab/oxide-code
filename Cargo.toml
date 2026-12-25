@@ -133,6 +133,6 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
-lto = true
+lto = "thin"
 codegen-units = 1
 strip = true
