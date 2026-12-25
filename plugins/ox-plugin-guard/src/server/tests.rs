@@ -1920,7 +1920,6 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
         "tool_read_only": false,
     });
 
-    // Overlay returns Allow -> ignored -> global [auto_classifier] runs and returns Ask.
     send_json(
         &mut host_out,
         &Request::new(2, "hook/invoke", perm_payload.clone()),
@@ -1962,7 +1961,6 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
         Some(PermissionDecision::Ask)
     );
 
-    // Overlay returns Deny or Ask -> short-circuits before [auto_classifier].
     for (req_id, decision_str, expected) in [
         (3, "deny", PermissionDecision::Deny),
         (4, "ask", PermissionDecision::Ask),
@@ -1990,15 +1988,6 @@ async fn project_overlay_permission_rule_cannot_bypass_auto_classifier_but_can_t
     send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
-}
-
-async fn read_permission_decision<R: AsyncBufRead + Unpin>(
-    host_in: &mut R,
-) -> Option<PermissionDecision> {
-    read_hook_result(host_in)
-        .await
-        .hook_specific_output
-        .and_then(|o| o.permission_decision)
 }
 
 #[tokio::test]
@@ -2064,10 +2053,7 @@ async fn project_overlay_file_edits_cannot_widen_allow_paths_outside_workspace()
     for (id, path) in [(4, "src/lib.rs"), (5, "generated/types.rs")] {
         send_json(&mut host_out, &edit_req(id, path.to_owned())).await;
         assert_eq!(
-            read_hook_result(&mut host_in)
-                .await
-                .hook_specific_output
-                .and_then(|o| o.permission_decision),
+            read_permission_decision(&mut host_in).await,
             Some(PermissionDecision::Allow),
             "workspace-scoped path `{path}` should be allowed"
         );
@@ -2135,29 +2121,23 @@ async fn agent_rule_treats_subagent_is_error_as_rule_failure() {
     );
     let blocked = read_hook_result(&mut host_in).await;
     assert!(blocked.block);
+    let blocked_reason = blocked.reason.as_deref();
     assert!(
-        blocked
-            .reason
-            .as_deref()
+        blocked_reason
             .is_some_and(|r| r.contains("subagent tool returned error: subagent crashed")),
-        "unexpected block reason: {:?}",
-        blocked.reason
+        "unexpected block reason: {blocked_reason:?}"
     );
 
-    // Threshold was 1, so the next invocation short-circuits as open without calling host.
     send_json(&mut host_out, &Request::new(3, "hook/invoke", payload)).await;
     let debug_log: Request =
         serde_json::from_value(read_json(&mut host_in).await).expect("circuit open debug log");
     assert_eq!(debug_log.params.expect("params")["level"], "debug");
     let paused = read_hook_result(&mut host_in).await;
     assert!(paused.block);
+    let paused_reason = paused.reason.as_deref();
     assert!(
-        paused
-            .reason
-            .as_deref()
-            .is_some_and(|r| r.contains("paused for")),
-        "unexpected paused reason: {:?}",
-        paused.reason
+        paused_reason.is_some_and(|r| r.contains("paused for")),
+        "unexpected paused reason: {paused_reason:?}"
     );
 
     send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
@@ -2201,7 +2181,6 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
         "tool_input": { "command": "ls" },
     });
 
-    // Trip the circuit open with one failure.
     send_json(
         &mut host_out,
         &Request::new(2, "hook/invoke", payload.clone()),
@@ -2219,14 +2198,10 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     .await;
     _ = read_log_message(&mut host_in).await;
     assert_eq!(
-        read_hook_result(&mut host_in)
-            .await
-            .hook_specific_output
-            .and_then(|o| o.permission_decision),
+        read_permission_decision(&mut host_in).await,
         Some(PermissionDecision::Ask)
     );
 
-    // Advance past cooldown so the next request enters HalfOpen as the in-flight probe.
     tokio::time::advance(Duration::from_secs(61)).await;
     send_json(
         &mut host_out,
@@ -2238,7 +2213,6 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     let probe_cb_id = probe_cb.id.expect("probe cb id");
     assert_eq!(probe_cb.method, HOST_METHOD_COMPLETE);
 
-    // Cancel the in-flight half-open probe.
     send_json(&mut host_out, &Notification::cancel_request(3)).await;
     let forwarded_cancel: Request =
         serde_json::from_value(read_json(&mut host_in).await).expect("forwarded cancel");
@@ -2255,7 +2229,6 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
         Some(REQUEST_CANCELLED)
     );
 
-    // Next request must immediately probe without waiting for another cooldown (release_probe).
     send_json(&mut host_out, &Request::new(4, "hook/invoke", payload)).await;
     let retry_probe_cb: Request = serde_json::from_value(read_json(&mut host_in).await)
         .expect("immediate retry probe after cancelled probe");
@@ -2269,16 +2242,22 @@ async fn cancelled_half_open_probe_releases_probe_for_next_request() {
     )
     .await;
     assert_eq!(
-        read_hook_result(&mut host_in)
-            .await
-            .hook_specific_output
-            .and_then(|o| o.permission_decision),
+        read_permission_decision(&mut host_in).await,
         Some(PermissionDecision::Allow)
     );
 
     send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
+}
+
+async fn read_permission_decision<R: AsyncBufRead + Unpin>(
+    host_in: &mut R,
+) -> Option<PermissionDecision> {
+    read_hook_result(host_in)
+        .await
+        .hook_specific_output
+        .and_then(|o| o.permission_decision)
 }
 
 async fn initialize_manifest<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(

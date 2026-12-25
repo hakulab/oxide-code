@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ox_core::client::ReasoningEffort;
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, validate_glob};
@@ -757,10 +757,14 @@ impl ComposedFileEdits {
                 }
             }
         }
-        if let Some(paths) = cfg.allow_paths {
-            self.allow_paths = paths;
-        }
-        extend_unique_strings(&mut self.allow_paths, cfg.allow_paths_append);
+        // Project overlays ignore `allow_paths` and keep only workspace-scoped appends.
+        _ = cfg.allow_paths;
+        extend_unique_strings(
+            &mut self.allow_paths,
+            cfg.allow_paths_append
+                .into_iter()
+                .filter(|pattern| is_workspace_scoped_overlay_allow_path(pattern)),
+        );
         if let Some(paths) = cfg.ask_paths {
             extend_unique_strings(&mut self.ask_paths, paths);
         }
@@ -770,6 +774,30 @@ impl ComposedFileEdits {
         }
         extend_unique_strings(&mut self.deny_paths, cfg.deny_paths_append);
     }
+}
+
+fn is_workspace_scoped_overlay_allow_path(pattern: &str) -> bool {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('~')
+        || trimmed.starts_with('*')
+    {
+        return false;
+    }
+    let rel = if trimmed == "$WORKSPACE" {
+        return true;
+    } else if let Some(rest) = trimmed.strip_prefix("$WORKSPACE/") {
+        rest.trim_start_matches('/')
+    } else {
+        trimmed
+    };
+    !Path::new(rel).components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
 }
 
 struct ComposedAutoClassifier {
@@ -1046,7 +1074,7 @@ fn push_unique<T: PartialEq>(target: &mut Vec<T>, value: T) {
     }
 }
 
-fn extend_unique_strings(target: &mut Vec<String>, items: Vec<String>) {
+fn extend_unique_strings(target: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
     for item in items {
         push_unique(target, item);
     }

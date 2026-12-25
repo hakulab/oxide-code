@@ -281,12 +281,24 @@ impl HookRunner {
     /// remaining command or plugin hooks from running. When a [`HookEvent::PreToolUse`] hook
     /// returns `updated_input`, subsequent matching hooks receive the updated input.
     pub async fn run(&self, input: &HookInput) -> HookOutcome {
+        self.run_cancellable(input, None).await
+    }
+
+    /// Runs all hooks matching `input` in order while observing `cancel`.
+    ///
+    /// When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and aborts
+    /// remaining hooks cleanly without logging a warning.
+    pub async fn run_cancellable(
+        &self,
+        input: &HookInput,
+        cancel: Option<&CancellationToken>,
+    ) -> HookOutcome {
         let mut acc = HookAccumulator::default();
         if let Some(short_circuit) = self
             .dispatch_matching_hooks(
                 Cow::Borrowed(input),
                 None,
-                None,
+                cancel,
                 |current_input, executed, on_error, _| {
                     let (decision, intervened, error) =
                         run_log_outcome(current_input.event, &executed, on_error);

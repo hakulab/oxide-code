@@ -243,6 +243,26 @@ async fn handle_hook_invoke(
     Ok(acc.into_hook_result())
 }
 
+fn evaluate_file_edits(
+    meta: &HookInvokeMeta,
+    config: &CompiledGuardConfig,
+) -> Option<PluginHookResult> {
+    if meta.permission_stage == Some(PermissionHookStage::Classifier)
+        || meta.event != HookEvent::PermissionRequest
+    {
+        return None;
+    }
+    config
+        .file_edits()?
+        .evaluate(
+            meta.tool_name.as_deref(),
+            meta.session_mode,
+            meta.cwd.as_deref(),
+            meta.tool_input.as_ref(),
+        )
+        .map(crate::file_edits::FileEditsDecision::into_hook_result)
+}
+
 #[derive(Default)]
 struct HookResultAccumulator {
     system_messages: Vec<String>,
@@ -342,26 +362,6 @@ async fn evaluate_matched_rule(
             ctx.peer,
         )),
     }
-}
-
-fn evaluate_file_edits(
-    meta: &HookInvokeMeta,
-    config: &CompiledGuardConfig,
-) -> Option<PluginHookResult> {
-    if meta.permission_stage == Some(PermissionHookStage::Classifier)
-        || meta.event != HookEvent::PermissionRequest
-    {
-        return None;
-    }
-    config
-        .file_edits()?
-        .evaluate(
-            meta.tool_name.as_deref(),
-            meta.session_mode,
-            meta.cwd.as_deref(),
-            meta.tool_input.as_ref(),
-        )
-        .map(crate::file_edits::FileEditsDecision::into_hook_result)
 }
 
 fn format_circuit_open_reason(
@@ -554,7 +554,7 @@ async fn request_host<P, T>(
     cancel: &CancellationToken,
 ) -> std::result::Result<T, HostRpcError>
 where
-    P: serde::Serialize + ?Sized,
+    P: Serialize + ?Sized,
     T: serde::de::DeserializeOwned,
 {
     peer.call(method, params, Some(cancel))

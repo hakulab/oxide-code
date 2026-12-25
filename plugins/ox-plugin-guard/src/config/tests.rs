@@ -1272,6 +1272,37 @@ fn project_overlay_cannot_replace_allow_paths_or_append_out_of_workspace_pattern
             "case `{label}` should be allowed"
         );
     }
+
+    let overlay_cfg = GuardConfig::from_file(&overlay_path).expect("load overlay");
+    let warnings = overlay_cfg.overlay_warnings(&overlay_path);
+    assert!(
+        warnings
+            .iter()
+            .any(|msg| msg.contains("[file_edits].allow_paths")),
+        "expected allow_paths warning: {warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|msg| msg.contains("`../outside`") && msg.contains("allow_paths_append")),
+        "expected out-of-workspace append warning: {warnings:?}"
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|msg| msg.contains("`$WORKSPACE/docs/**`")),
+        "workspace-scoped append must not warn: {warnings:?}"
+    );
+
+    // Merging an overlay onto GuardConfig::default() also tags overlay allow paths separately.
+    let mut empty_base = GuardConfig::default();
+    empty_base.merge_overlay(overlay_cfg);
+    let empty_fe = empty_base.file_edits.as_ref().expect("merged file_edits");
+    assert_eq!(
+        empty_fe.overlay_allow_paths,
+        vec!["$WORKSPACE/docs/**", "generated"]
+    );
+    assert_eq!(empty_fe.allow_paths_append, Vec::<String>::new());
 }
 
 fn load_layered(global_path: &Path, overlay_path: &Path) -> GuardConfig {

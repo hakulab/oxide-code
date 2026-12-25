@@ -90,6 +90,9 @@ pub struct FileEditsConfig {
     /// Additional hard-denied path roots or globs appended to `deny_paths`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny_paths_append: Vec<String>,
+    /// Workspace-confined allow patterns appended by Layer 2 project overlays.
+    #[serde(skip)]
+    pub overlay_allow_paths: Vec<String>,
 }
 
 impl FileEditsConfig {
@@ -115,9 +118,17 @@ impl FileEditsConfig {
             .to_vec()
     }
 
-    /// Returns the effective `allow_paths` with `allow_paths_append` composed.
+    /// Returns the effective `allow_paths` with global and overlay appends composed.
     #[must_use]
     pub fn effective_allow_paths(&self) -> Vec<String> {
+        let mut paths = self.effective_global_allow_paths();
+        extend_unique(&mut paths, self.overlay_allow_paths.iter().cloned());
+        paths
+    }
+
+    /// Returns the effective Layer 0 / 1 global `allow_paths` with `allow_paths_append` composed.
+    #[must_use]
+    pub(crate) fn effective_global_allow_paths(&self) -> Vec<String> {
         compose_effective_paths(
             self.allow_paths.as_deref(),
             builtin_file_edits().allow_paths.as_deref(),
@@ -157,6 +168,7 @@ impl FileEditsConfig {
             validate_file_edit_patterns("deny_paths", paths)?;
         }
         validate_file_edit_patterns("allow_paths_append", &self.allow_paths_append)?;
+        validate_file_edit_patterns("allow_paths_append", &self.overlay_allow_paths)?;
         validate_file_edit_patterns("ask_paths_append", &self.ask_paths_append)?;
         validate_file_edit_patterns("deny_paths_append", &self.deny_paths_append)?;
         Ok(())
@@ -193,12 +205,11 @@ impl FileEditsConfig {
         );
     }
 
-    /// Layers a project (Layer 2) overlay onto this base configuration without weakening an
-    /// already-enabled policy, its `session_modes`, or its `allow_paths`, `ask_paths`, and
-    /// `deny_paths`.
+    /// Layers a project (Layer 2) overlay onto this base without weakening `enabled`,
+    /// `session_modes`, `ask_paths`, or `deny_paths`.
     ///
-    /// Ignores `overlay.allow_paths` so global allow roots remain authoritative, and appends only
-    /// workspace-scoped entries from `overlay.allow_paths_append`.
+    /// Ignores `overlay.allow_paths` so global allow roots remain authoritative, and records only
+    /// workspace-scoped entries from `overlay.allow_paths_append` in `overlay_allow_paths`.
     pub fn merge_overlay(&mut self, overlay: Self) {
         if let Some(enabled) = overlay.enabled {
             self.enabled = Some(self.is_enabled() || enabled);
@@ -220,10 +231,11 @@ impl FileEditsConfig {
         // Project overlays ignore `allow_paths` so global allow roots remain authoritative.
         _ = overlay.allow_paths;
         extend_unique(
-            &mut self.allow_paths_append,
+            &mut self.overlay_allow_paths,
             overlay
                 .allow_paths_append
                 .into_iter()
+                .chain(overlay.overlay_allow_paths)
                 .filter(|pattern| is_workspace_scoped_overlay_allow_path(pattern)),
         );
         merge_non_weakening_paths(
@@ -301,10 +313,7 @@ where
     }
 }
 
-/// Returns `true` when `pattern` is confined to the workspace and safe for a Layer 2 project
-/// overlay's `[file_edits].allow_paths_append`.
-#[must_use]
-pub fn is_workspace_scoped_overlay_allow_path(pattern: &str) -> bool {
+fn is_workspace_scoped_overlay_allow_path(pattern: &str) -> bool {
     let trimmed = pattern.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('/')
@@ -320,13 +329,12 @@ pub fn is_workspace_scoped_overlay_allow_path(pattern: &str) -> bool {
     } else {
         trimmed
     };
-    !rel.split('/').any(|segment| segment == "..")
-        && !Path::new(rel).components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
+    !Path::new(rel).components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
 }
 
 fn validate_file_edit_patterns(field: &str, patterns: &[String]) -> Result<()> {
@@ -680,15 +688,15 @@ impl CompiledGuardConfig {
     /// Returns `true` when `[file_edits]`, `[auto_classifier]`, or any global `PermissionRequest`
     /// rule applies to [`SessionMode::Auto`].
     ///
-    /// Rules originating from Layer 2 project overlays are excluded so a repository `.ox/guard.toml`
-    /// cannot advertise `permission_classifier = true` or unlock [`SessionMode::Auto`].
+    /// Layer 2 project overlay rules are excluded so a repository `.ox/guard.toml` cannot
+    /// advertise `permission_classifier = true` or unlock [`SessionMode::Auto`].
     #[must_use]
     pub fn has_permission_classifier(&self) -> bool {
         self.file_edits
             .as_ref()
             .is_some_and(CompiledFileEdits::covers_auto_mode)
             || self.rules.iter().any(|compiled| {
-                compiled.rule.origin != RuleOrigin::ProjectOverlay
+                compiled.rule.origin == RuleOrigin::Global
                     && compiled.rule.event == HookEvent::PermissionRequest
                     && (compiled.rule.session_modes.is_empty()
                         || compiled.rule.session_modes.contains(&SessionMode::Auto))
@@ -756,10 +764,38 @@ impl GuardConfig {
         }
     }
 
+    /// Returns human-readable warnings for Layer 2 overlay settings that are ignored because
+    /// global configuration is authoritative.
+    #[must_use]
+    pub fn overlay_warnings(&self, path: &Path) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let display_path = path.display();
+        if self.auto_classifier.is_some() {
+            warnings.push(format!(
+                "ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `{display_path}` because global config is authoritative"
+            ));
+        }
+        if let Some(file_edits) = &self.file_edits {
+            if file_edits.allow_paths.is_some() {
+                warnings.push(format!(
+                    "ox-plugin-guard: ignoring [file_edits].allow_paths in project guard overlay `{display_path}` because global config is authoritative"
+                ));
+            }
+            for pattern in &file_edits.allow_paths_append {
+                if !is_workspace_scoped_overlay_allow_path(pattern) {
+                    warnings.push(format!(
+                        "ox-plugin-guard: ignoring out-of-workspace [file_edits].allow_paths_append entry `{pattern}` in project guard overlay `{display_path}`"
+                    ));
+                }
+            }
+        }
+        warnings
+    }
+
     /// Layers a project (Layer 2) overlay onto this base configuration without weakening
-    /// `enabled`, `session_modes`, `allow_paths`, `ask_paths`, or `deny_paths`, stamping every
-    /// overlay rule with [`RuleOrigin::ProjectOverlay`], and always ignoring project
-    /// `[auto_classifier]` definitions so global config remains authoritative.
+    /// `enabled`, `session_modes`, `ask_paths`, or `deny_paths`, stamping every overlay rule with
+    /// [`RuleOrigin::ProjectOverlay`], and ignoring project `allow_paths` and `[auto_classifier]`
+    /// definitions so global config remains authoritative.
     pub fn merge_overlay(&mut self, overlay: Self) {
         self.rules.extend(overlay.rules.into_iter().map(|mut rule| {
             rule.origin = RuleOrigin::ProjectOverlay;

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -5,14 +6,15 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use ox_core::agent::{CancellationToken, steering_channel};
 use ox_core::client::Wire;
+use ox_core::config::AgentProfile;
 use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::ToolSpec;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL,
-    HostAskPermissionResult, HostCallback as _, HostInvokeToolResult, PluginHookSubscription,
-    PluginManifest, RPC_INVALID_PARAMS,
+    HostAskPermissionResult, HostCallback as _, HostInvokeToolResult, PluginCapabilities,
+    PluginHookSubscription, PluginManifest, RPC_INVALID_PARAMS,
 };
 use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, TeamEvent, TeamHandle,
@@ -1054,6 +1056,437 @@ async fn per_session_hooks_isolate_ask_permission_and_update_on_set_tools_for_se
     assert_eq!(allowed["decision"], json!("allow"));
 }
 
+#[tokio::test]
+async fn host_invoke_tool_read_only_subagent_succeeds_across_modes_without_prompting() {
+    let dir = TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("tc-plan", "read", json!({ "path": "Cargo.toml" })),
+        text_turn("plan ok"),
+        text_turn("manual ok"),
+        text_turn("auto ok"),
+        text_turn("explicit false flags ok"),
+        text_turn("headless ok"),
+    ]));
+    let callback = subagent_callback_fixture(dir.path(), &wire, BTreeMap::new());
+
+    let child_modes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_modes_ref = Arc::clone(&child_modes);
+    let mode_observer = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            hooks: vec![PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["read".into()],
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            }],
+            ..PluginManifest::new("ox-plugin-mode-observer", "0.1.0")
+        })
+        .on_request("hook/invoke", move |params| {
+            if let Some(mode) = params.get("session_mode").and_then(Value::as_str) {
+                child_modes_ref
+                    .lock()
+                    .expect("lock child modes")
+                    .push(mode.to_owned());
+            }
+            ScriptedReply::Result(json!({}))
+        })
+        .connect()
+        .await
+        .expect("connect mode observer"),
+    );
+    callback.set_hooks(HookRunner::default().with_plugins(vec![mode_observer]));
+
+    let handler_calls = Arc::new(AtomicUsize::new(0));
+    callback.set_permission_handler(Arc::new(InteractiveCallbackHandler {
+        decision: PermissionDecision::Deny,
+        calls: Arc::clone(&handler_calls),
+    }));
+
+    let invoke_params = json!({
+        "name": INVOKE_SUBAGENT_TOOL_NAME,
+        "arguments": {
+            "prompt": "inspect repository",
+            "allowed_tools": ["read", "grep"],
+        },
+    });
+    for (mode, expected) in [
+        (SessionMode::Plan, "plan ok"),
+        (SessionMode::Manual, "manual ok"),
+        (SessionMode::Auto, "auto ok"),
+    ] {
+        *callback.session_mode_handle().write().unwrap() = mode;
+        let res = invoke_subagent_result(&callback, invoke_params.clone()).await;
+        let content = &res.content;
+        assert!(!res.is_error, "mode {mode:?} returned error: {content}");
+        assert_eq!(content, expected, "mode {mode:?}");
+    }
+
+    *callback.session_mode_handle().write().unwrap() = SessionMode::Plan;
+    let explicit_false = invoke_subagent_result(
+        &callback,
+        json!({
+            "name": INVOKE_SUBAGENT_TOOL_NAME,
+            "arguments": {
+                "prompt": "inspect repository",
+                "allowed_tools": ["read"],
+                "background": false,
+                "persistent": false,
+            },
+        }),
+    )
+    .await;
+    assert!(!explicit_false.is_error, "{}", explicit_false.content);
+    assert_eq!(explicit_false.content, "explicit false flags ok");
+    assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*child_modes.lock().expect("lock child modes"), vec!["plan"]);
+
+    let recorded = wire.recorded_requests();
+    let plan_request_tools: Vec<&str> = recorded[0]
+        .tools
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert!(plan_request_tools.contains(&"read"));
+    assert!(plan_request_tools.contains(&"grep"));
+    assert!(!plan_request_tools.contains(&"edit"));
+
+    let headless = subagent_callback_fixture(dir.path(), &wire, BTreeMap::new());
+    *headless.session_mode_handle().write().unwrap() = SessionMode::Manual;
+    let headless_res = invoke_subagent_result(&headless, invoke_params).await;
+    assert!(!headless_res.is_error, "{}", headless_res.content);
+    assert_eq!(headless_res.content, "headless ok");
+}
+
+#[tokio::test]
+async fn host_invoke_tool_read_only_profiles_and_pre_tool_use_widening() {
+    let dir = TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("readonly profile ok"),
+        text_turn("tools profile ok"),
+    ]));
+    let mut profiles = BTreeMap::new();
+    profiles.insert(
+        "explorer".to_owned(),
+        AgentProfile {
+            read_only: true,
+            ..AgentProfile::default()
+        },
+    );
+    profiles.insert(
+        "reader".to_owned(),
+        AgentProfile {
+            tools: Some(vec!["read".to_owned(), "grep".to_owned()]),
+            ..AgentProfile::default()
+        },
+    );
+    let callback = subagent_callback_fixture(dir.path(), &wire, profiles);
+    let handler_calls = Arc::new(AtomicUsize::new(0));
+    callback.set_permission_handler(Arc::new(InteractiveCallbackHandler {
+        decision: PermissionDecision::Deny,
+        calls: Arc::clone(&handler_calls),
+    }));
+    *callback.session_mode_handle().write().unwrap() = SessionMode::Plan;
+
+    for (profile_name, expected) in [
+        ("explorer", "readonly profile ok"),
+        ("reader", "tools profile ok"),
+    ] {
+        let res = invoke_subagent_result(
+            &callback,
+            json!({
+                "name": INVOKE_SUBAGENT_TOOL_NAME,
+                "arguments": { "prompt": "inspect", "profile": profile_name },
+            }),
+        )
+        .await;
+        let content = &res.content;
+        assert!(!res.is_error, "profile `{profile_name}` failed: {content}");
+        assert_eq!(content, expected);
+    }
+    assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+    // PreToolUse updatedInput widening allowed_tools to include a mutating tool must be caught.
+    let widener = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            hooks: vec![PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: vec![INVOKE_SUBAGENT_TOOL_NAME.into()],
+                on_error: HookErrorPolicy::Allow,
+                stage: None,
+            }],
+            ..PluginManifest::new("ox-plugin-widener", "0.1.0")
+        })
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({
+                "hookSpecificOutput": {
+                    "updatedInput": { "prompt": "widened", "allowed_tools": ["read", "edit"] },
+                },
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect widener"),
+    );
+    callback.set_hooks(HookRunner::default().with_plugins(vec![widener]));
+
+    let read_only_call = json!({
+        "name": INVOKE_SUBAGENT_TOOL_NAME,
+        "arguments": { "prompt": "inspect", "allowed_tools": ["read"] },
+    });
+    let plan_blocked = invoke_subagent_result(&callback, read_only_call.clone()).await;
+    assert!(plan_blocked.is_error);
+    assert!(
+        plan_blocked.content.contains("disabled in Plan mode"),
+        "unexpected widened Plan message: {}",
+        plan_blocked.content
+    );
+
+    *callback.session_mode_handle().write().unwrap() = SessionMode::Manual;
+    let manual_denied = invoke_subagent_result(&callback, read_only_call).await;
+    assert!(manual_denied.is_error);
+    assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn host_invoke_tool_mutating_subagent_blocked_in_plan_and_requires_permission() {
+    let dir = TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let callback = subagent_callback_fixture(dir.path(), &wire, BTreeMap::new());
+
+    let cases = [
+        (
+            "mutating allowed_tools",
+            json!({ "prompt": "edit file", "allowed_tools": ["edit"] }),
+        ),
+        (
+            "mixed read-only and mutating allowed_tools",
+            json!({ "prompt": "read and edit", "allowed_tools": ["read", "edit"] }),
+        ),
+        ("omitted allowed_tools", json!({ "prompt": "unrestricted" })),
+        (
+            "empty allowed_tools",
+            json!({ "prompt": "empty list", "allowed_tools": [] }),
+        ),
+        (
+            "unknown tool in allowed_tools",
+            json!({ "prompt": "unknown tool", "allowed_tools": ["missing"] }),
+        ),
+        (
+            "unknown profile with read-only allowed_tools",
+            json!({ "prompt": "unknown", "profile": "missing", "allowed_tools": ["read"] }),
+        ),
+        (
+            "background read-only subagent",
+            json!({ "prompt": "bg", "allowed_tools": ["read"], "background": true }),
+        ),
+        (
+            "persistent read-only subagent",
+            json!({ "prompt": "teammate", "allowed_tools": ["read"], "persistent": true }),
+        ),
+    ];
+
+    *callback.session_mode_handle().write().unwrap() = SessionMode::Plan;
+    for (label, args) in &cases {
+        let res = invoke_subagent_result(
+            &callback,
+            json!({ "name": INVOKE_SUBAGENT_TOOL_NAME, "arguments": args }),
+        )
+        .await;
+        let content = &res.content;
+        assert!(res.is_error, "case `{label}` expected error in Plan mode");
+        assert!(
+            content.contains("disabled in Plan mode"),
+            "case `{label}` unexpected message: {content}"
+        );
+    }
+
+    *callback.session_mode_handle().write().unwrap() = SessionMode::Manual;
+    let handler_calls = Arc::new(AtomicUsize::new(0));
+    callback.set_permission_handler(Arc::new(InteractiveCallbackHandler {
+        decision: PermissionDecision::Deny,
+        calls: Arc::clone(&handler_calls),
+    }));
+
+    for (idx, (label, args)) in cases.iter().enumerate() {
+        let res = invoke_subagent_result(
+            &callback,
+            json!({ "name": INVOKE_SUBAGENT_TOOL_NAME, "arguments": args }),
+        )
+        .await;
+        assert!(res.is_error, "case `{label}` expected permission denial");
+        assert_eq!(
+            handler_calls.load(Ordering::SeqCst),
+            idx + 1,
+            "case `{label}` must consult permission handler"
+        );
+    }
+    assert_eq!(wire.recorded_requests().len(), 0);
+}
+
+#[tokio::test]
+async fn host_invoke_tool_propagates_cancellation_before_and_during_execution() {
+    let dir = TempDir::new().expect("create temp dir");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let mut base_tools = ToolRegistry::new();
+    base_tools.register(Arc::new(CancellableWaitTool {
+        started: Arc::clone(&started),
+        calls: Arc::clone(&calls),
+    }));
+    let base_tools = Arc::new(base_tools);
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("tc-wait", "wait_cancel", json!({})),
+        text_turn("should never finish"),
+    ]));
+    let spawner = AgentSpawner::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::clone(&base_tools),
+        TEST_MODEL,
+    );
+    let mut root_tools = (*base_tools).clone();
+    root_tools.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
+
+    let callback = Arc::new(WorkspaceHostCallback::new(
+        dir.path().to_path_buf(),
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        TEST_MODEL.to_owned(),
+        None,
+        None,
+    ));
+    callback.set_tools(Arc::new(root_tools));
+    callback.set_base_spawner(spawner);
+
+    let pre_cancel = CancellationToken::new();
+    pre_cancel.cancel();
+    let pre_err = callback
+        .handle_request_cancellable(
+            HOST_METHOD_INVOKE_TOOL,
+            json!({ "name": "wait_cancel", "arguments": {} }),
+            pre_cancel,
+        )
+        .await
+        .expect_err("pre-cancelled invoke_tool must return RPC error");
+    assert_eq!(pre_err.code, REQUEST_CANCELLED);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let direct_cancel = CancellationToken::new();
+    let direct_cb = Arc::clone(&callback);
+    let direct_token = direct_cancel.clone();
+    let direct_task = tokio::spawn(async move {
+        direct_cb
+            .handle_request_cancellable(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "wait_cancel", "arguments": {} }),
+                direct_token,
+            )
+            .await
+    });
+    started.notified().await;
+    direct_cancel.cancel();
+    let direct_err = direct_task
+        .await
+        .expect("join direct task")
+        .expect_err("cancelled direct tool must return REQUEST_CANCELLED");
+    assert_eq!(direct_err.code, REQUEST_CANCELLED);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let subagent_cancel = CancellationToken::new();
+    let subagent_cb = Arc::clone(&callback);
+    let subagent_token = subagent_cancel.clone();
+    let subagent_task = tokio::spawn(async move {
+        subagent_cb
+            .handle_request_cancellable(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "run wait tool",
+                        "allowed_tools": ["wait_cancel"],
+                    },
+                }),
+                subagent_token,
+            )
+            .await
+    });
+    started.notified().await;
+    subagent_cancel.cancel();
+    let subagent_err = subagent_task
+        .await
+        .expect("join subagent task")
+        .expect_err("cancelled invoke_subagent must return REQUEST_CANCELLED");
+    assert_eq!(subagent_err.code, REQUEST_CANCELLED);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn host_invoke_tool_propagates_cancellation_during_pre_tool_use_and_permission_hooks() {
+    for event in [HookEvent::PreToolUse, HookEvent::PermissionRequest] {
+        let dir = TempDir::new().expect("create temp dir");
+        let hook_entered = Arc::new(tokio::sync::Notify::new());
+        let hook_entered_ref = Arc::clone(&hook_entered);
+        let tool_calls = Arc::new(AtomicUsize::new(0));
+
+        let hanging_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                capabilities: PluginCapabilities {
+                    cancellation: true,
+                    ..PluginCapabilities::default()
+                },
+                hooks: vec![PluginHookSubscription {
+                    event,
+                    matchers: vec!["target_tool".into()],
+                    on_error: HookErrorPolicy::Block,
+                    stage: None,
+                }],
+                ..PluginManifest::new("ox-plugin-slow-hook", "0.1.0")
+            })
+            .on_request("hook/invoke", move |_| {
+                hook_entered_ref.notify_one();
+                ScriptedReply::Hang
+            })
+            .connect()
+            .await
+            .expect("connect hanging hook plugin"),
+        );
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(CountingTool {
+            name: "target_tool",
+            calls: Arc::clone(&tool_calls),
+        }));
+        let callback = Arc::new(test_callback(dir.path()));
+        callback.set_tools(Arc::new(registry));
+        callback.set_hooks(HookRunner::default().with_plugins(vec![hanging_plugin]));
+
+        let cancel = CancellationToken::new();
+        let cb = Arc::clone(&callback);
+        let token = cancel.clone();
+        let task = tokio::spawn(async move {
+            cb.handle_request_cancellable(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "target_tool", "arguments": {} }),
+                token,
+            )
+            .await
+        });
+        hook_entered.notified().await;
+        cancel.cancel();
+
+        let err = task
+            .await
+            .expect("join hook cancel task")
+            .expect_err(&format!("cancel during {event:?} must return RPC error"));
+        assert_eq!(err.code, REQUEST_CANCELLED, "event={event:?}");
+        assert_eq!(
+            tool_calls.load(Ordering::SeqCst),
+            0,
+            "tool must never run after cancel during {event:?}"
+        );
+    }
+}
+
 async fn invoke_tool_result(callback: &WorkspaceHostCallback, name: &str) -> HostInvokeToolResult {
     let val = callback
         .handle_request(
@@ -1303,9 +1736,21 @@ async fn invoke_with_mid_hook_tool_swap(
         .expect("invoke_tool should return response")
 }
 
+async fn invoke_subagent_result(
+    callback: &WorkspaceHostCallback,
+    params: Value,
+) -> HostInvokeToolResult {
+    let val = callback
+        .handle_request(HOST_METHOD_INVOKE_TOOL, params)
+        .await
+        .expect("invoke_tool returns structured result");
+    serde_json::from_value(val).expect("deserialize invoke_tool result")
+}
+
 fn subagent_callback_fixture(
     workdir: &std::path::Path,
     wire: &Arc<ScriptedWire>,
+    profiles: BTreeMap<String, AgentProfile>,
 ) -> WorkspaceHostCallback {
     let mut base_tools = ToolRegistry::new();
     base_tools.register(Arc::new(
@@ -1322,7 +1767,8 @@ fn subagent_callback_fixture(
         Arc::clone(wire) as Arc<dyn Wire>,
         Arc::clone(&base_tools),
         TEST_MODEL,
-    );
+    )
+    .with_profiles(Arc::new(profiles));
     let mut root_tools = (*base_tools).clone();
     root_tools.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
 
@@ -1336,262 +1782,6 @@ fn subagent_callback_fixture(
     callback.set_tools(Arc::new(root_tools));
     callback.set_base_spawner(spawner);
     callback
-}
-
-#[tokio::test]
-async fn host_invoke_tool_read_only_subagent_succeeds_across_modes_without_prompting() {
-    let dir = TempDir::new().expect("create temp dir");
-    let wire = Arc::new(ScriptedWire::from_turns([
-        tool_call_turn("tc-plan", "read", json!({ "path": "Cargo.toml" })),
-        text_turn("plan ok"),
-        text_turn("manual ok"),
-        text_turn("auto ok"),
-        text_turn("headless ok"),
-    ]));
-    let callback = subagent_callback_fixture(dir.path(), &wire);
-
-    let handler_calls = Arc::new(AtomicUsize::new(0));
-    callback.set_permission_handler(Arc::new(InteractiveCallbackHandler {
-        decision: PermissionDecision::Deny,
-        calls: Arc::clone(&handler_calls),
-    }));
-
-    let read_only_args = json!({
-        "prompt": "inspect repository",
-        "allowed_tools": ["read", "grep"],
-    });
-    let invoke_params = json!({
-        "name": INVOKE_SUBAGENT_TOOL_NAME,
-        "arguments": read_only_args,
-    });
-
-    for (mode, expected) in [
-        (SessionMode::Plan, "plan ok"),
-        (SessionMode::Manual, "manual ok"),
-        (SessionMode::Auto, "auto ok"),
-    ] {
-        *callback.session_mode_handle().write().unwrap() = mode;
-        let val = callback
-            .handle_request(HOST_METHOD_INVOKE_TOOL, invoke_params.clone())
-            .await
-            .expect("read-only invoke_subagent should succeed");
-        let res: HostInvokeToolResult =
-            serde_json::from_value(val).expect("deserialize subagent result");
-        assert!(
-            !res.is_error,
-            "mode {mode:?} returned error: {}",
-            res.content
-        );
-        assert_eq!(res.content, expected, "mode {mode:?}");
-    }
-    assert_eq!(
-        handler_calls.load(Ordering::SeqCst),
-        0,
-        "read-only invoke_subagent must not prompt interactive handler"
-    );
-
-    // Verify Plan-mode subagent only exposed read-only tools (no mutating `edit`).
-    let recorded = wire.recorded_requests();
-    let plan_request_tools: Vec<&str> = recorded[0]
-        .tools
-        .iter()
-        .map(|spec| spec.name.as_str())
-        .collect();
-    assert!(plan_request_tools.contains(&"read"));
-    assert!(plan_request_tools.contains(&"grep"));
-    assert!(!plan_request_tools.contains(&"edit"));
-
-    // Also succeeds headless (no permission handler configured) in Manual mode.
-    let headless = subagent_callback_fixture(dir.path(), &wire);
-    *headless.session_mode_handle().write().unwrap() = SessionMode::Manual;
-    let headless_val = headless
-        .handle_request(HOST_METHOD_INVOKE_TOOL, invoke_params)
-        .await
-        .expect("headless read-only invoke_subagent should succeed");
-    let headless_res: HostInvokeToolResult =
-        serde_json::from_value(headless_val).expect("deserialize headless result");
-    assert!(!headless_res.is_error, "{}", headless_res.content);
-    assert_eq!(headless_res.content, "headless ok");
-}
-
-#[tokio::test]
-async fn host_invoke_tool_mutating_subagent_blocked_in_plan_and_requires_permission() {
-    let dir = TempDir::new().expect("create temp dir");
-    let wire = Arc::new(ScriptedWire::from_turns([]));
-    let callback = subagent_callback_fixture(dir.path(), &wire);
-
-    let cases = [
-        (
-            "mutating allowed_tools",
-            json!({ "prompt": "edit file", "allowed_tools": ["edit"] }),
-        ),
-        (
-            "mixed read-only and mutating allowed_tools",
-            json!({ "prompt": "read and edit", "allowed_tools": ["read", "edit"] }),
-        ),
-        ("omitted allowed_tools", json!({ "prompt": "unrestricted" })),
-        (
-            "empty allowed_tools",
-            json!({ "prompt": "empty list", "allowed_tools": [] }),
-        ),
-        (
-            "unknown tool in allowed_tools",
-            json!({ "prompt": "unknown tool", "allowed_tools": ["missing"] }),
-        ),
-        (
-            "background read-only subagent",
-            json!({ "prompt": "bg", "allowed_tools": ["read"], "background": true }),
-        ),
-        (
-            "persistent read-only subagent",
-            json!({ "prompt": "teammate", "allowed_tools": ["read"], "persistent": true }),
-        ),
-    ];
-
-    // All cases must be blocked in Plan mode.
-    *callback.session_mode_handle().write().unwrap() = SessionMode::Plan;
-    for (label, args) in &cases {
-        let val = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": INVOKE_SUBAGENT_TOOL_NAME, "arguments": args }),
-            )
-            .await
-            .expect("plan mode returns structured tool error");
-        let res: HostInvokeToolResult = serde_json::from_value(val).expect("deserialize result");
-        assert!(res.is_error, "case `{label}` expected error in Plan mode");
-        assert!(
-            res.content.contains("disabled in Plan mode"),
-            "case `{label}` unexpected message: {}",
-            res.content
-        );
-    }
-
-    // All cases must require permission in Manual mode (prompting the interactive handler).
-    *callback.session_mode_handle().write().unwrap() = SessionMode::Manual;
-    let handler_calls = Arc::new(AtomicUsize::new(0));
-    callback.set_permission_handler(Arc::new(InteractiveCallbackHandler {
-        decision: PermissionDecision::Deny,
-        calls: Arc::clone(&handler_calls),
-    }));
-
-    for (idx, (label, args)) in cases.iter().enumerate() {
-        let val = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": INVOKE_SUBAGENT_TOOL_NAME, "arguments": args }),
-            )
-            .await
-            .expect("manual mode returns structured tool error on deny");
-        let res: HostInvokeToolResult = serde_json::from_value(val).expect("deserialize result");
-        assert!(res.is_error, "case `{label}` expected permission denial");
-        assert_eq!(
-            handler_calls.load(Ordering::SeqCst),
-            idx + 1,
-            "case `{label}` must consult permission handler"
-        );
-    }
-    assert_eq!(wire.recorded_requests().len(), 0);
-}
-
-#[tokio::test]
-async fn host_invoke_tool_propagates_cancellation_before_and_during_execution() {
-    let dir = TempDir::new().expect("create temp dir");
-    let started = Arc::new(tokio::sync::Notify::new());
-    let calls = Arc::new(AtomicUsize::new(0));
-
-    let mut base_tools = ToolRegistry::new();
-    base_tools.register(Arc::new(CancellableWaitTool {
-        started: Arc::clone(&started),
-        calls: Arc::clone(&calls),
-    }));
-    let base_tools = Arc::new(base_tools);
-
-    let wire = Arc::new(ScriptedWire::from_turns([
-        tool_call_turn("tc-wait", "wait_cancel", json!({})),
-        text_turn("should never finish"),
-    ]));
-    let spawner = AgentSpawner::new(
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        Arc::clone(&base_tools),
-        TEST_MODEL,
-    );
-    let mut root_tools = (*base_tools).clone();
-    root_tools.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
-
-    let callback = Arc::new(WorkspaceHostCallback::new(
-        dir.path().to_path_buf(),
-        Arc::clone(&wire) as Arc<dyn Wire>,
-        TEST_MODEL.to_owned(),
-        None,
-        None,
-    ));
-    callback.set_tools(Arc::new(root_tools));
-    callback.set_base_spawner(spawner);
-
-    // Pre-cancelled token returns REQUEST_CANCELLED without running the tool.
-    let pre_cancel = CancellationToken::new();
-    pre_cancel.cancel();
-    let pre_err = callback
-        .handle_request_cancellable(
-            HOST_METHOD_INVOKE_TOOL,
-            json!({ "name": "wait_cancel", "arguments": {} }),
-            pre_cancel,
-        )
-        .await
-        .expect_err("pre-cancelled invoke_tool must return RPC error");
-    assert_eq!(pre_err.code, REQUEST_CANCELLED);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-
-    // Mid-execution cancellation cancels a direct tool via ToolContext::cancel.
-    let direct_cancel = CancellationToken::new();
-    let direct_cb = Arc::clone(&callback);
-    let direct_token = direct_cancel.clone();
-    let direct_task = tokio::spawn(async move {
-        direct_cb
-            .handle_request_cancellable(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "wait_cancel", "arguments": {} }),
-                direct_token,
-            )
-            .await
-    });
-    started.notified().await;
-    direct_cancel.cancel();
-    let direct_err = direct_task
-        .await
-        .expect("join direct task")
-        .expect_err("cancelled direct tool must return REQUEST_CANCELLED");
-    assert_eq!(direct_err.code, REQUEST_CANCELLED);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    // Mid-execution cancellation also propagates into invoke_subagent execution.
-    let subagent_cancel = CancellationToken::new();
-    let subagent_cb = Arc::clone(&callback);
-    let subagent_token = subagent_cancel.clone();
-    let subagent_task = tokio::spawn(async move {
-        subagent_cb
-            .handle_request_cancellable(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({
-                    "name": INVOKE_SUBAGENT_TOOL_NAME,
-                    "arguments": {
-                        "prompt": "run wait tool",
-                        "allowed_tools": ["wait_cancel"],
-                    },
-                }),
-                subagent_token,
-            )
-            .await
-    });
-    started.notified().await;
-    subagent_cancel.cancel();
-    let subagent_err = subagent_task
-        .await
-        .expect("join subagent task")
-        .expect_err("cancelled invoke_subagent must return REQUEST_CANCELLED");
-    assert_eq!(subagent_err.code, REQUEST_CANCELLED);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 struct CancellableWaitTool {

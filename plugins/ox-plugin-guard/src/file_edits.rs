@@ -58,6 +58,7 @@ impl FileEditsDecision {
 pub struct CompiledFileEdits {
     session_modes: Vec<SessionMode>,
     allow_paths: Vec<String>,
+    overlay_allow_paths: Vec<String>,
     ask_paths: Vec<String>,
     deny_paths: Vec<String>,
 }
@@ -72,8 +73,13 @@ impl CompiledFileEdits {
         Some(Self {
             session_modes: config.effective_session_modes(),
             allow_paths: config
-                .effective_allow_paths()
+                .effective_global_allow_paths()
                 .into_iter()
+                .map(|pattern| pattern.trim().to_owned())
+                .collect(),
+            overlay_allow_paths: config
+                .overlay_allow_paths
+                .iter()
                 .map(|pattern| pattern.trim().to_owned())
                 .collect(),
             ask_paths: config
@@ -199,6 +205,20 @@ impl CompiledFileEdits {
             }
         }
 
+        for pattern in &self.overlay_allow_paths {
+            if overlay_pattern_matches(
+                pattern,
+                &target,
+                &canonical_cwd,
+                canonical_home.as_deref(),
+                protected_case_insensitive,
+            ) {
+                return Some(FileEditsDecision::Allow {
+                    reason: format!("path matches [file_edits] allow_paths pattern `{pattern}`"),
+                });
+            }
+        }
+
         None
     }
 
@@ -237,10 +257,55 @@ fn pattern_matches(
     let Some(canonical_root) = resolve_pattern_root(pattern, canonical_cwd, canonical_home) else {
         return false;
     };
+    path_starts_with(canonical_target, &canonical_root, case_insensitive)
+}
+
+fn overlay_pattern_matches(
+    pattern: &str,
+    canonical_target: &Path,
+    canonical_cwd: &Path,
+    canonical_home: Option<&Path>,
+    case_insensitive: bool,
+) -> bool {
+    if pattern == "*" || !path_starts_with(canonical_target, canonical_cwd, case_insensitive) {
+        return false;
+    }
+
+    if is_glob_pattern(pattern) {
+        let (static_prefix, glob_suffix) = split_glob_prefix(pattern);
+        if let Some(prefix) = static_prefix {
+            let Some(canonical_prefix) =
+                resolve_pattern_root(prefix, canonical_cwd, canonical_home)
+            else {
+                return false;
+            };
+            if !path_starts_with(&canonical_prefix, canonical_cwd, case_insensitive) {
+                return false;
+            }
+        } else if glob_suffix.starts_with("**/") {
+            return false;
+        }
+        return pattern_matches(
+            pattern,
+            canonical_target,
+            canonical_cwd,
+            canonical_home,
+            false,
+        );
+    }
+
+    let Some(canonical_root) = resolve_pattern_root(pattern, canonical_cwd, canonical_home) else {
+        return false;
+    };
+    path_starts_with(&canonical_root, canonical_cwd, case_insensitive)
+        && canonical_target.starts_with(&canonical_root)
+}
+
+fn path_starts_with(path: &Path, root: &Path, case_insensitive: bool) -> bool {
     if case_insensitive {
-        path_starts_with_case_insensitive(canonical_target, &canonical_root)
+        path_starts_with_case_insensitive(path, root)
     } else {
-        canonical_target.starts_with(&canonical_root)
+        path.starts_with(root)
     }
 }
 
@@ -811,6 +876,77 @@ mod tests {
                 "case `{label}` must not expand tilde against cwd"
             );
         }
+    }
+
+    #[test]
+    fn overlay_allow_paths_reject_symlink_escapes_to_outside_and_parent_dirs() {
+        let root = TempDir::new().expect("temp root");
+        let workspace = root.path().join("workspace");
+        let outside = TempDir::new().expect("outside temp dir");
+        fs::create_dir_all(workspace.join("src")).expect("create src");
+        fs::create_dir_all(workspace.join("other")).expect("create other");
+        fs::create_dir_all(workspace.join("generated")).expect("create generated");
+        fs::write(outside.path().join("secret.txt"), "secret").expect("write secret");
+
+        symlink(outside.path(), workspace.join("escape")).expect("symlink outside");
+        symlink(root.path(), workspace.join("parent_link")).expect("symlink parent");
+
+        let mut base = FileEditsConfig {
+            enabled: Some(true),
+            allow_paths: Some(vec!["$WORKSPACE/src".to_owned()]),
+            ..FileEditsConfig::default()
+        };
+        base.merge_overlay(FileEditsConfig {
+            allow_paths: Some(vec!["*".to_owned()]),
+            allow_paths_append: vec![
+                "escape".to_owned(),
+                "escape/**".to_owned(),
+                "parent_link".to_owned(),
+                "parent_link/**".to_owned(),
+                "generated/**".to_owned(),
+            ],
+            ..FileEditsConfig::default()
+        });
+        let policy = CompiledFileEdits::from_config(&base).expect("enabled policy");
+        let cwd = workspace.to_string_lossy();
+
+        for (label, path) in [
+            ("symlink dir target", "escape/secret.txt".to_owned()),
+            ("symlink new file", "escape/nested/new.txt".to_owned()),
+            (
+                "direct outside path",
+                outside
+                    .path()
+                    .join("secret.txt")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "parent symlink widening into restricted sibling dir",
+                "other/unapproved.txt".to_owned(),
+            ),
+        ] {
+            let decision = policy.evaluate_with_home(
+                Some("write"),
+                Some(SessionMode::Auto),
+                Some(&cwd),
+                Some(&json!({ "path": path })),
+                None,
+            );
+            assert_eq!(
+                decision, None,
+                "case `{label}` must not be auto-allowed through overlay symlink"
+            );
+        }
+
+        let allowed = policy.evaluate_with_home(
+            Some("write"),
+            Some(SessionMode::Auto),
+            Some(&cwd),
+            Some(&json!({ "path": "generated/types.rs" })),
+            None,
+        );
+        assert!(matches!(allowed, Some(FileEditsDecision::Allow { .. })));
     }
 
     fn enabled_default() -> CompiledFileEdits {
