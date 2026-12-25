@@ -9,6 +9,35 @@ const BYTES_PER_MIB = 1048576.0
 const KIB_PER_MIB = 1024.0
 const COMPARE_TARGETS = ["claude" "codex" "omp"]
 
+def cargo-target-dir [repo_root: path]: nothing -> path {
+  let meta = (
+    try {
+      do {
+        cd $repo_root
+        (
+          ^cargo metadata
+            --no-deps
+            --format-version 1
+          | complete
+        )
+      }
+    } catch {
+      null
+    }
+  )
+  if $meta != null and $meta.exit_code == 0 {
+    let parsed = (try { $meta.stdout | from json } catch { null })
+    if ($parsed | describe | str starts-with "record") {
+      let dir = ($parsed | get --optional target_directory | default "")
+      if ($dir | is-not-empty) {
+        return $dir
+      }
+    }
+  }
+
+  $repo_root | path join ($env.CARGO_TARGET_DIR? | default --empty "target")
+}
+
 # Run a cargo command inside `cwd` and fail with its stderr if it exits nonzero.
 def run-cargo [
   args: list<string>
@@ -268,15 +297,6 @@ def format-ns [ns: float]: nothing -> string {
   }
 }
 
-def cargo-target-dir [repo_root: path]: nothing -> path {
-  let configured = ($env.CARGO_TARGET_DIR? | default "")
-  if ($configured | is-empty) {
-    $repo_root | path join "target"
-  } else {
-    $repo_root | path join $configured
-  }
-}
-
 def run-criterion-benches [
   repo_root: path
   target_dir: path
@@ -416,7 +436,7 @@ def collect-env-info [repo_root: path]: nothing -> record {
 # Measure ox binary size, startup latency, memory footprint, and optional Criterion hot-path
 # benchmarks, printing structured JSON to stdout.
 def main [
-  --build # Rebuild target/release/ox before measuring.
+  --build # Rebuild the release ox binary before measuring.
   --runs (-n): int = 20 # Number of --version invocations for startup timing.
   --compare # Compare against installed claude, codex, and omp binaries on PATH.
   --criterion # Run ox-core and ox-tui Criterion benchmarks and summarize medians.

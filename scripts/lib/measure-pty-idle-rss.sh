@@ -22,6 +22,7 @@ cleanup() {
     return
   fi
   cleaned=1
+  trap '' INT TERM
   if [[ -n "$sleep_pid" ]]; then
     kill "$sleep_pid" 2>/dev/null || true
     wait "$sleep_pid" 2>/dev/null || true

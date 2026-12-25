@@ -212,10 +212,8 @@ def main [
 
     let render_path = (
       resolve-nix-path $repo_root [
-        [cmd pkg];
-        ["resvg" "nixpkgs#resvg"]
-        ["cwebp" "nixpkgs#libwebp"]
-        ["img2webp" "nixpkgs#libwebp"]
+        "nixpkgs#resvg"
+        "nixpkgs#libwebp"
       ]
     )
     with-env {PATH: $render_path} {
@@ -240,7 +238,7 @@ def main [
       ^cp $generated_animated_sha $animated_sha
     }
   } finally {
-    rm -rf $tmp_root
+    rm --recursive --force $tmp_root
   }
 
   (

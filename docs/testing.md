@@ -58,12 +58,33 @@ Build `ox`, launch it in a detached `tmux` pane at a fixed geometry (such as `10
 
 ```bash
 cargo build -p ox
-tmux new-session -d -s ox-tui-check -x 104 -y 30 \
+tmux new-session \
+  -d \
+  -s ox-tui-check \
+  -x 104 \
+  -y 30 \
   "target/debug/ox --config /path/to/config.toml --no-session --trust"
-tmux capture-pane -t ox-tui-check -p
+sleep 0.5
+tmux capture-pane \
+  -t ox-tui-check \
+  -p
 tmux send-keys -t ox-tui-check "/help" Enter
-tmux capture-pane -t ox-tui-check -p
-tmux send-keys -t ox-tui-check Escape "!" Escape C-c C-c
+sleep 0.3
+tmux capture-pane \
+  -t ox-tui-check \
+  -p
+tmux send-keys -t ox-tui-check Escape
+sleep 0.3
+tmux send-keys -t ox-tui-check "!"
+sleep 0.3
+tmux capture-pane \
+  -t ox-tui-check \
+  -p
+tmux send-keys -t ox-tui-check Escape
+sleep 0.3
+tmux send-keys -t ox-tui-check C-c
+sleep 0.3
+tmux send-keys -t ox-tui-check C-c
 tmux kill-session -t ox-tui-check 2>/dev/null || true
 ```
 

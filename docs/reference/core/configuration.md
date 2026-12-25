@@ -30,12 +30,12 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_STATE_HOME/ox/history.jsonl`                   | Read-write | Persistent per-project composer prompt history (`0600`, lock-coordinated JSONL)                                                                                      |
 | `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])                                                                                       |
 | `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                                                                                                    |
+| `$XDG_STATE_HOME/ox/daemon.log`                      | Read-write | Stderr log file for background and auto-started `ox daemon` processes                                                                                                |
 | `$XDG_STATE_HOME/ox/mcp-tokens.json`                 | Read-write | Private (`0600`) OAuth 2.1 tokens persisted by [`ox-plugin-mcp`][MCP Plugin] (coordinated by `.lock`)                                                                |
 | `$XDG_STATE_HOME/ox/tool-outputs/`                   | Read-write | Private (`0700` / `0600`) spilled outputs for oversized tool results (skipped if XDG state home is unavailable)                                                      |
 | `$XDG_RUNTIME_DIR/ox/daemon.sock`                    | Read-write | Private (`0600`) Unix domain socket for `ox daemon` (falls back to `$XDG_STATE_HOME/ox/`)                                                                            |
 | `$XDG_RUNTIME_DIR/ox/peers/`                         | Read-write | Live cross-process session peer registry records and sockets (falls back to `$XDG_STATE_HOME/ox/peers/`)                                                             |
 | `$XDG_RUNTIME_DIR/ox/statusline.sock`                | Read-write | Private (`0600`) Unix domain socket for [`ox-plugin-statusline`][Statusline Plugin] (`OX_STATUSLINE_SOCK`, falls back to `${TMPDIR:-/tmp}/ox-<uid>/statusline.sock`) |
-| `$XDG_STATE_HOME/ox/daemon.log`                      | Read-write | Stderr log file for background and auto-started `ox daemon` processes                                                                                                |
 
 ## Directory Layout and Layering
 

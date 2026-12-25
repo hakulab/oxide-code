@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { Definition, Image, Link, Root } from 'mdast';
+import type { Root } from 'mdast';
 import { visit } from 'unist-util-visit';
 
 export interface RemarkRepoLinksOptions {
@@ -15,8 +15,6 @@ interface VFileLike {
   path?: string;
   history?: string[];
 }
-
-type UrlNode = Link | Definition | Image;
 
 export function remarkRepoLinks({
   docsDir,
@@ -91,10 +89,8 @@ export function remarkRepoLinks({
       return url;
     };
 
-    visit(tree, ['link', 'definition', 'image'], (node) => {
-      if (isUrlNode(node)) {
-        node.url = rewrite(node.url);
-      }
+    visit(tree, ['link', 'definition', 'image'] as const, (node) => {
+      node.url = rewrite(node.url);
     });
   };
 }
@@ -113,15 +109,4 @@ function hasIndexPage(dirPath: string): boolean {
   } catch {
     return false;
   }
-}
-
-function isUrlNode(node: unknown): node is UrlNode {
-  return (
-    typeof node === 'object' &&
-    node !== null &&
-    'type' in node &&
-    (node.type === 'link' || node.type === 'definition' || node.type === 'image') &&
-    'url' in node &&
-    typeof node.url === 'string'
-  );
 }

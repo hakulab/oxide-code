@@ -4,15 +4,15 @@
 # directories to `$env.PATH`.
 export def resolve-nix-path [
   repo_root: path
-  tools: table<cmd: string, pkg: string>
+  pkgs: list<string>
 ]: nothing -> list<string> {
-  let pkgs = ($tools | get pkg | uniq)
-  if ($pkgs | is-empty) {
+  let unique_pkgs = ($pkgs | uniq)
+  if ($unique_pkgs | is-empty) {
     return $env.PATH
   }
 
   let tool_bins = (
-    ^nix build ...$pkgs
+    ^nix build ...$unique_pkgs
       --inputs-from $repo_root
       --no-link
       --print-out-paths
