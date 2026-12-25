@@ -87,27 +87,6 @@ fn format_incomplete_model_error(
     }
 }
 
-fn default_input_modalities() -> Vec<InputModality> {
-    vec![InputModality::Text]
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if passes field values by reference"
-)]
-fn is_zero(value: &f64) -> bool {
-    *value == 0.0
-}
-
-fn validate_rate(field: &str, value: f64) -> Result<f64, String> {
-    if !value.is_finite() || value < 0.0 {
-        return Err(format!(
-            "pricing.{field} must be a finite non-negative number, got {value}"
-        ));
-    }
-    Ok(if value == 0.0 { 0.0 } else { value })
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawModelPricing {
@@ -579,6 +558,27 @@ impl ModelCatalog {
     pub fn models(&self) -> impl Iterator<Item = &CatalogModel> {
         self.models.values()
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field values by reference"
+)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn validate_rate(field: &str, value: f64) -> Result<f64, String> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!(
+            "pricing.{field} must be a finite non-negative number, got {value}"
+        ));
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+fn default_input_modalities() -> Vec<InputModality> {
+    vec![InputModality::Text]
 }
 
 #[cfg(test)]

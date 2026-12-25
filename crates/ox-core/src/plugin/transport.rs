@@ -843,10 +843,7 @@ mod tests {
 
     #[tokio::test]
     async fn forward_stderr_lines_logs_info_skips_blank_lines_and_bounds_tail() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = CaptureSubscriber {
-            events: Arc::clone(&events),
-        };
+        let (subscriber, events, _notify) = CaptureSubscriber::new();
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let mut input = String::from("\n   \t  \n");
@@ -881,10 +878,7 @@ mod tests {
 
     #[tokio::test]
     async fn forward_stderr_lines_caps_oversized_lines_and_resumes_after_newline() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = CaptureSubscriber {
-            events: Arc::clone(&events),
-        };
+        let (subscriber, events, _notify) = CaptureSubscriber::new();
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let oversized = format!(
@@ -940,10 +934,7 @@ mod tests {
         ];
 
         for (plugin, input, expected_lines) in cases {
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let subscriber = CaptureSubscriber {
-                events: Arc::clone(&events),
-            };
+            let (subscriber, events, _notify) = CaptureSubscriber::new();
             let _guard = tracing::subscriber::set_default(subscriber);
 
             let (mut writer, reader) = tokio::io::duplex(256);
@@ -973,10 +964,7 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_pipes_child_stderr_into_tracing() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = CaptureSubscriber {
-            events: Arc::clone(&events),
-        };
+        let (subscriber, events, notify) = CaptureSubscriber::new();
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let config = PluginConfig {
@@ -992,17 +980,7 @@ mod tests {
         let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
             .expect("spawn plugin transport");
 
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            if events.lock().expect("lock events").len() >= 2 {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for piped plugin stderr events"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_captured_events(&events, &notify, 2, "piped plugin stderr events").await;
 
         let captured = events.lock().expect("lock events").clone();
         assert_eq!(
@@ -1028,10 +1006,7 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_failure_logs_error_with_captured_stderr_tail() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = CaptureSubscriber {
-            events: Arc::clone(&events),
-        };
+        let (subscriber, events, _notify) = CaptureSubscriber::new();
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let config = PluginConfig {
@@ -1073,10 +1048,7 @@ mod tests {
         ];
 
         for (label, env, expected) in cases {
-            let events = Arc::new(Mutex::new(Vec::new()));
-            let subscriber = CaptureSubscriber {
-                events: Arc::clone(&events),
-            };
+            let (subscriber, events, notify) = CaptureSubscriber::new();
             let _guard = tracing::subscriber::set_default(subscriber);
 
             let config = PluginConfig {
@@ -1092,17 +1064,8 @@ mod tests {
             let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
                 .expect("spawn plugin transport");
 
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            loop {
-                if !events.lock().expect("lock events").is_empty() {
-                    break;
-                }
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "timed out waiting for OX_VERSION event ({label})"
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            wait_for_captured_events(&events, &notify, 1, &format!("OX_VERSION event ({label})"))
+                .await;
 
             let captured = events.lock().expect("lock events").clone();
             assert_eq!(
@@ -1268,6 +1231,41 @@ mod tests {
 
     struct CaptureSubscriber {
         events: Arc<Mutex<Vec<RecordedEvent>>>,
+        notify: Arc<Notify>,
+    }
+
+    impl CaptureSubscriber {
+        fn new() -> (Self, Arc<Mutex<Vec<RecordedEvent>>>, Arc<Notify>) {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let notify = Arc::new(Notify::new());
+            (
+                Self {
+                    events: Arc::clone(&events),
+                    notify: Arc::clone(&notify),
+                },
+                events,
+                notify,
+            )
+        }
+    }
+
+    async fn wait_for_captured_events(
+        events: &Mutex<Vec<RecordedEvent>>,
+        notify: &Notify,
+        min_count: usize,
+        label: &str,
+    ) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let notified = notify.notified();
+                if events.lock().expect("lock events").len() >= min_count {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {label}"));
     }
 
     impl Subscriber for CaptureSubscriber {
@@ -1291,6 +1289,7 @@ mod tests {
                 .lock()
                 .expect("lock captured events")
                 .push(visitor.event);
+            self.notify.notify_waiters();
         }
 
         fn enter(&self, _span: &Id) {}

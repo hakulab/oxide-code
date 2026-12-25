@@ -593,13 +593,9 @@ impl ScriptedPlugin {
 
                 match reply {
                     ScriptedReply::Result(value) => peer.respond_ok(&id, value).await,
-
                     ScriptedReply::Error(err) => peer.respond_err(&id, &err).await,
-
                     ScriptedReply::Raw(line) => peer.write_raw(&line).await,
-
                     ScriptedReply::Close => break,
-
                     ScriptedReply::Hang => while peer.read_message().await.is_some() {},
                 }
             }

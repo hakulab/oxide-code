@@ -2604,6 +2604,107 @@ async fn cancel_task_round_trips_through_client_and_manager_and_notifies_disconn
 }
 
 #[tokio::test]
+async fn task_detach_rpc_sends_request_id_and_gates_supports_background() {
+    let mut manifest = test_manifest("bg-tools");
+    manifest.capabilities.task_detach = true;
+    manifest.tools = vec![
+        ToolDefinition {
+            name: "bash".to_owned(),
+            description: "Backgroundable shell".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            backgroundable: true,
+            subagent_only: false,
+            display_arg: None,
+        },
+        ToolDefinition {
+            name: "read".to_owned(),
+            description: "Foreground-only read".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        },
+    ];
+
+    let tool_started = Arc::new(Notify::new());
+    let detach_seen = Arc::new(StdMutex::new(None::<Value>));
+    let manifest_json = serde_json::to_value(&manifest).expect("serialize manifest");
+
+    let started_tx = Arc::clone(&tool_started);
+    let detach_tx = Arc::clone(&detach_seen);
+    let client = Arc::new(
+        ScriptedPlugin::from_peer(
+            Value::Null,
+            Duration::from_secs(5),
+            Arc::new(NoopHostCallback),
+            move |mut peer| async move {
+                let init = peer.read_message().await.expect("read initialize");
+                peer.respond_ok(&init["id"], manifest_json).await;
+
+                let call = peer.read_message().await.expect("read tool/call");
+                assert_eq!(call["method"], "tool/call");
+                let call_id = call["id"].clone();
+                started_tx.notify_one();
+
+                let detach = peer.read_message().await.expect("read task/detach");
+                assert_eq!(detach["method"], METHOD_TASK_DETACH);
+                *detach_tx.lock().expect("lock detach_seen") = Some(detach["params"].clone());
+                peer.respond_ok(
+                    &detach["id"],
+                    json!({ "detached": true, "task_id": "bg-42" }),
+                )
+                .await;
+                peer.respond_ok(
+                    &call_id,
+                    json!({ "content": "Promoted to background task bg-42", "is_error": false }),
+                )
+                .await;
+            },
+        )
+        .await
+        .expect("connect detach client"),
+    );
+
+    let bg_tool = PluginTool::new(Arc::clone(&client), manifest.tools[0].clone());
+    let fg_tool = PluginTool::new(Arc::clone(&client), manifest.tools[1].clone());
+    assert!(bg_tool.supports_background());
+    assert!(!fg_tool.supports_background());
+
+    let detach = CancellationToken::new();
+    let detach_trigger = detach.clone();
+    let trigger_task = tokio::spawn(async move {
+        tool_started.notified().await;
+        detach_trigger.cancel();
+    });
+
+    let output = client
+        .call_tool(
+            "bash",
+            json!({ "command": "sleep 60" }),
+            ToolCallOptions::default().with_detach(&detach),
+        )
+        .await
+        .expect("detached tool/call should resolve");
+    trigger_task.await.expect("trigger task");
+
+    assert!(!output.is_error);
+    assert!(output.content.contains("bg-42"));
+    let detach_params = detach_seen
+        .lock()
+        .expect("lock detach_seen")
+        .clone()
+        .expect("plugin must receive task/detach");
+    assert!(
+        detach_params["request_id"].is_number(),
+        "task/detach must carry the in-flight tool/call request_id: {detach_params}"
+    );
+}
+
+#[tokio::test]
 async fn restart_service_updates_cached_manifest_in_place_and_full_replace() {
     let mut manifest = test_manifest("bridge");
     manifest.capabilities.service_restart = true;

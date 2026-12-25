@@ -4,7 +4,6 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-pub use ox_protocol::plugin::SessionContextSnapshot;
 use ox_protocol::plugin::{ContextUsageDelta, ReconciledSessionContext};
 
 use crate::agent::Agent;
@@ -16,6 +15,8 @@ use crate::compaction::{
 use crate::message::{ContentBlock, Message, Role};
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::is_user_turn;
+
+pub use ox_protocol::plugin::SessionContextSnapshot;
 
 /// Pre-turn static context metadata derived from an [`Agent`]'s prompt, tools, and compaction
 /// configuration.

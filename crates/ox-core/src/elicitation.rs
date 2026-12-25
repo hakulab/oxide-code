@@ -133,7 +133,7 @@ impl Tool for AskUserTool {
                     },
                     "schema": {
                         "type": "object",
-                        "description": "Optional flat JSON Schema object (`type: \"object\"`) with primitive properties (`string`, `number`, `integer`, `boolean`). Defaults to a single required `response` string field."
+                        "description": r#"Optional flat JSON Schema object (`type: "object"`) with primitive properties (`string`, `number`, `integer`, `boolean`). Defaults to a single required `response` string field."#
                     }
                 },
                 "required": ["message"],
@@ -203,7 +203,7 @@ pub fn validate_form_schema(schema: &Value) -> Result<(), ElicitationError> {
 
     if obj.get("type").and_then(Value::as_str) != Some("object") {
         return Err(ElicitationError::InvalidSchema(
-            "requested_schema.type must be \"object\"".to_owned(),
+            r#"requested_schema.type must be "object""#.to_owned(),
         ));
     }
 
@@ -367,6 +367,61 @@ mod tests {
             validate_form_schema(&empty_props),
             Err(ElicitationError::InvalidSchema(_))
         ));
+
+        let invalid_cases = [
+            ("non-object root", json!("not-an-object")),
+            (
+                "primitive with nested properties",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "properties": { "sub": { "type": "string" } } }
+                    }
+                }),
+            ),
+            (
+                "primitive with items",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "count": { "type": "integer", "items": { "type": "string" } }
+                    }
+                }),
+            ),
+            (
+                "non-object property schema",
+                json!({
+                    "type": "object",
+                    "properties": { "a": "string" }
+                }),
+            ),
+            (
+                "non-array required",
+                json!({
+                    "type": "object",
+                    "properties": { "a": { "type": "string" } },
+                    "required": "a"
+                }),
+            ),
+            (
+                "non-string required entry",
+                json!({
+                    "type": "object",
+                    "properties": { "a": { "type": "string" } },
+                    "required": [42]
+                }),
+            ),
+        ];
+
+        for (label, schema) in invalid_cases {
+            assert!(
+                matches!(
+                    validate_form_schema(&schema),
+                    Err(ElicitationError::InvalidSchema(_))
+                ),
+                "case `{label}` expected InvalidSchema"
+            );
+        }
     }
 
     #[tokio::test]
@@ -412,8 +467,9 @@ mod tests {
         assert_eq!(captured.message, "Select deployment target");
         assert!(matches!(captured.mode, ElicitationMode::Form { .. }));
 
+        let decline_handler = StubHandler::returning(Ok(ElicitationOutcome::Decline));
         let decline_tool =
-            AskUserTool::new(StubHandler::returning(Ok(ElicitationOutcome::Decline)));
+            AskUserTool::new(Arc::clone(&decline_handler) as Arc<dyn ElicitationHandler>);
         let decline = decline_tool
             .execute(&ctx, json!({ "message": "Continue?" }))
             .await
@@ -423,6 +479,48 @@ mod tests {
             serde_json::from_str::<Value>(&decline.content).expect("json"),
             json!({ "action": "decline" })
         );
+        let default_req = decline_handler
+            .captured
+            .lock()
+            .expect("lock")
+            .clone()
+            .expect("captured default schema request");
+        assert_eq!(
+            default_req.mode,
+            ElicitationMode::Form {
+                requested_schema: super::default_form_schema(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn ask_user_tool_handles_cancel_cancelled_and_invalid_inputs() {
+        let ctx = ToolContext::new(".");
+        let cancel_tool = AskUserTool::new(StubHandler::returning(Ok(ElicitationOutcome::Cancel)));
+        let cancel = cancel_tool
+            .execute(&ctx, json!({ "message": "Proceed?" }))
+            .await
+            .expect("cancel succeeds");
+        assert!(!cancel.is_error);
+        assert_eq!(
+            serde_json::from_str::<Value>(&cancel.content).expect("json"),
+            json!({ "action": "cancel" })
+        );
+
+        let cancelled_tool =
+            AskUserTool::new(StubHandler::returning(Err(ElicitationError::Cancelled)));
+        let cancelled = cancelled_tool
+            .execute(&ctx, json!({ "message": "Proceed?" }))
+            .await
+            .expect("cancelled maps to ToolOutput::error");
+        assert!(cancelled.is_error);
+        assert!(cancelled.content.contains("cancelled"));
+
+        let blank_msg = cancelled_tool
+            .execute(&ctx, json!({ "message": "   \n\t " }))
+            .await
+            .expect_err("blank message returns InvalidArgs");
+        assert!(matches!(blank_msg, ToolError::InvalidArgs(_)));
 
         let err_tool = AskUserTool::new(StubHandler::returning(Err(ElicitationError::Transport(
             "disconnected".to_owned(),
