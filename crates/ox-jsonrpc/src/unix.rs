@@ -77,13 +77,13 @@ pub fn lock_path_for(socket_path: &Path) -> PathBuf {
 /// Returns `io::ErrorKind::AddrInUse` if another live listener holds the companion lock, and
 /// `io::ErrorKind::AlreadyExists` if `path` is a non-socket file.
 pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, SocketGuard)> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)?;
+    if let Some(parent) = socket_parent_dir(path) {
+        if parent != Path::new(".") {
+            DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
         verify_private_parent_dir(parent)?;
     }
 
@@ -152,6 +152,16 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     Ok((listener, guard))
 }
 
+fn socket_parent_dir(path: &Path) -> Option<&Path> {
+    path.parent().map(|parent| {
+        if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        }
+    })
+}
+
 fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(parent)?;
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -193,6 +203,16 @@ fn verify_private_parent_dir(parent: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Connects to the Unix domain socket at `path` and verifies that the peer belongs to the current
+/// effective user ID via [`verify_peer_uid`].
+///
+/// Returns `io::ErrorKind::PermissionDenied` when the peer's UID does not match.
+pub async fn connect_verified(path: &Path) -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(path).await?;
+    verify_peer_uid(&stream)?;
+    Ok(stream)
 }
 
 /// Verifies that the peer connected to `stream` belongs to the current effective user ID.
@@ -274,7 +294,7 @@ where
                     token.cancelled().await;
                 }
             }, if shutdown.is_some() => break,
-            accepted = accept_verified(&mut accept, deadline) => accepted,
+            accepted = accept_verified_with(&mut accept, verify_peer_uid, deadline) => accepted,
             () = async {
                 if let Some(timer) = idle_timer {
                     timer.await;
@@ -308,9 +328,29 @@ where
     result
 }
 
+/// Accepts the next Unix domain socket connection from `listener` whose peer UID matches the
+/// current effective user ID.
+///
+/// Connections failing [`verify_peer_uid`] are dropped without returning. Transient accept errors
+/// (see [`is_transient_accept_error`]) are retried after a short backoff clamped to `deadline`
+/// when provided, keeping retries inside the future so callers using `tokio::select!` do not
+/// reset an idle timer.
+pub async fn accept_verified(
+    listener: &UnixListener,
+    deadline: Option<Instant>,
+) -> io::Result<UnixStream> {
+    accept_verified_with(
+        || async { listener.accept().await.map(|(stream, _)| stream) },
+        verify_peer_uid,
+        deadline,
+    )
+    .await
+}
+
 // Keep retries inside the accept future so they cannot restart the idle timer.
-async fn accept_verified<A>(
+async fn accept_verified_with<A>(
     mut accept: impl FnMut() -> A,
+    mut verify_peer: impl FnMut(&UnixStream) -> io::Result<()>,
     deadline: Option<Instant>,
 ) -> io::Result<UnixStream>
 where
@@ -318,7 +358,7 @@ where
 {
     loop {
         match accept().await {
-            Ok(stream) if verify_peer_uid(&stream).is_ok() => return Ok(stream),
+            Ok(stream) if verify_peer(&stream).is_ok() => return Ok(stream),
             Ok(_) => tokio::task::yield_now().await,
             Err(err) if is_transient_accept_error(&err) => {
                 // Give a queued client one last chance when backoff spans the deadline.
@@ -384,8 +424,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        bind_private_unix_listener, is_transient_accept_error, lock_path_for, serve_connections,
-        serve_unix_socket, verify_peer_uid, verify_peer_uid_expected, verify_private_parent_dir,
+        accept_verified, accept_verified_with, bind_private_unix_listener, connect_verified,
+        is_transient_accept_error, lock_path_for, serve_connections, serve_unix_socket,
+        socket_parent_dir, verify_peer_uid, verify_peer_uid_expected, verify_private_parent_dir,
     };
 
     #[test]
@@ -596,6 +637,54 @@ mod tests {
         drop(guard);
     }
 
+    #[tokio::test]
+    async fn bind_private_unix_listener_tightens_loose_parent_and_rejects_symlink_parent() {
+        let dir = tempdir().expect("tempdir");
+
+        let loose_parent = dir.path().join("loose-parent");
+        std::fs::create_dir(&loose_parent).expect("create loose parent");
+        std::fs::set_permissions(&loose_parent, Permissions::from_mode(0o755)).expect("chmod 0755");
+        let loose_sock = loose_parent.join("daemon.sock");
+        let (listener, guard) = bind_private_unix_listener(&loose_sock)
+            .expect("loose owned parent should be tightened");
+        assert_mode(&loose_parent, 0o700);
+        drop(listener);
+        drop(guard);
+
+        let target_dir = dir.path().join("target-parent");
+        std::fs::create_dir(&target_dir).expect("create target parent");
+        std::fs::set_permissions(&target_dir, Permissions::from_mode(0o700)).expect("chmod 0700");
+        let link_parent = dir.path().join("link-parent");
+        symlink(&target_dir, &link_parent).expect("create symlink parent");
+        let link_sock = link_parent.join("daemon.sock");
+        let companion_lock = lock_path_for(&link_sock);
+
+        let err = bind_private_unix_listener(&link_sock)
+            .expect_err("symlink parent directory must be rejected");
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+        assert!(!link_sock.exists(), "socket must not be created");
+        assert!(!companion_lock.exists(), "lock file must not be created");
+    }
+
+    #[test]
+    fn socket_parent_dir_maps_bare_filename_to_current_dir() {
+        let cases = [
+            ("bare filename", "daemon.sock", Some(".")),
+            ("current-dir relative", "./daemon.sock", Some(".")),
+            ("nested relative", "sub/daemon.sock", Some("sub")),
+            ("absolute path", "/tmp/ox/daemon.sock", Some("/tmp/ox")),
+            ("root path", "/", None),
+        ];
+
+        for (label, input, expected) in cases {
+            assert_eq!(
+                socket_parent_dir(Path::new(input)),
+                expected.map(Path::new),
+                "case `{label}`"
+            );
+        }
+    }
+
     #[test]
     fn verify_private_parent_dir_tightens_loose_dir_and_rejects_symlink_or_file() {
         let dir = tempdir().expect("tempdir");
@@ -615,6 +704,67 @@ mod tests {
         std::fs::write(&regular, "hi").expect("write regular file");
         let file_err = verify_private_parent_dir(&regular).expect_err("file parent must fail");
         assert_eq!(file_err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn connect_verified_and_accept_verified_roundtrip_over_private_socket() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("verified.sock");
+        let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind listener");
+
+        let (client_res, server_res) = tokio::join!(
+            connect_verified(&sock_path),
+            accept_verified(&listener, None)
+        );
+        let mut client = client_res.expect("connect_verified should succeed");
+        let mut server = server_res.expect("accept_verified should succeed");
+
+        client.write_all(b"ok").await.expect("write payload");
+        let mut buf = [0u8; 2];
+        server.read_exact(&mut buf).await.expect("read payload");
+        assert_eq!(&buf, b"ok");
+
+        let missing = connect_verified(&dir.path().join("missing.sock"))
+            .await
+            .expect_err("missing socket must fail");
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn accept_verified_with_drops_unauthorized_peer_and_returns_authorized_peer() {
+        let (mut unauth_client, unauth_server) = UnixStream::pair().expect("unauth pair");
+        let (mut auth_client, auth_server) = UnixStream::pair().expect("auth pair");
+        let mut incoming = [Ok(unauth_server), Ok(auth_server)].into_iter();
+        let wrong_uid = rustix::process::geteuid().as_raw().wrapping_add(1);
+        let mut expected_uid_iter = [wrong_uid, rustix::process::geteuid().as_raw()].into_iter();
+
+        let mut accepted = accept_verified_with(
+            move || std::future::ready(incoming.next().expect("remaining stream")),
+            move |stream| {
+                verify_peer_uid_expected(stream, expected_uid_iter.next().expect("expected uid"))
+            },
+            None,
+        )
+        .await
+        .expect("accept authorized peer");
+
+        let mut unauth_buf = [0u8; 1];
+        assert_eq!(
+            unauth_client
+                .read(&mut unauth_buf)
+                .await
+                .expect("read from rejected peer"),
+            0,
+            "rejected peer must be dropped and observe EOF"
+        );
+
+        auth_client.write_all(b"ok").await.expect("write from auth");
+        let mut auth_buf = [0u8; 2];
+        accepted
+            .read_exact(&mut auth_buf)
+            .await
+            .expect("read from accepted authorized peer");
+        assert_eq!(&auth_buf, b"ok");
     }
 
     #[tokio::test]

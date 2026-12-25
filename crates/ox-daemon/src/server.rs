@@ -13,7 +13,7 @@ use ox_acp::{
     AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode, SessionHost,
     parse_required_params,
 };
-use ox_jsonrpc::unix::{bind_private_unix_listener, is_transient_accept_error, verify_peer_uid};
+use ox_jsonrpc::unix::{accept_verified, bind_private_unix_listener};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -136,23 +136,14 @@ impl DaemonServer {
             tokio::select! {
                 biased;
                 () = self.config.shutdown.cancelled() => break,
-                accepted = listener.accept() => {
+                accepted = accept_verified(&listener, idle_deadline) => {
                     let stream = match accepted {
-                        Ok((stream, _)) => stream,
-                        Err(err) if is_transient_accept_error(&err) => {
-                            tracing::warn!(error = %err, "transient daemon accept error");
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                            continue;
-                        }
+                        Ok(stream) => stream,
                         Err(err) => {
                             accept_err = Some(anyhow::Error::new(err).context("daemon accept failed"));
                             break;
                         }
                     };
-                    if let Err(err) = verify_peer_uid(&stream) {
-                        tracing::warn!(error = %err, "rejected daemon connection with mismatched peer UID");
-                        continue;
-                    }
 
                     idle_deadline = None;
                     self.spawn_client_connection(

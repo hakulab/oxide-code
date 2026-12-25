@@ -1,5 +1,5 @@
 //! Unix OS primitives for `oxide-code`: filesystem helpers, process-group lifecycle management,
-//! synchronization helpers, and XDG Base Directory resolution.
+//! OS subprocess sandboxing, synchronization helpers, and XDG Base Directory resolution.
 
 pub mod fs;
 pub mod process;

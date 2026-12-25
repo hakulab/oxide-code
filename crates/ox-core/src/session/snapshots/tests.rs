@@ -441,6 +441,50 @@ fn detects_external_modifications_deletions_and_non_regular_files() {
 }
 
 #[test]
+fn reports_not_regular_file_conflict_when_workspace_file_is_replaced_by_symlink() {
+    let dir = tempdir().expect("tempdir");
+    let store = SessionStore::open_in_memory().expect("open");
+    store
+        .create_session("s1", "Demo", TEST_MODEL, "/tmp")
+        .expect("create");
+
+    let target = dir.path().join("target.txt");
+    fs::write(&target, b"after").expect("write matching target contents");
+    let replaced_link = dir.path().join("replaced-by-link.txt");
+    symlink(&target, &replaced_link).expect("create symlink");
+
+    let snaps = vec![staged_existing_snapshot(
+        &replaced_link,
+        b"before",
+        0o644,
+        b"after",
+    )];
+    store
+        .record_file_snapshots("s1", "c1", &snaps)
+        .expect("record");
+    cleanup_staged_file_snapshots(&snaps);
+    store
+        .append_message("s1", &Message::user("edit"))
+        .expect("u");
+    store
+        .append_message(
+            "s1",
+            &assistant_with_tool_calls(vec![("c1", "edit", json!({}))]),
+        )
+        .expect("a");
+
+    let plan = store
+        .plan_file_restore("s1", RewindTarget::BeforeActiveUserTurn(0))
+        .expect("plan");
+
+    assert_eq!(plan.entries.len(), 1);
+    assert_eq!(
+        plan.entries[0].conflict,
+        Some(RestoreConflict::NotRegularFile)
+    );
+}
+
+#[test]
 fn counts_compaction_boundaries_unlinked_snapshots_and_exclusive_rewind_targets() {
     let dir = tempdir().expect("tempdir");
     let store = SessionStore::open_in_memory().expect("open");

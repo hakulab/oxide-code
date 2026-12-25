@@ -1,11 +1,14 @@
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{Response, read_line, write_message};
 use ox_protocol::plugin::SessionMode;
 use ox_protocol::tui::TranscriptViewMode;
 use ratatui::layout::Rect;
+use ratatui::text::Line;
 use serde_json::json;
 use tempfile::TempDir;
 use tokio::io::BufReader;
@@ -13,8 +16,9 @@ use tokio::net::UnixListener;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    PluginTransport, StatuslineRefresher, connect_transport_with, is_width_only_change,
-    render_with_reconnect_using, resolve_socket_path_from, spawn_stdio_transport, unix_transport,
+    PluginTransport, PluginWorkerRequest, StatuslineRefresher, connect_transport_with,
+    is_width_only_change, render_with_reconnect_using, resolve_socket_path_from,
+    spawn_stdio_transport, unix_transport,
 };
 use crate::render::hit_map::{HitTarget, StatuslineSlashCommand};
 use crate::render::statusline::{RenderedStatusline, StatusLineConfig, StatuslineHitRegion};
@@ -147,11 +151,28 @@ async fn refresher_skips_when_disabled_and_debounces_width_only_changes() {
     let (closed_tx, closed_rx) = mpsc::unbounded_channel();
     drop(closed_rx);
     refresher.worker_tx = Some(closed_tx);
+    refresher.spawn_worker = spawn_stub_worker;
     let default_app = test_app();
     refresher.poll_refresh(&default_app, 80);
     assert!(refresher.in_flight);
-    _ = refresher.result_rx.recv().await;
+    let respawned = refresher.result_rx.recv().await.expect("stub worker reply");
+    assert_eq!(respawned.lines().len(), 1);
+    assert_eq!(line_text(&respawned.lines()[0]), "from-stub-worker");
     refresher.complete_in_flight();
+}
+
+fn spawn_stub_worker() -> mpsc::UnboundedSender<PluginWorkerRequest> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<PluginWorkerRequest>();
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            _ = req
+                .reply_tx
+                .send(RenderedStatusline::from_lines(vec![Line::from(
+                    "from-stub-worker",
+                )]));
+        }
+    });
+    tx
 }
 
 #[tokio::test]
@@ -267,9 +288,34 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     let app = test_app();
     let input = app.statusline_input(80);
 
+    let live_sock = dir.path().join("live.sock");
+    let live_listener = UnixListener::bind(&live_sock).expect("bind live socket");
+    let live_server = tokio::spawn(async move {
+        let (stream, _) = live_listener.accept().await.expect("accept live client");
+        let (r, mut w) = stream.into_split();
+        let mut r = BufReader::new(r);
+        let line = read_line(&mut r).await.expect("read req").expect("eof");
+        let req: ox_jsonrpc::Request = serde_json::from_str(&line).expect("parse req");
+        write_message(
+            &mut w,
+            &Response::ok(req.id.expect("req id"), json!({ "lines": ["from-live"] })),
+        )
+        .await
+        .expect("write resp");
+    });
+    let mut live_missing = false;
+    let mut live_transport =
+        connect_transport_with(&live_sock, connect_verified, || None, &mut live_missing)
+            .await
+            .expect("live verified socket connects");
+    assert!(!live_missing);
+    let live_output = live_transport.render(1, &input).await.expect("live render");
+    assert_eq!(live_output.lines, vec!["from-live"]);
+    live_server.await.expect("live server finished");
+
     let mut missing = false;
     let absent_sock = dir.path().join("absent.sock");
-    let none = connect_transport_with(&absent_sock, || None, &mut missing).await;
+    let none = connect_transport_with(&absent_sock, connect_verified, || None, &mut missing).await;
     assert!(none.is_none());
     assert!(missing);
 
@@ -279,6 +325,7 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     let mut missing_flag = false;
     let mut fallback = connect_transport_with(
         &absent_sock,
+        connect_verified,
         || Some(stdio_script.clone()),
         &mut missing_flag,
     )
@@ -293,6 +340,7 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     let mut non_sock_missing = false;
     let direct_fallback = connect_transport_with(
         &non_socket,
+        connect_verified,
         || Some(stdio_script.clone()),
         &mut non_sock_missing,
     )
@@ -301,12 +349,77 @@ async fn connect_transport_with_handles_daemon_spawn_stdio_fallback_and_missing_
     assert!(!non_sock_missing);
 
     let mut non_sock_absent = false;
-    let none_non_sock = connect_transport_with(&non_socket, || None, &mut non_sock_absent).await;
+    let none_non_sock =
+        connect_transport_with(&non_socket, connect_verified, || None, &mut non_sock_absent).await;
     assert!(none_non_sock.is_none());
     assert!(non_sock_absent);
 
     let direct_stdio = spawn_stdio_transport(&stdio_script);
     assert!(direct_stdio.is_some());
+}
+
+#[tokio::test]
+async fn connect_transport_with_falls_back_to_stdio_on_permission_denied() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock_path = dir.path().join("untrusted.sock");
+    let stdio_script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_statusline.sh");
+    let app = test_app();
+    let input = app.statusline_input(80);
+
+    // Initial PermissionDenied skips daemon spawn and falls back directly to stdio.
+    let mut initial_attempts = 0usize;
+    let mut initial_missing = false;
+    let mut initial_fallback = connect_transport_with(
+        &sock_path,
+        async |_| {
+            initial_attempts += 1;
+            Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "peer UID mismatch",
+            ))
+        },
+        || Some(stdio_script.clone()),
+        &mut initial_missing,
+    )
+    .await
+    .expect("initial PermissionDenied should fall back to stdio");
+    assert_eq!(initial_attempts, 1);
+    assert!(!initial_missing);
+    let initial_output = initial_fallback
+        .render(1, &input)
+        .await
+        .expect("initial fallback stdio render");
+    assert_eq!(initial_output.lines, vec!["from-stdio"]);
+
+    // Post-spawn PermissionDenied breaks out of the retry loop on the first retry.
+    let mut retry_attempts = 0usize;
+    let mut retry_missing = false;
+    let mut retry_fallback = connect_transport_with(
+        &sock_path,
+        async |_| {
+            retry_attempts += 1;
+            if retry_attempts == 1 {
+                Err(io::Error::new(ErrorKind::NotFound, "socket missing"))
+            } else {
+                Err(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "peer UID mismatch",
+                ))
+            }
+        },
+        || Some(stdio_script.clone()),
+        &mut retry_missing,
+    )
+    .await
+    .expect("post-spawn PermissionDenied should fall back to stdio");
+    assert_eq!(retry_attempts, 2);
+    assert!(!retry_missing);
+    let retry_output = retry_fallback
+        .render(2, &input)
+        .await
+        .expect("retry fallback stdio render");
+    assert_eq!(retry_output.lines, vec!["from-stdio"]);
 }
 
 #[tokio::test(start_paused = true)]

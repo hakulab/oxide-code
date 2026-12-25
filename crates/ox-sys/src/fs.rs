@@ -9,7 +9,8 @@ use std::os::unix::fs::{
 };
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{Mode, OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::io::Errno;
 use tempfile::NamedTempFile;
 
 const MAX_SYMLINK_DEPTH: usize = 40;
@@ -185,10 +186,23 @@ pub fn open_private_append(path: &Path) -> io::Result<File> {
 }
 
 fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
     let file = options
         .mode(0o600)
-        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
-        .open(path)?;
+        .custom_flags(flags)
+        .open(path)
+        .map_err(|err| {
+            // `open(O_WRONLY | O_NONBLOCK)` fails with `ENXIO` on a readerless FIFO or missing
+            // device node rather than blocking.
+            if Errno::from_io_error(&err) == Some(Errno::NXIO) {
+                io::Error::new(
+                    ErrorKind::InvalidInput,
+                    format!("{} must be a regular file", path.display()),
+                )
+            } else {
+                err
+            }
+        })?;
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(io::Error::new(
@@ -196,10 +210,42 @@ fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Resu
             format!("{} must be a regular file", path.display()),
         ));
     }
+    let current_flags = fcntl_getfl(&file)?;
+    if current_flags.contains(OFlags::NONBLOCK) {
+        fcntl_setfl(&file, current_flags - OFlags::NONBLOCK)?;
+    }
     if (meta.permissions().mode() & 0o777) != 0o600 {
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     Ok(file)
+}
+
+/// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW` and returns the open file
+/// only if it refers to a regular file.
+///
+/// Rejects symlinks (mapping `ELOOP`) and non-regular files such as directories, FIFOs, or device
+/// nodes with [`ErrorKind::InvalidInput`] without blocking on `open`.
+pub fn open_regular_nofollow_nonblocking(path: &Path) -> io::Result<File> {
+    open_regular_readonly(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+    )
+    .map_err(|err| {
+        if Errno::from_io_error(&err) == Some(Errno::LOOP) {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} must not be a symlink", path.display()),
+            )
+        } else {
+            err
+        }
+    })?
+    .ok_or_else(|| {
+        io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} must be a regular file", path.display()),
+        )
+    })
 }
 
 /// Opens `path` read-only with `O_NONBLOCK | O_CLOEXEC` and returns `Ok(Some(file))` only if it
@@ -208,11 +254,11 @@ fn open_private_regular_file(path: &Path, options: &mut OpenOptions) -> io::Resu
 /// Returns `Ok(None)` for non-regular files such as directories, FIFOs, or device nodes without
 /// blocking on `open`.
 pub fn open_regular_nonblocking(path: &Path) -> io::Result<Option<File>> {
-    let fd = rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    open_regular_readonly(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC)
+}
+
+fn open_regular_readonly(path: &Path, flags: OFlags) -> io::Result<Option<File>> {
+    let fd = rustix::fs::open(path, flags, Mode::empty())?;
     let file = File::from(fd);
     if file.metadata()?.is_file() {
         Ok(Some(file))
@@ -456,14 +502,15 @@ mod tests {
     use std::process::Command;
 
     use indoc::indoc;
+    use rustix::fs::{OFlags, fcntl_getfl};
     use tempfile::TempDir;
 
     use super::{
         atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
         canonicalize_best_effort, collapse_tilde, ensure_private_dir, ensure_private_parent_dir,
         expand_tilde, list_files_with_extension, normalize_lexical_path, open_private_append,
-        open_private_lock_file, open_regular_nonblocking, path_starts_with_case_insensitive,
-        read_optional, set_private_file_mode,
+        open_private_lock_file, open_regular_nofollow_nonblocking, open_regular_nonblocking,
+        path_starts_with_case_insensitive, read_optional, set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -636,6 +683,42 @@ mod tests {
     }
 
     #[test]
+    fn open_regular_nofollow_nonblocking_opens_regular_and_rejects_symlinks_dirs_and_fifo() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let regular = dir.path().join("sample.txt");
+        fs::write(&regular, "hello").expect("write regular");
+        let mut file = open_regular_nofollow_nonblocking(&regular).expect("open regular");
+        let mut buf = String::new();
+        file.read_to_string(&mut buf).expect("read regular");
+        assert_eq!(buf, "hello");
+
+        let link = dir.path().join("link.txt");
+        symlink(&regular, &link).expect("create symlink");
+        let symlink_err = open_regular_nofollow_nonblocking(&link)
+            .expect_err("symlink must be rejected via O_NOFOLLOW");
+        assert_eq!(symlink_err.kind(), ErrorKind::InvalidInput);
+        assert!(
+            symlink_err.to_string().contains("symlink"),
+            "unexpected symlink error message: {symlink_err}"
+        );
+
+        let dir_err =
+            open_regular_nofollow_nonblocking(dir.path()).expect_err("directory must be rejected");
+        assert_eq!(dir_err.kind(), ErrorKind::InvalidInput);
+
+        let fifo = dir.path().join("pipe.fifo");
+        mkfifo(&fifo);
+        let fifo_err = open_regular_nofollow_nonblocking(&fifo)
+            .expect_err("FIFO must be rejected without blocking");
+        assert_eq!(fifo_err.kind(), ErrorKind::InvalidInput);
+
+        let missing_err = open_regular_nofollow_nonblocking(&dir.path().join("missing.txt"))
+            .expect_err("missing path must fail");
+        assert_eq!(missing_err.kind(), ErrorKind::NotFound);
+    }
+
+    #[test]
     fn open_regular_nonblocking_handles_regular_file_dir_and_fifo() {
         let dir = TempDir::new().expect("tempdir");
 
@@ -702,11 +785,17 @@ mod tests {
     }
 
     #[test]
-    fn open_private_append_creates_appends_tightens_and_rejects_symlinks_and_dirs() {
+    fn open_private_append_creates_appends_tightens_and_rejects_symlinks_dirs_and_fifo() {
         let dir = TempDir::new().expect("tempdir");
 
         let nested = dir.path().join("state").join("daemon.log");
         let mut file = open_private_append(&nested).expect("create nested private log");
+        assert!(
+            !fcntl_getfl(&file)
+                .expect("read open file flags")
+                .contains(OFlags::NONBLOCK),
+            "O_NONBLOCK should be cleared after confirming regular file"
+        );
         writeln!(file, "first").expect("write first");
         drop(file);
         assert_mode(&dir.path().join("state"), 0o777, 0o700);
@@ -735,6 +824,12 @@ mod tests {
         );
 
         assert!(open_private_append(dir.path()).is_err());
+
+        let fifo = dir.path().join("pipe.log");
+        mkfifo(&fifo);
+        let fifo_err = open_private_append(&fifo)
+            .expect_err("readerless FIFO must be rejected without blocking");
+        assert_eq!(fifo_err.kind(), ErrorKind::InvalidInput);
     }
 
     fn mkfifo(path: &Path) {

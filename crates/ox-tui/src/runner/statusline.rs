@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_core::plugin::resolve_plugin_binary;
+use ox_jsonrpc::unix::connect_verified;
 use ox_jsonrpc::{Request, send_request};
 use ox_sys::process::ProcessGroupChild;
 use serde::Deserialize;
@@ -44,6 +45,7 @@ pub(super) struct StatuslineRefresher {
     pending_input: Option<(Option<Vec<String>>, StatusLineInput)>,
     resize_debounce: Option<(Instant, Option<Vec<String>>, StatusLineInput)>,
     worker_tx: Option<mpsc::UnboundedSender<PluginWorkerRequest>>,
+    spawn_worker: fn() -> mpsc::UnboundedSender<PluginWorkerRequest>,
 }
 
 impl StatuslineRefresher {
@@ -57,6 +59,7 @@ impl StatuslineRefresher {
             pending_input: None,
             resize_debounce: None,
             worker_tx: None,
+            spawn_worker: spawn_plugin_worker,
         }
     }
 
@@ -157,13 +160,14 @@ impl StatuslineRefresher {
             return;
         }
 
-        let worker_tx = self.worker_tx.get_or_insert_with(spawn_plugin_worker);
+        let spawn_worker = self.spawn_worker;
+        let worker_tx = self.worker_tx.get_or_insert_with(spawn_worker);
         let req = PluginWorkerRequest {
             input,
             reply_tx: self.result_tx.clone(),
         };
         if let Err(mpsc::error::SendError(retry_req)) = worker_tx.send(req) {
-            let fresh = spawn_plugin_worker();
+            let fresh = spawn_worker();
             _ = fresh.send(retry_req);
             self.worker_tx = Some(fresh);
         }
@@ -379,52 +383,68 @@ async fn connect_transport(binary_missing: &mut bool) -> Option<PluginTransport>
     let socket_path = resolve_socket_path();
     connect_transport_with(
         &socket_path,
+        connect_verified,
         || resolve_plugin_binary(PLUGIN_BINARY_BASE),
         binary_missing,
     )
     .await
 }
 
-async fn connect_transport_with<F>(
+async fn connect_transport_with<C, F>(
     socket_path: &Path,
+    mut connect: C,
     discover: F,
     binary_missing: &mut bool,
 ) -> Option<PluginTransport>
 where
+    C: AsyncFnMut(&Path) -> std::io::Result<UnixStream>,
     F: FnOnce() -> Option<PathBuf>,
 {
-    match UnixStream::connect(socket_path).await {
-        Ok(stream) => Some(unix_transport(stream)),
-        Err(err)
-            if matches!(
-                err.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-            ) =>
-        {
-            let Some(bin) = discover() else {
-                *binary_missing = true;
-                return None;
-            };
+    let initial_err = match connect(socket_path).await {
+        Ok(stream) => return Some(unix_transport(stream)),
+        Err(err) => err,
+    };
 
+    let Some(bin) = discover() else {
+        *binary_missing = true;
+        return None;
+    };
+
+    match initial_err.kind() {
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
             if spawn_detached_daemon(&bin, socket_path).is_ok() {
                 for _ in 0..SOCKET_CONNECT_ATTEMPTS {
                     tokio::time::sleep(SOCKET_CONNECT_BACKOFF).await;
-                    if let Ok(stream) = UnixStream::connect(socket_path).await {
-                        return Some(unix_transport(stream));
+                    match connect(socket_path).await {
+                        Ok(stream) => return Some(unix_transport(stream)),
+
+                        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                            tracing::warn!(
+                                socket = %socket_path.display(),
+                                error = %err,
+                                "statusline socket permission or peer UID check failed, falling back to stdio"
+                            );
+                            break;
+                        }
+
+                        Err(_) => {}
                     }
                 }
             }
+        }
 
-            spawn_stdio_transport(&bin)
+        ErrorKind::PermissionDenied => {
+            tracing::warn!(
+                socket = %socket_path.display(),
+                error = %initial_err,
+                "statusline socket permission or peer UID check failed, falling back to stdio"
+            );
         }
-        Err(_) => {
-            let Some(bin) = discover() else {
-                *binary_missing = true;
-                return None;
-            };
-            spawn_stdio_transport(&bin)
-        }
+
+        _ => {}
     }
+
+    spawn_stdio_transport(&bin)
 }
 
 fn unix_transport(stream: UnixStream) -> PluginTransport {
@@ -495,7 +515,7 @@ fn resolve_socket_path_from(
 }
 
 fn current_uid() -> String {
-    rustix::process::getuid().as_raw().to_string()
+    rustix::process::geteuid().as_raw().to_string()
 }
 
 #[cfg(test)]

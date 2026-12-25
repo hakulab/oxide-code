@@ -21,15 +21,19 @@ dorny
 dtracehelper
 EACCES
 EBUSY
+ELOOP
 envrc
+ENXIO
 EPERM
 EROFS
 esac
 esbuild
+fcntl
 FEFF
 flac
 ftyp
 geteuid
+getfl
 getpid
 getuid
 Ghostty
@@ -65,6 +69,7 @@ noindex
 NOMEM
 NTFS
 nums
+NXIO
 openpty
 osascript
 oxalica
@@ -93,6 +98,7 @@ Sarasa
 SBPL
 schemars
 serde
+setfl
 sgconfig
 shfmt
 SIGABRT
@@ -127,5 +133,6 @@ WakaTime
 webp
 webpki
 workerd
+WRONLY
 xclip
 xhigh
