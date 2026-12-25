@@ -27,13 +27,28 @@ const ACTIVITY_NOTICE_GAP: usize = 2;
 const MIN_NOTICE_MESSAGE_COLS: usize = 12;
 const MIN_NARROW_NOTICE_MESSAGE_COLS: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ActivityNoticeLayout {
+#[derive(Clone, Copy)]
+pub(super) enum ActivityNoticeLayout<'a> {
     None,
-    NoticeOnly,
-    ActivityOnly,
-    CoLocated,
-    Stacked,
+    NoticeOnly(&'a NoticeBarParts<'a>),
+    ActivityOnly(&'a ActivityParts<'a>),
+    CoLocated {
+        activity: &'a ActivityParts<'a>,
+        notice: &'a NoticeBarParts<'a>,
+    },
+    Stacked {
+        activity: &'a ActivityParts<'a>,
+        notice: &'a NoticeBarParts<'a>,
+    },
+}
+
+impl ActivityNoticeLayout<'_> {
+    pub(super) const fn height(&self) -> u16 {
+        match self {
+            Self::Stacked { .. } => 2,
+            Self::None | Self::NoticeOnly(_) | Self::ActivityOnly(_) | Self::CoLocated { .. } => 1,
+        }
+    }
 }
 
 pub(super) fn render_header(
@@ -265,37 +280,31 @@ fn running_tool_label(name: &str) -> String {
     format!("Running {name}...")
 }
 
-pub(super) fn resolve_activity_notice_layout(
-    activity: Option<&ActivityParts<'_>>,
-    notice: Option<&NoticeBarParts<'_>>,
+pub(super) fn resolve_activity_notice_layout<'a>(
+    activity: Option<&'a ActivityParts<'a>>,
+    notice: Option<&'a NoticeBarParts<'a>>,
     width: u16,
-) -> ActivityNoticeLayout {
+) -> ActivityNoticeLayout<'a> {
     match (activity, notice) {
         (None, None) => ActivityNoticeLayout::None,
-        (None, Some(_)) => ActivityNoticeLayout::NoticeOnly,
-        (Some(_), None) => ActivityNoticeLayout::ActivityOnly,
+        (None, Some(notice)) => ActivityNoticeLayout::NoticeOnly(notice),
+        (Some(activity), None) => ActivityNoticeLayout::ActivityOnly(activity),
         (Some(activity), Some(notice)) => {
             if activity.natural_width() + ACTIVITY_NOTICE_GAP + notice.natural_width()
                 <= usize::from(width)
             {
-                ActivityNoticeLayout::CoLocated
+                ActivityNoticeLayout::CoLocated { activity, notice }
             } else {
-                ActivityNoticeLayout::Stacked
+                ActivityNoticeLayout::Stacked { activity, notice }
             }
         }
     }
 }
 
-pub(super) struct SystemStatusRowView<'a> {
-    pub(super) layout: ActivityNoticeLayout,
-    pub(super) activity: Option<&'a ActivityParts<'a>>,
-    pub(super) notice: Option<&'a NoticeBarParts<'a>>,
-    pub(super) ctx: RenderCtx<'a>,
-    pub(super) ascii: bool,
-}
-
 pub(super) fn render_system_status_row(
-    view: &SystemStatusRowView<'_>,
+    layout: ActivityNoticeLayout<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -304,33 +313,18 @@ pub(super) fn render_system_status_row(
         return;
     }
     let rail_area = inset_left(area, CHROME_LEFT_RAIL);
-    let SystemStatusRowView {
-        layout,
-        activity,
-        notice,
-        ctx,
-        ascii,
-    } = *view;
     match layout {
         ActivityNoticeLayout::None => {}
-        ActivityNoticeLayout::NoticeOnly => {
-            if let Some(notice) = notice {
-                render_notice_bar(notice, ctx, ascii, frame, rail_area, hits);
-            }
+        ActivityNoticeLayout::NoticeOnly(notice) => {
+            render_notice_bar(notice, ctx, ascii, frame, rail_area, hits);
         }
-        ActivityNoticeLayout::ActivityOnly => {
-            if let Some(activity) = activity {
-                render_activity_indicator(activity, ctx, ascii, frame, rail_area);
-            }
+        ActivityNoticeLayout::ActivityOnly(activity) => {
+            render_activity_indicator(activity, ctx, ascii, frame, rail_area);
         }
-        ActivityNoticeLayout::CoLocated => {
-            if let (Some(activity), Some(notice)) = (activity, notice) {
-                render_activity_and_notice_row(
-                    activity, notice, ctx, ascii, frame, rail_area, hits,
-                );
-            }
+        ActivityNoticeLayout::CoLocated { activity, notice } => {
+            render_activity_and_notice_row(activity, notice, ctx, ascii, frame, rail_area, hits);
         }
-        ActivityNoticeLayout::Stacked => {
+        ActivityNoticeLayout::Stacked { activity, notice } => {
             if area.height >= 2 {
                 let notice_row = Rect::new(rail_area.x, rail_area.y, rail_area.width, 1);
                 let activity_row = Rect::new(
@@ -339,13 +333,9 @@ pub(super) fn render_system_status_row(
                     rail_area.width,
                     1,
                 );
-                if let Some(notice) = notice {
-                    render_notice_bar(notice, ctx, ascii, frame, notice_row, hits);
-                }
-                if let Some(activity) = activity {
-                    render_activity_indicator(activity, ctx, ascii, frame, activity_row);
-                }
-            } else if let Some(activity) = activity {
+                render_notice_bar(notice, ctx, ascii, frame, notice_row, hits);
+                render_activity_indicator(activity, ctx, ascii, frame, activity_row);
+            } else {
                 render_activity_indicator(activity, ctx, ascii, frame, rail_area);
             }
         }

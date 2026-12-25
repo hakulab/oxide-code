@@ -526,6 +526,9 @@ fn task_strip_orders_active_before_finished_and_preserves_selection() {
     assert_eq!(names, vec!["run-1", "run-2", "wait-1", "done-2", "done-1"]);
 
     assert!(app.focus_task_strip());
+    app.handle_key(key('q'));
+    assert!(!app.is_task_strip_focused(), "q exits task strip focus");
+    assert!(app.focus_task_strip());
     app.handle_key(key(KeyCode::Down));
     assert_eq!(app.selected_task_index(), Some(1));
     assert_eq!(app.background_tasks()[1].name, "run-2");
@@ -691,6 +694,9 @@ fn task_strip_dismisses_single_or_all_finished_and_collapses_on_esc() {
     assert!(!app.is_task_strip_focused());
     assert_eq!(app.task_strip_items(), collapsed_items);
 
+    assert!(app.focus_task_strip());
+    app.handle_key(key('q'));
+    assert!(!app.is_task_strip_focused(), "q exits task strip focus");
     assert!(app.focus_task_strip());
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Char('x')));

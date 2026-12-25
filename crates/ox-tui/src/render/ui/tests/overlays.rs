@@ -1061,7 +1061,7 @@ fn assert_guarded_permission_overlay_render(
 
 #[test]
 fn inline_overlays_add_top_margin_above_transcript_and_drop_it_when_cramped() {
-    for (label, overlay, expect_internal_padding, cramped_h) in sample_inline_overlays() {
+    for (label, overlay, expect_internal_padding) in sample_inline_overlays() {
         let mut app = app_with_filled_transcript();
         app.open_overlay(overlay);
 
@@ -1088,11 +1088,20 @@ fn inline_overlays_add_top_margin_above_transcript_and_drop_it_when_cramped() {
             );
         }
 
-        let cramped_buf = render_buffer(&app, 90, cramped_h);
+        // At exact flush height (overlay_h + 3 input rows + 1 focus hint row), the floating
+        // overlay drops its 1-row bottom gap and sits flush against input_area.y with top_y == 0.
+        let overlay_h = bottom_y - top_y + 1;
+        let flush_total_h = overlay_h + 4;
+        let cramped_buf = render_buffer(&app, 90, flush_total_h);
         let (cramped_top_y, cramped_bottom_y) = rounded_box_bounds(&cramped_buf, label);
-        assert!(
-            cramped_bottom_y >= cramped_top_y,
-            "{label}: cramped floating overlay must still render within viewport"
+        assert_eq!(
+            cramped_top_y, 0,
+            "{label}: cramped floating overlay must start at row 0"
+        );
+        assert_eq!(
+            cramped_bottom_y + 1,
+            flush_total_h - 4,
+            "{label}: cramped floating overlay must anchor flush against input_area.y"
         );
 
         for tiny_h in 0..=6 {
@@ -1345,7 +1354,7 @@ fn render_input_overlay_sanitizes_controls_and_applies_item_style() {
     );
 }
 
-fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
+fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool)> {
     let long_args = (1..=18)
         .map(|i| format!("arg_{i:02}=value_{i:02}"))
         .collect::<Vec<_>>()
@@ -1374,7 +1383,7 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
         {long_args}"
     };
     vec![
-        ("info", Overlay::info("Context", info_body, false), true, 11),
+        ("info", Overlay::info("Context", info_body, false), true),
         (
             "inspector",
             Overlay::inspector(InspectorState::new(
@@ -1384,19 +1393,16 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
                 Vec::new(),
             )),
             true,
-            10,
         ),
         (
             "select",
             Overlay::select("Model", vec!["alpha".into(), "beta".into()]),
             false,
-            12,
         ),
         (
             "confirm",
             Overlay::confirm("Clear", "Discard history?"),
             false,
-            11,
         ),
         (
             "permission",
@@ -1407,7 +1413,6 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
                 Some("bash: cargo test".into()),
             ),
             false,
-            16,
         ),
         (
             "palette",
@@ -1429,9 +1434,8 @@ fn sample_inline_overlays() -> Vec<(&'static str, Overlay, bool, u16)> {
                 ],
             ),
             false,
-            12,
         ),
-        ("input", Overlay::input("Tag"), false, 9),
+        ("input", Overlay::input("Tag"), false),
     ]
 }
 

@@ -78,7 +78,8 @@ fn narrow_activity_indicator_drops_detach_hint_whole_without_truncating_shortcut
     });
     app.set_turn_started_at(app.task_clock_now().checked_sub(Duration::from_secs(125)));
 
-    // Full line: "  ⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background" (width 54 with col-2 rail).
+    // Full line with col-2 rail (width 54):
+    // "  ⣾ Running bash... (2m05s) · Ctrl+B Ctrl+B background".
     let exact_fit = render_to_string(&app, 54, 12);
     let fit_row = exact_fit
         .lines()
@@ -155,11 +156,12 @@ fn narrow_contextual_tip_truncates_in_single_row_focus_hint_bar() {
         .collect::<Vec<_>>()
         .join("\n");
 
+    // cspell:ignore expan
     assert_snapshot!(summary, @"
-    80:   Press Ctrl+O to expand collapsed tool output · Esc dismiss
-    60:   Press Ctrl+O to expand collapsed tool output · Esc dismiss
-    40:   Press Ctrl+O to expand … · Esc dismiss
-    20:   Pre… · Esc dismiss
+    80:   ✦ Press Ctrl+O to expand collapsed tool output · Esc dismiss
+    60:   ✦ Press Ctrl+O to expand collapsed tool out… · Esc dismiss
+    40:   ✦ Press Ctrl+O to expan… · Esc dismiss
+    20:   ✦ Press Ctrl+O to…
     ");
 
     for width in [0_u16, 1, 2, 6, 10] {

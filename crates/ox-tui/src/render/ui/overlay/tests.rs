@@ -192,6 +192,33 @@ fn scrollable_overlay_balances_internal_padding() {
 }
 
 #[test]
+fn info_overlay_trims_leading_and_trailing_blank_lines_for_symmetrical_padding() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+    let overlay = Overlay::info("Context", "\n\nFirst line\n\nLast line\n\n   \n", false);
+    let h = overlay_height(&app, &overlay, ctx, 16, false);
+    assert_eq!(
+        h, 7,
+        "3 body lines + 2 borders + 2 symmetrical padding rows"
+    );
+
+    let text = draw_overlay_text(&app, &overlay, ctx, 60, h);
+    let rows: Vec<&str> = text.lines().collect();
+    assert!(is_blank_boxed_row(rows[1]), "top inner padding:\n{text}");
+    assert!(rows[2].contains("First line"), "first body row:\n{text}");
+    assert!(rows[4].contains("Last line"), "last body row:\n{text}");
+    assert!(
+        is_blank_boxed_row(rows[rows.len() - 2]),
+        "bottom inner padding:\n{text}"
+    );
+}
+
+#[test]
 fn scrollable_overlay_degrades_padding_on_tight_heights() {
     let app = App::new(TEST_MODEL);
     let theme = Theme::default();
@@ -384,6 +411,7 @@ fn confirm_overlay_renders_custom_labels_and_wraps_buttons_when_narrow() {
     let chrome = OverlayChrome {
         search_icon: "?",
         spinner: "⠋",
+        dismiss: crate::input::dismiss::DismissPolicy::EscOnly,
         ascii: false,
     };
 
@@ -569,73 +597,6 @@ fn fit_status_row_styles_detail_separator_with_detail_style() {
     );
 }
 
-fn draw_overlay_text(
-    app: &App,
-    overlay: &Overlay,
-    ctx: RenderCtx<'_>,
-    width: u16,
-    height: u16,
-) -> String {
-    draw_overlay(app, overlay, ctx, width, height).0
-}
-
-fn draw_overlay(
-    app: &App,
-    overlay: &Overlay,
-    ctx: RenderCtx<'_>,
-    width: u16,
-    height: u16,
-) -> (String, HitMap) {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
-    let mut hits = HitMap::default();
-    let chrome = OverlayChrome {
-        search_icon: "?",
-        spinner: "⠋",
-        ascii: false,
-    };
-    terminal
-        .draw(|frame| {
-            render_overlay(
-                app,
-                overlay,
-                ctx,
-                chrome,
-                frame,
-                Rect::new(0, 0, width, height),
-                &mut hits,
-            );
-        })
-        .expect("draw overlay");
-    (buffer_text(terminal.backend().buffer()), hits)
-}
-
-#[test]
-fn info_overlay_trims_leading_and_trailing_blank_lines_for_symmetrical_padding() {
-    let app = App::new(TEST_MODEL);
-    let theme = Theme::default();
-    let ctx = RenderCtx {
-        width: 60,
-        theme: &theme,
-        expanded: false,
-    };
-    let overlay = Overlay::info("Context", "\n\nFirst line\n\nLast line\n\n   \n", false);
-    let h = overlay_height(&app, &overlay, ctx, 16, false);
-    assert_eq!(
-        h, 7,
-        "3 body lines + 2 borders + 2 symmetrical padding rows"
-    );
-
-    let text = draw_overlay_text(&app, &overlay, ctx, 60, h);
-    let rows: Vec<&str> = text.lines().collect();
-    assert!(is_blank_boxed_row(rows[1]), "top inner padding:\n{text}");
-    assert!(rows[2].contains("First line"), "first body row:\n{text}");
-    assert!(rows[4].contains("Last line"), "last body row:\n{text}");
-    assert!(
-        is_blank_boxed_row(rows[rows.len() - 2]),
-        "bottom inner padding:\n{text}"
-    );
-}
-
 #[test]
 fn non_filterable_select_overlay_omits_search_bar_and_uses_esc_or_q_hint() {
     let mut app = App::new(TEST_MODEL);
@@ -662,6 +623,47 @@ fn non_filterable_select_overlay_omits_search_bar_and_uses_esc_or_q_hint() {
         !text.contains('⌕'),
         "non-filterable select must omit search icon:\n{text}"
     );
+}
+
+fn draw_overlay_text(
+    app: &App,
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    width: u16,
+    height: u16,
+) -> String {
+    draw_overlay(app, overlay, ctx, width, height).0
+}
+
+fn draw_overlay(
+    app: &App,
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    width: u16,
+    height: u16,
+) -> (String, HitMap) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+    let mut hits = HitMap::default();
+    let chrome = OverlayChrome {
+        search_icon: "?",
+        spinner: "⠋",
+        dismiss: overlay.dismiss_policy(),
+        ascii: false,
+    };
+    terminal
+        .draw(|frame| {
+            render_overlay(
+                app,
+                overlay,
+                ctx,
+                chrome,
+                frame,
+                Rect::new(0, 0, width, height),
+                &mut hits,
+            );
+        })
+        .expect("draw overlay");
+    (buffer_text(terminal.backend().buffer()), hits)
 }
 
 fn sample_inspector_items(count: usize) -> Vec<InspectorItem> {

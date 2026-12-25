@@ -24,6 +24,7 @@ use self::scrollable::{
 };
 use super::primitives::{ScrollSummary, bordered_block};
 use crate::app::App;
+use crate::input::dismiss::DismissPolicy;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
@@ -37,6 +38,7 @@ const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
 pub(super) struct OverlayChrome<'a> {
     pub(super) search_icon: &'a str,
     pub(super) spinner: &'a str,
+    pub(super) dismiss: DismissPolicy,
     pub(super) ascii: bool,
 }
 
@@ -172,7 +174,7 @@ pub(super) fn render_overlay(
         }
 
         Overlay::Confirm { .. } | Overlay::Permission { .. } => {
-            render_prompt_overlay(app, overlay, ctx, chrome.ascii, frame, area, hits);
+            render_prompt_overlay(app, overlay, ctx, chrome, frame, area, hits);
         }
 
         Overlay::Input {
@@ -185,7 +187,7 @@ pub(super) fn render_overlay(
                 value,
                 cursor: *cursor,
             };
-            render_input_overlay(view, ctx, chrome.ascii, frame, area, hits);
+            render_input_overlay(view, ctx, chrome, frame, area, hits);
         }
 
         Overlay::Palette { title, list } => {
@@ -215,7 +217,7 @@ pub(super) fn render_overlay(
                 scroll,
                 spinner: chrome.spinner,
             };
-            render_info_overlay(view, ctx, chrome.ascii, frame, area, hits);
+            render_info_overlay(view, ctx, chrome, frame, area, hits);
         }
 
         Overlay::Inspector(state) => {
@@ -228,7 +230,7 @@ fn render_prompt_overlay(
     app: &App,
     overlay: &Overlay,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -252,7 +254,7 @@ fn render_prompt_overlay(
                 scroll,
                 guarded,
             };
-            render_confirm_overlay(view, ctx, ascii, frame, area, hits);
+            render_confirm_overlay(view, ctx, chrome, frame, area, hits);
         }
 
         Overlay::Permission {
@@ -274,7 +276,7 @@ fn render_prompt_overlay(
                 scroll,
                 guarded,
             };
-            render_permission_overlay(view, ctx, ascii, frame, area, hits);
+            render_permission_overlay(view, ctx, chrome, frame, area, hits);
         }
 
         _ => {}

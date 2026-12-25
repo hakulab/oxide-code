@@ -79,7 +79,7 @@ Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat in
 
 ## Overlays and Completion
 
-Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc`. The command palette, selection list, and text input overlays also support standard readline editing chords:
+Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc` (or `q` in read-only and non-filterable overlays). The command palette, selection list, and text input overlays also support standard readline editing chords:
 
 - **Cursor movement**: `Ctrl+A`, `Ctrl+E`, `Ctrl+B`, `Ctrl+F`, `Alt+B`, `Alt+F`, `Ctrl+Left`, `Ctrl+Right`.
 - **Character and word deletion**: `Ctrl+H`, `Ctrl+D`, `Ctrl+W`, `Alt+Backspace`, `Ctrl+Backspace`, `Alt+D`, `Ctrl+Delete`.
@@ -107,15 +107,15 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 
 ### Selection List
 
-| Key              | Description                                                                                   |
-| ---------------- | --------------------------------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`   | Move to the previous match                                                                    |
-| `Down`, `Ctrl+N` | Move to the next match                                                                        |
-| `Ctrl+R`         | Cycle through matches                                                                         |
-| `Tab`            | Toggle current project vs all projects in reverse prompt history search                       |
-| `Enter`          | Confirm the highlighted selection                                                             |
-| _(typing)_       | Filter items by substring                                                                     |
-| `Esc`            | Dismiss a filterable selection list (`Esc` or `q` for non-filterable pickers such as `/mode`) |
+| Key                                    | Description                                                                        |
+| -------------------------------------- | ---------------------------------------------------------------------------------- |
+| `Up`, `Ctrl+P`, `k` (non-filterable)   | Move to the previous match                                                         |
+| `Down`, `Ctrl+N`, `j` (non-filterable) | Move to the next match                                                             |
+| `Ctrl+R`                               | Cycle through matches                                                              |
+| `Tab`                                  | Toggle current project vs all projects in reverse prompt history search            |
+| `Enter`                                | Confirm the highlighted selection                                                  |
+| _(typing)_                             | Filter items by substring (filterable selection lists)                             |
+| `Esc`, `q` (non-filterable)            | Dismiss the selection list (`q` applies to non-filterable pickers such as `/mode`) |
 
 ### Confirmation
 

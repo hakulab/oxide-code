@@ -133,30 +133,45 @@ fn build_composer_focus_hint_line(
     }
 
     if let Some(hint) = app.active_hint() {
+        let sanitized_glyph = crate::sanitize_body_line(&config.glyphs.tip);
+        let glyph = sanitized_glyph.trim();
+        let prefix = (!glyph.is_empty()).then(|| format!("{glyph} "));
+        let prefix_w = prefix.as_deref().map_or(0, str::width);
         let text = crate::sanitize_body_line(&hint.text);
         let dismiss = DismissPolicy::EscOnly.hint_label("dismiss");
         let sep = hint_separator(ascii);
-        let full_w = text.width() + sep.width() + dismiss.width();
+        let full_w = prefix_w + text.width() + sep.width() + dismiss.width();
         return if full_w <= width {
-            Line::from(vec![
-                Span::styled(text.into_owned(), ctx.theme.overlay.item),
-                Span::styled(sep, ctx.theme.chrome.border),
-                Span::styled(dismiss, muted),
-            ])
-        } else if let Some(text_budget) = width.checked_sub(sep.width() + dismiss.width())
+            let mut spans = Vec::with_capacity(4);
+            if let Some(prefix) = prefix {
+                spans.push(Span::styled(prefix, ctx.theme.overlay.title));
+            }
+            spans.push(Span::styled(text.into_owned(), ctx.theme.overlay.item));
+            spans.push(Span::styled(sep, ctx.theme.chrome.border));
+            spans.push(Span::styled(dismiss, muted));
+            Line::from(spans)
+        } else if let Some(text_budget) =
+            width.checked_sub(prefix_w + sep.width() + dismiss.width())
             && text_budget >= 4
         {
-            Line::from(vec![
-                Span::styled(
-                    truncate_to_width(&text, text_budget, ascii),
-                    ctx.theme.overlay.item,
-                ),
-                Span::styled(sep, ctx.theme.chrome.border),
-                Span::styled(dismiss, muted),
-            ])
+            let mut spans = Vec::with_capacity(4);
+            if let Some(prefix) = prefix {
+                spans.push(Span::styled(prefix, ctx.theme.overlay.title));
+            }
+            spans.push(Span::styled(
+                truncate_to_width(&text, text_budget, ascii),
+                ctx.theme.overlay.item,
+            ));
+            spans.push(Span::styled(sep, ctx.theme.chrome.border));
+            spans.push(Span::styled(dismiss, muted));
+            Line::from(spans)
         } else {
+            let combined = match prefix {
+                Some(prefix) => format!("{prefix}{text}"),
+                None => text.into_owned(),
+            };
             Line::from(Span::styled(
-                truncate_to_width(&text, width, ascii),
+                truncate_to_width(&combined, width, ascii),
                 ctx.theme.overlay.item,
             ))
         };

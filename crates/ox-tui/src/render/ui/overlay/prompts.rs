@@ -5,7 +5,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    OVERLAY_HORIZONTAL_CHROME, format_overlay_title, overlay_block, scroll_position_indicator,
+    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block,
+    scroll_position_indicator,
 };
 use crate::app::TopScrollState;
 use crate::input::overlay::PermissionChoice;
@@ -55,12 +56,13 @@ struct ButtonPromptView<'a, T> {
 pub(super) fn render_confirm_overlay(
     view: ConfirmView<'_>,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let hint = join_hints(&["y/n", "Esc cancel"], ascii);
+    let cancel_hint = chrome.dismiss.hint_label("cancel");
+    let hint = join_hints(&["y/n", &cancel_hint], chrome.ascii);
     let prompt = ButtonPromptView {
         title: view.title,
         hint: &hint,
@@ -80,7 +82,7 @@ pub(super) fn render_confirm_overlay(
         prompt,
         HitTarget::ConfirmButton,
         ctx,
-        ascii,
+        chrome.ascii,
         frame,
         area,
         hits,
@@ -90,17 +92,18 @@ pub(super) fn render_confirm_overlay(
 pub(super) fn render_permission_overlay(
     view: PermissionView<'_>,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let cancel_hint = chrome.dismiss.hint_label("cancel");
     let hint = join_hints(
         &[
             if view.allow_session { "y/a/n/d" } else { "y/n" },
-            "Esc cancel",
+            &cancel_hint,
         ],
-        ascii,
+        chrome.ascii,
     );
     let prompt = ButtonPromptView {
         title: view.title,
@@ -120,7 +123,7 @@ pub(super) fn render_permission_overlay(
         prompt,
         HitTarget::PermissionButton,
         ctx,
-        ascii,
+        chrome.ascii,
         frame,
         area,
         hits,

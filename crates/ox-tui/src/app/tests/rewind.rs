@@ -232,6 +232,10 @@ fn fullscreen_rewind_navigates_turns_and_scrolls_viewport() {
     assert_eq!(app.handle_key(shift(KeyCode::Down)), None);
     assert_eq!(app.handle_key(shift(KeyCode::Down)), None);
     assert_eq!(rewind_selected_and_scroll(&app).1, 0);
+
+    // Pressing `q` cancels fullscreen rewind via DismissPolicy::EscOrQ.
+    assert_eq!(app.handle_key(key('q')), None);
+    assert!(app.fullscreen().is_none());
 }
 
 #[test]

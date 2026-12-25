@@ -6,7 +6,6 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block};
-use crate::input::dismiss::DismissPolicy;
 use crate::input::overlay::PaletteEntry;
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::ui::hint_bar::join_hints;
@@ -53,12 +52,7 @@ pub(super) fn render_select_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let dismiss = if view.filterable {
-        DismissPolicy::EscOnly
-    } else {
-        DismissPolicy::EscOrQ
-    };
-    let cancel_hint = dismiss.hint_label("cancel");
+    let cancel_hint = chrome.dismiss.hint_label("cancel");
     let hint = join_hints(&["Enter select", &cancel_hint], chrome.ascii);
     render_searchable_list_overlay(
         &SearchableListSpec {
@@ -116,19 +110,20 @@ pub(super) struct InputOverlayView<'a> {
 pub(super) fn render_input_overlay(
     view: InputOverlayView<'_>,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let hint = join_hints(&["Enter confirm", "Esc cancel"], ascii);
+    let cancel_hint = chrome.dismiss.hint_label("cancel");
+    let hint = join_hints(&["Enter confirm", &cancel_hint], chrome.ascii);
     let block_title = format_overlay_title(
         view.title,
         &hint,
         usize::from(area.width.saturating_sub(2)),
-        ascii,
+        chrome.ascii,
     );
-    let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
+    let block = overlay_block(block_title, ctx.theme.chrome.border_focused, chrome.ascii);
     let inner = block.inner(area);
     hits.push_selectable(inner);
     let max_width = usize::from(inner.width);
@@ -148,7 +143,7 @@ pub(super) fn render_palette_overlay(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let cancel_hint = DismissPolicy::EscOnly.hint_label("cancel");
+    let cancel_hint = chrome.dismiss.hint_label("cancel");
     let hint = join_hints(&["Enter run", &cancel_hint], chrome.ascii);
     render_searchable_list_overlay(
         &SearchableListSpec {

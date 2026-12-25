@@ -52,11 +52,12 @@ pub(super) struct InfoView<'a> {
 pub(super) fn render_info_overlay(
     view: InfoView<'_>,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
+    let ascii = chrome.ascii;
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let lines = info_body_lines(
         view.body,
@@ -76,9 +77,8 @@ pub(super) fn render_info_overlay(
             ascii,
         },
         |scrollable| {
-            let cancel = DismissPolicy::EscOrQ.hint_label("cancel");
-            let close = DismissPolicy::EscOrQ.hint_label("close");
             if view.streaming {
+                let cancel = chrome.dismiss.hint_label("cancel");
                 if view.spinner.is_empty() {
                     join_hints(&["streaming...", &cancel], ascii)
                 } else {
@@ -86,14 +86,17 @@ pub(super) fn render_info_overlay(
                     let streaming_label = format!("{spinner} streaming...");
                     join_hints(&[&streaming_label, &cancel], ascii)
                 }
-            } else if view.body.is_empty() {
-                close
-            } else if !scrollable {
-                join_hints(&["c copy", &close], ascii)
             } else {
-                let nav = nav_vertical_key(ascii);
-                let scroll_hint = format!("{nav} scroll");
-                join_hints(&[&scroll_hint, "c copy", &close], ascii)
+                let close = chrome.dismiss.hint_label("close");
+                if view.body.is_empty() {
+                    close
+                } else if !scrollable {
+                    join_hints(&["c copy", &close], ascii)
+                } else {
+                    let nav = nav_vertical_key(ascii);
+                    let scroll_hint = format!("{nav} scroll");
+                    join_hints(&[&scroll_hint, "c copy", &close], ascii)
+                }
             }
         },
         frame,
@@ -140,10 +143,6 @@ pub(super) fn info_body_lines(
     }
 }
 
-fn is_blank_line(line: &Line<'_>) -> bool {
-    line.spans.iter().all(|span| span.content.trim().is_empty())
-}
-
 fn trim_blank_lines(lines: &mut Vec<Line<'static>>) {
     while lines.last().is_some_and(is_blank_line) {
         _ = lines.pop();
@@ -152,6 +151,10 @@ fn trim_blank_lines(lines: &mut Vec<Line<'static>>) {
     if leading > 0 {
         lines.drain(..leading);
     }
+}
+
+fn is_blank_line(line: &Line<'_>) -> bool {
+    line.spans.iter().all(|span| span.content.trim().is_empty())
 }
 
 pub(super) struct RenderedInspector {
@@ -183,7 +186,7 @@ pub(super) fn render_inspector_overlay(
         None
     };
 
-    let footer = format_inspector_footer(state, chrome.ascii);
+    let footer = format_inspector_footer(state, chrome.dismiss, chrome.ascii);
     let content_inner = render_scrollable_overlay(
         ScrollableOverlay {
             title: &state.title,
@@ -223,7 +226,7 @@ pub(super) fn render_inspector_overlay(
     }
 }
 
-fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
+fn format_inspector_footer(state: &InspectorState, dismiss: DismissPolicy, ascii: bool) -> String {
     let sep = hint_separator(ascii);
     let mut parts: Vec<String> = Vec::new();
     if state.items.len() > 1 {
@@ -251,7 +254,7 @@ fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
         }
         parts.push(format!("{} {}", action.key_label, action.label));
     }
-    parts.push(DismissPolicy::EscOrQ.hint_label("close"));
+    parts.push(dismiss.hint_label("close"));
     parts.join(sep)
 }
 

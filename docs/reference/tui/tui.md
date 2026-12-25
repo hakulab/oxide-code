@@ -120,11 +120,11 @@ Persists composer prompt history per canonicalized working directory in `$XDG_ST
 
 ### `[tui.chrome]`
 
-| Field                | Type      | Default    | Description                                                                    |
-| -------------------- | --------- | ---------- | ------------------------------------------------------------------------------ |
-| `density`            | `string`  | `"normal"` | Vertical spacing between transcript entries: `"compact"` or `"normal"`         |
-| `activity_indicator` | `boolean` | `true`     | Show the live activity spinner row above the input box while a turn is running |
-| `hints`              | `boolean` | `true`     | Show the stateless 1-row focus-driven hint bar below the input box             |
+| Field                | Type      | Default    | Description                                                                                  |
+| -------------------- | --------- | ---------- | -------------------------------------------------------------------------------------------- |
+| `density`            | `string`  | `"normal"` | Vertical spacing between transcript entries: `"compact"` or `"normal"`                       |
+| `activity_indicator` | `boolean` | `true`     | Show the live activity spinner row above the input box while a turn is running               |
+| `hints`              | `boolean` | `true`     | Show the 1-row focus-driven hint bar below the input box (or in the configured `hints` slot) |
 
 #### `[tui.chrome.prefixes]`
 
@@ -172,7 +172,7 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 | `attachment_video` | `string`             | Optional icon override for `video/*` inline attachment tokens                                                                  |
 | `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
 | `copy`             | `string`             | Icon prefix rendered before the `copy` label on fenced code block headers                                                      |
-| `tip`              | `string`             | Icon prefix rendered inside the active contextual tip badge                                                                    |
+| `tip`              | `string`             | Icon prefix rendered before an active contextual tip in the focus hint bar                                                     |
 
 ### `[tui.hints]`
 

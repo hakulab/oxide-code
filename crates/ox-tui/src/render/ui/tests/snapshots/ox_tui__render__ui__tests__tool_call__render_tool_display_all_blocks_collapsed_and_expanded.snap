@@ -16,7 +16,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ──────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────
-  Press Ctrl+O to expand or collapse tool output · Esc dismiss
+  ✦ Press Ctrl+O to expand or collapse tool output · Esc dismiss
 
 === expanded ===
 ▾  ✓ inspect src/lib.rs  2 lines

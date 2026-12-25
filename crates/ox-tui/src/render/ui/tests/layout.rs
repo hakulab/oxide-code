@@ -136,7 +136,7 @@ fn render_layout_slot_combinations() {
 }
 
 #[test]
-fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
+fn render_aligns_prompts_on_col_0_and_bottom_chrome_on_col_2() {
     let mut app = test_app();
     app.set_statusline_lines(parse_ansi_lines(["status-left"]));
     app.submit_user_message("hello world".into(), Vec::new());
@@ -1409,7 +1409,7 @@ fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
 
     let with_tip = render_snapshot(&app, 100, 20);
     assert_snapshot!(with_tip);
-    let hint_y = find_row(&with_tip, "  Try /stats for token usage · Esc dismiss");
+    let hint_y = find_row(&with_tip, "  ✦ Try /stats for token usage · Esc dismiss");
     let input_y_with = find_row(&with_tip, "Ask anything...");
     let status_y_with = find_row(&with_tip, TEST_MODEL);
 
@@ -2256,7 +2256,7 @@ fn focus_hint_bar_precedence_custom_keymap_and_chrome_hints_flag() {
         "expected level 6 idle hints:\n{idle}"
     );
 
-    // Custom keymap reflects rebound chords.
+    // Custom keymap reflects rebound chords, and unbinding omits the item without stray separators.
     let mut custom_app = test_app();
     custom_app
         .keymap_mut()
@@ -2265,11 +2265,15 @@ fn focus_hint_bar_precedence_custom_keymap_and_chrome_hints_flag() {
         crate::input::keymap::KeyChord::ctrl('k'),
         crate::input::keymap::CommandId::OpenPalette,
     );
+    custom_app
+        .keymap_mut()
+        .unbind_command(crate::input::keymap::CommandId::ToggleExpand);
     let custom_idle = render_to_string(&custom_app, 100, 14);
     assert!(
-        custom_idle.contains("Ctrl+K palette"),
-        "expected rebound OpenPalette chord in focus hint bar:\n{custom_idle}"
+        custom_idle.contains("  /help · Shift+Tab mode · Ctrl+K palette"),
+        "expected rebound OpenPalette and omitted unbound ToggleExpand without stray separators:\n{custom_idle}"
     );
+    assert!(!custom_idle.contains("· ·"));
 
     // Level 5: Composer focused + background tasks present.
     app.apply_team_event(spawn_subagent_event(
@@ -2287,10 +2291,23 @@ fn focus_hint_bar_precedence_custom_keymap_and_chrome_hints_flag() {
     activate_dynamic_hint(&mut app, "test.hint", "Try /diff to inspect changes");
     let with_hint = render_to_string(&app, 100, 14);
     assert!(
-        with_hint.contains("  Try /diff to inspect changes · Esc dismiss"),
-        "expected level 4 active hint:\n{with_hint}"
+        with_hint.contains("  ✦ Try /diff to inspect changes · Esc dismiss"),
+        "expected level 4 active hint with tip glyph prefix:\n{with_hint}"
     );
     assert!(!with_hint.contains("↓ manage tasks"));
+
+    // FocusTarget::Overlay leaves the focus hint bar blank.
+    app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+    let with_overlay = render_to_string(&app, 100, 14);
+    let overlay_hint_row = with_overlay
+        .lines()
+        .nth(find_row(&with_overlay, "worker-1") - 1)
+        .expect("focus hint bar row above task strip");
+    assert!(
+        overlay_hint_row.trim().is_empty(),
+        "FocusTarget::Overlay must leave the focus hint bar blank:\n{with_overlay}"
+    );
+    _ = app.handle_key(key(KeyCode::Esc));
 
     // Level 3: Composer focused + detachable foreground task overrides level 4.
     let detach = DetachHandle::new();
@@ -2664,6 +2681,26 @@ fn system_status_row_prevents_transcript_jump_across_idle_busy_notice_and_overla
     assert_eq!(app.viewport_height(), idle_vp);
     assert_eq!(find_row(&with_notice, "line 8"), idle_line8_y);
 
+    // Floating completion popup: transcript viewport does not shrink, Clear occludes underlying
+    // text, and HitMap gives completion rows priority over occluded transcript.
+    _ = app.handle_key(key('/'));
+    assert!(app.active_trigger().is_some());
+    let completion_buf = render_buffer(&app, 90, 16);
+    assert_eq!(app.viewport_height(), idle_vp);
+    assert!(
+        !buffer_text(&completion_buf).contains("line 8"),
+        "Clear must occlude transcript text behind floating completion popup"
+    );
+    let completion_y = u16::try_from(idle_line8_y).expect("row fits in u16");
+    assert!(
+        matches!(
+            app.hit_map().borrow().hit_test(4, completion_y),
+            Some(HitTarget::CompletionRow(_))
+        ),
+        "floating completion popup must win hit-testing over transcript"
+    );
+    _ = app.handle_key(key(KeyCode::Esc));
+
     // Floating overlay: transcript viewport does not shrink, Clear occludes underlying text,
     // and HitMap gives floating overlay priority over occluded transcript.
     app.open_overlay(Overlay::confirm("Clear", "Discard history?"));
@@ -2674,13 +2711,26 @@ fn system_status_row_prevents_transcript_jump_across_idle_busy_notice_and_overla
         !buffer_text(&overlay_buf).contains("line 8"),
         "Clear must occlude transcript text behind floating overlay"
     );
-    let hits = app.hit_map().borrow();
     assert_eq!(
-        hits.hit_test(4, top_y),
+        app.hit_map().borrow().hit_test(4, top_y),
         Some(HitTarget::OverlaySurface),
         "floating overlay border must win hit-testing over transcript"
     );
     assert!(bottom_y > top_y);
+    _ = app.handle_key(key(KeyCode::Esc));
+
+    // Busy states (CoLocated with notice, then ActivityOnly after notice clears): permanent
+    // 1-row SystemStatusRow keeps transcript viewport height identical to idle.
+    app.submit_user_message("follow-up".into(), Vec::new());
+    let colocated = render_to_string(&app, 90, 16);
+    assert_eq!(app.viewport_height(), idle_vp);
+    assert!(colocated.contains("Thinking..."));
+    assert!(colocated.contains("proxy/db: failed"));
+
+    _ = app.notices_mut().remove("svc.down");
+    let activity_only = render_to_string(&app, 90, 16);
+    assert_eq!(app.viewport_height(), idle_vp);
+    assert!(activity_only.contains("Thinking..."));
 }
 
 #[test]
@@ -2721,5 +2771,69 @@ fn statusline_gap_separates_task_strip_from_statusline_and_collapses_when_crampe
         cramped_task_y + 1,
         cramped_status_y,
         "cramped viewport must collapse StatuslineGap:\n{cramped}"
+    );
+}
+
+#[test]
+fn statusline_gap_omitted_when_statusline_does_not_follow_task_strip() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Statusline,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+    ];
+    let mut app = test_app().with_tui_config(cfg);
+    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
+    app.apply_team_event(spawn_subagent_event(
+        "worker-1",
+        "running checks",
+        TeammateState::Running,
+    ));
+
+    let screen = render_to_string(&app, 80, 14);
+    assert_eq!(
+        find_row(&screen, TEST_MODEL),
+        0,
+        "statusline at top must not get a stray leading StatuslineGap:\n{screen}"
+    );
+}
+
+#[test]
+fn floating_overlays_and_completion_adapt_to_custom_layout_slot_orders() {
+    // Header placed below Input must not collapse floating overlays above Input.
+    let mut header_bottom_cfg = TuiConfig::default();
+    header_bottom_cfg.layout.slots = vec![
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Header,
+    ];
+    let mut app_header_bottom = test_app().with_tui_config(header_bottom_cfg);
+    app_header_bottom.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+    let buf = render_buffer(&app_header_bottom, 80, 16);
+    let (top_y, bottom_y) = super::rounded_box_bounds(&buf, "header below input");
+    assert_eq!(bottom_y - top_y + 1, 5);
+    assert!(buffer_text(&buf).contains("Discard history?"));
+
+    // Input placed at the top falls back to anchoring overlays and completion popups below Input.
+    let mut input_top_cfg = TuiConfig::default();
+    input_top_cfg.layout.slots = vec![LayoutSlot::Input, LayoutSlot::Transcript];
+    let mut app_input_top = test_app().with_tui_config(input_top_cfg);
+    app_input_top.open_overlay(Overlay::confirm("Clear", "Discard history?"));
+    let overlay_buf = render_buffer(&app_input_top, 80, 16);
+    let (ov_top_y, ov_bottom_y) = super::rounded_box_bounds(&overlay_buf, "input at top overlay");
+    assert!(
+        ov_top_y >= 4,
+        "overlay must anchor below top input (rows 1..4), got top_y={ov_top_y}"
+    );
+    assert_eq!(ov_bottom_y - ov_top_y + 1, 5);
+    assert!(buffer_text(&overlay_buf).contains("Discard history?"));
+
+    _ = app_input_top.handle_key(key(KeyCode::Esc));
+    _ = app_input_top.handle_key(key('/'));
+    assert!(app_input_top.active_trigger().is_some());
+    let popup_text = render_to_string(&app_input_top, 80, 16);
+    assert!(
+        find_row(&popup_text, "/archive") >= 4,
+        "completion popup must render below top input:\n{popup_text}"
     );
 }

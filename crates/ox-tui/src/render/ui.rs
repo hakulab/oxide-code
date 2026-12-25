@@ -24,9 +24,8 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Clear;
 
 use self::chrome::{
-    ActivityNoticeLayout, SystemStatusRowView, build_activity_parts, build_notice_bar_parts,
-    pending_steering_height, render_header, render_pending_steering, render_system_status_row,
-    resolve_activity_notice_layout,
+    build_activity_parts, build_notice_bar_parts, pending_steering_height, render_header,
+    render_pending_steering, render_system_status_row, resolve_activity_notice_layout,
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{
@@ -274,11 +273,6 @@ fn render_main_layout(
         expanded: app.expanded(),
     };
     let ascii = config.glyphs.is_ascii();
-    let completion = app
-        .overlay()
-        .is_none()
-        .then(|| app.active_trigger())
-        .flatten();
     let pending_steering = app.pending_steering();
     let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
         .then(|| build_activity_parts(app, config))
@@ -290,15 +284,10 @@ fn render_main_layout(
         notice_parts.as_ref(),
         status_row_width,
     );
-    let system_status_height = if activity_notice == ActivityNoticeLayout::Stacked {
-        2
-    } else {
-        1
-    };
 
     let mut layout_inputs = LayoutPlanInputs {
         config,
-        system_status_height,
+        system_status_height: activity_notice.height(),
         pending_steering_rows: pending_steering_height(&pending_steering),
         input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
         focus_hint_bar_height: u16::from(config.chrome.hints),
@@ -307,19 +296,13 @@ fn render_main_layout(
         statusline_height: statusline_height(app),
     };
     let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
-    layout_inputs.statusline_gap = layout_inputs.statusline_height > 0
+    layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
+        && layout_inputs.statusline_height > 0
         && layout_inputs.task_strip_height > 0
         && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
     let (slots, constraints) = build_layout_plan(&layout_inputs);
     let areas = Layout::vertical(constraints).split(root_area);
 
-    let status_view = SystemStatusRowView {
-        layout: activity_notice,
-        activity: activity_parts.as_ref(),
-        notice: notice_parts.as_ref(),
-        ctx,
-        ascii,
-    };
     let mut header_area = None;
     let mut input_area = None;
 
@@ -343,7 +326,7 @@ fn render_main_layout(
                 render_focus_hint_bar(app, ctx, config, frame, area);
             }
             ResolvedSlot::SystemStatusRow => {
-                render_system_status_row(&status_view, frame, area, hits);
+                render_system_status_row(activity_notice, ctx, ascii, frame, area, hits);
             }
             ResolvedSlot::PendingSteering => {
                 render_pending_steering(&pending_steering, ctx, ascii, frame, area);
@@ -357,87 +340,18 @@ fn render_main_layout(
         }
     }
 
-    let pass = FloatingPassCtx {
-        app,
-        completion,
-        ctx,
-        config,
-        root_area,
-        header_area,
-        input_area,
-    };
-    _ = render_floating_pass(pass, frame, hits);
-}
-
-#[derive(Clone, Copy)]
-struct FloatingPassCtx<'a> {
-    app: &'a App,
-    completion: Option<&'a crate::input::trigger::ActiveTrigger>,
-    ctx: RenderCtx<'a>,
-    config: &'a TuiConfig,
-    root_area: Rect,
-    header_area: Option<Rect>,
-    input_area: Option<Rect>,
-}
-
-fn render_floating_pass(
-    pass: FloatingPassCtx<'_>,
-    frame: &mut Frame,
-    hits: &mut HitMap,
-) -> Option<Rect> {
-    let FloatingPassCtx {
-        app,
-        completion,
-        ctx,
-        config,
-        root_area,
-        header_area,
-        input_area,
-    } = pass;
-    let top_bound_y = header_area.map_or(root_area.y, Rect::bottom);
-    let anchor_bottom_y = input_area.map_or(root_area.bottom(), |rect| rect.y);
-    let max_float_h = anchor_bottom_y.saturating_sub(top_bound_y);
-    if max_float_h == 0 || root_area.width == 0 {
-        return None;
-    }
-
-    let ascii = config.glyphs.is_ascii();
-    if let Some(overlay) = app.overlay() {
-        let h = overlay::overlay_height(app, overlay, ctx, max_float_h, ascii).min(max_float_h);
-        let bottom_gap = u16::from(max_float_h > h);
-        let y = anchor_bottom_y
-            .saturating_sub(h.saturating_add(bottom_gap))
-            .max(top_bound_y);
-        let float_rect = Rect::new(root_area.x, y, root_area.width, h);
-        frame.render_widget(Clear, float_rect);
-        overlay::render_overlay(
+    render_floating_pass(
+        FloatingPassCtx {
             app,
-            overlay,
             ctx,
-            overlay::OverlayChrome {
-                search_icon: &config.glyphs.search,
-                spinner: config.glyphs.spinner_frame(app.spinner_tick()),
-                ascii,
-            },
-            frame,
-            float_rect,
-            hits,
-        );
-        return Some(float_rect);
-    }
-
-    if let Some(trigger) = completion {
-        let desired_h = u16::try_from(trigger.candidates.len().min(MAX_COMPLETION_ROWS) + 1)
-            .unwrap_or(u16::MAX);
-        let h = desired_h.min(max_float_h);
-        let y = anchor_bottom_y.saturating_sub(h).max(top_bound_y);
-        let float_rect = Rect::new(root_area.x, y, root_area.width, h);
-        frame.render_widget(Clear, float_rect);
-        render_completion_popup(trigger, ctx, config, frame, float_rect, hits);
-        return Some(float_rect);
-    }
-
-    None
+            config,
+            root_area,
+            header_area,
+            input_area,
+        },
+        frame,
+        hits,
+    );
 }
 
 fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
@@ -483,7 +397,10 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             extend_active_slots(&mut slots, &above_input);
             above_input_inserted = true;
         }
-        if slot == LayoutSlot::Statusline && inputs.statusline_gap {
+        if slot == LayoutSlot::Statusline
+            && inputs.statusline_gap
+            && slots.last() == Some(&ResolvedSlot::BackgroundTaskStrip)
+        {
             slots.push(ResolvedSlot::StatuslineGap);
         }
         slots.push(ResolvedSlot::Configured(slot));
@@ -532,6 +449,124 @@ fn extend_active_slots(slots: &mut Vec<ResolvedSlot>, entries: &[(bool, Resolved
             .filter(|&&(active, _)| active)
             .map(|&(_, slot)| slot),
     );
+}
+
+#[derive(Clone, Copy)]
+struct FloatingPassCtx<'a> {
+    app: &'a App,
+    ctx: RenderCtx<'a>,
+    config: &'a TuiConfig,
+    root_area: Rect,
+    header_area: Option<Rect>,
+    input_area: Option<Rect>,
+}
+
+enum FloatingAnchor {
+    Above { top_y: u16, bottom_y: u16 },
+    Below { top_y: u16, bottom_y: u16 },
+}
+
+fn render_floating_pass(pass: FloatingPassCtx<'_>, frame: &mut Frame, hits: &mut HitMap) {
+    let FloatingPassCtx {
+        app,
+        ctx,
+        config,
+        root_area,
+        header_area,
+        input_area,
+    } = pass;
+    let (top_bound_y, bottom_bound_y, below_input) =
+        match floating_anchor(root_area, header_area, input_area) {
+            FloatingAnchor::Above { top_y, bottom_y } => (top_y, bottom_y, false),
+            FloatingAnchor::Below { top_y, bottom_y } => (top_y, bottom_y, true),
+        };
+    let max_float_h = bottom_bound_y.saturating_sub(top_bound_y);
+    if max_float_h == 0 || root_area.width == 0 {
+        return;
+    }
+
+    let ascii = config.glyphs.is_ascii();
+    if let Some(overlay) = app.overlay() {
+        let h = overlay::overlay_height(app, overlay, ctx, max_float_h, ascii).min(max_float_h);
+        let gap = u16::from(max_float_h > h);
+        let y = if below_input {
+            top_bound_y.saturating_add(gap)
+        } else {
+            bottom_bound_y
+                .saturating_sub(h.saturating_add(gap))
+                .max(top_bound_y)
+        };
+        let float_rect = Rect::new(root_area.x, y, root_area.width, h);
+        frame.render_widget(Clear, float_rect);
+        overlay::render_overlay(
+            app,
+            overlay,
+            ctx,
+            overlay::OverlayChrome {
+                search_icon: &config.glyphs.search,
+                spinner: config.glyphs.spinner_frame(app.spinner_tick()),
+                dismiss: overlay.dismiss_policy(),
+                ascii,
+            },
+            frame,
+            float_rect,
+            hits,
+        );
+        return;
+    }
+
+    if let Some(trigger) = app.active_trigger() {
+        let desired_h = u16::try_from(trigger.candidates.len().min(MAX_COMPLETION_ROWS) + 1)
+            .unwrap_or(u16::MAX);
+        let h = desired_h.min(max_float_h);
+        let y = if below_input {
+            top_bound_y
+        } else {
+            bottom_bound_y.saturating_sub(h).max(top_bound_y)
+        };
+        let float_rect = Rect::new(root_area.x, y, root_area.width, h);
+        frame.render_widget(Clear, float_rect);
+        render_completion_popup(trigger, ctx, config, frame, float_rect, hits);
+    }
+}
+
+fn floating_anchor(
+    root_area: Rect,
+    header_area: Option<Rect>,
+    input_area: Option<Rect>,
+) -> FloatingAnchor {
+    let Some(input) = input_area else {
+        let top_y = header_area
+            .filter(|h| h.y == root_area.y && h.bottom() < root_area.bottom())
+            .map_or(root_area.y, Rect::bottom);
+        let bottom_y = header_area
+            .filter(|h| h.bottom() == root_area.bottom() && h.y > top_y)
+            .map_or(root_area.bottom(), |h| h.y);
+        return FloatingAnchor::Above { top_y, bottom_y };
+    };
+
+    let top_above = header_area
+        .filter(|h| h.bottom() <= input.y)
+        .map_or(root_area.y, Rect::bottom);
+    let avail_above = input.y.saturating_sub(top_above);
+
+    let top_below = input.bottom();
+    let bottom_below = header_area
+        .filter(|h| h.y >= top_below)
+        .map_or(root_area.bottom(), |h| h.y);
+    let avail_below = bottom_below.saturating_sub(top_below);
+
+    if avail_above < 3 && avail_below > avail_above {
+        FloatingAnchor::Below {
+            top_y: top_below,
+            bottom_y: bottom_below,
+        }
+    } else {
+        FloatingAnchor::Above {
+            top_y: top_above,
+            bottom_y: input.y,
+        }
+    }
 }
 
 #[cfg(test)]

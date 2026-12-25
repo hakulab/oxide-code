@@ -1,4 +1,4 @@
-//! Non-blocking inline overlay primitives rendered between the transcript and input box.
+//! Non-blocking floating overlay primitives rendered above the input box.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::hooks::PermissionDecision;
@@ -67,17 +67,34 @@ impl<T> FilterableList<T> {
         key: KeyEvent,
         filtered_len: impl FnOnce(&Self) -> usize,
     ) -> Option<usize> {
+        self.handle_key_with_mode(key, true, filtered_len)
+    }
+
+    /// Returns `Some(filtered_index)` on `Enter` when the filtered list is non-empty.
+    ///
+    /// When `filterable` is `false`, `j` and `k` navigate and typing does not edit `query`.
+    pub fn handle_key_with_mode(
+        &mut self,
+        key: KeyEvent,
+        filterable: bool,
+        filtered_len: impl FnOnce(&Self) -> usize,
+    ) -> Option<usize> {
         match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                self.selected = self.selected.saturating_sub(1);
+                self.move_selection(-1, filtered_len(self));
+                None
+            }
+            (KeyCode::Char('k'), KeyModifiers::NONE) if !filterable => {
+                self.move_selection(-1, filtered_len(self));
                 None
             }
 
             (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
-                let len = filtered_len(self);
-                if len > 0 {
-                    self.selected = (self.selected + 1).min(len - 1);
-                }
+                self.move_selection(1, filtered_len(self));
+                None
+            }
+            (KeyCode::Char('j'), KeyModifiers::NONE) if !filterable => {
+                self.move_selection(1, filtered_len(self));
                 None
             }
 
@@ -86,12 +103,14 @@ impl<T> FilterableList<T> {
                 (self.selected < len).then_some(self.selected)
             }
 
-            _ => {
+            _ if filterable => {
                 if handle_text_cursor_key(&mut self.query, &mut self.cursor, key) {
                     self.selected = 0;
                 }
                 None
             }
+
+            _ => None,
         }
     }
 }
@@ -251,16 +270,7 @@ impl Overlay {
         selected: usize,
         details: Vec<String>,
     ) -> Self {
-        let mut list = FilterableList::new(items);
-        if !list.items.is_empty() {
-            list.selected = selected.min(list.items.len() - 1);
-        }
-        Self::Select {
-            title: title.into(),
-            list,
-            details,
-            filterable: true,
-        }
+        Self::select_inner(title, items, selected, details, true)
     }
 
     pub fn select_non_filterable(
@@ -268,6 +278,16 @@ impl Overlay {
         items: Vec<String>,
         selected: usize,
         details: Vec<String>,
+    ) -> Self {
+        Self::select_inner(title, items, selected, details, false)
+    }
+
+    fn select_inner(
+        title: impl Into<String>,
+        items: Vec<String>,
+        selected: usize,
+        details: Vec<String>,
+        filterable: bool,
     ) -> Self {
         let mut list = FilterableList::new(items);
         if !list.items.is_empty() {
@@ -277,7 +297,7 @@ impl Overlay {
             title: title.into(),
             list,
             details,
-            filterable: false,
+            filterable,
         }
     }
 
@@ -600,30 +620,13 @@ fn handle_select_key(
         return None;
     }
 
-    let chosen = if filterable {
-        list.handle_key(key, |l| filter_items_indexed(&l.items, &l.query).len())?
-    } else {
-        match (key.code, key.modifiers) {
-            (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE)
-            | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                list.selected = list.selected.saturating_sub(1);
-                return None;
-            }
-            (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE)
-            | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
-                let len = list.items.len();
-                if len > 0 {
-                    list.selected = (list.selected + 1).min(len - 1);
-                }
-                return None;
-            }
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                let len = list.items.len();
-                (list.selected < len).then_some(list.selected)?
-            }
-            _ => return None,
+    let chosen = list.handle_key_with_mode(key, filterable, |l| {
+        if filterable {
+            filter_items_indexed(&l.items, &l.query).len()
+        } else {
+            l.items.len()
         }
-    };
+    })?;
     let filtered = filter_items_indexed(&list.items, &list.query);
     let &(index, item) = filtered.get(chosen)?;
     Some(OverlayOutcome::Selected {
@@ -1590,15 +1593,55 @@ mod tests {
                 "case `{name}` Esc"
             );
         }
+    }
 
-        // Non-filterable select ignores typing instead of filtering.
+    #[test]
+    fn non_filterable_select_handles_navigation_bounds_and_empty_items() {
         let mut mode_picker = Overlay::select_non_filterable(
             "Session Mode",
-            vec!["Manual".into(), "Plan".into()],
-            0,
+            vec!["Manual".into(), "Plan".into(), "Auto".into()],
+            99,
             Vec::new(),
         );
         assert_eq!(mode_picker.handle_key(key('z')), None);
-        assert_eq!(mode_picker.filtered_items(), vec!["Manual", "Plan"]);
+        assert_eq!(mode_picker.filtered_items(), vec!["Manual", "Plan", "Auto"]);
+        // Initial out-of-bounds `selected = 99` clamps to index 2 ("Auto"), and moving down clamps.
+        assert_eq!(mode_picker.handle_key(key('j')), None);
+        assert_eq!(mode_picker.handle_key(ctrl('n')), None);
+        assert_eq!(
+            mode_picker.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 2,
+                value: "Auto".into(),
+            })
+        );
+        // Move up with `k` and `Ctrl+p` and clamp at top bound 0.
+        assert_eq!(mode_picker.handle_key(key('k')), None);
+        assert_eq!(mode_picker.handle_key(ctrl('p')), None);
+        assert_eq!(mode_picker.handle_key(key('k')), None);
+        assert_eq!(
+            mode_picker.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 0,
+                value: "Manual".into(),
+            })
+        );
+        assert_eq!(mode_picker.handle_key(key('j')), None);
+        assert_eq!(
+            mode_picker.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 1,
+                value: "Plan".into(),
+            })
+        );
+
+        let mut empty_picker = Overlay::select_non_filterable("Empty", Vec::new(), 3, Vec::new());
+        assert_eq!(empty_picker.handle_key(key('j')), None);
+        assert_eq!(empty_picker.handle_key(key('k')), None);
+        assert_eq!(empty_picker.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            empty_picker.handle_key(key('q')),
+            Some(OverlayOutcome::Dismissed)
+        );
     }
 }
