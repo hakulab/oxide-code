@@ -394,7 +394,7 @@ mod tests {
         assert_eq!(*l2.get(), 1);
         assert_eq!(builds.load(Ordering::Acquire), 1);
 
-        // Failed initialization must not poison the key, so subsequent acquire retries and succeeds.
+        // Failed initialization must not poison the key, so retrying acquire succeeds.
         let retry_key = WorkspacePoolKey::new(
             PathBuf::from("/workspace/retry"),
             TrustDecision::Untrusted,

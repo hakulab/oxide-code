@@ -47,7 +47,7 @@ use self::plugins::{
 };
 pub(crate) use self::pooled_plugins::{PooledWorkspacePlugins, SessionPluginLease};
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
-pub(crate) use self::prompt::{collect_skill_roots_with_options, discover_skills};
+pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
 use crate::runtime::{
     ResolvedRuntime, WorkspaceExtensions, load_workspace_config, resolve_provider, resolve_workdir,

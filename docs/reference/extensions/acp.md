@@ -38,7 +38,7 @@ Pass `--config <path>` or `--model <id>` inside `"args"` when you need to overri
 
 ## Supported Methods
 
-Persistence-backed session methods (`session/list`, `session/load`, `session/resume`, and `session/fork`) return `-32601` under `--no-session`.
+Persistence-backed session methods (`session/list`, `session/load`, `session/resume`, and `session/fork`) return `-32601` under `--no-session`. When `cwd` is provided to `session/new`, `session/load`, `session/resume`, or `session/fork`, it must be an existing absolute directory path.
 
 | Method                                 | Direction       | Description                                                                                                                                                               |
 | -------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -57,7 +57,7 @@ Persistence-backed session methods (`session/list`, `session/load`, `session/res
 | `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels a single active or queued prompt matching `params.requestId` or `params.id` (no-op when unmatched)                                                                |
 | `shutdown`                             | Client → Server | Cancels active sessions, waits for clean teardown, acknowledges shutdown, and exits the stdio server loop                                                                 |
 | `fs/read_text_file`                    | Server → Client | Reads file contents through the client when `clientCapabilities.fs.readTextFile` is negotiated                                                                            |
-| `fs/write_text_file`                   | Server → Client | Writes file contents through the client when `clientCapabilities.fs.writeTextFile` is negotiated                                                                          |
+| `fs/write_text_file`                   | Server → Client | Writes file contents through the client when both `clientCapabilities.fs.readTextFile` and `clientCapabilities.fs.writeTextFile` are negotiated                           |
 | `terminal/create`                      | Server → Client | Spawns a shell command in a client-managed terminal when `clientCapabilities.terminal` is negotiated                                                                      |
 | `terminal/wait_for_exit`               | Server → Client | Waits for a client-managed terminal command to exit                                                                                                                       |
 | `terminal/output`                      | Server → Client | Reads buffered output and exit status from a client-managed terminal                                                                                                      |
@@ -98,7 +98,7 @@ Clients can switch modes with `session/set_mode` (`{ sessionId, modeId }`) or up
 
 ## Slash Commands, Skills, and Plugin Commands
 
-Immediately after responding to `session/new`, `session/load`, `session/resume`, or `session/fork`, `ox acp` emits an `available_commands_update` notification containing a deterministically sorted `availableCommands` array (without leading `/`, with optional `input.hint` argument hints). When a plugin restarts, `ox acp` refreshes plugin commands via [`command/list`][Plugin Methods] (falling back to manifest declarations) and re-emits `available_commands_update` across all live sessions.
+Immediately after responding to `session/new`, `session/load`, `session/resume`, or `session/fork`, `ox acp` emits an `available_commands_update` notification containing a deterministically sorted `availableCommands` array (without leading `/`, with optional `input.hint` argument hints). When a plugin restarts, `ox acp` refreshes plugin commands via [`command/list`][Plugin Methods] (falling back to manifest declarations) and re-emits `available_commands_update` across live sessions using that plugin.
 
 Advertised commands include headless built-ins ([`/compact`][Compaction], `/context`, `/doctor`, `/effort`, `/mode`, and `/model`), user-invocable [skills][Skills] (`/<skill>`), and qualified plugin commands (`/<plugin>:<command>`, also invocable by unique suffix). TUI-only commands such as `/clear`, `/quit`, `/theme`, `/diff`, `/palette`, and `/help` are omitted.
 
@@ -110,7 +110,7 @@ When `session/prompt` begins with a cataloged slash command:
 
 ## Permissions
 
-When a tool call is not resolved by a `PermissionRequest` hook or the session cache, `ox acp` sends `session/request_permission` with `locations` attached when the tool targets a file path. Cacheable requests offer four options (`allow_once`, `allow_always`, `reject_once`, `reject_always`), while uncacheable requests offer only `allow_once` and `reject_once` (see [Interactive Approval] for caching rules). Any error, cancellation, unknown option, or closed channel denies the tool call, and cached decisions stay in memory for the active session only (never persisted across reconnects, `session/load`, `session/resume`, `session/fork`, or `session/close`).
+When a tool call is not resolved by a `PermissionRequest` hook or the session cache, `ox acp` sends `session/request_permission` with `locations` attached when the tool targets a file path. Cacheable requests offer four options (`allow_once`, `allow_always`, `reject_once`, `reject_always`), while uncacheable requests offer only `allow_once` and `reject_once` (see [Interactive Approval] for caching rules). When `bash` routes through `clientCapabilities.terminal`, it bypasses the session permission cache and offers only `allow_once` and `reject_once` so host-sandboxed approvals are not reused on an unsandboxed client terminal. Any error, cancellation, unknown option, or closed channel denies the tool call, and cached decisions stay in memory for the active session only (never persisted across reconnects, `session/load`, `session/resume`, `session/fork`, or `session/close`).
 
 In `plan` mode, when the agent invokes `exit_plan_mode` to request leaving planning posture, `ox acp` bridges the confirmation through `session/request_permission` with `kind = "switch_mode"` and two options (`allow_once` and `reject_once`). Selecting `allow_once` exits `plan` mode to `auto` (when a permission classifier is active) or `manual` and emits both `current_mode_update` and `config_option_update` notifications. Any other response keeps the session in `plan` mode.
 
@@ -124,7 +124,7 @@ During `session/prompt` and `session/load` history replay, `ox acp` emits `sessi
 - `tool_call`: tool invocation start with `toolCallId`, `kind`, `title`, `name`, `status = "in_progress"`, `rawInput`, and `locations` when the arguments reference a file path.
 - `tool_call_update`: in-flight progress and completion updates identified by `toolCallId`. Tool calls reporting live progress, such as foreground `invoke_subagent` runs, emit `status = "in_progress"` updates with `title` formatted as `<base title> (<detail>)`. The final update restores the base `title` with `status = "completed"` or `"failed"`, `locations` (enriched with the diff's `start_line` when available), and `rawOutput`. Its `content` field carries structured `diff` entries for file edits and writes (with `oldText: null` for newly created files) or a plain text fallback.
 - `usage_update`: context window usage (`used` and `size`) and optional cumulative USD `cost` emitted after each model turn that reports token usage.
-- `current_mode_update`: active session mode change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), `/mode`, and agent-initiated `exit_plan_mode` transitions.
+- `current_mode_update`: active session mode change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), `/mode`, agent-initiated `exit_plan_mode` transitions, and `auto` → `manual` downgrades when a permission-classifier plugin becomes unavailable.
 - `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.
 - `available_commands_update`: deterministically ordered `availableCommands` array emitted after `session/new`, `session/load`, `session/resume`, `session/fork`, and plugin restarts.
 - `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array. If a [`UserPromptSubmit` hook][Hooks] blocks a user steering message, the server skips injection and persistence and emits a warning `notice` (or an `agent_thought_chunk` fallback when `clientCapabilities.session.notices` is not advertised).

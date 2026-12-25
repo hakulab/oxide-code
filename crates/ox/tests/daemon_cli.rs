@@ -11,6 +11,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use indoc::formatdoc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
@@ -251,14 +252,16 @@ async fn ox_run_daemon_honors_ox_config_env_var_while_rejecting_cli_config_flag(
     let dir = TempDir::new().expect("tempdir");
     let server = MockServer::start().await;
     let socket_path = dir.path().join("env-config.sock");
+    let socket_display = socket_path.display();
     let env_config = write_mock_config(
         dir.path(),
         "anthropic",
         &server.uri(),
-        &format!(
-            "[daemon]\nenabled = true\nsocket_path = \"{}\"",
-            socket_path.display()
-        ),
+        &formatdoc! {r#"
+            [daemon]
+            enabled = true
+            socket_path = "{socket_display}"
+        "#},
     );
     let _cleanup = DaemonCleanupGuard {
         workdir: dir.path().to_path_buf(),

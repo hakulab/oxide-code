@@ -27,15 +27,6 @@ pub(crate) fn collect_skill_roots(
     trust: TrustDecision,
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
-) -> Vec<PathBuf> {
-    collect_skill_roots_with_options(workdir, trust, user_skills_dir, package_skill_dirs, true)
-}
-
-pub(crate) fn collect_skill_roots_with_options(
-    workdir: &Path,
-    trust: TrustDecision,
-    user_skills_dir: Option<&Path>,
-    package_skill_dirs: &[PathBuf],
     include_global_roots: bool,
 ) -> Vec<PathBuf> {
     assemble_skill_roots(
@@ -54,7 +45,7 @@ pub(crate) fn discover_skills(
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
 ) -> Arc<SkillRegistry> {
-    let roots = collect_skill_roots(workdir, trust, user_skills_dir, package_skill_dirs);
+    let roots = collect_skill_roots(workdir, trust, user_skills_dir, package_skill_dirs, true);
     Arc::new(SkillRegistry::discover(&roots))
 }
 
@@ -199,7 +190,7 @@ mod tests {
 
     use super::{
         SystemPromptInputs, assemble_skill_roots, build_system_prompt_and_refresher,
-        build_system_prompt_with_breakdown, collect_skill_roots_with_options,
+        build_system_prompt_with_breakdown, collect_skill_roots,
     };
 
     #[test]
@@ -645,13 +636,7 @@ mod tests {
         user_skills_dir: Option<&Path>,
         package_skill_dirs: &[PathBuf],
     ) -> Arc<SkillRegistry> {
-        let roots = collect_skill_roots_with_options(
-            workdir,
-            trust,
-            user_skills_dir,
-            package_skill_dirs,
-            false,
-        );
+        let roots = collect_skill_roots(workdir, trust, user_skills_dir, package_skill_dirs, false);
         Arc::new(SkillRegistry::discover(&roots))
     }
 

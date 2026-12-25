@@ -2118,6 +2118,14 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     }
 }
 
+struct PersistedSessionOpen {
+    session_id: String,
+    cwd: Option<PathBuf>,
+    mcp_servers: Vec<AcpMcpServer>,
+    id: Option<Value>,
+    replay_history: bool,
+}
+
 struct BuiltSessionRequest {
     req: AcpSessionRequest,
     permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
@@ -2299,14 +2307,6 @@ fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord
             "failed to update forked ACP session working directory"
         );
     }
-}
-
-struct PersistedSessionOpen {
-    session_id: String,
-    cwd: Option<PathBuf>,
-    mcp_servers: Vec<AcpMcpServer>,
-    id: Option<Value>,
-    replay_history: bool,
 }
 
 #[cfg(test)]
@@ -2960,14 +2960,24 @@ mod tests {
         let created_a = send_test_rpc(
             &mut wa,
             &mut ra,
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": work_a.display().to_string() } }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": { "cwd": work_a.display().to_string() }
+            }),
         )
         .await;
         assert_eq!(created_a["result"]["modes"]["currentModeId"], "auto");
         let sid_b = send_test_rpc(
             &mut wb,
             &mut rb,
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": work_b.display().to_string() } }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": { "cwd": work_b.display().to_string() }
+            }),
         )
         .await["result"]["sessionId"]
             .as_str()

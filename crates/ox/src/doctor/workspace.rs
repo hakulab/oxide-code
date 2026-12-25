@@ -11,7 +11,7 @@ use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 
 use super::{CheckStatus, DiagnosticCheck};
-use crate::workspace::collect_skill_roots_with_options;
+use crate::workspace::collect_skill_roots;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum PluginProbeStatus {
@@ -84,7 +84,7 @@ pub(super) fn check_skills(
         .map(LoadedConfig::package_skill_dirs)
         .unwrap_or_default();
 
-    let roots = collect_skill_roots_with_options(
+    let roots = collect_skill_roots(
         workdir,
         trust,
         user_skills_dir,
