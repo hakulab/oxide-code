@@ -12,30 +12,227 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::discovery::validate_oauth_endpoint_url;
+use super::discovery::{
+    AuthorizationServerMetadata, allows_loopback_http, discover_endpoints,
+    resolve_protected_resource_issuer, validate_authorization_server_metadata,
+    validate_oauth_endpoint_url,
+};
 use super::provider::needs_refresh;
+use super::token::{AuthCodeExchange, exchange_authorization_code};
 use super::{
     OAuthError, OAuthTokenProvider, constant_time_eq, generate_pkce_pair,
-    run_interactive_auth_with_options,
+    run_interactive_auth_with_options, unix_now_secs,
 };
 use crate::auth::token_store::{StoredToken, TokenStore, token_store_key};
 use crate::config::OAuthConfig;
 use crate::mcp::McpError;
 
 #[test]
-fn validate_oauth_endpoint_url_enforces_https_except_loopback() {
-    assert!(validate_oauth_endpoint_url("https://auth.example.com/authorize", "auth").is_ok());
-    assert!(validate_oauth_endpoint_url("http://127.0.0.1:8080/token", "token").is_ok());
-    assert!(validate_oauth_endpoint_url("http://localhost:3000/token", "token").is_ok());
-    assert!(validate_oauth_endpoint_url("http://[::1]:3000/token", "token").is_ok());
+fn validate_oauth_endpoint_url_enforces_https_and_loopback_policy() {
+    assert!(
+        validate_oauth_endpoint_url("https://auth.example.com/authorize", "auth", false).is_ok()
+    );
+    assert!(validate_oauth_endpoint_url("http://127.0.0.1:8080/token", "token", true).is_ok());
+    assert!(validate_oauth_endpoint_url("http://localhost:3000/token", "token", true).is_ok());
+    assert!(validate_oauth_endpoint_url("http://[::1]:3000/token", "token", true).is_ok());
 
-    let err = validate_oauth_endpoint_url("http://auth.example.com/token", "token")
+    for loopback in [
+        "http://127.0.0.1:8080/token",
+        "http://localhost:3000/token",
+        "http://[::1]:3000/token",
+    ] {
+        let err = validate_oauth_endpoint_url(loopback, "token", false)
+            .expect_err("remote https server must reject loopback http endpoints");
+        assert!(matches!(err, OAuthError::InvalidUrl { .. }), "{loopback}");
+    }
+
+    let err = validate_oauth_endpoint_url("http://auth.example.com/token", "token", true)
         .expect_err("non-loopback http must be rejected");
     assert!(matches!(err, OAuthError::InvalidUrl { .. }));
 
-    let err = validate_oauth_endpoint_url("javascript:alert(1)", "auth")
+    let err = validate_oauth_endpoint_url("javascript:alert(1)", "auth", true)
         .expect_err("non-http scheme must be rejected");
     assert!(matches!(err, OAuthError::InvalidUrl { .. }));
+
+    assert!(!allows_loopback_http("https://mcp.example.com/rpc", &OAuthConfig::default()).unwrap());
+    assert!(allows_loopback_http("http://127.0.0.1:8080/rpc", &OAuthConfig::default()).unwrap());
+    assert!(
+        allows_loopback_http(
+            "https://mcp.example.com/rpc",
+            &OAuthConfig {
+                authorization_server: Some("http://127.0.0.1:9000".to_owned()),
+                ..OAuthConfig::default()
+            }
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn remote_https_server_rejects_loopback_oauth_redirects_and_validates_issuer() {
+    let remote_server = reqwest::Url::parse("https://mcp.example.com/rpc").expect("remote url");
+    let err = resolve_protected_resource_issuer(
+        &remote_server,
+        vec!["http://127.0.0.1:9000".to_owned()],
+        false,
+    )
+    .expect_err("remote https PRM redirecting authorization_servers to loopback must fail");
+    assert!(matches!(
+        err,
+        OAuthError::InvalidUrl {
+            label: "authorization_server",
+            ..
+        }
+    ));
+
+    let expected_issuer = reqwest::Url::parse("https://auth.example.com/tenant/").expect("issuer");
+    let valid_https = AuthorizationServerMetadata {
+        issuer: Some("https://auth.example.com/tenant".to_owned()),
+        authorization_endpoint: "https://auth.example.com/authorize".to_owned(),
+        token_endpoint: "https://auth.example.com/token".to_owned(),
+        registration_endpoint: Some("https://auth.example.com/register".to_owned()),
+        code_challenge_methods_supported: Some(vec!["S256".to_owned()]),
+        scopes_supported: None,
+    };
+    validate_authorization_server_metadata(&valid_https, &expected_issuer, false)
+        .expect("matching issuer with trailing slash normalization should pass");
+
+    for (label, meta) in [
+        (
+            "loopback_authorize",
+            AuthorizationServerMetadata {
+                authorization_endpoint: "http://127.0.0.1:8080/authorize".to_owned(),
+                ..valid_https.clone()
+            },
+        ),
+        (
+            "loopback_token",
+            AuthorizationServerMetadata {
+                token_endpoint: "http://127.0.0.1:8080/token".to_owned(),
+                ..valid_https.clone()
+            },
+        ),
+        (
+            "loopback_register",
+            AuthorizationServerMetadata {
+                registration_endpoint: Some("http://127.0.0.1:8080/register".to_owned()),
+                ..valid_https.clone()
+            },
+        ),
+    ] {
+        let err = validate_authorization_server_metadata(&meta, &expected_issuer, false)
+            .expect_err(label);
+        assert!(
+            matches!(err, OAuthError::InvalidUrl { .. }),
+            "case `{label}`"
+        );
+    }
+
+    let mismatched_issuer = AuthorizationServerMetadata {
+        issuer: Some("https://evil.example.com/tenant".to_owned()),
+        ..valid_https
+    };
+    let err = validate_authorization_server_metadata(&mismatched_issuer, &expected_issuer, false)
+        .expect_err("mismatched issuer must fail");
+    assert!(
+        matches!(err, OAuthError::Discovery(msg) if msg.contains("does not match expected issuer"))
+    );
+}
+
+#[tokio::test]
+async fn discovery_rejects_mismatched_metadata_issuer_and_accepts_loopback_server() {
+    let server = MockServer::start().await;
+    let uri = server.uri();
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "issuer": "https://other.example.com",
+            "authorization_endpoint": format!("{uri}/authorize"),
+            "token_endpoint": format!("{uri}/token")
+        })))
+        .mount(&server)
+        .await;
+
+    let err = discover_endpoints(
+        &reqwest::Client::new(),
+        &format!("{uri}/mcp"),
+        &OAuthConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect_err("mismatched issuer must fail discovery");
+    assert!(
+        matches!(err, OAuthError::Discovery(msg) if msg.contains("does not match expected issuer"))
+    );
+
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/.well-known/oauth-authorization-server"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "issuer": format!("{uri}/"),
+            "authorization_endpoint": format!("{uri}/authorize"),
+            "token_endpoint": format!("{uri}/token")
+        })))
+        .mount(&server)
+        .await;
+
+    let meta = discover_endpoints(
+        &reqwest::Client::new(),
+        &format!("{uri}/mcp"),
+        &OAuthConfig::default(),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("loopback http server with matching issuer and loopback endpoints succeeds");
+    assert_eq!(meta.token_endpoint, format!("{uri}/token"));
+}
+
+#[tokio::test]
+async fn token_exchange_treats_zero_expires_in_as_immediately_expired() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "ephemeral-tok",
+            "expires_in": 0
+        })))
+        .mount(&server)
+        .await;
+
+    let before = unix_now_secs();
+    let parsed = exchange_authorization_code(
+        &reqwest::Client::new(),
+        &AuthCodeExchange {
+            token_endpoint: &format!("{}/token", server.uri()),
+            code: "code-1",
+            redirect_uri: "http://127.0.0.1:9999/callback",
+            client_id: "cid",
+            client_secret: None,
+            code_verifier: "verifier",
+            allow_loopback_http: true,
+        },
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("token exchange with expires_in 0 should succeed");
+    let after = unix_now_secs();
+
+    assert_eq!(parsed.ttl_secs, None);
+    let expires_at = parsed
+        .expires_at
+        .expect("expires_in: 0 must record immediate expiry");
+    assert!(expires_at >= before && expires_at <= after);
+    let stored = StoredToken {
+        access_token: parsed.access_token,
+        refresh_token: None,
+        expires_at: parsed.expires_at,
+        ttl_secs: parsed.ttl_secs,
+        client_id: None,
+        client_secret: None,
+        token_endpoint: None,
+        scopes: None,
+    };
+    assert!(needs_refresh(&stored, after));
 }
 
 #[test]
@@ -326,7 +523,7 @@ async fn silent_refresh_serializes_concurrent_refreshers_and_purges_invalid_gran
         "second provider must adopt disk token instead of double-spending refresh token"
     );
 
-    // Now force a 401 refresh; the second mock call returns invalid_grant, which must purge
+    // Now force a 401 refresh. The second mock call returns invalid_grant, which must purge
     // the stale token from disk and surface McpError::AuthRequired.
     let err = p1
         .refresh_after_401(1, &cancel)

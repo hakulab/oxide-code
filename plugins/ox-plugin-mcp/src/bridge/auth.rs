@@ -39,13 +39,7 @@ pub(super) fn resolve_oauth_http_server(
     server: &str,
 ) -> Result<HttpServerConfig, String> {
     let Some(raw) = config.servers.get(server) else {
-        let configured: Vec<&str> = config.servers.keys().map(String::as_str).collect();
-        let detail = if configured.is_empty() {
-            "no MCP servers are configured".to_owned()
-        } else {
-            format!("configured servers: {}", configured.join(", "))
-        };
-        return Err(format!("unknown MCP server `{server}` ({detail})"));
+        return Err(config.unknown_server_message(server));
     };
     let resolved = config.resolve_server(raw);
     let McpServerConfig::Http(http) = resolved else {

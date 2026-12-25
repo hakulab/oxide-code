@@ -1,5 +1,6 @@
 //! 24-week daily activity heatmap renderer for the `/stats` Overview tab.
 
+use jiff::civil::Date;
 use ox_tui_ansi::render_widget_to_ansi;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
@@ -10,7 +11,7 @@ use unicode_width::UnicodeWidthStr as _;
 use super::table::{TableSpec, render_table_widget, table_height};
 use super::theme::{DrawCtx, StatsTheme, fg_only};
 use super::{section_heading_line, wide_vertical_divider};
-use crate::db::{DailyActivity, parse_ymd};
+use crate::db::DailyActivity;
 use crate::metrics::active_days_count;
 
 const HEATMAP_GUTTER_WIDTH: usize = 4;
@@ -129,20 +130,27 @@ fn heatmap_lines(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<Line<'
     lines
 }
 
+#[derive(PartialEq, Eq)]
+enum HeatmapWeekKey {
+    Iso(i16, i8),
+    Index(usize),
+}
+
 fn build_heatmap_weeks(days: &[DailyActivity]) -> Vec<HeatmapWeek<'_>> {
     let mut weeks: Vec<HeatmapWeek<'_>> = Vec::new();
-    let mut current_week: Option<i64> = None;
+    let mut current_week: Option<HeatmapWeekKey> = None;
 
     for (idx, day) in days.iter().enumerate() {
-        let (week_key, dow, month) = if let Some((ordinal, month)) = parse_ymd(&day.date) {
-            let dow = usize::try_from((ordinal + 3).rem_euclid(7)).unwrap_or(0);
-            let week_key = (ordinal - i64::try_from(dow).unwrap_or(0)).div_euclid(7);
-            (week_key, dow, Some(month))
+        let (week_key, dow, month) = if let Ok(date) = day.date.parse::<Date>() {
+            let iso = date.iso_week_date();
+            let dow = usize::try_from(date.weekday().to_monday_zero_offset()).unwrap_or(0);
+            let month = u32::try_from(date.month()).ok();
+            (HeatmapWeekKey::Iso(iso.year(), iso.week()), dow, month)
         } else {
-            (i64::try_from(idx / 7).unwrap_or(0), idx % 7, None)
+            (HeatmapWeekKey::Index(idx / 7), idx % 7, None)
         };
 
-        if current_week != Some(week_key) {
+        if current_week.as_ref() != Some(&week_key) {
             weeks.push(HeatmapWeek {
                 month,
                 slots: [None; 7],

@@ -32,7 +32,8 @@ struct Cli {
         value_parser = OsStringValueParser::new().try_map(parse_non_empty_path)
     )]
     socket: Option<PathBuf>,
-    /// Exit socket server after inactivity in seconds with zero connected clients (requires --socket).
+    /// Exit socket server after inactivity in seconds with zero connected clients (requires
+    /// `--socket`).
     #[arg(long, value_name = "SECONDS", requires = "socket")]
     idle_timeout: Option<u64>,
 }
@@ -113,6 +114,29 @@ where
     ExitCode::SUCCESS
 }
 
+fn parse_args<I, T>(args: I) -> Result<Mode, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString>,
+{
+    Cli::try_parse_from(
+        std::iter::once(OsString::from("ox-plugin-statusline"))
+            .chain(args.into_iter().map(Into::into)),
+    )
+    .map(Mode::from)
+}
+
+async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Result<(), String> {
+    stdout
+        .write_all(bytes)
+        .await
+        .map_err(|err| format!("failed to write stdout: {err}"))?;
+    stdout
+        .flush()
+        .await
+        .map_err(|err| format!("failed to write stdout: {err}"))
+}
+
 async fn run<R, W>(mode: Mode, mut stdin: R, mut stdout: W) -> Result<(), String>
 where
     R: AsyncRead + Unpin,
@@ -147,29 +171,6 @@ where
                 .map_err(|err| err.to_string())
         }
     }
-}
-
-async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Result<(), String> {
-    stdout
-        .write_all(bytes)
-        .await
-        .map_err(|err| format!("failed to write stdout: {err}"))?;
-    stdout
-        .flush()
-        .await
-        .map_err(|err| format!("failed to write stdout: {err}"))
-}
-
-fn parse_args<I, T>(args: I) -> Result<Mode, clap::Error>
-where
-    I: IntoIterator<Item = T>,
-    T: Into<OsString>,
-{
-    Cli::try_parse_from(
-        std::iter::once(OsString::from("ox-plugin-statusline"))
-            .chain(args.into_iter().map(Into::into)),
-    )
-    .map(Mode::from)
 }
 
 #[cfg(test)]

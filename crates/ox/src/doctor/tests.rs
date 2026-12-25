@@ -28,8 +28,8 @@ use super::policy::{
 };
 use super::sandbox::check_sandbox_with_probe;
 use super::storage::{
-    SQLITE_WAL_WARN_BYTES, default_stats_db_path, resolve_stats_db_path,
-    storage_check_from_inspection_with_wal_threshold,
+    EXPECTED_STATS_SCHEMA_VERSION, SQLITE_WAL_WARN_BYTES, default_stats_db_path,
+    resolve_stats_db_path, storage_check_from_inspection_with_wal_threshold,
 };
 use super::workspace::{PluginProbeResult, PluginProbeStatus, check_plugins, check_prompts};
 use super::{
@@ -1997,6 +1997,14 @@ fn check_sandbox_with_probe_reports_each_backend_and_disabled_state() {
     );
     assert_eq!(disabled.status, CheckStatus::Warn);
     assert!(disabled.summary.contains("disabled"));
+}
+
+#[test]
+fn stats_doctor_schema_version_matches_plugin_schema_version() {
+    assert_eq!(
+        EXPECTED_STATS_SCHEMA_VERSION,
+        ox_plugin_stats::CURRENT_SCHEMA_VERSION
+    );
 }
 
 fn check_config(

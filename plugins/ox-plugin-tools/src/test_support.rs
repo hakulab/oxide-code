@@ -4,6 +4,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
+use ox_protocol::plugin::FileChangeSnapshot;
 use tempfile::{TempDir, tempdir};
 
 use crate::{DisplayBlock, ToolDisplay, ToolError, ToolOutput};
@@ -33,21 +34,74 @@ impl Drop for UnreadableDirGuard {
     }
 }
 
-/// Removes any staged pre-edit snapshot temporary files attached to `output`.
-pub(crate) fn cleanup_staged_snapshots(output: &ToolOutput) {
-    for change in &output.file_changes {
+/// Removes any staged pre-edit snapshot temporary files recorded in `file_changes`.
+pub(crate) fn cleanup_file_changes(file_changes: &[FileChangeSnapshot]) {
+    for change in file_changes {
         if let Some(path) = &change.staged_pre_path {
             _ = fs::remove_file(path);
         }
     }
 }
 
-/// Keep shell commands and their display summaries independent of the checkout path.
+/// Removes any staged pre-edit snapshot temporary files attached to `output`.
+pub(crate) fn cleanup_staged_snapshots(output: &ToolOutput) {
+    cleanup_file_changes(&output.file_changes);
+}
+
+/// Creates a temporary directory with the shared bash fixture so commands and display summaries
+/// stay independent of the checkout path.
 pub(crate) fn bash_fixture_dir() -> TempDir {
     let dir = tempdir().expect("tempdir");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/command.sh");
     fs::copy(fixture, dir.path().join("command.sh")).expect("copy shell fixture");
     dir
+}
+
+/// Parameters for invoking `tests/fixtures/wait_for_release.sh`.
+#[derive(Default)]
+pub(crate) struct WaitForRelease<'a> {
+    pub(crate) before_stdout: Option<&'a str>,
+    pub(crate) before_stderr: Option<&'a str>,
+    pub(crate) before_file: Option<&'a Path>,
+    pub(crate) ready: Option<&'a Path>,
+    pub(crate) after_stdout: Option<&'a str>,
+    pub(crate) after_stderr: Option<&'a str>,
+}
+
+/// Builds a shell command running `tests/fixtures/wait_for_release.sh` with properly quoted paths.
+pub(crate) fn wait_for_release_command(release: &Path, opts: &WaitForRelease<'_>) -> String {
+    let quote_str = |value: &str| format!("'{}'", value.replace('\'', r"'\''"));
+    let quote_path = |path: &Path| quote_str(&path.to_string_lossy());
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wait_for_release.sh");
+
+    let mut parts = vec!["sh".to_owned(), quote_path(&fixture)];
+    if let Some(text) = opts.before_stdout {
+        parts.push("--before-stdout".to_owned());
+        parts.push(quote_str(text));
+    }
+    if let Some(text) = opts.before_stderr {
+        parts.push("--before-stderr".to_owned());
+        parts.push(quote_str(text));
+    }
+    if let Some(path) = opts.before_file {
+        parts.push("--before-file".to_owned());
+        parts.push(quote_path(path));
+    }
+    if let Some(path) = opts.ready {
+        parts.push("--ready".to_owned());
+        parts.push(quote_path(path));
+    }
+    if let Some(text) = opts.after_stdout {
+        parts.push("--after-stdout".to_owned());
+        parts.push(quote_str(text));
+    }
+    if let Some(text) = opts.after_stderr {
+        parts.push("--after-stderr".to_owned());
+        parts.push(quote_str(text));
+    }
+    parts.push("--".to_owned());
+    parts.push(quote_path(release));
+    parts.join(" ")
 }
 
 pub(crate) fn display_field<'a>(output: &'a ToolOutput, key: &str) -> &'a str {

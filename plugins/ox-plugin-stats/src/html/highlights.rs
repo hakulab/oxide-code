@@ -201,28 +201,6 @@ mod tests {
     use super::{HighlightSeverity, derive_highlights};
     use crate::db::{StatsReport, ToolUsageSummary, UsageSummary};
 
-    fn make_tool(
-        name: &str,
-        calls: u64,
-        error_count: u64,
-        error_pct: f64,
-        avg_duration_ms: Option<f64>,
-        max_duration_ms: Option<i64>,
-    ) -> ToolUsageSummary {
-        ToolUsageSummary {
-            tool_name: name.to_owned(),
-            calls,
-            share_pct: 100.0,
-            error_count,
-            error_pct,
-            avg_duration_ms,
-            max_duration_ms,
-            duration_samples: calls,
-            avg_output_bytes: None,
-            output_bytes_samples: 0,
-        }
-    }
-
     #[test]
     fn empty_report_emits_no_highlights_and_healthy_report_emits_health_card() {
         assert_eq!(derive_highlights(&StatsReport::default()), Vec::new());
@@ -342,5 +320,27 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].category, "Prompt Cache");
         assert_eq!(items[0].severity, HighlightSeverity::Info);
+    }
+
+    fn make_tool(
+        name: &str,
+        calls: u64,
+        error_count: u64,
+        error_pct: f64,
+        avg_duration_ms: Option<f64>,
+        max_duration_ms: Option<i64>,
+    ) -> ToolUsageSummary {
+        ToolUsageSummary {
+            tool_name: name.to_owned(),
+            calls,
+            share_pct: 100.0,
+            error_count,
+            error_pct,
+            avg_duration_ms,
+            max_duration_ms,
+            duration_samples: calls,
+            avg_output_bytes: None,
+            output_bytes_samples: 0,
+        }
     }
 }

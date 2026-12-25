@@ -16,9 +16,11 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use self::callback::wait_for_callback;
-use self::discovery::{discover_endpoints, register_client, validate_oauth_endpoint_url};
+use self::discovery::{
+    allows_loopback_http, discover_endpoints, register_client, validate_oauth_endpoint_url,
+};
 pub(crate) use self::provider::OAuthTokenProvider;
-use self::token::exchange_authorization_code;
+use self::token::{AuthCodeExchange, exchange_authorization_code};
 use super::token_store::{
     StoredToken, TokenStore, TokenStoreError, normalize_resource_url, token_store_key,
 };
@@ -129,7 +131,7 @@ where
         return Err(OAuthError::Cancelled);
     }
 
-    let _validated_server = validate_oauth_endpoint_url(server_url, "server")?;
+    let allow_loopback_http = allows_loopback_http(server_url, oauth_config)?;
     let metadata = discover_endpoints(http_client, server_url, oauth_config, cancel).await?;
 
     if let Some(methods) = &metadata.code_challenge_methods_supported
@@ -157,7 +159,14 @@ where
                     .to_owned(),
             )
         })?;
-        let reg = register_client(http_client, reg_endpoint, &redirect_uri, cancel).await?;
+        let reg = register_client(
+            http_client,
+            reg_endpoint,
+            &redirect_uri,
+            allow_loopback_http,
+            cancel,
+        )
+        .await?;
         (reg.client_id, reg.client_secret)
     };
 
@@ -175,15 +184,17 @@ where
         scopes.clone_from(supported);
     }
 
-    let auth_url = build_authorization_url(
-        &metadata.authorization_endpoint,
-        &client_id,
-        &redirect_uri,
-        &pkce.challenge,
-        &state,
-        &scopes,
-        &normalize_resource_url(server_url),
-    )?;
+    let resource = normalize_resource_url(server_url);
+    let auth_url = build_authorization_url(&AuthorizationUrlParams {
+        authorization_endpoint: &metadata.authorization_endpoint,
+        client_id: &client_id,
+        redirect_uri: &redirect_uri,
+        code_challenge: &pkce.challenge,
+        state: &state,
+        scopes: &scopes,
+        resource: &resource,
+        allow_loopback_http,
+    })?;
 
     on_authorize_url(auth_url.as_str());
 
@@ -191,12 +202,15 @@ where
 
     let token_resp = exchange_authorization_code(
         http_client,
-        &metadata.token_endpoint,
-        &code,
-        &redirect_uri,
-        &client_id,
-        client_secret.as_deref(),
-        &pkce.verifier,
+        &AuthCodeExchange {
+            token_endpoint: &metadata.token_endpoint,
+            code: &code,
+            redirect_uri: &redirect_uri,
+            client_id: &client_id,
+            client_secret: client_secret.as_deref(),
+            code_verifier: &pkce.verifier,
+            allow_loopback_http,
+        },
         cancel,
     )
     .await?;
@@ -247,27 +261,36 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+struct AuthorizationUrlParams<'a> {
+    authorization_endpoint: &'a str,
+    client_id: &'a str,
+    redirect_uri: &'a str,
+    code_challenge: &'a str,
+    state: &'a str,
+    scopes: &'a [String],
+    resource: &'a str,
+    allow_loopback_http: bool,
+}
+
 fn build_authorization_url(
-    authorization_endpoint: &str,
-    client_id: &str,
-    redirect_uri: &str,
-    code_challenge: &str,
-    state: &str,
-    scopes: &[String],
-    resource: &str,
+    params: &AuthorizationUrlParams<'_>,
 ) -> Result<reqwest::Url, OAuthError> {
-    let mut url = validate_oauth_endpoint_url(authorization_endpoint, "authorization_endpoint")?;
+    let mut url = validate_oauth_endpoint_url(
+        params.authorization_endpoint,
+        "authorization_endpoint",
+        params.allow_loopback_http,
+    )?;
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("response_type", "code");
-        pairs.append_pair("client_id", client_id);
-        pairs.append_pair("redirect_uri", redirect_uri);
-        pairs.append_pair("code_challenge", code_challenge);
+        pairs.append_pair("client_id", params.client_id);
+        pairs.append_pair("redirect_uri", params.redirect_uri);
+        pairs.append_pair("code_challenge", params.code_challenge);
         pairs.append_pair("code_challenge_method", "S256");
-        pairs.append_pair("state", state);
-        pairs.append_pair("resource", resource);
-        if !scopes.is_empty() {
-            pairs.append_pair("scope", &scopes.join(" "));
+        pairs.append_pair("state", params.state);
+        pairs.append_pair("resource", params.resource);
+        if !params.scopes.is_empty() {
+            pairs.append_pair("scope", &params.scopes.join(" "));
         }
     }
     Ok(url)

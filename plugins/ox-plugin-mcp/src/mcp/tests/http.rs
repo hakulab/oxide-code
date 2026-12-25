@@ -4,14 +4,15 @@ use std::io::Write as _;
 use indoc::indoc;
 use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use serde_json::json;
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::super::*;
 use super::test_http_config;
-use crate::config::HttpServerConfig;
+use crate::auth::token_store::{StoredToken, TokenStore, token_store_key};
+use crate::config::{HttpServerConfig, OAuthConfig};
 use crate::test_support::MockMcpServerBuilder;
 
 const TEST_CA_PEM: &str = indoc! {"
@@ -554,7 +555,15 @@ async fn http_client_refreshes_auth_command_once_on_401_and_does_not_loop() {
         .call_tool("ping", json!({}))
         .await
         .expect_err("persistent 401 must fail after single retry");
-    assert_ne!(err.to_string(), "");
+    assert!(
+        matches!(err, McpError::Service { .. }),
+        "expected McpError::Service for persistent 401, got: {err:?}"
+    );
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("401") || rendered.contains("Auth") || rendered.contains("auth"),
+        "expected 401/auth detail in error, got: {rendered}"
+    );
     assert_eq!(
         std::fs::read_to_string(&counter_path)
             .expect("count")
@@ -563,4 +572,70 @@ async fn http_client_refreshes_auth_command_once_on_401_and_does_not_loop() {
     );
 
     client.shutdown().await;
+}
+
+#[tokio::test]
+async fn http_connect_enforces_startup_timeout_on_oauth_refresh() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(json!({
+                    "access_token": "slow-token",
+                    "expires_in": 3600
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let dir = TempDir::new().expect("tempdir");
+    let store = TokenStore::new(dir.path().join("tokens.json"));
+    let mcp_url = format!("{}/mcp", server.uri());
+    let key = token_store_key(&mcp_url, Some("cid"));
+    store
+        .save(
+            &key,
+            StoredToken {
+                access_token: "expired-tok".to_owned(),
+                refresh_token: Some("rt-1".to_owned()),
+                expires_at: Some(1),
+                ttl_secs: Some(3600),
+                client_id: Some("cid".to_owned()),
+                client_secret: None,
+                token_endpoint: Some(format!("{}/token", server.uri())),
+                scopes: None,
+            },
+        )
+        .await
+        .expect("seed expired oauth token");
+
+    let cfg = HttpServerConfig {
+        oauth: Some(OAuthConfig {
+            client_id: Some("cid".to_owned()),
+            ..OAuthConfig::default()
+        }),
+        ..test_http_config(mcp_url)
+    };
+    let err = McpClient::connect_http_with_policy(
+        "oauth-slow",
+        &cfg,
+        Some(Duration::from_millis(80)),
+        ReconnectPolicy {
+            max_attempts: 1,
+            initial_backoff: Duration::from_millis(5),
+            max_backoff: Duration::from_millis(10),
+        },
+        Some(store),
+        &CancellationToken::new(),
+    )
+    .await
+    .err()
+    .expect("slow oauth refresh must time out within startup_timeout");
+
+    assert!(
+        matches!(err, McpError::Timeout { ref method, .. } if method == "oauth_refresh"),
+        "expected oauth_refresh timeout error, got: {err:?}"
+    );
 }

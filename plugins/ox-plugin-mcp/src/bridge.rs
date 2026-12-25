@@ -128,8 +128,7 @@ impl McpBridge {
         self
     }
 
-    /// Handles a single incoming JSON-RPC request without holding the mutex across upstream MCP
-    /// I/O.
+    /// Handles one incoming JSON-RPC request without holding the mutex across upstream I/O.
     async fn dispatch_request(bridge: &Mutex<Self>, req: RpcRequest) -> DispatchResult {
         let Some(id) = req.id else {
             return DispatchResult::ignore();

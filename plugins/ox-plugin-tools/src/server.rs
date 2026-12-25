@@ -139,6 +139,34 @@ fn plugin_manifest() -> PluginManifest {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuiltinTool {
+    Read,
+    Write,
+    Edit,
+    Glob,
+    Grep,
+    Bash,
+    BashOutput,
+    BashStop,
+}
+
+impl BuiltinTool {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "read" => Some(Self::Read),
+            "write" => Some(Self::Write),
+            "edit" => Some(Self::Edit),
+            "glob" => Some(Self::Glob),
+            "grep" => Some(Self::Grep),
+            "bash" => Some(Self::Bash),
+            "bash_output" => Some(Self::BashOutput),
+            "bash_stop" => Some(Self::BashStop),
+            _ => None,
+        }
+    }
+}
+
 fn dispatch_tool_call(
     id: Value,
     params: Value,
@@ -151,12 +179,12 @@ fn dispatch_tool_call(
         Err(err) => return ConcurrentAction::Reply(Response::err(id, err)),
     };
 
-    if !is_known_tool(&parsed.name) {
+    let Some(tool) = BuiltinTool::parse(&parsed.name) else {
         return ConcurrentAction::Reply(Response::err(
             id,
             RpcError::invalid_params(format!("unknown tool: {}", parsed.name)),
         ));
-    }
+    };
 
     let cwd = match parsed.cwd {
         Some(cwd) => cwd,
@@ -175,13 +203,12 @@ fn dispatch_tool_call(
     let task_store = Arc::clone(&state.task_store);
     let task_sandbox = lock_unpoisoned(&state.sandbox).clone();
     let notifications = notifications.clone();
-    let tool_name = parsed.name;
     let tool_args = parsed.arguments;
     let session_id = parsed.session_id;
     let agent_id = parsed.agent_id;
 
     let detach = CancellationToken::new();
-    let detach_guard = if tool_name == "bash" {
+    let detach_guard = if tool == BuiltinTool::Bash {
         let key = id.to_string();
         lock_unpoisoned(&state.detach_tokens).insert(key.clone(), detach.clone());
         Some(DetachEntryGuard {
@@ -205,8 +232,8 @@ fn dispatch_tool_call(
             cancel: cancel.clone(),
             detach,
         };
-        let error_display = error_display_for_call(&tool_name, &tool_args);
-        let result = dispatch_tool(&tool_name, &ctx, tool_args).await;
+        let error_display = error_display_for_call(tool, &tool_args);
+        let result = dispatch_tool(tool, &ctx, tool_args).await;
 
         if cancel.is_cancelled() {
             if let Ok(output) = result {
@@ -244,8 +271,12 @@ fn dispatch_task_cancel(
 
     let task_store = Arc::clone(task_store);
     ConcurrentAction::Spawn(Box::pin(async move {
+        let filter = match parsed.session_id.as_deref() {
+            Some(session_id) => tasks::TaskSessionFilter::Exact(Some(session_id)),
+            None => tasks::TaskSessionFilter::Any,
+        };
         let cancelled = matches!(
-            task_store.cancel_task(&parsed.task_id).await,
+            task_store.cancel_task(&parsed.task_id, filter).await,
             tasks::CancelTaskOutcome::Cancelled
         );
         Response::ok_serialize(id, &TaskCancelResult { cancelled })
@@ -269,15 +300,8 @@ fn dispatch_task_detach(id: Value, params: Value, detach_tokens: &DetachMap) -> 
     ConcurrentAction::Reply(Response::ok_serialize(id, &TaskDetachResult { detached }))
 }
 
-fn is_known_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "read" | "write" | "edit" | "glob" | "grep" | "bash" | "bash_output" | "bash_stop"
-    )
-}
-
-fn error_display_for_call(name: &str, args: &Value) -> Option<ToolDisplay> {
-    if !matches!(name, "glob" | "grep") {
+fn error_display_for_call(tool: BuiltinTool, args: &Value) -> Option<ToolDisplay> {
+    if !matches!(tool, BuiltinTool::Glob | BuiltinTool::Grep) {
         return None;
     }
     let pattern = args.get("pattern").and_then(Value::as_str)?;
@@ -287,20 +311,19 @@ fn error_display_for_call(name: &str, args: &Value) -> Option<ToolDisplay> {
 }
 
 async fn dispatch_tool(
-    name: &str,
+    tool: BuiltinTool,
     ctx: &ToolContext,
     args: Value,
 ) -> Result<ToolOutput, ToolError> {
-    match name {
-        "read" => read::execute(ctx, args).await,
-        "write" => write::execute(ctx, args).await,
-        "edit" => edit::execute(ctx, args).await,
-        "glob" => glob::execute(ctx, args).await,
-        "grep" => grep::execute(ctx, args).await,
-        "bash" => bash::execute(ctx, args).await,
-        "bash_output" => tasks::execute_output(ctx, args).await,
-        "bash_stop" => tasks::execute_stop(ctx, args).await,
-        other => Err(ToolError::InvalidArgs(format!("unknown tool: {other}"))),
+    match tool {
+        BuiltinTool::Read => read::execute(ctx, args).await,
+        BuiltinTool::Write => write::execute(ctx, args).await,
+        BuiltinTool::Edit => edit::execute(ctx, args).await,
+        BuiltinTool::Glob => glob::execute(ctx, args).await,
+        BuiltinTool::Grep => grep::execute(ctx, args).await,
+        BuiltinTool::Bash => bash::execute(ctx, args).await,
+        BuiltinTool::BashOutput => tasks::execute_output(ctx, args).await,
+        BuiltinTool::BashStop => tasks::execute_stop(ctx, args).await,
     }
 }
 

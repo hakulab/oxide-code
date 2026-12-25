@@ -264,19 +264,13 @@ impl McpBridge {
             }
 
             ["reconnect", server] => {
-                let configured: Vec<String> = {
+                let unknown_err = {
                     let guard = bridge.lock().await;
-                    guard.config.servers.keys().cloned().collect()
+                    (!guard.config.servers.contains_key(*server))
+                        .then(|| guard.config.unknown_server_message(server))
                 };
-                if !configured.iter().any(|name| name == server) {
-                    let detail = if configured.is_empty() {
-                        "no MCP servers are configured".to_owned()
-                    } else {
-                        format!("configured servers: {}", configured.join(", "))
-                    };
-                    return Err(RpcError::invalid_params(format!(
-                        "unknown MCP server `{server}` ({detail})"
-                    )));
+                if let Some(message) = unknown_err {
+                    return Err(RpcError::invalid_params(message));
                 }
 
                 let (status, manifest) = Self::reconnect_server(bridge, server, None, logs).await?;

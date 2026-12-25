@@ -12,5 +12,6 @@ pub mod git;
 pub mod protocol;
 pub mod render;
 pub mod server;
+mod single_flight;
 #[cfg(test)]
 pub(crate) mod test_support;

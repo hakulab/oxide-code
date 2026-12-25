@@ -352,8 +352,8 @@ async fn http_reconnect_deduplicates_stale_expected_client_and_surfaces_failed_p
         "stale expected client must not trigger a duplicate reconnect"
     );
 
-    // Now force reconnect `initialize` to fail (401) when `prompts/get` hits a transient 503:
-    // the prompt invocation must fail with the reconnect error instead of retrying on a dead client.
+    // Now force reconnect `initialize` to fail (401) when `prompts/get` hits a transient 503.
+    // Prompt invocation must fail with the reconnect error instead of retrying a dead client.
     fail_init.store(true, Ordering::SeqCst);
     let (prompt_resp, _) = bridge
         .handle_request(RpcRequest::new(
@@ -643,6 +643,41 @@ async fn http_mid_session_drop_recovers_for_subsequent_tool_calls_and_retries_pr
     bridge.shutdown().await;
 }
 
+#[test]
+fn resolve_client_reports_reconnecting_and_shutdown_errors() {
+    let mut servers = BTreeMap::new();
+    servers.insert(
+        "docs".to_owned(),
+        http_server_config("http://127.0.0.1:9999/mcp".to_owned()),
+    );
+    let mut bridge = McpBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+
+    let reconnecting = bridge
+        .resolve_client("docs")
+        .err()
+        .expect("configured server without active client should report reconnecting");
+    assert_eq!(reconnecting.code, ox_jsonrpc::INTERNAL_ERROR);
+    assert_eq!(reconnecting.message, "MCP server `docs` is reconnecting");
+
+    let unknown = bridge
+        .resolve_client("missing")
+        .err()
+        .expect("unknown server should report invalid params");
+    assert_eq!(unknown.code, ox_jsonrpc::INVALID_PARAMS);
+    assert_eq!(unknown.message, "unknown MCP server `missing`");
+
+    bridge.shutting_down = true;
+    let shutting_down = bridge
+        .resolve_client("docs")
+        .err()
+        .expect("shutting down bridge should reject client resolution");
+    assert_eq!(shutting_down.code, ox_jsonrpc::INVALID_REQUEST);
+    assert_eq!(shutting_down.message, "bridge is shutting down");
+}
+
 async fn mount_prompt_reconnect_server(
     server: &MockServer,
     fail_init: Arc<AtomicBool>,
@@ -779,39 +814,4 @@ async fn mount_flaky_mid_session_server(
         .await;
 
     (init_calls, tool_calls, prompt_calls)
-}
-
-#[test]
-fn resolve_client_reports_reconnecting_and_shutdown_errors() {
-    let mut servers = BTreeMap::new();
-    servers.insert(
-        "docs".to_owned(),
-        http_server_config("http://127.0.0.1:9999/mcp".to_owned()),
-    );
-    let mut bridge = McpBridge::new(McpConfig {
-        servers,
-        ..McpConfig::default()
-    });
-
-    let reconnecting = bridge
-        .resolve_client("docs")
-        .err()
-        .expect("configured server without active client should report reconnecting");
-    assert_eq!(reconnecting.code, ox_jsonrpc::INTERNAL_ERROR);
-    assert_eq!(reconnecting.message, "MCP server `docs` is reconnecting");
-
-    let unknown = bridge
-        .resolve_client("missing")
-        .err()
-        .expect("unknown server should report invalid params");
-    assert_eq!(unknown.code, ox_jsonrpc::INVALID_PARAMS);
-    assert_eq!(unknown.message, "unknown MCP server `missing`");
-
-    bridge.shutting_down = true;
-    let shutting_down = bridge
-        .resolve_client("docs")
-        .err()
-        .expect("shutting down bridge should reject client resolution");
-    assert_eq!(shutting_down.code, ox_jsonrpc::INVALID_REQUEST);
-    assert_eq!(shutting_down.message, "bridge is shutting down");
 }

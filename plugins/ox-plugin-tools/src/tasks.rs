@@ -48,6 +48,15 @@ pub(crate) struct StartedTask {
     pub(crate) label: String,
 }
 
+/// Session scope applied when matching a background task by ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskSessionFilter<'a> {
+    /// Matches only tasks whose owning session equals the given optional ID.
+    Exact(Option<&'a str>),
+    /// Matches any task regardless of owning session (used for host-initiated `task/cancel`).
+    Any,
+}
+
 /// Outcome of attempting to cancel a background task by ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CancelTaskOutcome {
@@ -106,6 +115,7 @@ struct StoreInner {
 
 #[derive(Debug)]
 struct TaskEntry {
+    session_id: Option<String>,
     output_path: PathBuf,
     cancel: CancellationToken,
     done_rx: watch::Receiver<bool>,
@@ -314,6 +324,7 @@ impl BackgroundTaskStore {
         let (done_tx, done_rx) = watch::channel(false);
 
         let entry = Arc::new(TaskEntry {
+            session_id: session_id.clone(),
             output_path: output_path.clone(),
             cancel,
             done_rx,
@@ -386,11 +397,20 @@ impl BackgroundTaskStore {
         }
     }
 
-    /// Cancels a running background task and waits for its process group to terminate.
-    pub(crate) async fn cancel_task(&self, task_id: &str) -> CancelTaskOutcome {
+    /// Cancels a running background task matching `filter` and waits for its process group to
+    /// terminate.
+    pub(crate) async fn cancel_task(
+        &self,
+        task_id: &str,
+        filter: TaskSessionFilter<'_>,
+    ) -> CancelTaskOutcome {
         let entry = {
             let inner = lock_unpoisoned(&self.inner);
-            inner.tasks.get(task_id).cloned()
+            inner
+                .tasks
+                .get(task_id)
+                .filter(|entry| entry.matches_session(filter))
+                .cloned()
         };
 
         let Some(entry) = entry else {
@@ -496,6 +516,20 @@ impl BackgroundTaskStore {
         }
     }
 
+    fn get_entry_for_session(
+        &self,
+        task_id: &str,
+        session_id: Option<&str>,
+    ) -> Option<Arc<TaskEntry>> {
+        let inner = lock_unpoisoned(&self.inner);
+        inner
+            .tasks
+            .get(task_id)
+            .filter(|entry| entry.matches_session(TaskSessionFilter::Exact(session_id)))
+            .cloned()
+    }
+
+    #[cfg(test)]
     fn get_entry(&self, task_id: &str) -> Option<Arc<TaskEntry>> {
         let inner = lock_unpoisoned(&self.inner);
         inner.tasks.get(task_id).cloned()
@@ -582,6 +616,13 @@ async fn seed_stream_capture(
 }
 
 impl TaskEntry {
+    fn matches_session(&self, filter: TaskSessionFilter<'_>) -> bool {
+        match filter {
+            TaskSessionFilter::Exact(session_id) => self.session_id.as_deref() == session_id,
+            TaskSessionFilter::Any => true,
+        }
+    }
+
     fn snapshot(&self) -> TaskSnapshot {
         let state = lock_unpoisoned(&self.state);
         let elapsed = state

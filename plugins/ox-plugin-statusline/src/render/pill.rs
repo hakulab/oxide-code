@@ -770,6 +770,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn composite_model_effort_pill_drops_effort_before_truncating_model() {
+        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]);
+
+        let mut narrow = sample_input();
+        narrow.reasoning_effort = Some("high".to_owned());
+        narrow.width = 14;
+        let out_narrow = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        assert_eq!(strip_ansi(&out_narrow.lines[0]), " Test Model ");
+        assert_eq!(out_narrow.regions.len(), 1);
+        assert_eq!(
+            out_narrow.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/model".to_owned(),
+            }
+        );
+
+        narrow.width = 8;
+        let out_truncated = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        assert_eq!(strip_ansi(&out_truncated.lines[0]), " Test … ");
+        assert_eq!(out_truncated.regions.len(), 1);
+    }
+
     fn assert_composite_pill_styles(
         line: &str,
         label: &str,
@@ -794,28 +817,5 @@ mod tests {
             assert_eq!(last.text, "\u{e0b4}");
             assert_eq!(last.style.fg, theme.border.fg);
         }
-    }
-
-    #[test]
-    fn composite_model_effort_pill_drops_effort_before_truncating_model() {
-        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]);
-
-        let mut narrow = sample_input();
-        narrow.reasoning_effort = Some("high".to_owned());
-        narrow.width = 14;
-        let out_narrow = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
-        assert_eq!(strip_ansi(&out_narrow.lines[0]), " Test Model ");
-        assert_eq!(out_narrow.regions.len(), 1);
-        assert_eq!(
-            out_narrow.regions[0].action,
-            HitRegionAction::SlashCommand {
-                command: "/model".to_owned(),
-            }
-        );
-
-        narrow.width = 8;
-        let out_truncated = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
-        assert_eq!(strip_ansi(&out_truncated.lines[0]), " Test … ");
-        assert_eq!(out_truncated.regions.len(), 1);
     }
 }

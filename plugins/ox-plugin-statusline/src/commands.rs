@@ -9,9 +9,11 @@ use std::time::Duration;
 
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use tokio::process::Command;
-use tokio::sync::{Mutex, RwLock, watch};
+use tokio::sync::{RwLock, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
+
+use crate::single_flight::SingleFlight;
 
 /// Default cache time-to-live for command segment outputs.
 pub const DEFAULT_COMMAND_CACHE_TTL: Duration = Duration::from_secs(2);
@@ -30,13 +32,12 @@ struct CachedOutput {
 
 type CacheKey = (String, Vec<String>);
 type CacheEntries = HashMap<String, HashMap<Vec<String>, CachedOutput>>;
-type InFlightMap = HashMap<CacheKey, watch::Receiver<Option<Option<String>>>>;
 
 /// Concurrent TTL cache mapping `(cwd, argv)` pairs to command stdout.
 #[derive(Debug, Clone)]
 pub struct CommandCache {
     entries: Arc<RwLock<CacheEntries>>,
-    in_flight: Arc<Mutex<InFlightMap>>,
+    in_flight: SingleFlight<CacheKey, Option<String>>,
     ttl: Duration,
     timeout: Duration,
 }
@@ -52,7 +53,7 @@ impl CommandCache {
     pub fn new() -> Self {
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            in_flight: SingleFlight::new(),
             ttl: DEFAULT_COMMAND_CACHE_TTL,
             timeout: DEFAULT_COMMAND_TIMEOUT,
         }
@@ -63,7 +64,7 @@ impl CommandCache {
     pub(crate) fn with_ttl_and_timeout(ttl: Duration, timeout: Duration) -> Self {
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
-            in_flight: Arc::new(Mutex::new(HashMap::new())),
+            in_flight: SingleFlight::new(),
             ttl,
             timeout,
         }
@@ -139,46 +140,29 @@ impl CommandCache {
         cmd: &[String],
     ) -> watch::Receiver<Option<Option<String>>> {
         let key = (cwd.to_owned(), cmd.to_vec());
-        let mut in_flight = self.in_flight.lock().await;
-        if let Some(existing) = in_flight.get(&key) {
-            return existing.clone();
-        }
-
-        let (tx, rx) = watch::channel(None);
-        in_flight.insert(key.clone(), rx.clone());
-        drop(in_flight);
-
         let entries = Arc::clone(&self.entries);
-        let in_flight_map = Arc::clone(&self.in_flight);
         let ttl = self.ttl;
         let timeout = self.timeout;
+        let task_key = key.clone();
 
-        tokio::spawn(async move {
-            let (work_dir, argv) = &key;
-            let output = run_command(work_dir, argv, timeout).await;
-            let fetched_at = Instant::now();
+        self.in_flight
+            .start_or_join(key, async move {
+                let (work_dir, argv) = task_key;
+                let output = run_command(&work_dir, &argv, timeout).await;
+                let fetched_at = Instant::now();
 
-            {
                 let mut guard = entries.write().await;
                 evict_expired(&mut guard, fetched_at, ttl);
-                guard.entry(work_dir.clone()).or_default().insert(
-                    argv.clone(),
+                guard.entry(work_dir).or_default().insert(
+                    argv,
                     CachedOutput {
                         output: output.clone(),
                         fetched_at,
                     },
                 );
-            }
-
-            {
-                let mut guard = in_flight_map.lock().await;
-                guard.remove(&key);
-            }
-
-            _ = tx.send(Some(output));
-        });
-
-        rx
+                output
+            })
+            .await
     }
 }
 

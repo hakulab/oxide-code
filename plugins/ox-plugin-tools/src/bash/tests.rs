@@ -12,7 +12,8 @@ use super::capture::{AbortReadersGuard, SpillFile};
 use super::output::{build_tool_output, format_bounded_output};
 use super::*;
 use crate::test_support::{
-    bash_fixture_dir, display_field, format_snapshot_matrix, format_tool_output,
+    WaitForRelease, bash_fixture_dir, display_field, format_snapshot_matrix, format_tool_output,
+    wait_for_release_command,
 };
 use crate::{
     DisplayBlock, MAX_OUTPUT_BYTES, SandboxRuntime, TRUNCATION_NOTICE, ToolContext, ToolError,
@@ -414,10 +415,14 @@ async fn bash_manual_detach_adopts_running_process_and_preserves_buffered_output
         detach_trigger.cancel();
     });
 
-    let script = format!(
-        "printf 'before-detach\\n'; touch '{}'; until [ -f '{}' ]; do sleep 0.02; done; printf 'after-detach\\n'",
-        ready.display(),
-        release.display(),
+    let script = wait_for_release_command(
+        &release,
+        &WaitForRelease {
+            before_stdout: Some("before-detach"),
+            ready: Some(&ready),
+            after_stdout: Some("after-detach"),
+            ..WaitForRelease::default()
+        },
     );
     let promoted = execute(&ctx, json!({ "command": script }))
         .await
@@ -481,11 +486,16 @@ async fn bash_manual_detach_adopts_stderr_and_spilled_stdout() {
         detach_trigger.cancel();
     });
 
-    let script = format!(
-        "cat '{}'; printf 'err-before\\n' >&2; touch '{}'; until [ -f '{}' ]; do sleep 0.02; done; printf 'after-out\\n'; printf 'err-after\\n' >&2",
-        payload.display(),
-        ready.display(),
-        release.display(),
+    let script = wait_for_release_command(
+        &release,
+        &WaitForRelease {
+            before_file: Some(&payload),
+            before_stderr: Some("err-before"),
+            ready: Some(&ready),
+            after_stdout: Some("after-out"),
+            after_stderr: Some("err-after"),
+            ..WaitForRelease::default()
+        },
     );
     let promoted = execute(&ctx, json!({ "command": script }))
         .await
@@ -519,9 +529,13 @@ async fn bash_default_timeout_auto_promotes_while_explicit_timeout_hard_kills() 
     let release = dir.path().join("release");
     let ctx = ToolContext::new(dir.path());
 
-    let script = format!(
-        "printf 'early\\n'; until [ -f '{}' ]; do sleep 0.02; done; printf 'late\\n'",
-        release.display(),
+    let script = wait_for_release_command(
+        &release,
+        &WaitForRelease {
+            before_stdout: Some("early"),
+            after_stdout: Some("late"),
+            ..WaitForRelease::default()
+        },
     );
     let promoted = execute_with_default_timeout(
         &ctx,

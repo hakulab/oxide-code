@@ -6,7 +6,7 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::runner::drain_pending_utf8;
-use super::tools::format_task_output;
+use super::tools::{format_task_output, slice_tail_lines};
 use super::*;
 use crate::bash;
 use crate::test_support::display_field;
@@ -138,7 +138,9 @@ async fn stopping_task_after_stdout_closes_frees_a_slot_at_capacity() {
     })
     .await
     .expect("task signalled that stdout closed");
-    let outcome = store.cancel_task(&first.task_id).await;
+    let outcome = store
+        .cancel_task(&first.task_id, TaskSessionFilter::Any)
+        .await;
     assert_eq!(outcome, CancelTaskOutcome::Cancelled);
 
     tasks.push(spawn().await.expect("reuse cancelled task's slot"));
@@ -185,6 +187,125 @@ async fn bash_output_and_bash_stop_validate_args_and_unknown_tasks() {
         .await
         .expect_err("unknown task stop");
     assert!(matches!(missing_stop, ToolError::PreconditionFailed(_)));
+}
+
+#[tokio::test]
+async fn bash_output_and_bash_stop_isolate_tasks_by_session() {
+    let dir = tempdir().expect("tempdir");
+    let shared_store = Arc::new(BackgroundTaskStore::new());
+    let mut session_a = ToolContext::new(dir.path()).with_session_id("session-a");
+    session_a.tasks = Arc::clone(&shared_store);
+    let mut session_b = ToolContext::new(dir.path()).with_session_id("session-b");
+    session_b.tasks = Arc::clone(&shared_store);
+    let mut no_session = ToolContext::new(dir.path());
+    no_session.tasks = Arc::clone(&shared_store);
+
+    let started = bash::execute(
+        &session_a,
+        json!({
+            "command": CLOSE_STDOUT,
+            "run_in_background": true
+        }),
+    )
+    .await
+    .expect("start background bash in session-a");
+    let task_id = display_field(&started, "task_id").to_owned();
+    let output_path = display_field(&started, "output_path").to_owned();
+    let expected_err = format!("unknown background task: {task_id}");
+
+    for (label, other_ctx) in [
+        ("different_session", &session_b),
+        ("no_session", &no_session),
+    ] {
+        let out_err = execute_output(other_ctx, json!({ "task_id": task_id }))
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(out_err, ToolError::PreconditionFailed(ref msg) if msg == &expected_err),
+            "case `{label}`: expected unknown task error from bash_output, got {out_err:?}"
+        );
+
+        let stop_err = execute_stop(other_ctx, json!({ "task_id": task_id }))
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(stop_err, ToolError::PreconditionFailed(ref msg) if msg == &expected_err),
+            "case `{label}`: expected unknown task error from bash_stop, got {stop_err:?}"
+        );
+    }
+
+    assert_eq!(
+        shared_store
+            .cancel_task(&task_id, TaskSessionFilter::Exact(Some("session-b")))
+            .await,
+        CancelTaskOutcome::NotFound
+    );
+
+    let own_out = execute_output(&session_a, json!({ "task_id": task_id }))
+        .await
+        .expect("same-session bash_output succeeds");
+    assert!(own_out.content.contains("status: running"));
+
+    let stopped = execute_stop(&session_a, json!({ "task_id": task_id }))
+        .await
+        .expect("same-session bash_stop succeeds");
+    assert!(stopped.content.contains("Stopped background task"));
+
+    let host_started = bash::execute(
+        &session_a,
+        json!({
+            "command": CLOSE_STDOUT,
+            "run_in_background": true
+        }),
+    )
+    .await
+    .expect("start second background bash in session-a");
+    let host_task_id = display_field(&host_started, "task_id").to_owned();
+    let host_output_path = display_field(&host_started, "output_path").to_owned();
+
+    assert_eq!(
+        shared_store
+            .cancel_task(&host_task_id, TaskSessionFilter::Any)
+            .await,
+        CancelTaskOutcome::Cancelled
+    );
+
+    _ = fs::remove_file(output_path);
+    _ = fs::remove_file(host_output_path);
+}
+
+#[test]
+fn slice_tail_lines_handles_trailing_newlines_and_boundaries() {
+    let cases = [
+        ("none", "a\nb\nc\n", None, ("a\nb\nc\n", false)),
+        ("empty", "", Some(1), ("", false)),
+        ("single_trailing_nl", "a\n", Some(1), ("a\n", false)),
+        ("single_no_nl", "a", Some(1), ("a", false)),
+        ("trailing_nl_last_1", "a\nb\nc\n", Some(1), ("c\n", true)),
+        ("trailing_nl_last_2", "a\nb\nc\n", Some(2), ("b\nc\n", true)),
+        (
+            "trailing_nl_exact",
+            "a\nb\nc\n",
+            Some(3),
+            ("a\nb\nc\n", false),
+        ),
+        (
+            "trailing_nl_over",
+            "a\nb\nc\n",
+            Some(5),
+            ("a\nb\nc\n", false),
+        ),
+        ("no_nl_last_1", "a\nb\nc", Some(1), ("c", true)),
+        ("no_nl_last_2", "a\nb\nc", Some(2), ("b\nc", true)),
+        ("no_nl_exact", "a\nb\nc", Some(3), ("a\nb\nc", false)),
+        ("blank_trailing_line", "a\nb\n\n", Some(1), ("\n", true)),
+        ("blank_trailing_2", "a\nb\n\n", Some(2), ("b\n\n", true)),
+        ("blank_middle_line", "a\n\nb", Some(2), ("\nb", true)),
+    ];
+
+    for (label, text, limit, expected) in cases {
+        assert_eq!(slice_tail_lines(text, limit), expected, "case `{label}`");
+    }
 }
 
 #[tokio::test]
@@ -338,7 +459,7 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
         },
         None,
     ));
-    let ctx = ToolContext::new(dir.path());
+    let ctx = ToolContext::new(dir.path()).with_session_id("session-adopted-1");
 
     let (denied_out, denied_log) = run_adopted_task(
         &ctx,
@@ -390,49 +511,6 @@ async fn background_task_surfaces_sandbox_denial_hint_only_for_sandboxed_permiss
         });
         assert!(!has_sandbox_field, "{command}: unexpected sandbox field");
     }
-}
-
-async fn run_adopted_task(
-    ctx: &ToolContext,
-    command: &str,
-    initial_stderr: &[u8],
-    sandbox: Option<Arc<SandboxRuntime>>,
-) -> (crate::ToolOutput, String) {
-    let slot = ctx.tasks.reserve_slot().expect("reserve slot");
-    let mut cmd = build_bash_command(command, &ctx.cwd, None, None).expect("build cmd");
-    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
-    let stdout = child.take_stdout();
-    let stderr = child.take_stderr();
-    let mut stderr_capture = StreamCapture::default();
-    stderr_capture.bytes.extend_from_slice(initial_stderr);
-    let started = ctx
-        .tasks
-        .adopt(
-            slot,
-            AdoptTaskRequest {
-                command,
-                description: None,
-                timeout_secs: None,
-                session_id: Some("session-adopted-1".to_owned()),
-                agent_id: None,
-                sandbox,
-                notifications: None,
-                child,
-                stdout,
-                stderr,
-                stdout_capture: StreamCapture::default(),
-                stderr_capture,
-            },
-        )
-        .await
-        .expect("adopt task");
-    let output = execute_output(ctx, json!({ "task_id": started.task_id, "wait_secs": 5 }))
-        .await
-        .expect("read task output");
-    assert!(output.content.contains("status: failed"), "{command}");
-    let log = fs::read_to_string(&started.output_path).expect("read task log");
-    _ = fs::remove_file(&started.output_path);
-    (output, log)
 }
 
 #[tokio::test]
@@ -500,6 +578,17 @@ async fn adopt_propagates_foreground_denial_detector_across_eviction_and_split_b
     assert!(split_log.contains("[sandbox: Command ran inside the "));
 }
 
+async fn run_adopted_task(
+    ctx: &ToolContext,
+    command: &str,
+    initial_stderr: &[u8],
+    sandbox: Option<Arc<SandboxRuntime>>,
+) -> (crate::ToolOutput, String) {
+    let mut stderr_capture = StreamCapture::default();
+    stderr_capture.bytes.extend_from_slice(initial_stderr);
+    run_adopted_task_with_capture(ctx, command, stderr_capture, sandbox).await
+}
+
 async fn run_adopted_task_with_capture(
     ctx: &ToolContext,
     command: &str,
@@ -519,7 +608,7 @@ async fn run_adopted_task_with_capture(
                 command,
                 description: None,
                 timeout_secs: None,
-                session_id: None,
+                session_id: ctx.session_id.clone(),
                 agent_id: None,
                 sandbox,
                 notifications: None,

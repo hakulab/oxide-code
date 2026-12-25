@@ -226,9 +226,12 @@ async fn build_http_auth_provider(
             http_client.clone(),
             store,
         ));
-        provider
-            .ensure_authenticated_non_interactive(cancel)
-            .await?;
+        with_timeout(
+            auth_timeout,
+            "oauth_refresh",
+            provider.ensure_authenticated_non_interactive(cancel),
+        )
+        .await??;
         return Ok(Some(BearerAuthProvider::OAuth(provider)));
     }
     Ok(None)

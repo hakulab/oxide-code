@@ -13,12 +13,13 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
 pub use self::queries::query_stats_report;
-pub(crate) use self::queries::{compute_cache_hit_pct, parse_ymd, u64_to_f64};
+pub(crate) use self::queries::{compute_cache_hit_pct, u64_to_f64};
+use crate::resolve_override_path;
 
 const OX_STATS_DB_ENV: &str = "OX_STATS_DB";
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Highest SQLite schema version supported by [`StatsStore`].
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 pub(crate) const MS_PER_DAY: i64 = 86_400_000;
 /// Number of calendar days included in the 24-week activity heatmap.
 pub const HEATMAP_DAYS: usize = 168;
@@ -216,7 +217,7 @@ impl StatsStore {
             });
         }
 
-        if version < 1 {
+        if version == 0 {
             tx.execute_batch(indoc! {"
                 CREATE TABLE IF NOT EXISTS usage_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -256,10 +257,10 @@ impl StatsStore {
                     ON tool_events (ts_ms);
                 CREATE INDEX IF NOT EXISTS idx_tool_events_name_ts_ms
                     ON tool_events (tool_name, ts_ms);
-                PRAGMA user_version = 1;
+                PRAGMA user_version = 2;
             "})?;
-        } else {
-            ensure_usage_event_columns(&tx)?;
+        } else if version < 2 {
+            migrate_v1_to_v2(&tx)?;
         }
 
         tx.commit()?;
@@ -267,7 +268,7 @@ impl StatsStore {
     }
 }
 
-fn ensure_usage_event_columns(tx: &Transaction<'_>) -> Result<(), StatsDbError> {
+fn migrate_v1_to_v2(tx: &Transaction<'_>) -> Result<(), StatsDbError> {
     let mut stmt = tx.prepare("PRAGMA table_info(usage_events)")?;
     let existing: HashSet<String> = stmt
         .query_map([], |row| row.get::<_, String>(1))?
@@ -293,10 +294,11 @@ fn ensure_usage_event_columns(tx: &Transaction<'_>) -> Result<(), StatsDbError> 
         }
     }
 
-    tx.execute(
-        "CREATE INDEX IF NOT EXISTS idx_usage_events_project_root_ts_ms ON usage_events (project_root, ts_ms)",
-        [],
-    )?;
+    tx.execute_batch(indoc! {"
+        CREATE INDEX IF NOT EXISTS idx_usage_events_project_root_ts_ms
+            ON usage_events (project_root, ts_ms);
+        PRAGMA user_version = 2;
+    "})?;
     Ok(())
 }
 
@@ -453,7 +455,8 @@ pub struct UsageSummary {
     pub output_tps: Option<f64>,
     /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
     pub cache_hit_pct: Option<f64>,
-    /// Per-model breakdown sorted by total tokens descending, turns descending, and model ascending.
+    /// Per-model breakdown sorted by total tokens descending, turns descending, and model
+    /// ascending.
     pub by_model: Vec<ModelUsageSummary>,
 }
 
@@ -591,17 +594,7 @@ pub struct StatsReport {
 }
 
 pub(crate) fn resolve_db_path(config_path: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = config_path
-        && !path.as_os_str().is_empty()
-    {
-        return Some(path.to_path_buf());
-    }
-    if let Some(env_path) = std::env::var_os(OX_STATS_DB_ENV)
-        && !env_path.is_empty()
-    {
-        return Some(PathBuf::from(env_path));
-    }
-    default_stats_db_path()
+    resolve_override_path(config_path, OX_STATS_DB_ENV, default_stats_db_path)
 }
 
 /// Returns the default stats database path (`$XDG_STATE_HOME/ox/stats.db`).

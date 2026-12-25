@@ -1,55 +1,72 @@
-//! NDJSON-RPC 2.0 stdio server loop and `compaction/compact` dispatch.
+//! Bidirectional NDJSON-RPC 2.0 stdio server loop and `compaction/compact` dispatch.
+
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    DispatchAction, LineReader, Response, RpcError, call_peer, parse_optional_params, parse_params,
-    serve_ndjson,
+    ConcurrentAction, PeerHandle, Response, RpcError, parse_optional_params, parse_params,
+    serve_ndjson_bidirectional,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_util::sync::CancellationToken;
 
-use crate::prompt::resolve_compaction_prompt;
+use crate::prompt::{PromptInputs, resolve_compaction_prompt};
 use crate::protocol::{
     CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
-    HostCompleteResult, InitializeParams, PluginManifest,
+    HostCompleteResult, InitializeParams, PluginCapabilities, PluginManifest,
 };
 use crate::transcript::{extract_files, format_transcript, sanitize_model_summary};
 
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
+/// Serves concurrent bidirectional NDJSON-RPC 2.0 plugin requests from `reader` and writes
+/// responses to `writer`.
 pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     let mut max_tokens: Option<u32> = None;
-    let mut next_callback_id: u64 = 1;
 
-    serve_ndjson(reader, writer, async move |lines, writer, req| {
-        let id = req.id.expect("serve_ndjson filters notifications");
-        let params = req.params.unwrap_or(Value::Null);
+    serve_ndjson_bidirectional(
+        reader,
+        writer,
+        SHUTDOWN_DRAIN_TIMEOUT,
+        "compaction",
+        move |req, cancel, peer| {
+            let id = req
+                .id
+                .expect("serve_ndjson_bidirectional filters notifications");
+            let params = req.params.unwrap_or(Value::Null);
 
-        match req.method.as_str() {
-            "initialize" => match handle_initialize(params, &mut max_tokens) {
-                Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
-                Err(err) => DispatchAction::Reply(Response::err(id, err)),
-            },
+            match req.method.as_str() {
+                "initialize" => match handle_initialize(params, &mut max_tokens) {
+                    Ok(manifest) => ConcurrentAction::Reply(Response::ok_serialize(id, &manifest)),
+                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                },
 
-            "compaction/compact" => {
-                match handle_compaction(params, max_tokens, lines, writer, &mut next_callback_id)
-                    .await
-                {
-                    Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
-                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
+                "compaction/compact" => {
+                    let configured_max_tokens = max_tokens;
+                    let peer = peer.clone();
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        match handle_compaction(params, configured_max_tokens, &peer, &cancel).await
+                        {
+                            Ok(result) => Response::ok_serialize(id, &result),
+                            Err(err) => Response::err(id, err),
+                        }
+                    }))
+                }
+
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+
+                other => {
+                    ConcurrentAction::Reply(Response::err(id, RpcError::method_not_found(other)))
                 }
             }
-
-            "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
-
-            other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
-        }
-    })
+        },
+    )
     .await
     .context("failed to serve NDJSON-RPC loop")
 }
@@ -71,21 +88,20 @@ fn handle_initialize(
 fn plugin_manifest() -> PluginManifest {
     PluginManifest {
         compaction: true,
+        capabilities: PluginCapabilities {
+            cancellation: true,
+            ..PluginCapabilities::default()
+        },
         ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
     }
 }
 
-async fn handle_compaction<R, W>(
+async fn handle_compaction(
     params: Value,
     max_tokens: Option<u32>,
-    lines: &mut LineReader<R>,
-    writer: &mut W,
-    next_callback_id: &mut u64,
-) -> std::result::Result<CompactionRpcResult, RpcError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
+    peer: &PeerHandle,
+    cancel: &CancellationToken,
+) -> std::result::Result<CompactionRpcResult, RpcError> {
     let compact: CompactionRpcParams = parse_params("compaction/compact", params)?;
 
     let previous_summary = compact
@@ -103,15 +119,15 @@ where
     let is_incremental = previous_summary.is_some();
     let trusted = compact.trusted == Some(true);
     let model = (!compact.model.is_empty()).then_some(compact.model.as_str());
-    let system = resolve_compaction_prompt(
-        compact.cwd.as_deref(),
+    let system = resolve_compaction_prompt(&PromptInputs {
+        cwd: compact.cwd.as_deref(),
         trusted,
         model,
-        compact.prompt_file.as_deref(),
-        compact.prompt_override.as_deref(),
-        compact.prompt_append.as_deref(),
+        prompt_file: compact.prompt_file.as_deref(),
+        prompt_override: compact.prompt_override.as_deref(),
+        prompt_append: compact.prompt_append.as_deref(),
         is_incremental,
-    )?;
+    })?;
     let prompt = format_transcript(
         &compact.messages,
         previous_summary,
@@ -119,26 +135,22 @@ where
         compact.hook_guidance.as_deref(),
     );
 
-    let callback_id = *next_callback_id;
-    *next_callback_id = next_callback_id.saturating_add(1);
-
-    let completed: HostCompleteResult = call_peer(
-        lines,
-        writer,
-        format!("compaction-{callback_id}"),
-        HOST_METHOD_COMPLETE,
-        &HostCompleteParams {
-            prompt,
-            system: Some(system),
-            profile: None,
-            model: None,
-            reasoning_effort: None,
-            max_tokens,
-            session_id: compact.session_id.clone(),
-            timeout_ms: None,
-        },
-    )
-    .await?;
+    let completed: HostCompleteResult = peer
+        .call(
+            HOST_METHOD_COMPLETE,
+            &HostCompleteParams {
+                prompt,
+                system: Some(system),
+                profile: None,
+                model: None,
+                reasoning_effort: None,
+                max_tokens,
+                session_id: compact.session_id.clone(),
+                timeout_ms: None,
+            },
+            Some(cancel),
+        )
+        .await?;
 
     let body = sanitize_model_summary(&completed.content);
     if body.is_empty() {

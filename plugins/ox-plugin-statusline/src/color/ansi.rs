@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use anstyle::{Ansi256Color, AnsiColor, Color, Effects, Reset, RgbColor};
+use anstyle::{Ansi256Color, Color, Effects, Reset, RgbColor};
 use anstyle_parse::{Params, Parser, Perform, Utf8Parser};
 use ox_protocol::display::strip_ansi_and_controls_with;
 
@@ -160,27 +160,11 @@ fn apply_sgr_params(style: &mut Style, params: &[u16]) {
     }
 }
 
-const fn ansi_color(index: u16) -> Option<Color> {
-    let ansi = match index {
-        0 => AnsiColor::Black,
-        1 => AnsiColor::Red,
-        2 => AnsiColor::Green,
-        3 => AnsiColor::Yellow,
-        4 => AnsiColor::Blue,
-        5 => AnsiColor::Magenta,
-        6 => AnsiColor::Cyan,
-        7 => AnsiColor::White,
-        8 => AnsiColor::BrightBlack,
-        9 => AnsiColor::BrightRed,
-        10 => AnsiColor::BrightGreen,
-        11 => AnsiColor::BrightYellow,
-        12 => AnsiColor::BrightBlue,
-        13 => AnsiColor::BrightMagenta,
-        14 => AnsiColor::BrightCyan,
-        15 => AnsiColor::BrightWhite,
-        _ => return None,
-    };
-    Some(Color::Ansi(ansi))
+fn ansi_color(index: u16) -> Option<Color> {
+    u8::try_from(index)
+        .ok()
+        .and_then(|idx| Ansi256Color(idx).into_ansi())
+        .map(Color::Ansi)
 }
 
 fn parse_extended_color(rest: &[u16]) -> Option<(Color, usize)> {

@@ -123,6 +123,73 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
     client.shutdown().await.expect("shutdown ox-plugin-mcp");
 }
 
+#[tokio::test]
+async fn mcp_bridge_list_commands_and_invoke_command_roundtrip() {
+    let server = MockServer::start().await;
+    mount_prompt_mcp_server(&server).await;
+
+    let config = PluginConfig {
+        name: "ox-plugin-mcp".to_owned(),
+        command: vec![
+            env!("CARGO_BIN_EXE_ox-plugin-mcp").to_owned(),
+            "--http".to_owned(),
+            format!("remote={}", server.uri()),
+        ],
+        enabled: None,
+        timeout_ms: Some(10_000),
+        startup_timeout_ms: None,
+        env: BTreeMap::new(),
+        config: Value::Null,
+    };
+
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+        .await
+        .expect("spawn ox-plugin-mcp");
+
+    let commands = client.list_commands().await.expect("list commands");
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].name, "mcp");
+    assert_eq!(commands[1].name, "remote:review");
+    assert_eq!(commands[1].arguments.len(), 2);
+
+    let ctx = PluginCommandContext::default();
+    let reconnect_out = client
+        .invoke_command("mcp", "reconnect remote", &ctx, Some(true))
+        .await
+        .expect("invoke /mcp reconnect remote");
+    assert!(reconnect_out.content.contains("`remote`: ready"));
+    assert_eq!(reconnect_out.mode, PluginCommandOutputMode::Markdown);
+    let missing_err = client
+        .invoke_command("remote:review", "", &ctx, Some(true))
+        .await
+        .expect_err("missing required arg should fail");
+    assert!(missing_err.to_string().contains("pr"));
+
+    let required_only = client
+        .invoke_command("remote:review", "42", &ctx, Some(true))
+        .await
+        .expect("invoke with required positional arg");
+    assert_eq!(required_only.content, "Review PR #42");
+    assert_eq!(required_only.mode, PluginCommandOutputMode::Prompt);
+
+    let with_optional = client
+        .invoke_command(
+            "remote:review",
+            r#"pr=42 focus="error paths""#,
+            &ctx,
+            Some(true),
+        )
+        .await
+        .expect("invoke with required and optional args");
+    assert_eq!(
+        with_optional.content,
+        "Review PR #42 focusing on error paths"
+    );
+    assert_eq!(with_optional.mode, PluginCommandOutputMode::Prompt);
+
+    client.shutdown().await.expect("shutdown ox-plugin-mcp");
+}
+
 async fn mount_prompt_mcp_server(server: &MockServer) {
     Mock::given(method("POST"))
         .respond_with(|req: &Request| {
@@ -191,71 +258,4 @@ async fn mount_prompt_mcp_server(server: &MockServer) {
         })
         .mount(server)
         .await;
-}
-
-#[tokio::test]
-async fn mcp_bridge_list_commands_and_invoke_command_roundtrip() {
-    let server = MockServer::start().await;
-    mount_prompt_mcp_server(&server).await;
-
-    let config = PluginConfig {
-        name: "ox-plugin-mcp".to_owned(),
-        command: vec![
-            env!("CARGO_BIN_EXE_ox-plugin-mcp").to_owned(),
-            "--http".to_owned(),
-            format!("remote={}", server.uri()),
-        ],
-        enabled: None,
-        timeout_ms: Some(10_000),
-        startup_timeout_ms: None,
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
-
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
-        .await
-        .expect("spawn ox-plugin-mcp");
-
-    let commands = client.list_commands().await.expect("list commands");
-    assert_eq!(commands.len(), 2);
-    assert_eq!(commands[0].name, "mcp");
-    assert_eq!(commands[1].name, "remote:review");
-    assert_eq!(commands[1].arguments.len(), 2);
-
-    let ctx = PluginCommandContext::default();
-    let reconnect_out = client
-        .invoke_command("mcp", "reconnect remote", &ctx, Some(true))
-        .await
-        .expect("invoke /mcp reconnect remote");
-    assert!(reconnect_out.content.contains("`remote`: ready"));
-    assert_eq!(reconnect_out.mode, PluginCommandOutputMode::Markdown);
-    let missing_err = client
-        .invoke_command("remote:review", "", &ctx, Some(true))
-        .await
-        .expect_err("missing required arg should fail");
-    assert!(missing_err.to_string().contains("pr"));
-
-    let required_only = client
-        .invoke_command("remote:review", "42", &ctx, Some(true))
-        .await
-        .expect("invoke with required positional arg");
-    assert_eq!(required_only.content, "Review PR #42");
-    assert_eq!(required_only.mode, PluginCommandOutputMode::Prompt);
-
-    let with_optional = client
-        .invoke_command(
-            "remote:review",
-            r#"pr=42 focus="error paths""#,
-            &ctx,
-            Some(true),
-        )
-        .await
-        .expect("invoke with required and optional args");
-    assert_eq!(
-        with_optional.content,
-        "Review PR #42 focusing on error paths"
-    );
-    assert_eq!(with_optional.mode, PluginCommandOutputMode::Prompt);
-
-    client.shutdown().await.expect("shutdown ox-plugin-mcp");
 }
