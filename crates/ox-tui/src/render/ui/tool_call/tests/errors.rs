@@ -19,7 +19,7 @@ fn collapsed_error_excerpt_aligns_under_icon_col_in_unicode_and_ascii() {
         concat!("\x1b[31m", "permission denied", "\x1b[0m\nsecond line").into(),
     );
 
-    for (ascii, expected_prefix) in [(false, "   └ "), (true, "   `- ")] {
+    for (ascii, expected_prefix) in [(false, "  └ "), (true, "  `- ")] {
         let mut out = Vec::new();
         render_tool_call(
             &mut out,
@@ -101,8 +101,8 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
         },
         ctx,
     );
-    assert_eq!(line_text(&bash_out[0]), "▸  ✗ bash git status  exit 128");
-    assert_eq!(line_text(&bash_out[1]), "   └ fatal: not a git repo");
+    assert_eq!(line_text(&bash_out[0]), "▸ ✗ bash git status  exit 128");
+    assert_eq!(line_text(&bash_out[1]), "  └ fatal: not a git repo");
 
     let mcp_status = ToolCallStatus::Error("timeout".into());
     let mcp_display = ToolDisplay::default().with_preview("error");
@@ -120,8 +120,8 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
         },
         ctx,
     );
-    assert_eq!(line_text(&mcp_out[0]), "▸  ✗ mcp query");
-    assert_eq!(line_text(&mcp_out[1]), "   └ timeout");
+    assert_eq!(line_text(&mcp_out[0]), "▸ ✗ mcp query");
+    assert_eq!(line_text(&mcp_out[1]), "  └ timeout");
 
     let dup_display = ToolDisplay::default().with_preview("Timeout");
     let mut dup_out = Vec::new();
@@ -143,7 +143,7 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
         1,
         "duplicate collapsed error excerpt must be suppressed"
     );
-    assert_eq!(line_text(&dup_out[0]), "▸  ✗ mcp query  Timeout");
+    assert_eq!(line_text(&dup_out[0]), "▸ ✗ mcp query  Timeout");
 }
 
 #[test]
@@ -181,10 +181,10 @@ fn collapsed_summary_only_error_display_overrides_header_and_renders_excerpt() {
     );
 
     assert_eq!(out.len(), 2);
-    assert_eq!(line_text(&out[0]), "▸  ✗ grep needle in missing/dir");
+    assert_eq!(line_text(&out[0]), "▸ ✗ grep needle in missing/dir");
     assert_eq!(
         line_text(&out[1]),
-        "   └ I/O error: missing/dir: No such file or directory"
+        "  └ I/O error: missing/dir: No such file or directory"
     );
     assert_eq!(out[1].spans[1].style, theme.tool.error);
 }
@@ -202,7 +202,7 @@ fn collapsed_error_excerpt_uses_full_viewport_width_without_120_char_ceiling() {
 
     let wide_lines = render_lines_at(call, 180, false, false, Instant::now());
     assert_eq!(wide_lines.len(), 2);
-    assert_eq!(wide_lines[1], format!("   └ {long_err}"));
+    assert_eq!(wide_lines[1], format!("  └ {long_err}"));
     assert!(wide_lines[1].width() <= 180);
 
     for (ascii, suffix) in [(false, "…"), (true, "...")] {

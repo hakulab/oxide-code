@@ -5207,6 +5207,20 @@
         },
         "type": "object"
       },
+      "TranscriptViewHintsInput": {
+        "description": "Keybinding labels for toggling transcript verbosity modes, shown as a compact hint in Normal\nview.",
+        "properties": {
+          "expand": {
+            "description": "Compact keybinding label for toggling expanded transcript view (for example `\"Ctrl+O\"`).",
+            "type": ["string", "null"]
+          },
+          "focus": {
+            "description": "Compact keybinding label for toggling focus transcript view (for example `\"Alt+O\"`).",
+            "type": ["string", "null"]
+          }
+        },
+        "type": "object"
+      },
       "TranscriptViewMode": {
         "description": "Transcript verbosity mode controlling tool-call and thinking visibility.",
         "oneOf": [
@@ -5310,6 +5324,17 @@
           }
         ],
         "description": "Active transcript verbosity mode, omitted when unset."
+      },
+      "view_hints": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TranscriptViewHintsInput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Keybinding labels for toggling transcript verbosity modes, omitted when unset."
       },
       "width": {
         "default": 80,

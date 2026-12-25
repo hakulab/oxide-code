@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use ox_core::context::effective_context_tokens;
 pub use ox_protocol::tui::{
     ContextInput, HitRegionAction, MAX_HIT_REGIONS, ModelInput, StatusLineInput, StatusLineOutput,
-    SurfaceHitRegion, ThemeInput,
+    SurfaceHitRegion, ThemeInput, TranscriptViewHintsInput,
 };
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Frame;
@@ -17,9 +17,11 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::Line;
 use serde_json::Value;
+use unicode_width::UnicodeWidthStr as _;
 
 pub use self::config::StatusLineConfig;
 use crate::app::{App, AppStatus};
+use crate::input::keymap::{CommandId, Keymap};
 use crate::render::hit_map::{HitMap, HitTarget, StatuslineSlashCommand};
 use crate::render::plugin_render::{
     glyphs_input_from_config, parse_single_ansi_line, theme_style_from_style,
@@ -123,6 +125,12 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         0
     };
 
+    let hints = TranscriptViewHintsInput {
+        expand: compact_key_label(app.keymap(), CommandId::ToggleExpand),
+        focus: compact_key_label(app.keymap(), CommandId::ToggleFocus),
+    };
+    let view_hints = (!hints.is_empty()).then_some(hints);
+
     StatusLineInput {
         cwd,
         model: ModelInput {
@@ -142,10 +150,32 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         width,
         expanded: app.expanded(),
         transcript_view: Some(app.transcript_view()),
+        view_hints,
         theme: theme_input_from_theme(app.theme()),
         glyphs: glyphs_input_from_config(&app.tui_config().glyphs),
         config,
     }
+}
+
+fn compact_key_label(keymap: &Keymap, cmd: CommandId) -> Option<String> {
+    keymap
+        .sequences_for(cmd)
+        .into_iter()
+        .map(|seq| {
+            let chord_count = seq.len();
+            let modifier_count: u32 = seq
+                .chords()
+                .iter()
+                .map(|chord| chord.modifiers.bits().count_ones())
+                .sum();
+            let label = seq.to_string();
+            let width = label.width();
+            ((chord_count, modifier_count, width), label)
+        })
+        .min_by(|(a_key, a_label), (b_key, b_label)| {
+            a_key.cmp(b_key).then_with(|| a_label.cmp(b_label))
+        })
+        .map(|(_, label)| label)
 }
 
 /// Runs a one-shot statusline command with `input` serialized as JSON on stdin and returns trimmed

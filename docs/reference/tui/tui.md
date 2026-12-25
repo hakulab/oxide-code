@@ -121,6 +121,8 @@ Persists composer prompt history per canonicalized working directory in `$XDG_ST
 | `skill`                | `string`  | `"$"`   | Inline trigger prefix for skill completion and submit-time expansion                      |
 | `shell_inject_default` | `boolean` | `true`  | Whether single-prefix `!cmd` injects its output into conversation context by default      |
 
+Typing the shell trigger prefix (`!` or `!!`) switches the composer into shell mode with a top-left `SHELL` (or `SHELL · LOCAL`, `SHELL | LOCAL` in ASCII) border badge, an accented border and prompt, and a polarity-specific placeholder. Pressing `Esc` while idle with an empty shell prefix clears the composer back to prompt mode.
+
 ### `[tui.chrome]`
 
 | Field                | Type      | Default    | Description                                                                    |
@@ -243,7 +245,7 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Notices and Startup
 
-A permanent 1-row system status row sits above the input box, holding the activity indicator and right-aligned notice bar on wide terminals (stacking into 2 rows when narrow) and rendering blank when idle so transcript layout never shifts.
+A permanent 1-row system status row sits above the input box (with a 1-row breathing gap above it in `"normal"` density when the transcript is non-empty and no transient contextual hint is active), holding the activity indicator and right-aligned notice bar on wide terminals (stacking into 2 rows when narrow) and rendering blank when idle so transcript layout never shifts.
 
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 

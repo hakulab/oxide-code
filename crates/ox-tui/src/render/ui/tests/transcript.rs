@@ -439,61 +439,61 @@ fn render_collapsed_thinking_renders_inline_markdown_and_skips_blank_or_syntax_o
             "bold_code_italic_link",
             "**Inspect** `Cargo.toml` and *verify* [docs](https://example.com)\nline two",
             Some("line two"),
-            "▸  Inspect Cargo.toml and verify docs (+1 line)",
+            "▸ Inspect Cargo.toml and verify docs (+1 line)",
         ),
         CollapsedThinkingCase::new(
             "heading",
             "# Investigate layout\ndetails",
             Some("details"),
-            "▸  Investigate layout (+1 line)",
+            "▸ Investigate layout (+1 line)",
         ),
         CollapsedThinkingCase::new(
             "indented_markdown",
             "    **bold**\nsecond",
             Some("second"),
-            "▸  bold (+1 line)",
+            "▸ bold (+1 line)",
         ),
         CollapsedThinkingCase::new(
             "trimmed_inline_code_spaces",
             "`  foo`\nsecond",
             Some("second"),
-            "▸  foo (+1 line)",
+            "▸ foo (+1 line)",
         ),
         CollapsedThinkingCase::new(
             "trimmed_link_spaces",
             "[ docs ](https://example.com)\nsecond",
             Some("second"),
-            "▸  docs (+1 line)",
+            "▸ docs (+1 line)",
         ),
         CollapsedThinkingCase::new(
             "leading_blank",
             "\nfirst real line\nsecond",
             Some("second"),
-            "▸  first real line (+2 lines)",
+            "▸ first real line (+2 lines)",
         ),
         CollapsedThinkingCase::new(
             "syntax_only_rule_first_line",
             "---\nreal thought",
             None,
-            "▸  real thought (+1 line)",
+            "▸ real thought (+1 line)",
         ),
         CollapsedThinkingCase::new(
             "syntax_only_bold_spaces",
             "** **\nactual plan\nmore",
             Some("more"),
-            "▸  actual plan (+2 lines)",
+            "▸ actual plan (+2 lines)",
         ),
         CollapsedThinkingCase::new(
             "whitespace_only_inline_code",
             "` `\nactual plan",
             None,
-            "▸  actual plan (+1 line)",
+            "▸ actual plan (+1 line)",
         ),
         CollapsedThinkingCase::new(
             "all_syntax_only_fallback",
             "---\n***",
             None,
-            "▸  ... (+1 line)",
+            "▸ ... (+1 line)",
         ),
     ];
 
@@ -515,32 +515,32 @@ fn render_collapsed_thinking_truncates_utf8_ascii_and_cjk_previews() {
             "exact_60_utf8",
             format!("{sixty_e}\nsecond"),
             Some("second"),
-            format!("▸  {sixty_e} (+1 line)"),
+            format!("▸ {sixty_e} (+1 line)"),
         ),
         CollapsedThinkingCase::new(
             "over_60_utf8",
             format!("{sixty_e}é\nsecond"),
             Some("second"),
-            format!("▸  {fifty_nine_e}… (+1 line)"),
+            format!("▸ {fifty_nine_e}… (+1 line)"),
         ),
         CollapsedThinkingCase::new(
             "over_60_bold",
             format!("**{seventy}**\nsecond"),
             Some("second"),
-            format!("▸  {fifty_nine}… (+1 line)"),
+            format!("▸ {fifty_nine}… (+1 line)"),
         ),
         CollapsedThinkingCase::new(
             "over_60_ascii_preset",
             format!("{seventy}\nsecond"),
             Some("second"),
-            format!(">  {fifty_seven}... (+1 line)"),
+            format!("> {fifty_seven}... (+1 line)"),
         )
-        .with_preset("ascii", ">  "),
+        .with_preset("ascii", "> "),
         CollapsedThinkingCase::new(
             "over_60_cjk",
             format!("{thirty_one_cjk}\nsecond"),
             Some("second"),
-            format!("▸  {twenty_nine_cjk}… (+1 line)"),
+            format!("▸ {twenty_nine_cjk}… (+1 line)"),
         ),
     ];
 
@@ -572,7 +572,7 @@ fn render_collapsed_thinking_aligns_gutter_with_collapsed_tool_calls() {
         app.set_turn_started_at(None);
 
         let screen = render_snapshot(&app, 80, 16);
-        let expected_prefix = format!("{marker}  ");
+        let expected_prefix = format!("{marker} ");
         let thinking_row = screen
             .lines()
             .find(|line| line.contains("step one (+1 line)"))
@@ -618,23 +618,23 @@ fn render_collapsed_thinking_styles_inline_markdown_and_truncated_ellipsis() {
         buf[(0, y)].style().add_modifier,
         theme.chrome.muted.add_modifier
     );
-    assert_eq!(buf[(3, y)].symbol(), "B");
+    assert_eq!(buf[(2, y)].symbol(), "B");
     assert!(
-        buf[(3, y)].style().add_modifier.contains(Modifier::BOLD),
+        buf[(2, y)].style().add_modifier.contains(Modifier::BOLD),
         "expected BOLD on `B` of Bold"
     );
-    assert_eq!(buf[(8, y)].symbol(), "c");
-    assert_eq!(buf[(8, y)].style().fg, theme.markdown.inline_code.fg);
-    assert_eq!(buf[(8, y)].bg, Color::Reset);
+    assert_eq!(buf[(7, y)].symbol(), "c");
+    assert_eq!(buf[(7, y)].style().fg, theme.markdown.inline_code.fg);
+    assert_eq!(buf[(7, y)].bg, Color::Reset);
     assert!(
-        !buf[(8, y)].style().add_modifier.contains(Modifier::ITALIC),
+        !buf[(7, y)].style().add_modifier.contains(Modifier::ITALIC),
         "inline code in thinking summary should not be italic"
     );
-    assert_eq!(buf[(13, y)].symbol(), "l");
-    assert_eq!(buf[(13, y)].style().fg, theme.markdown.link.fg);
-    assert_eq!(buf[(13, y)].bg, Color::Reset);
+    assert_eq!(buf[(12, y)].symbol(), "l");
+    assert_eq!(buf[(12, y)].style().fg, theme.markdown.link.fg);
+    assert_eq!(buf[(12, y)].bg, Color::Reset);
     assert!(
-        !buf[(13, y)]
+        !buf[(12, y)]
             .style()
             .add_modifier
             .contains(Modifier::UNDERLINED),
@@ -655,33 +655,33 @@ fn render_collapsed_thinking_styles_inline_markdown_and_truncated_ellipsis() {
         truncated_buf[(0, ty)].style().add_modifier,
         theme.chrome.muted.add_modifier
     );
-    assert_eq!(truncated_buf[(3, ty)].symbol(), "a");
+    assert_eq!(truncated_buf[(2, ty)].symbol(), "a");
     assert!(
-        truncated_buf[(3, ty)]
+        truncated_buf[(2, ty)]
             .style()
             .add_modifier
             .contains(Modifier::BOLD),
         "first truncated preview cell should be BOLD"
     );
-    assert_eq!(truncated_buf[(61, ty)].symbol(), "a");
+    assert_eq!(truncated_buf[(60, ty)].symbol(), "a");
     assert!(
-        truncated_buf[(61, ty)]
+        truncated_buf[(60, ty)]
             .style()
             .add_modifier
             .contains(Modifier::BOLD),
         "last truncated preview cell should be BOLD"
     );
-    assert_eq!(truncated_buf[(62, ty)].symbol(), "…");
+    assert_eq!(truncated_buf[(61, ty)].symbol(), "…");
     assert_eq!(
-        truncated_buf[(62, ty)].style().fg,
+        truncated_buf[(61, ty)].style().fg,
         theme.message.thinking_body.fg
     );
     assert_eq!(
-        truncated_buf[(62, ty)].style().add_modifier,
+        truncated_buf[(61, ty)].style().add_modifier,
         theme.message.thinking_body.add_modifier
     );
     assert!(
-        !truncated_buf[(62, ty)]
+        !truncated_buf[(61, ty)]
             .style()
             .add_modifier
             .contains(Modifier::BOLD),
@@ -692,8 +692,8 @@ fn render_collapsed_thinking_styles_inline_markdown_and_truncated_ellipsis() {
 #[test]
 fn render_collapsed_thinking_wraps_with_gutter_indent_and_narrow_fallback() {
     for (name, marker, expected_indent) in [
-        ("default_marker", "▸", "   "),
-        ("multi_column_marker", "[+]", "     "),
+        ("default_marker", "▸", "  "),
+        ("multi_column_marker", "[+]", "    "),
     ] {
         let mut cfg = TuiConfig::default();
         cfg.glyphs.tool_collapsed = marker.to_owned();
@@ -702,7 +702,7 @@ fn render_collapsed_thinking_wraps_with_gutter_indent_and_narrow_fallback() {
         let wrapped = render_snapshot(&app, 24, 14);
 
         let lines: Vec<&str> = wrapped.lines().collect();
-        let expected_prefix = format!("{marker}  ");
+        let expected_prefix = format!("{marker} ");
         let start_idx = lines
             .iter()
             .position(|row| row.starts_with(&expected_prefix))
@@ -717,15 +717,15 @@ fn render_collapsed_thinking_wraps_with_gutter_indent_and_narrow_fallback() {
         );
     }
 
-    // With default marker `"▸"`, `indent_width` is 3, so `width == 5` hits the
+    // With default marker `"▸"`, `indent_width` is 2, so `width == 4` hits the
     // `width <= indent_width + 2` fallback and wraps without leading gutter spaces.
-    let narrow_app = collapsed_thinking_app("alpha\nsecond", None);
+    let narrow_app = collapsed_thinking_app("beta\nsecond", None);
 
-    let narrow = render_snapshot(&narrow_app, 5, 16);
+    let narrow = render_snapshot(&narrow_app, 4, 16);
 
     let narrow_lines: Vec<&str> = narrow.lines().collect();
     assert!(
-        narrow_lines.contains(&"alpha"),
+        narrow_lines.contains(&"beta"),
         "narrow fallback should render wrapped preview text flush-left without gutter indent:\n{narrow}"
     );
 }
@@ -810,15 +810,14 @@ fn render_tool_header_styles_marker_muted_and_status_semantic() {
         theme.chrome.muted.add_modifier
     );
     assert_eq!(buf[(1, row)].symbol(), " ");
-    assert_eq!(buf[(2, row)].symbol(), " ");
-    assert_eq!(buf[(3, row)].symbol(), "✓");
-    assert_eq!(buf[(3, row)].style().fg, theme.tool.ok.fg);
+    assert_eq!(buf[(2, row)].symbol(), "✓");
+    assert_eq!(buf[(2, row)].style().fg, theme.tool.ok.fg);
     assert_eq!(
-        buf[(3, row)].style().add_modifier,
+        buf[(2, row)].style().add_modifier,
         theme.tool.ok.add_modifier
     );
-    assert_eq!(buf[(5, row)].symbol(), "r");
-    assert_eq!(buf[(5, row)].style().fg, theme.tool.ok.fg);
+    assert_eq!(buf[(4, row)].symbol(), "r");
+    assert_eq!(buf[(4, row)].style().fg, theme.tool.ok.fg);
 }
 
 #[test]
@@ -858,7 +857,7 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
 
         for expected_frame in expected_frames {
             let screen = render_to_string(&app, 80, 14);
-            let expected = format!("{marker}  {expected_frame} bash");
+            let expected = format!("{marker} {expected_frame} bash");
             assert!(
                 screen.contains(&expected),
                 "{name}: expected `{expected}` in:\n{screen}"
@@ -887,7 +886,7 @@ fn render_custom_tool_running_glyph_stays_static_across_ticks() {
 
     for _ in 0..3 {
         let screen = render_to_string(&app, 80, 14);
-        assert!(screen.contains("▸  * bash"), "screen:\n{screen}");
+        assert!(screen.contains("▸ * bash"), "screen:\n{screen}");
         assert!(
             screen.contains("* reviewer · checking diff") && screen.contains("  0s"),
             "screen:\n{screen}"
@@ -928,7 +927,7 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
             "expected activity spinner `{expected_spinner}` in:\n{screen}"
         );
         assert!(
-            screen.contains(&format!("▸  {expected_tool} bash")),
+            screen.contains(&format!("▸ {expected_tool} bash")),
             "expected tool spinner `{expected_tool}` in:\n{screen}"
         );
         assert!(
@@ -1235,7 +1234,7 @@ impl CollapsedThinkingCase {
         Self {
             name,
             preset: None,
-            prefix: "▸  ",
+            prefix: "▸ ",
             thinking: thinking.into(),
             hidden_line,
             expected_row: expected_row.into(),
@@ -1265,7 +1264,7 @@ fn assert_collapsed_thinking_cases(cases: &[CollapsedThinkingCase]) {
         }
         let thinking_row = screen
             .lines()
-            .find(|row| row.starts_with(case.prefix))
+            .find(|row| row.starts_with(case.prefix) && row.contains("(+"))
             .unwrap_or_else(|| panic!("{name}: missing collapsed thinking row:\n{screen}"));
         assert_eq!(thinking_row, case.expected_row, "{name}");
     }
@@ -2123,15 +2122,15 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
 
     let screen = render_to_string(&app, 100, 24);
     assert!(
-        screen.contains("   ⣾ noop_run"),
+        screen.contains("  ⣾ noop_run"),
         "empty running tool call must render blank marker:\n{screen}"
     );
     assert!(
-        screen.contains("   ✓ noop_ok"),
+        screen.contains("  ✓ noop_ok"),
         "empty ok tool call must render blank marker:\n{screen}"
     );
     assert!(
-        screen.contains("▸  ⣾ invoke_subagent"),
+        screen.contains("▸ ⣾ invoke_subagent"),
         "running tool call with structured args must render collapsed chevron:\n{screen}"
     );
 
@@ -2165,7 +2164,7 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
     click_at(&mut app, 2, subagent_row);
     let expanded_in_normal = render_to_string(&app, 100, 24);
     assert!(
-        expanded_in_normal.contains("▾  ⣾ invoke_subagent")
+        expanded_in_normal.contains("▾ ⣾ invoke_subagent")
             && expanded_in_normal.contains(r#""prompt": "inspect workspace crates""#),
         "clicking running tool call in Normal mode must reveal structured args:\n{expanded_in_normal}"
     );
@@ -2173,14 +2172,14 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
     app.set_transcript_view(TranscriptViewMode::Focus);
     let in_focus = render_to_string(&app, 100, 24);
     assert!(
-        in_focus.contains("▸  ⣾ invoke_subagent"),
+        in_focus.contains("▸ ⣾ invoke_subagent"),
         "running tool call remains visible and expandable in Focus mode:\n{in_focus}"
     );
     let focus_row = row_of(&in_focus, "invoke_subagent");
     click_at(&mut app, 2, focus_row);
     let expanded_in_focus = render_to_string(&app, 100, 24);
     assert!(
-        expanded_in_focus.contains("▾  ⣾ invoke_subagent")
+        expanded_in_focus.contains("▾ ⣾ invoke_subagent")
             && expanded_in_focus.contains(r#""prompt": "inspect workspace crates""#),
         "clicking running tool call in Focus mode must reveal structured args:\n{expanded_in_focus}"
     );
@@ -2188,7 +2187,7 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
     app.set_transcript_view(TranscriptViewMode::Expanded);
     let in_expanded = render_to_string(&app, 100, 24);
     assert!(
-        in_expanded.contains("▾  ⣾ invoke_subagent")
+        in_expanded.contains("▾ ⣾ invoke_subagent")
             && in_expanded.contains(r#""prompt": "inspect workspace crates""#),
         "running tool call expands structured args in Expanded mode:\n{in_expanded}"
     );

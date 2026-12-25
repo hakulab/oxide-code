@@ -8,7 +8,7 @@ expression: "render_snapshot_matrix([(\"running\", running), (\"compact\", compa
 
 ▎ reading repo
 
-▸  ⣾ read Cargo.toml
+▸ ⣾ read Cargo.toml
 
 
 
@@ -26,10 +26,10 @@ expression: "render_snapshot_matrix([(\"running\", running), (\"compact\", compa
 
 ▎ reading repo
 
-▸  ✓ read Cargo.toml  2 lines
+▸ ✓ read Cargo.toml  2 lines
 
-▸  ✗ bash
-   └ permission denied
+▸ ✗ bash
+  └ permission denied
 
 Done
 • item ok
@@ -52,12 +52,12 @@ Done
 
 ▎ reading repo
 
-▾  ✓ read Cargo.toml  2 lines
-   │ first line
-   │ second line
+▾ ✓ read Cargo.toml  2 lines
+  │ first line
+  │ second line
 
-▾  ✗ bash
-   │ permission denied
+▾ ✗ bash
+  │ permission denied
 
 Done
 • item ok

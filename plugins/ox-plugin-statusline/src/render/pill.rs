@@ -4,8 +4,8 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     BarLayout, CollectedSlot, ContextUsage, ParsedStatus, RenderContext, RenderedBar, SegmentSlot,
-    format_cost_label, format_dir_label, format_git_parts, format_mode_label, has_explicit_color,
-    mode_accent_style, render_bar, render_label_spans, resolve_command_segment,
+    format_cost_label, format_dir_label, format_git_parts, format_mode_label, format_view_hint,
+    has_explicit_color, mode_accent_style, render_bar, render_label_spans, resolve_command_segment,
     resolve_context_usage, resolved_segment_override, transparent_bar_style,
 };
 use crate::color::{Color, Effects, Style, StyledSpan, contrast_fg_for};
@@ -27,6 +27,7 @@ struct PillPayload {
     ansi_spans: Vec<StyledSpan>,
     override_style: Option<Style>,
     secondary: Option<PillSecondaryPart>,
+    plain: bool,
 }
 
 pub(super) fn render_pill_bar(
@@ -77,6 +78,9 @@ fn collect_pill_slot(
 }
 
 fn pill_slot_overhead(ascii: bool, payload: &PillPayload) -> usize {
+    if payload.plain {
+        return 0;
+    }
     let Some(secondary) = &payload.secondary else {
         return single_pill_overhead(ascii, payload.pill_bg.is_some());
     };
@@ -145,17 +149,9 @@ fn render_pill_segment(
             let (bg, style) = neutral_pill_style(theme);
             (label, bg, style, Vec::new())
         }
-        StatusSegmentKind::Expanded => match ctx.transcript_view {
-            TranscriptViewMode::Normal => return None,
-            TranscriptViewMode::Expanded => {
-                let (bg, style) = neutral_pill_style(theme);
-                ("EXPANDED".to_owned(), bg, style, Vec::new())
-            }
-            TranscriptViewMode::Focus => {
-                let (bg, style) = accent_pill_style(theme.border_focused, false, theme);
-                ("FOCUS".to_owned(), bg, style, Vec::new())
-            }
-        },
+        StatusSegmentKind::Expanded => {
+            return render_pill_expanded(config.expanded, ctx, theme, override_style);
+        }
         StatusSegmentKind::Status => {
             let (label, bg, style) = render_pill_status(ctx, theme)?;
             (label, bg, style, Vec::new())
@@ -188,6 +184,52 @@ fn render_pill_segment(
             ansi_spans,
             override_style,
             secondary,
+            plain: false,
+        },
+    ))
+}
+
+fn render_pill_expanded(
+    expanded_cfg: crate::config::ExpandedConfig,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+    override_style: Option<Style>,
+) -> Option<(String, PillPayload)> {
+    let (label, default_bg, default_style, plain) = match ctx.transcript_view {
+        TranscriptViewMode::Normal => {
+            let label = format_view_hint(expanded_cfg, ctx)?;
+            let style = transparent_bar_style(theme).patch(theme.muted);
+            (label, None, style, true)
+        }
+        TranscriptViewMode::Expanded => {
+            let (bg, style) = neutral_pill_style(theme);
+            ("EXPANDED".to_owned(), bg, style, false)
+        }
+        TranscriptViewMode::Focus => {
+            let (bg, style) = accent_pill_style(theme.border_focused, false, theme);
+            ("FOCUS".to_owned(), bg, style, false)
+        }
+    };
+    let (pill_bg, body_style) = match override_style {
+        Some(ov) if plain => (None, default_style.patch(ov)),
+        Some(ov) => {
+            let patched = match (ov.bg, ov.fg) {
+                (Some(bg), None) => ov.fg(contrast_fg_for(bg, None)),
+                _ => ov,
+            };
+            (ov.bg.or(default_bg), default_style.patch(patched))
+        }
+        None => (default_bg, default_style),
+    };
+    Some((
+        label,
+        PillPayload {
+            pill_bg,
+            body_style,
+            ansi_spans: Vec::new(),
+            override_style,
+            secondary: None,
+            plain,
         },
     ))
 }
@@ -440,7 +482,9 @@ fn push_single_pill(
     theme: &ResolvedTheme,
 ) {
     bar.push_region(slot.action.as_ref(), |bar| {
-        if ctx.ascii {
+        if slot.payload.plain {
+            bar.extend_spans(body_spans);
+        } else if ctx.ascii {
             let cap_style = bar_style.patch(theme.muted);
             bar.push_span(StyledSpan::styled("[", cap_style));
             bar.extend_spans(body_spans);

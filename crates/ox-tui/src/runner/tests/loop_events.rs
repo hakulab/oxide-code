@@ -826,34 +826,42 @@ where
 
 #[tokio::test(start_paused = true)]
 async fn run_loop_fires_redraw_timer_after_frame_interval() {
-    _ = run_paused_streaming_turn('p', "delayed-delta", async |frames_rx| {
-        tokio::time::advance(FRAME_INTERVAL.saturating_sub(Duration::from_millis(1))).await;
-        assert!(
-            frames_rx.try_recv().is_err(),
-            "streaming delta must not redraw before FRAME_INTERVAL"
-        );
+    _ = Box::pin(run_paused_streaming_turn(
+        'p',
+        "delayed-delta",
+        async |frames_rx| {
+            tokio::time::advance(FRAME_INTERVAL.saturating_sub(Duration::from_millis(1))).await;
+            assert!(
+                frames_rx.try_recv().is_err(),
+                "streaming delta must not redraw before FRAME_INTERVAL"
+            );
 
-        tokio::time::advance(Duration::from_millis(1)).await;
-        let deferred_frame = frames_rx
-            .recv()
-            .await
-            .expect("deferred frame should render once FRAME_INTERVAL elapses");
-        assert!(
-            deferred_frame.contains("delayed-delta"),
-            "deferred frame must include streamed delta, got:\n{deferred_frame}"
-        );
-    })
+            tokio::time::advance(Duration::from_millis(1)).await;
+            let deferred_frame = frames_rx
+                .recv()
+                .await
+                .expect("deferred frame should render once FRAME_INTERVAL elapses");
+            assert!(
+                deferred_frame.contains("delayed-delta"),
+                "deferred frame must include streamed delta, got:\n{deferred_frame}"
+            );
+        },
+    ))
     .await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn run_loop_flushes_pending_streaming_redraw_before_exit() {
-    let rendered = run_paused_streaming_turn('q', "deferred-tail", async |frames_rx| {
-        assert!(
-            frames_rx.try_recv().is_err(),
-            "streaming redraw should still be pending before EOF"
-        );
-    })
+    let rendered = Box::pin(run_paused_streaming_turn(
+        'q',
+        "deferred-tail",
+        async |frames_rx| {
+            assert!(
+                frames_rx.try_recv().is_err(),
+                "streaming redraw should still be pending before EOF"
+            );
+        },
+    ))
     .await;
 
     assert!(

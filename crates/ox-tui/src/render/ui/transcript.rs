@@ -493,7 +493,10 @@ fn build_focus_summary_lines(
             parts.push(dur);
         }
 
-        let mut spans = vec![Span::styled(format!("{chevron} "), muted)];
+        let mut spans = vec![Span::styled(
+            super::tool_call::fold_marker_prefix(chevron),
+            muted,
+        )];
         let tool_ok = ctx.config.glyphs.tool_ok.trim();
         if !tool_ok.is_empty() {
             spans.push(Span::styled(
@@ -505,8 +508,9 @@ fn build_focus_summary_lines(
         Line::from(spans)
     } else {
         let noun = crate::pluralize(thinking_count, "block", "blocks");
+        let prefix = super::tool_call::fold_marker_prefix(chevron);
         Line::from(Span::styled(
-            format!("{chevron} {thinking_count} thinking {noun}"),
+            format!("{prefix}{thinking_count} thinking {noun}"),
             muted,
         ))
     };

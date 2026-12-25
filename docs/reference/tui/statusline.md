@@ -70,6 +70,11 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
   "active_tasks": 1, // omitted when zero
   "expanded": true, // omitted when false
   "transcript_view": "expanded", // "focus", "normal", or "expanded" (omitted when unset)
+  // Keybinding labels for Normal-view shortcut hints (omitted when both are unbound)
+  "view_hints": {
+    "expand": "Ctrl+O",
+    "focus": "Alt+O",
+  },
 }
 ```
 

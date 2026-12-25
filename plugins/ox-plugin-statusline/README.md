@@ -53,6 +53,9 @@ show_worktree = true
 [statusline.context_thresholds]
 warn_pct = 50
 error_pct = 80
+
+[statusline.expanded]
+show_hint = true
 ```
 
 Top-level `left` and `right` provide a single-row shorthand and are mutually exclusive with `[[statusline.rows]]`. To show turn status in the statusline instead of the inline spinner, add `"status"` to a row's `left` or `right` list (for example `right = ["status", "expanded"]`) and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
@@ -69,17 +72,17 @@ Top-level `left` and `right` provide a single-row shorthand and are mutually exc
 
 ### Segments
 
-| Segment    | Default priority        | Description                                                                                                                                                                                                  |
-| ---------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `model`    | `100`                   | Active model display name or wire model identifier (clickable in the TUI to open `/model`, pairing with an `/effort` secondary chip in `pill` style when reasoning effort is set)                            |
-| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                                                                                                                              |
-| `dir`      | `80`                    | Working directory formatted per `[statusline.dir]` (clickable in the TUI to open `/resume`)                                                                                                                  |
-| `git`      | `70`                    | Git branch, worktree indicator, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`, with numeric counts when `show_counts = true`) via cached `git status` (clickable in the TUI to open `/diff`) |
-| `status`   | `60`                    | Current agent activity (hidden when idle)                                                                                                                                                                    |
-| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                                                                             |
-| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`, clickable in the TUI to open `/stats`)                                                                                          |
-| `command`  | `40`                    | First stdout line from an external command as one segment                                                                                                                                                    |
-| `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded or `FOCUS` when focus transcript view is active                                                                                                      |
+| Segment    | Default priority        | Description                                                                                                                                                                                                             |
+| ---------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`    | `100`                   | Active model display name or wire model identifier (clickable in the TUI to open `/model`, pairing with an `/effort` secondary chip in `pill` style when reasoning effort is set)                                       |
+| `mode`     | `80` (`110` for `YOLO`) | Active session mode (alias `session_mode`, hidden when omitted)                                                                                                                                                         |
+| `dir`      | `80`                    | Working directory formatted per `[statusline.dir]` (clickable in the TUI to open `/resume`)                                                                                                                             |
+| `git`      | `70`                    | Git branch, worktree indicator, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`, with numeric counts when `show_counts = true`) via cached `git status` (clickable in the TUI to open `/diff`)            |
+| `status`   | `60`                    | Current agent activity (hidden when idle)                                                                                                                                                                               |
+| `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                                                                                        |
+| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`, clickable in the TUI to open `/stats`)                                                                                                     |
+| `command`  | `40`                    | First stdout line from an external command as one segment                                                                                                                                                               |
+| `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded, `FOCUS` when focus transcript view is active, or a plain muted shortcut hint (`Ctrl+O expand · Alt+O focus`) in `normal` view when `expanded.show_hint = true` |
 
 Each entry in `left` or `right` (at top level or inside `[[statusline.rows]]`) is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 

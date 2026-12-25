@@ -18,14 +18,14 @@ use crate::color::{
 };
 use crate::commands::CommandCache;
 use crate::config::{
-    ContextThresholds, DirConfig, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle,
-    StatusSegment, StatusSegmentKind,
+    ContextThresholds, DirConfig, ExpandedConfig, GitConfig, StatusLineConfig, StatusLineRow,
+    StatusLineStyle, StatusSegment, StatusSegmentKind,
 };
 use crate::dir::{DirPaths, current_home_dir, format_dir};
 use crate::git::{DEFAULT_GIT_COLD_WAIT, GitCache, GitInfo, ONCE_GIT_COLD_WAIT, find_git_repo};
 use crate::protocol::{
     HitRegionAction, ResolvedTheme, SessionMode, StatusLineInput, StatusLineOutput,
-    SurfaceHitRegion, TranscriptViewMode,
+    SurfaceHitRegion, TranscriptViewHintsInput, TranscriptViewMode,
 };
 
 const YOLO_MODE_PRIORITY: i32 = 110;
@@ -236,6 +236,7 @@ fn render_rows_with_env(
         cost_usd: input.cost_usd,
         status,
         transcript_view,
+        view_hints: input.view_hints.as_ref(),
         width: input.width,
         separator: &separator,
         ascii: input.glyphs.ascii,
@@ -298,6 +299,7 @@ struct RenderContext<'a> {
     cost_usd: Option<f64>,
     status: ParsedStatus<'a>,
     transcript_view: TranscriptViewMode,
+    view_hints: Option<&'a TranscriptViewHintsInput>,
     width: u16,
     separator: &'a str,
     ascii: bool,
@@ -395,6 +397,7 @@ struct RenderedSegment {
     semantic_bg: Option<Color>,
     override_style: Option<Style>,
     ansi_spans: Vec<StyledSpan>,
+    is_plain: bool,
 }
 
 enum ContextUsage {
@@ -659,7 +662,7 @@ fn render_text_segment(
     theme: &ResolvedTheme,
 ) -> Option<(String, RenderedSegment)> {
     let override_style = resolved_segment_override(segment, theme);
-    let (label, default_style, ansi_spans, semantic_bg) = match &segment.kind {
+    let (label, default_style, ansi_spans, semantic_bg, is_plain) = match &segment.kind {
         StatusSegmentKind::Model => {
             let mut style = Style::default().add_effect(Effects::BOLD);
             if let Some(fg) = theme.border_focused.fg.or(theme.status_bar.fg) {
@@ -670,6 +673,7 @@ fn render_text_segment(
                 style,
                 Vec::new(),
                 theme.selected.bg,
+                false,
             )
         }
 
@@ -683,12 +687,12 @@ fn render_text_segment(
             } else {
                 base
             };
-            (label, style, Vec::new(), accent.and_then(|s| s.fg))
+            (label, style, Vec::new(), accent.and_then(|s| s.fg), false)
         }
 
         StatusSegmentKind::Dir => {
             let label = format_dir_label(ctx, config.dir)?;
-            (label, theme.status_bar, Vec::new(), None)
+            (label, theme.status_bar, Vec::new(), None, false)
         }
 
         StatusSegmentKind::Git => {
@@ -699,7 +703,7 @@ fn render_text_segment(
             } else {
                 formatted.into_styled_spans(theme, None)
             };
-            (label, theme.success, spans, None)
+            (label, theme.success, spans, None, false)
         }
 
         StatusSegmentKind::Context => {
@@ -709,37 +713,37 @@ fn render_text_segment(
                     tier_style,
                     Vec::new(),
                     tier_style.fg,
+                    false,
                 ),
-                ContextUsage::Tokens(used) => {
-                    (format!("Ctx: {used}"), theme.status_bar, Vec::new(), None)
-                }
+                ContextUsage::Tokens(used) => (
+                    format!("Ctx: {used}"),
+                    theme.status_bar,
+                    Vec::new(),
+                    None,
+                    false,
+                ),
             }
         }
 
         StatusSegmentKind::Cost => {
             let label = format_cost_label(ctx.cost_usd)?;
-            (label, theme.muted, Vec::new(), None)
+            (label, theme.muted, Vec::new(), None, false)
         }
 
-        StatusSegmentKind::Expanded => match ctx.transcript_view {
-            TranscriptViewMode::Normal => return None,
-            TranscriptViewMode::Expanded => ("EXPANDED".to_owned(), theme.muted, Vec::new(), None),
-            TranscriptViewMode::Focus => (
-                "FOCUS".to_owned(),
-                theme.border_focused,
-                Vec::new(),
-                theme.border_focused.fg,
-            ),
-        },
+        StatusSegmentKind::Expanded => {
+            let (label, style, semantic_bg, plain) =
+                render_text_expanded(config.expanded, ctx, theme)?;
+            (label, style, Vec::new(), semantic_bg, plain)
+        }
 
         StatusSegmentKind::Status => {
             let (label, style) = render_text_status(ctx.status, theme)?;
-            (label, style, Vec::new(), style.fg)
+            (label, style, Vec::new(), style.fg, false)
         }
 
         StatusSegmentKind::Command(cmd) => {
             let (plain, ansi_spans) = resolve_command_segment(cmd, ctx, override_style)?;
-            (plain, Style::default(), ansi_spans, None)
+            (plain, Style::default(), ansi_spans, None, false)
         }
     };
     let style = match override_style {
@@ -753,8 +757,66 @@ fn render_text_segment(
             semantic_bg,
             override_style,
             ansi_spans,
+            is_plain,
         },
     ))
+}
+
+fn render_text_expanded(
+    config: ExpandedConfig,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) -> Option<(String, Style, Option<Color>, bool)> {
+    match ctx.transcript_view {
+        TranscriptViewMode::Normal => {
+            let label = format_view_hint(config, ctx)?;
+            Some((label, theme.muted, None, true))
+        }
+        TranscriptViewMode::Expanded => Some(("EXPANDED".to_owned(), theme.muted, None, false)),
+        TranscriptViewMode::Focus => Some((
+            "FOCUS".to_owned(),
+            theme.border_focused,
+            theme.border_focused.fg,
+            false,
+        )),
+    }
+}
+
+fn format_view_hint(config: ExpandedConfig, ctx: &RenderContext<'_>) -> Option<String> {
+    if !config.show_hint {
+        return None;
+    }
+    let hints = ctx.view_hints?;
+    let mut parts = Vec::with_capacity(2);
+    if let Some(expand) = hints
+        .expand
+        .as_deref()
+        .map(sanitize_plain_text)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("{expand} expand"));
+    }
+    if let Some(focus) = hints
+        .focus
+        .as_deref()
+        .map(sanitize_plain_text)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("{focus} focus"));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let sep = if ctx.ascii {
+        " | "
+    } else if ctx.separator.is_empty() {
+        " · "
+    } else {
+        ctx.separator
+    };
+    Some(parts.join(sep))
 }
 
 fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> Option<Style> {

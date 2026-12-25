@@ -21,7 +21,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 reviewer · explorer · Test Display Model · running · 2 turns · 0s          [1/2]
 ────────────────────────────────────────────────────────────────────────────────
 Check diff for race conditions                                                  
-▸  ✓ read src/lib.rs  1 line                                                    
+▸ ✓ read src/lib.rs  1 line                                                     
                                                                                 
 Found no race conditions.                                                       
                                                                                 
@@ -38,7 +38,7 @@ Found no race conditions.
 reviewer · explorer · Test Display Model · running · 2 turns · 0s          [1/2]
 ────────────────────────────────────────────────────────────────────────────────
 Check diff for race conditions                                                  
-▸  ✓ read src/lib.rs  1 line                                                    
+▸ ✓ read src/lib.rs  1 line                                                     
                                                                                 
 Found no race conditions.                                                       
                                                                                 

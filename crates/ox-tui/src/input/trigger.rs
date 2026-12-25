@@ -20,6 +20,41 @@ const MAX_FILE_WALK_ENTRIES: usize = 5_000;
 const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShellPrefix<'a> {
+    pub(crate) body_offset: usize,
+    pub(crate) body: &'a str,
+    pub(crate) doubled: bool,
+    pub(crate) inject: bool,
+}
+
+#[must_use]
+pub(crate) fn parse_shell_prefix(
+    input: &str,
+    triggers: TuiTriggerConfig,
+) -> Option<ShellPrefix<'_>> {
+    let trimmed_start = input.trim_start();
+    let after_first = trimmed_start.strip_prefix(triggers.shell)?;
+    let leading_ws = input.len() - trimmed_start.len();
+    let trigger_len = triggers.shell.len_utf8();
+    let (doubled, body_offset) = if after_first.starts_with(triggers.shell) {
+        (true, leading_ws + trigger_len * 2)
+    } else {
+        (false, leading_ws + trigger_len)
+    };
+    let inject = if doubled {
+        !triggers.shell_inject_default
+    } else {
+        triggers.shell_inject_default
+    };
+    Some(ShellPrefix {
+        body_offset,
+        body: &input[body_offset..],
+        doubled,
+        inject,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TriggerSource {
     Command,
     Skill,
@@ -1345,6 +1380,75 @@ mod tests {
                 cwd: Some(self.temp.path()),
             }
         }
+    }
+
+    #[test]
+    fn parse_shell_prefix_handles_single_doubled_whitespace_polarity_and_unicode_trigger() {
+        let cfg = TuiTriggerConfig::default();
+        assert_eq!(super::parse_shell_prefix("hello", cfg), None);
+        assert_eq!(super::parse_shell_prefix("   ", cfg), None);
+
+        assert_eq!(
+            super::parse_shell_prefix("!", cfg),
+            Some(super::ShellPrefix {
+                body_offset: 1,
+                body: "",
+                doubled: false,
+                inject: true,
+            })
+        );
+        assert_eq!(
+            super::parse_shell_prefix("!!", cfg),
+            Some(super::ShellPrefix {
+                body_offset: 2,
+                body: "",
+                doubled: true,
+                inject: false,
+            })
+        );
+        assert_eq!(
+            super::parse_shell_prefix("  ! git status", cfg),
+            Some(super::ShellPrefix {
+                body_offset: 3,
+                body: " git status",
+                doubled: false,
+                inject: true,
+            })
+        );
+        assert_eq!(
+            super::parse_shell_prefix("  !!ls -la", cfg),
+            Some(super::ShellPrefix {
+                body_offset: 4,
+                body: "ls -la",
+                doubled: true,
+                inject: false,
+            })
+        );
+
+        let inverted = TuiTriggerConfig {
+            shell: '！',
+            shell_inject_default: false,
+            ..cfg
+        };
+        let char_len = '！'.len_utf8();
+        assert_eq!(
+            super::parse_shell_prefix("！pwd", inverted),
+            Some(super::ShellPrefix {
+                body_offset: char_len,
+                body: "pwd",
+                doubled: false,
+                inject: false,
+            })
+        );
+        assert_eq!(
+            super::parse_shell_prefix("！！pwd", inverted),
+            Some(super::ShellPrefix {
+                body_offset: char_len * 2,
+                body: "pwd",
+                doubled: true,
+                inject: true,
+            })
+        );
     }
 
     fn sample_skills(root: &std::path::Path) -> SkillRegistry {

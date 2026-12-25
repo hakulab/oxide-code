@@ -3,11 +3,11 @@ source: crates/ox-tui/src/render/ui/tests/tool_call.rs
 expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", expanded),])"
 ---
 === collapsed ===
-▸  ✓ inspect src/lib.rs  2 lines
+▸ ✓ inspect src/lib.rs  2 lines
 
-▸  ✓ patch src/lib.rs  +1 -1
+▸ ✓ patch src/lib.rs  +1 -1
 
-▸  ✓ analyze workspace  3 blocks
+▸ ✓ analyze workspace  3 blocks
 
 
 
@@ -19,30 +19,30 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ────────────────────────────────────────────────────────────────────────────────────
 
 === expanded ===
-▾  ✓ inspect src/lib.rs  2 lines
-   │ snippet  rs
-   │  9 │ // compute
-   │ 10 │ fn add(a: i32) -> i32 { a + 1 }
-   │ … (truncated)
+▾ ✓ inspect src/lib.rs  2 lines
+  │ snippet  rs
+  │  9 │ // compute
+  │ 10 │ fn add(a: i32) -> i32 { a + 1 }
+  │ … (truncated)
 
-▾  ✓ patch src/lib.rs  +1 -1
-   │  9   fn add(a: i32) -> i32 {
-   │ 10 -     a + 1
-   │ 10 +     a + 2
-   │ 11   }
+▾ ✓ patch src/lib.rs  +1 -1
+  │  9   fn add(a: i32) -> i32 {
+  │ 10 -     a + 1
+  │ 10 +     a + 2
+  │ 11   }
 
-▾  ✓ analyze workspace  3 blocks
-   │ notes
-   │ • Checked ox-tui rendering
-   │ • All good
-   │
-   │ summary
-   │ files   : 12
-   │ duration: 140ms
-   │
-   │ stderr
-   │ warning: unused cache
-   │ … (truncated)
+▾ ✓ analyze workspace  3 blocks
+  │ notes
+  │ • Checked ox-tui rendering
+  │ • All good
+  │
+  │ summary
+  │ files   : 12
+  │ duration: 140ms
+  │
+  │ stderr
+  │ warning: unused cache
+  │ … (truncated)
 
 
 

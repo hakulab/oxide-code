@@ -18,6 +18,7 @@ use super::disclosure::{
     BoundedBodySpec, INLINE_MAX_BODY_LINES, RenderedActionHit, bound_inline_body_lines,
     cap_viewer_lines, push_capped_lines, push_viewer_cap_notice, slice_inline_head_tail,
 };
+use super::primitives::CHROME_LEFT_RAIL;
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{
     WrapOptions, ellipsis_for_width, ellipsis_str, truncate_to_width, wrap_owned_line,
@@ -28,7 +29,6 @@ use crate::{has_visible_text, sanitize_single_line_bounded, sanitize_single_line
 
 pub(super) use crate::sanitize_body_line;
 
-const FOLD_MARKER_GAP: &str = "  ";
 const MIN_TARGET_COLS: usize = 4;
 
 #[derive(Clone, Copy)]
@@ -159,7 +159,7 @@ impl<'a> GutterCtx<'a> {
         style_override: Option<Style>,
     ) -> Self {
         let rail = if ascii { '|' } else { '│' };
-        let icon_col = marker.width() + FOLD_MARKER_GAP.width();
+        let icon_col = fold_marker_icon_col(marker);
         let pad = " ".repeat(icon_col);
         let gutter_str = format!("{pad}{rail} ");
         let gutter_width = gutter_str.width();
@@ -1456,12 +1456,23 @@ pub(super) fn build_header_line(
     Line::from(spans)
 }
 
+pub(super) fn fold_marker_gap_width(marker: &str) -> usize {
+    let rail = usize::from(CHROME_LEFT_RAIL);
+    let marker_w = marker.width();
+    if marker_w < rail { rail - marker_w } else { 1 }
+}
+
+pub(super) fn fold_marker_icon_col(marker: &str) -> usize {
+    marker.width() + fold_marker_gap_width(marker)
+}
+
 pub(super) fn fold_marker_prefix(marker: &str) -> String {
-    format!("{marker}{FOLD_MARKER_GAP}")
+    let gap = " ".repeat(fold_marker_gap_width(marker));
+    format!("{marker}{gap}")
 }
 
 fn header_prefix_width(marker: &str, icon: &str, clean_name: &str) -> usize {
-    marker.width() + FOLD_MARKER_GAP.width() + icon.width() + 1 + clean_name.width()
+    fold_marker_icon_col(marker) + icon.width() + 1 + clean_name.width()
 }
 
 fn reserve_header_extras(
@@ -1495,7 +1506,7 @@ fn render_collapsed_error_line(
     theme: &Theme,
     ascii: bool,
 ) {
-    let icon_col = marker.width() + FOLD_MARKER_GAP.width();
+    let icon_col = fold_marker_icon_col(marker);
     let branch = if ascii { "`- " } else { "└ " };
     let prefix_w = icon_col + branch.width();
     if width <= prefix_w {

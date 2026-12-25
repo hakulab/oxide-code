@@ -5,7 +5,7 @@ expression: render_snapshot_matrix(sections)
 === prompt_plural_collapsed ===
 ❯ inspect workspace
 
-▸  step one (+2 lines)
+▸ step one (+2 lines)
 
 done
 
@@ -43,7 +43,7 @@ done
 === accent_bar_singular_collapsed ===
 ▎ inspect workspace
 
-▸  first line (+1 line)
+▸ first line (+1 line)
 
 done
 

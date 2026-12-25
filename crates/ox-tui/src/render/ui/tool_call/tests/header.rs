@@ -140,10 +140,10 @@ fn header_keeps_badge_with_short_target_at_exact_fit_width() {
             duration: None,
         },
         &theme,
-        20,
+        19,
         false,
     );
-    assert_eq!(line_text(&line), "▸  ✓ read a  2 lines");
+    assert_eq!(line_text(&line), "▸ ✓ read a  2 lines");
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
         },
         ctx,
     );
-    assert_eq!(line_text(&ok_out[0]), "▸  ✓ ping  2 lines");
+    assert_eq!(line_text(&ok_out[0]), "▸ ✓ ping  2 lines");
 
     let empty_ok = ToolCallStatus::Ok(String::new());
     let mut empty_out = Vec::new();
@@ -196,7 +196,7 @@ fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
         },
         ctx,
     );
-    assert_eq!(line_text(&empty_out[0]), "   ✓ noop");
+    assert_eq!(line_text(&empty_out[0]), "  ✓ noop");
 }
 
 #[test]
@@ -215,7 +215,7 @@ fn explicit_summary_and_preview_strip_ansi_and_control_sequences() {
         false,
         Instant::now(),
     );
-    assert_eq!(lines, vec!["   ✓ grep src/lib.rs  3 matches"]);
+    assert_eq!(lines, vec!["  ✓ grep src/lib.rs  3 matches"]);
 
     let ansi_only_summary = ToolDisplay::default().with_summary("\x1b[31m\x1b[0m   ");
     let fallback_lines = render_lines_at(
@@ -229,7 +229,7 @@ fn explicit_summary_and_preview_strip_ansi_and_control_sequences() {
         false,
         Instant::now(),
     );
-    assert_eq!(fallback_lines, vec!["   ✓ read fallback.rs"]);
+    assert_eq!(fallback_lines, vec!["  ✓ read fallback.rs"]);
 }
 
 #[test]
@@ -304,9 +304,9 @@ fn running_tool_call_duration_uses_ctx_clock() {
     };
 
     for (elapsed_ms, expected_header) in [
-        (0, "▸  * bash cargo test"),
-        (999, "▸  * bash cargo test"),
-        (2_400, "▸  * bash cargo test  2.4s"),
+        (0, "▸ * bash cargo test"),
+        (999, "▸ * bash cargo test"),
+        (2_400, "▸ * bash cargo test  2.4s"),
     ] {
         let mut out = Vec::new();
         render_tool_call(
@@ -432,7 +432,7 @@ fn running_tool_call_live_progress_renders_single_line_badge_sanitizes_and_suppo
     assert_eq!(unicode_out.len(), 1);
     assert_eq!(
         line_text(&unicode_out[0]),
-        "▸  ⠋ invoke_subagent audit crate  turn 1 · read  2.4s"
+        "▸ ⠋ invoke_subagent audit crate  turn 1 · read  2.4s"
     );
     assert!(
         unicode_out[0]
@@ -448,7 +448,7 @@ fn running_tool_call_live_progress_renders_single_line_badge_sanitizes_and_suppo
     assert!(ascii_line.is_ascii(), "expected pure ASCII: {ascii_line:?}");
     assert_eq!(
         ascii_line,
-        ">  * invoke_subagent audit crate  turn 1 | read  2.4s"
+        "> * invoke_subagent audit crate  turn 1 | read  2.4s"
     );
     assert!(
         ascii_out[0]
@@ -471,7 +471,7 @@ fn running_tool_call_live_progress_renders_single_line_badge_sanitizes_and_suppo
     assert_eq!(blank_out.len(), 1);
     assert_eq!(
         line_text(&blank_out[0]),
-        "▸  ⠋ invoke_subagent audit crate  2.4s"
+        "▸ ⠋ invoke_subagent audit crate  2.4s"
     );
 }
 

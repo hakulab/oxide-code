@@ -363,6 +363,26 @@ pub enum TranscriptViewMode {
     Expanded,
 }
 
+/// Keybinding labels for toggling transcript verbosity modes, shown as a compact hint in Normal
+/// view.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TranscriptViewHintsInput {
+    /// Compact keybinding label for toggling expanded transcript view (for example `"Ctrl+O"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expand: Option<String>,
+    /// Compact keybinding label for toggling focus transcript view (for example `"Alt+O"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+}
+
+impl TranscriptViewHintsInput {
+    /// Returns `true` when neither hint label is present.
+    pub const fn is_empty(&self) -> bool {
+        self.expand.is_none() && self.focus.is_none()
+    }
+}
+
 /// JSON payload sent to `ox-plugin-statusline` `render` calls and `statusline.command` stdin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -401,6 +421,9 @@ pub struct StatusLineInput {
     /// Active transcript verbosity mode, omitted when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transcript_view: Option<TranscriptViewMode>,
+    /// Keybinding labels for toggling transcript verbosity modes, omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_hints: Option<TranscriptViewHintsInput>,
     /// Semantic theme palette and optional statusline overrides.
     #[serde(default)]
     pub theme: ThemeInput,
@@ -637,6 +660,7 @@ mod tests {
                 width: 80,
                 expanded: false,
                 transcript_view: None,
+                view_hints: None,
                 theme: ThemeInput::default(),
                 glyphs: GlyphsInput::default(),
                 config: serde_json::Value::Null,
@@ -677,5 +701,24 @@ mod tests {
                 serde_json::from_value(wire).expect("deserialize with transcript_view");
             assert_eq!(roundtrip.transcript_view, Some(mode));
         }
+
+        let empty_hints = super::TranscriptViewHintsInput::default();
+        assert!(empty_hints.is_empty());
+        assert_eq!(serde_json::to_value(&empty_hints).unwrap(), json!({}));
+
+        let mut with_hints = legacy;
+        with_hints.view_hints = Some(super::TranscriptViewHintsInput {
+            expand: Some("Ctrl+O".to_owned()),
+            focus: Some("Alt+O".to_owned()),
+        });
+        assert!(!with_hints.view_hints.as_ref().unwrap().is_empty());
+        let wire = serde_json::to_value(&with_hints).expect("serialize with view_hints");
+        assert_eq!(
+            wire["view_hints"],
+            json!({ "expand": "Ctrl+O", "focus": "Alt+O" })
+        );
+        let roundtrip: StatusLineInput =
+            serde_json::from_value(wire).expect("deserialize with view_hints");
+        assert_eq!(roundtrip.view_hints, with_hints.view_hints);
     }
 }

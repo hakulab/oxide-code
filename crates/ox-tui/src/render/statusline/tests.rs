@@ -55,6 +55,7 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
         width: 80,
         expanded: false,
         transcript_view: None,
+        view_hints: None,
         theme: ThemeInput::default(),
         glyphs: GlyphsInput::default(),
         config: Value::Object(serde_json::Map::new()),
@@ -171,6 +172,7 @@ async fn run_statusline_command_passes_json_and_reads_stdout() {
         width: 100,
         expanded: true,
         transcript_view: None,
+        view_hints: None,
         theme: theme_input_from_theme(&Theme::default()),
         glyphs: GlyphsInput {
             ascii: false,
@@ -783,4 +785,46 @@ async fn statusline_stats_region_is_allowlisted_and_click_dispatches_stats_comma
         ),
         "expected clicking $0.42 to dispatch /stats, got {action:?}"
     );
+}
+
+#[test]
+fn statusline_input_populates_compact_view_hints_from_keymap_and_honors_overrides() {
+    let default_app = test_app();
+    let default_input = default_app.statusline_input(100);
+    assert_eq!(
+        default_input.view_hints,
+        Some(super::TranscriptViewHintsInput {
+            expand: Some("Ctrl+O".to_owned()),
+            focus: Some("Alt+O".to_owned()),
+        })
+    );
+
+    let mut custom_keymap = crate::input::keymap::Keymap::default();
+    custom_keymap.unbind_command(crate::input::keymap::CommandId::ToggleExpand);
+    custom_keymap.bind(
+        "ctrl+x e"
+            .parse::<crate::input::keymap::KeySequence>()
+            .expect("multi-chord"),
+        crate::input::keymap::CommandId::ToggleExpand,
+    );
+    custom_keymap.bind(
+        "f6".parse::<crate::input::keymap::KeySequence>()
+            .expect("single chord"),
+        crate::input::keymap::CommandId::ToggleExpand,
+    );
+    custom_keymap.unbind_command(crate::input::keymap::CommandId::ToggleFocus);
+    let custom_app = test_app().with_keymap(custom_keymap);
+    assert_eq!(
+        custom_app.statusline_input(100).view_hints,
+        Some(super::TranscriptViewHintsInput {
+            expand: Some("F6".to_owned()),
+            focus: None,
+        })
+    );
+
+    let mut unbound_keymap = crate::input::keymap::Keymap::default();
+    unbound_keymap.unbind_command(crate::input::keymap::CommandId::ToggleExpand);
+    unbound_keymap.unbind_command(crate::input::keymap::CommandId::ToggleFocus);
+    let unbound_app = test_app().with_keymap(unbound_keymap);
+    assert_eq!(unbound_app.statusline_input(100).view_hints, None);
 }

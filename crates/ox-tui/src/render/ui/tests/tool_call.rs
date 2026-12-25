@@ -299,7 +299,7 @@ fn render_tool_display_ascii_mode_emits_pure_ascii() {
         expanded.is_ascii(),
         "expanded ASCII output contained non-ASCII:\n{expanded}"
     );
-    assert!(expanded.contains("   | "));
+    assert!(expanded.contains("  | "));
     assert!(expanded.contains("... (truncated)"));
 }
 
@@ -404,19 +404,19 @@ fn render_shell_entry_supports_collapsed_preview_and_expanded_output() {
     app.record_shell_result("false".into(), "boom".into(), Some(1), false);
 
     let collapsed = render_to_string(&app, 70, 14);
-    assert!(collapsed.contains("▸  ✓ !seq 5  exit 0"));
-    assert!(collapsed.contains("   │ line 1"));
-    assert!(collapsed.contains("   │ line 3"));
-    assert!(!collapsed.contains("   │ line 4"));
-    assert!(collapsed.contains("   │ \u{2026} +2 more lines"));
-    assert!(collapsed.contains("▸  ✗ !false  [local]  exit 1"));
-    assert!(collapsed.contains("   │ boom"));
+    assert!(collapsed.contains("▸ ✓ !seq 5  exit 0"));
+    assert!(collapsed.contains("  │ line 1"));
+    assert!(collapsed.contains("  │ line 3"));
+    assert!(!collapsed.contains("  │ line 4"));
+    assert!(collapsed.contains("  │ \u{2026} +2 more lines"));
+    assert!(collapsed.contains("▸ ✗ !false  [local]  exit 1"));
+    assert!(collapsed.contains("  │ boom"));
 
     app.handle_key(ctrl('o'));
     let expanded = render_to_string(&app, 70, 16);
-    assert!(expanded.contains("▾  ✓ !seq 5  exit 0"));
-    assert!(expanded.contains("   │ line 4"));
-    assert!(expanded.contains("   │ line 5"));
+    assert!(expanded.contains("▾ ✓ !seq 5  exit 0"));
+    assert!(expanded.contains("  │ line 4"));
+    assert!(expanded.contains("  │ line 5"));
     assert!(!expanded.contains("+2 more lines"));
 }
 
@@ -470,7 +470,7 @@ fn render_running_tool_call_live_progress_updates_and_clears_on_result() {
 
     let finished = render_to_string(&app, 90, 12);
     assert!(
-        finished.contains("▸  ✓ invoke_subagent audit crate"),
+        finished.contains("▸ ✓ invoke_subagent audit crate"),
         "expected completed tool row after ToolResult:\n{finished}"
     );
     assert!(

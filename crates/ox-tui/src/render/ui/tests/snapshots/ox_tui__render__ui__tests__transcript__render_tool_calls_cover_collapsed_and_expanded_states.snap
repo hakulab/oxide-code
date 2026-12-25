@@ -3,12 +3,12 @@ source: crates/ox-tui/src/render/ui/tests/transcript.rs
 expression: render_snapshot_matrix(sections)
 ---
 === collapsed ===
-▸  ⣾ scan k=1
+▸ ⣾ scan k=1
 
-▸  ✓ read a  2 lines
+▸ ✓ read a  2 lines
 
-▸  ✗ bash ls
-   └ err1
+▸ ✗ bash ls
+  └ err1
 
 
 
@@ -37,19 +37,19 @@ expression: render_snapshot_matrix(sections)
 ────────────────────────────────────────────────────────────────────────────────
 
 === expanded ===
-▾  ⣾ scan k=1
-   │ args  json
-   │ {
-   │   "k": 1
-   │ }
+▾ ⣾ scan k=1
+  │ args  json
+  │ {
+  │   "k": 1
+  │ }
 
-▾  ✓ read a  2 lines
-   │ out1
-   │ out2
+▾ ✓ read a  2 lines
+  │ out1
+  │ out2
 
-▾  ✗ bash ls
-   │ err1
-   │ err2
+▾ ✗ bash ls
+  │ err1
+  │ err2
 
 
 

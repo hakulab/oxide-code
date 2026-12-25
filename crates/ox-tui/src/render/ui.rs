@@ -42,7 +42,7 @@ use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::selection::apply_selection_highlight;
 use crate::render::statusline::{render_statusline_with_hits, statusline_height};
-use crate::style::config::{LayoutSlot, TuiConfig};
+use crate::style::config::{Density, LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
 
 const MIN_TRANSCRIPT_ROWS: u16 = 3;
@@ -51,6 +51,7 @@ const MIN_TRANSCRIPT_ROWS: u16 = 3;
 enum ResolvedSlot {
     Configured(LayoutSlot),
     ContextualHint,
+    SystemStatusGap,
     SystemStatusRow,
     PendingSteering,
     BackgroundTaskStrip,
@@ -60,6 +61,7 @@ enum ResolvedSlot {
 struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
     hint_height: u16,
+    system_status_gap: bool,
     system_status_height: u16,
     pending_steering_rows: u16,
     input_height: u16,
@@ -91,7 +93,8 @@ impl LayoutPlanInputs<'_> {
         if self.has_transient_contextual_hint() {
             rows = rows.saturating_add(self.hint_height);
         }
-        rows.saturating_add(self.system_status_height)
+        rows.saturating_add(u16::from(self.system_status_gap))
+            .saturating_add(self.system_status_height)
             .saturating_add(self.pending_steering_rows)
             .saturating_add(self.task_strip_height)
             .saturating_add(u16::from(self.statusline_gap))
@@ -351,7 +354,7 @@ fn render_main_layout(
                     render_background_task_strip(app, ctx, config, plan, frame, area, hits);
                 }
             }
-            ResolvedSlot::StatuslineGap => {}
+            ResolvedSlot::SystemStatusGap | ResolvedSlot::StatuslineGap => {}
         }
     }
 
@@ -385,6 +388,7 @@ fn plan_main_layout(
     let mut layout_inputs = LayoutPlanInputs {
         config,
         hint_height,
+        system_status_gap: false,
         system_status_height: activity_notice.height(),
         pending_steering_rows,
         input_height: input::compute_input_height(app.input(), &config.input, root_area.width),
@@ -403,6 +407,11 @@ fn plan_main_layout(
         !matches!(activity_notice, ActivityNoticeLayout::None),
         &mut layout_inputs,
     );
+    layout_inputs.system_status_gap = config.chrome.density == Density::Normal
+        && config.layout.slots.contains(&LayoutSlot::Transcript)
+        && !app.entries().is_empty()
+        && !layout_inputs.has_transient_contextual_hint()
+        && layout_inputs.reserved_rows().saturating_add(1) <= root_area.height;
     layout_inputs.statusline_gap = config.layout.slots.contains(&LayoutSlot::Statusline)
         && layout_inputs.statusline_height > 0
         && layout_inputs.task_strip_height > 0
@@ -440,6 +449,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             inputs.has_transient_contextual_hint(),
             ResolvedSlot::ContextualHint,
         ),
+        (inputs.system_status_gap, ResolvedSlot::SystemStatusGap),
         (true, ResolvedSlot::SystemStatusRow),
         (
             inputs.pending_steering_rows > 0,
@@ -495,9 +505,9 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
                 Constraint::Length(inputs.statusline_height)
             }
-            ResolvedSlot::Configured(LayoutSlot::Header) | ResolvedSlot::StatuslineGap => {
-                Constraint::Length(1)
-            }
+            ResolvedSlot::Configured(LayoutSlot::Header)
+            | ResolvedSlot::SystemStatusGap
+            | ResolvedSlot::StatuslineGap => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
                 Constraint::Length(inputs.hint_height)
             }
