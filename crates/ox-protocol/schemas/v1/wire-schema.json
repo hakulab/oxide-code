@@ -164,16 +164,224 @@
     "type": "object"
   },
   "AttachmentConvertResult": {
+    "$defs": {
+      "WireAttachmentSource": {
+        "description": "Storage representation for a [`WireContentBlock::Attachment`] payload on the plugin wire.",
+        "oneOf": [
+          {
+            "description": "Inline base64-encoded payload.",
+            "properties": {
+              "data": {
+                "description": "Standard base64-encoded bytes.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "base64",
+                "type": "string"
+              }
+            },
+            "required": ["kind", "data"],
+            "type": "object"
+          },
+          {
+            "description": "Content-addressed reference to a blob stored in the host session store.",
+            "properties": {
+              "kind": {
+                "const": "blob_ref",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 digest of the raw bytes.",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Raw payload size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["kind", "sha256", "size_bytes"],
+            "type": "object"
+          },
+          {
+            "description": "Metadata-only placeholder emitted when inline attachment bytes are omitted from a wire\npayload (for example during `compaction/compact`).",
+            "properties": {
+              "kind": {
+                "const": "omitted",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Optional raw payload size in bytes, when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              }
+            },
+            "required": ["kind"],
+            "type": "object"
+          }
+        ]
+      },
+      "WireContentBlock": {
+        "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+        "oneOf": [
+          {
+            "description": "Plain text content.",
+            "properties": {
+              "text": {
+                "description": "Text body.",
+                "type": "string"
+              },
+              "type": {
+                "const": "text",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Binary or document attachment supplied in a message.",
+            "properties": {
+              "filename": {
+                "description": "Optional original filename.",
+                "type": ["string", "null"]
+              },
+              "media_type": {
+                "description": "MIME media type (for example `image/png` or `application/pdf`).",
+                "type": "string"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WireAttachmentSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Inline, content-addressed, or omitted payload source."
+              },
+              "type": {
+                "const": "attachment",
+                "type": "string"
+              }
+            },
+            "required": ["type", "media_type"],
+            "type": "object"
+          },
+          {
+            "description": "Model reasoning text with an optional provider-specific replay signature.",
+            "properties": {
+              "signature": {
+                "description": "Optional opaque signature required to replay reasoning on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "text": {
+                "description": "Human-readable reasoning text.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.",
+            "properties": {
+              "data": {
+                "description": "Provider-specific opaque payload.",
+                "type": "string"
+              },
+              "type": {
+                "const": "redacted_reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "data"],
+            "type": "object"
+          },
+          {
+            "description": "A tool invocation requested by the model.",
+            "properties": {
+              "arguments": {
+                "description": "JSON arguments passed to the tool."
+              },
+              "id": {
+                "default": "",
+                "description": "Unique identifier for correlating the matching [`WireContentBlock::ToolResult`].",
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the tool to invoke.",
+                "type": "string"
+              },
+              "thought_signature": {
+                "description": "Optional opaque signature required to replay the tool call on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "tool_call",
+                "type": "string"
+              }
+            },
+            "required": ["type", "name", "arguments"],
+            "type": "object"
+          },
+          {
+            "description": "The result of executing a [`WireContentBlock::ToolCall`].",
+            "properties": {
+              "call_id": {
+                "description": "Identifier of the originating [`WireContentBlock::ToolCall`].",
+                "type": "string"
+              },
+              "content": {
+                "description": "Serialized textual output from the tool.",
+                "type": "string"
+              },
+              "is_error": {
+                "description": "Whether the tool execution failed.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "tool_result",
+                "type": "string"
+              }
+            },
+            "required": ["type", "call_id", "content"],
+            "type": "object"
+          }
+        ]
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Result returned by a plugin in response to `attachment/convert`.",
     "properties": {
       "blocks": {
         "description": "Wire-neutral content blocks replacing the unsupported attachment.",
-        "items": true,
+        "items": {
+          "$ref": "#/$defs/WireContentBlock"
+        },
         "type": "array"
       }
     },
     "title": "AttachmentConvertResult",
+    "type": "object"
+  },
+  "CancelRequestParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for a `$/cancelRequest` notification.",
+    "properties": {
+      "id": {
+        "description": "Identifier of the in-flight request to cancel."
+      }
+    },
+    "required": ["id"],
+    "title": "CancelRequestParams",
     "type": "object"
   },
   "CommandInvokeParams": {
@@ -194,7 +402,7 @@
             "type": ["string", "null"]
           },
           "render": {
-            "description": "Optional frontend render context (viewport dimensions, glyphs, theme, ANSI palette)."
+            "description": "Optional frontend render context matching [`crate::tui::RenderContextInput`]."
           },
           "session_context": {
             "anyOf": [
@@ -503,6 +711,234 @@
     "type": "object"
   },
   "CompactionRpcParams": {
+    "$defs": {
+      "WireAttachmentSource": {
+        "description": "Storage representation for a [`WireContentBlock::Attachment`] payload on the plugin wire.",
+        "oneOf": [
+          {
+            "description": "Inline base64-encoded payload.",
+            "properties": {
+              "data": {
+                "description": "Standard base64-encoded bytes.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "base64",
+                "type": "string"
+              }
+            },
+            "required": ["kind", "data"],
+            "type": "object"
+          },
+          {
+            "description": "Content-addressed reference to a blob stored in the host session store.",
+            "properties": {
+              "kind": {
+                "const": "blob_ref",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 digest of the raw bytes.",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Raw payload size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["kind", "sha256", "size_bytes"],
+            "type": "object"
+          },
+          {
+            "description": "Metadata-only placeholder emitted when inline attachment bytes are omitted from a wire\npayload (for example during `compaction/compact`).",
+            "properties": {
+              "kind": {
+                "const": "omitted",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Optional raw payload size in bytes, when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              }
+            },
+            "required": ["kind"],
+            "type": "object"
+          }
+        ]
+      },
+      "WireContentBlock": {
+        "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+        "oneOf": [
+          {
+            "description": "Plain text content.",
+            "properties": {
+              "text": {
+                "description": "Text body.",
+                "type": "string"
+              },
+              "type": {
+                "const": "text",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Binary or document attachment supplied in a message.",
+            "properties": {
+              "filename": {
+                "description": "Optional original filename.",
+                "type": ["string", "null"]
+              },
+              "media_type": {
+                "description": "MIME media type (for example `image/png` or `application/pdf`).",
+                "type": "string"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WireAttachmentSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Inline, content-addressed, or omitted payload source."
+              },
+              "type": {
+                "const": "attachment",
+                "type": "string"
+              }
+            },
+            "required": ["type", "media_type"],
+            "type": "object"
+          },
+          {
+            "description": "Model reasoning text with an optional provider-specific replay signature.",
+            "properties": {
+              "signature": {
+                "description": "Optional opaque signature required to replay reasoning on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "text": {
+                "description": "Human-readable reasoning text.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.",
+            "properties": {
+              "data": {
+                "description": "Provider-specific opaque payload.",
+                "type": "string"
+              },
+              "type": {
+                "const": "redacted_reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "data"],
+            "type": "object"
+          },
+          {
+            "description": "A tool invocation requested by the model.",
+            "properties": {
+              "arguments": {
+                "description": "JSON arguments passed to the tool."
+              },
+              "id": {
+                "default": "",
+                "description": "Unique identifier for correlating the matching [`WireContentBlock::ToolResult`].",
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the tool to invoke.",
+                "type": "string"
+              },
+              "thought_signature": {
+                "description": "Optional opaque signature required to replay the tool call on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "tool_call",
+                "type": "string"
+              }
+            },
+            "required": ["type", "name", "arguments"],
+            "type": "object"
+          },
+          {
+            "description": "The result of executing a [`WireContentBlock::ToolCall`].",
+            "properties": {
+              "call_id": {
+                "description": "Identifier of the originating [`WireContentBlock::ToolCall`].",
+                "type": "string"
+              },
+              "content": {
+                "description": "Serialized textual output from the tool.",
+                "type": "string"
+              },
+              "is_error": {
+                "description": "Whether the tool execution failed.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "tool_result",
+                "type": "string"
+              }
+            },
+            "required": ["type", "call_id", "content"],
+            "type": "object"
+          }
+        ]
+      },
+      "WireMessage": {
+        "description": "A single serialized conversation turn exchanged over the plugin wire.",
+        "properties": {
+          "content": {
+            "default": [],
+            "description": "Ordered content blocks comprising the message.",
+            "items": {
+              "$ref": "#/$defs/WireContentBlock"
+            },
+            "type": "array"
+          },
+          "role": {
+            "$ref": "#/$defs/WireRole",
+            "description": "Speaker of this message."
+          }
+        },
+        "required": ["role"],
+        "type": "object"
+      },
+      "WireRole": {
+        "description": "Participant role in a serialized conversation message.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "End-user turn or tool result carrier.",
+            "type": "string"
+          },
+          {
+            "const": "assistant",
+            "description": "Model-generated turn.",
+            "type": "string"
+          }
+        ]
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters sent to a compaction plugin via `compaction/compact`.",
     "properties": {
@@ -520,7 +956,9 @@
       },
       "messages": {
         "description": "Older conversation messages selected for summarization.",
-        "items": true,
+        "items": {
+          "$ref": "#/$defs/WireMessage"
+        },
         "type": "array"
       },
       "model": {
@@ -1613,6 +2051,23 @@
     "title": "HostCompleteResult",
     "type": "object"
   },
+  "HostEmitHintResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/emit_hint` callback request.",
+    "properties": {
+      "accepted": {
+        "description": "Whether the hint was accepted for TUI evaluation.",
+        "type": "boolean"
+      },
+      "reason": {
+        "description": "Optional human-readable explanation when [`Self::accepted`] is `false`.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["accepted"],
+    "title": "HostEmitHintResult",
+    "type": "object"
+  },
   "HostInvokeToolParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the standardized `host/invoke_tool` callback request.",
@@ -1928,6 +2383,28 @@
       }
     ],
     "title": "InputModality"
+  },
+  "LinuxSandboxBackend": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Linux OS sandbox backend selection mode.",
+    "oneOf": [
+      {
+        "const": "auto",
+        "description": "Prefer `bwrap` + Landlock when available, falling back to Landlock-only.",
+        "type": "string"
+      },
+      {
+        "const": "landlock",
+        "description": "Use Landlock and seccomp without `bwrap` mount namespace isolation.",
+        "type": "string"
+      },
+      {
+        "const": "bwrap",
+        "description": "Require `bwrap` + Landlock and fail closed when `bwrap` is unavailable.",
+        "type": "string"
+      }
+    ],
+    "title": "LinuxSandboxBackend"
   },
   "ModelInput": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2326,7 +2803,7 @@
         "type": ["string", "null"]
       },
       "render": {
-        "description": "Optional frontend render context (viewport dimensions, glyphs, theme, ANSI palette)."
+        "description": "Optional frontend render context matching [`crate::tui::RenderContextInput`]."
       },
       "session_context": {
         "anyOf": [
@@ -2703,6 +3180,11 @@
           {
             "const": "failed",
             "description": "Service failed to initialize or is unavailable.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized health state emitted by a newer plugin.",
             "type": "string"
           }
         ]
@@ -3369,6 +3851,11 @@
             "const": "failed",
             "description": "Service failed to initialize or is unavailable.",
             "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized health state emitted by a newer plugin.",
+            "type": "string"
           }
         ]
       },
@@ -3562,6 +4049,11 @@
         "const": "failed",
         "description": "Service failed to initialize or is unavailable.",
         "type": "string"
+      },
+      {
+        "const": "unknown",
+        "description": "Unrecognized health state emitted by a newer plugin.",
+        "type": "string"
       }
     ],
     "title": "PluginServiceState"
@@ -3589,6 +4081,11 @@
           {
             "const": "failed",
             "description": "Service failed to initialize or is unavailable.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized health state emitted by a newer plugin.",
             "type": "string"
           }
         ]
@@ -3624,7 +4121,7 @@
         "description": "Serializable style slot passed to plugins in render and statusline contexts.",
         "properties": {
           "bg": {
-            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Background color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "bold": {
@@ -3636,7 +4133,7 @@
             "type": ["boolean", "null"]
           },
           "fg": {
-            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Foreground color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "italic": {
@@ -4154,7 +4651,7 @@
         "description": "Serializable style slot passed to plugins in render and statusline contexts.",
         "properties": {
           "bg": {
-            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Background color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "bold": {
@@ -4166,7 +4663,7 @@
             "type": ["boolean", "null"]
           },
           "fg": {
-            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Foreground color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "italic": {
@@ -4640,6 +5137,11 @@
           {
             "const": "failed",
             "description": "Service failed to initialize or is unavailable.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "Unrecognized health state emitted by a newer plugin.",
             "type": "string"
           }
         ]
@@ -5193,7 +5695,7 @@
         "description": "Serializable style slot passed to plugins in render and statusline contexts.",
         "properties": {
           "bg": {
-            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Background color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "bold": {
@@ -5205,7 +5707,7 @@
             "type": ["boolean", "null"]
           },
           "fg": {
-            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Foreground color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "italic": {
@@ -5514,6 +6016,10 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the `task/cancel` host request.",
     "properties": {
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      },
       "task_id": {
         "description": "Plugin-local identifier of the background task to cancel.",
         "type": "string"
@@ -5614,6 +6120,10 @@
         "format": "int32",
         "type": ["integer", "null"]
       },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      },
       "state": {
         "$ref": "#/$defs/TaskFinalState",
         "description": "Terminal state of the task."
@@ -5655,6 +6165,10 @@
       "chunk": {
         "description": "Incremental UTF-8 output chunk.",
         "type": "string"
+      },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
       },
       "stream": {
         "$ref": "#/$defs/TaskOutputStream",
@@ -5729,7 +6243,7 @@
         "description": "Serializable style slot passed to plugins in render and statusline contexts.",
         "properties": {
           "bg": {
-            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Background color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "bold": {
@@ -5741,7 +6255,7 @@
             "type": ["boolean", "null"]
           },
           "fg": {
-            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "description": "Foreground color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
             "type": ["string", "null"]
           },
           "italic": {
@@ -5900,7 +6414,7 @@
     "description": "Serializable style slot passed to plugins in render and statusline contexts.",
     "properties": {
       "bg": {
-        "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+        "description": "Background color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
         "type": ["string", "null"]
       },
       "bold": {
@@ -5912,7 +6426,7 @@
         "type": ["boolean", "null"]
       },
       "fg": {
-        "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+        "description": "Foreground color (`#RRGGBB` hex, ANSI color name, `\"reset\"`, or `\"0\"`..`\"255\"`).",
         "type": ["string", "null"]
       },
       "italic": {
@@ -6295,6 +6809,44 @@
     "title": "ToolDisplay",
     "type": "object"
   },
+  "TranscriptViewHintsInput": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Keybinding labels for toggling transcript verbosity modes, shown as a compact hint in Normal\nview.",
+    "properties": {
+      "expand": {
+        "description": "Compact keybinding label for toggling expanded transcript view (for example `\"Ctrl+O\"`).",
+        "type": ["string", "null"]
+      },
+      "focus": {
+        "description": "Compact keybinding label for toggling focus transcript view (for example `\"Alt+O\"`).",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "TranscriptViewHintsInput",
+    "type": "object"
+  },
+  "TranscriptViewMode": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Transcript verbosity mode controlling tool-call and thinking visibility.",
+    "oneOf": [
+      {
+        "const": "focus",
+        "description": "Collapse completed tool calls and thinking blocks into summary rows.",
+        "type": "string"
+      },
+      {
+        "const": "normal",
+        "description": "Default compact preview for tool calls and thinking blocks.",
+        "type": "string"
+      },
+      {
+        "const": "expanded",
+        "description": "Expand all tool calls and thinking blocks.",
+        "type": "string"
+      }
+    ],
+    "title": "TranscriptViewMode"
+  },
   "ViewFilter": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Interactive filter preset shown in a plugin view header.",
@@ -6348,5 +6900,508 @@
     "required": ["label"],
     "title": "ViewTab",
     "type": "object"
+  },
+  "WireAttachmentSource": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Storage representation for a [`WireContentBlock::Attachment`] payload on the plugin wire.",
+    "oneOf": [
+      {
+        "description": "Inline base64-encoded payload.",
+        "properties": {
+          "data": {
+            "description": "Standard base64-encoded bytes.",
+            "type": "string"
+          },
+          "kind": {
+            "const": "base64",
+            "type": "string"
+          }
+        },
+        "required": ["kind", "data"],
+        "type": "object"
+      },
+      {
+        "description": "Content-addressed reference to a blob stored in the host session store.",
+        "properties": {
+          "kind": {
+            "const": "blob_ref",
+            "type": "string"
+          },
+          "sha256": {
+            "description": "Lowercase hex SHA-256 digest of the raw bytes.",
+            "type": "string"
+          },
+          "size_bytes": {
+            "description": "Raw payload size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["kind", "sha256", "size_bytes"],
+        "type": "object"
+      },
+      {
+        "description": "Metadata-only placeholder emitted when inline attachment bytes are omitted from a wire\npayload (for example during `compaction/compact`).",
+        "properties": {
+          "kind": {
+            "const": "omitted",
+            "type": "string"
+          },
+          "size_bytes": {
+            "description": "Optional raw payload size in bytes, when known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          }
+        },
+        "required": ["kind"],
+        "type": "object"
+      }
+    ],
+    "title": "WireAttachmentSource"
+  },
+  "WireContentBlock": {
+    "$defs": {
+      "WireAttachmentSource": {
+        "description": "Storage representation for a [`WireContentBlock::Attachment`] payload on the plugin wire.",
+        "oneOf": [
+          {
+            "description": "Inline base64-encoded payload.",
+            "properties": {
+              "data": {
+                "description": "Standard base64-encoded bytes.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "base64",
+                "type": "string"
+              }
+            },
+            "required": ["kind", "data"],
+            "type": "object"
+          },
+          {
+            "description": "Content-addressed reference to a blob stored in the host session store.",
+            "properties": {
+              "kind": {
+                "const": "blob_ref",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 digest of the raw bytes.",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Raw payload size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["kind", "sha256", "size_bytes"],
+            "type": "object"
+          },
+          {
+            "description": "Metadata-only placeholder emitted when inline attachment bytes are omitted from a wire\npayload (for example during `compaction/compact`).",
+            "properties": {
+              "kind": {
+                "const": "omitted",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Optional raw payload size in bytes, when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              }
+            },
+            "required": ["kind"],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+    "oneOf": [
+      {
+        "description": "Plain text content.",
+        "properties": {
+          "text": {
+            "description": "Text body.",
+            "type": "string"
+          },
+          "type": {
+            "const": "text",
+            "type": "string"
+          }
+        },
+        "required": ["type", "text"],
+        "type": "object"
+      },
+      {
+        "description": "Binary or document attachment supplied in a message.",
+        "properties": {
+          "filename": {
+            "description": "Optional original filename.",
+            "type": ["string", "null"]
+          },
+          "media_type": {
+            "description": "MIME media type (for example `image/png` or `application/pdf`).",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WireAttachmentSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inline, content-addressed, or omitted payload source."
+          },
+          "type": {
+            "const": "attachment",
+            "type": "string"
+          }
+        },
+        "required": ["type", "media_type"],
+        "type": "object"
+      },
+      {
+        "description": "Model reasoning text with an optional provider-specific replay signature.",
+        "properties": {
+          "signature": {
+            "description": "Optional opaque signature required to replay reasoning on subsequent turns.",
+            "type": ["string", "null"]
+          },
+          "text": {
+            "description": "Human-readable reasoning text.",
+            "type": "string"
+          },
+          "type": {
+            "const": "reasoning",
+            "type": "string"
+          }
+        },
+        "required": ["type", "text"],
+        "type": "object"
+      },
+      {
+        "description": "Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.",
+        "properties": {
+          "data": {
+            "description": "Provider-specific opaque payload.",
+            "type": "string"
+          },
+          "type": {
+            "const": "redacted_reasoning",
+            "type": "string"
+          }
+        },
+        "required": ["type", "data"],
+        "type": "object"
+      },
+      {
+        "description": "A tool invocation requested by the model.",
+        "properties": {
+          "arguments": {
+            "description": "JSON arguments passed to the tool."
+          },
+          "id": {
+            "default": "",
+            "description": "Unique identifier for correlating the matching [`WireContentBlock::ToolResult`].",
+            "type": "string"
+          },
+          "name": {
+            "description": "Name of the tool to invoke.",
+            "type": "string"
+          },
+          "thought_signature": {
+            "description": "Optional opaque signature required to replay the tool call on subsequent turns.",
+            "type": ["string", "null"]
+          },
+          "type": {
+            "const": "tool_call",
+            "type": "string"
+          }
+        },
+        "required": ["type", "name", "arguments"],
+        "type": "object"
+      },
+      {
+        "description": "The result of executing a [`WireContentBlock::ToolCall`].",
+        "properties": {
+          "call_id": {
+            "description": "Identifier of the originating [`WireContentBlock::ToolCall`].",
+            "type": "string"
+          },
+          "content": {
+            "description": "Serialized textual output from the tool.",
+            "type": "string"
+          },
+          "is_error": {
+            "description": "Whether the tool execution failed.",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "tool_result",
+            "type": "string"
+          }
+        },
+        "required": ["type", "call_id", "content"],
+        "type": "object"
+      }
+    ],
+    "title": "WireContentBlock"
+  },
+  "WireMessage": {
+    "$defs": {
+      "WireAttachmentSource": {
+        "description": "Storage representation for a [`WireContentBlock::Attachment`] payload on the plugin wire.",
+        "oneOf": [
+          {
+            "description": "Inline base64-encoded payload.",
+            "properties": {
+              "data": {
+                "description": "Standard base64-encoded bytes.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "base64",
+                "type": "string"
+              }
+            },
+            "required": ["kind", "data"],
+            "type": "object"
+          },
+          {
+            "description": "Content-addressed reference to a blob stored in the host session store.",
+            "properties": {
+              "kind": {
+                "const": "blob_ref",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 digest of the raw bytes.",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Raw payload size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["kind", "sha256", "size_bytes"],
+            "type": "object"
+          },
+          {
+            "description": "Metadata-only placeholder emitted when inline attachment bytes are omitted from a wire\npayload (for example during `compaction/compact`).",
+            "properties": {
+              "kind": {
+                "const": "omitted",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Optional raw payload size in bytes, when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              }
+            },
+            "required": ["kind"],
+            "type": "object"
+          }
+        ]
+      },
+      "WireContentBlock": {
+        "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+        "oneOf": [
+          {
+            "description": "Plain text content.",
+            "properties": {
+              "text": {
+                "description": "Text body.",
+                "type": "string"
+              },
+              "type": {
+                "const": "text",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Binary or document attachment supplied in a message.",
+            "properties": {
+              "filename": {
+                "description": "Optional original filename.",
+                "type": ["string", "null"]
+              },
+              "media_type": {
+                "description": "MIME media type (for example `image/png` or `application/pdf`).",
+                "type": "string"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WireAttachmentSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Inline, content-addressed, or omitted payload source."
+              },
+              "type": {
+                "const": "attachment",
+                "type": "string"
+              }
+            },
+            "required": ["type", "media_type"],
+            "type": "object"
+          },
+          {
+            "description": "Model reasoning text with an optional provider-specific replay signature.",
+            "properties": {
+              "signature": {
+                "description": "Optional opaque signature required to replay reasoning on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "text": {
+                "description": "Human-readable reasoning text.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.",
+            "properties": {
+              "data": {
+                "description": "Provider-specific opaque payload.",
+                "type": "string"
+              },
+              "type": {
+                "const": "redacted_reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "data"],
+            "type": "object"
+          },
+          {
+            "description": "A tool invocation requested by the model.",
+            "properties": {
+              "arguments": {
+                "description": "JSON arguments passed to the tool."
+              },
+              "id": {
+                "default": "",
+                "description": "Unique identifier for correlating the matching [`WireContentBlock::ToolResult`].",
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the tool to invoke.",
+                "type": "string"
+              },
+              "thought_signature": {
+                "description": "Optional opaque signature required to replay the tool call on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "tool_call",
+                "type": "string"
+              }
+            },
+            "required": ["type", "name", "arguments"],
+            "type": "object"
+          },
+          {
+            "description": "The result of executing a [`WireContentBlock::ToolCall`].",
+            "properties": {
+              "call_id": {
+                "description": "Identifier of the originating [`WireContentBlock::ToolCall`].",
+                "type": "string"
+              },
+              "content": {
+                "description": "Serialized textual output from the tool.",
+                "type": "string"
+              },
+              "is_error": {
+                "description": "Whether the tool execution failed.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "tool_result",
+                "type": "string"
+              }
+            },
+            "required": ["type", "call_id", "content"],
+            "type": "object"
+          }
+        ]
+      },
+      "WireRole": {
+        "description": "Participant role in a serialized conversation message.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "End-user turn or tool result carrier.",
+            "type": "string"
+          },
+          {
+            "const": "assistant",
+            "description": "Model-generated turn.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A single serialized conversation turn exchanged over the plugin wire.",
+    "properties": {
+      "content": {
+        "default": [],
+        "description": "Ordered content blocks comprising the message.",
+        "items": {
+          "$ref": "#/$defs/WireContentBlock"
+        },
+        "type": "array"
+      },
+      "role": {
+        "$ref": "#/$defs/WireRole",
+        "description": "Speaker of this message."
+      }
+    },
+    "required": ["role"],
+    "title": "WireMessage",
+    "type": "object"
+  },
+  "WireRole": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Participant role in a serialized conversation message.",
+    "oneOf": [
+      {
+        "const": "user",
+        "description": "End-user turn or tool result carrier.",
+        "type": "string"
+      },
+      {
+        "const": "assistant",
+        "description": "Model-generated turn.",
+        "type": "string"
+      }
+    ],
+    "title": "WireRole"
   }
 }

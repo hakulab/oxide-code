@@ -12,11 +12,13 @@ workspace = true
 
 [features]
 default = ["tokio", "unix"]
+schemars = ["dep:schemars"]
 tokio = ["dep:tokio", "dep:tokio-util"]
 unix = ["tokio", "dep:rustix"]
 
 [dependencies]
 rustix = { workspace = true, features = ["fs", "std"], optional = true }
+schemars = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net"], optional = true }

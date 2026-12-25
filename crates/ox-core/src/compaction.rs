@@ -11,8 +11,10 @@ use thiserror::Error;
 use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use crate::config::CompactionConfig;
 use crate::escape_xml_attr;
-use crate::message::{ContentBlock, Message, Role, ToolSpec};
-use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
+use crate::plugin::{
+    PluginError, PluginManager, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
+};
 use crate::session::{SessionError, is_user_turn};
 use crate::skills::{SkillActivation, SkillRegistry, format_skill_block};
 use crate::subagent::INVOKE_SUBAGENT_TOOL_NAME;
@@ -667,8 +669,11 @@ pub(crate) async fn compact_messages(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
-    let params = CompactionRpcParams {
-        messages: messages_to_summarize.to_vec(),
+    let params = ox_protocol::plugin::CompactionRpcParams {
+        messages: messages_to_summarize
+            .iter()
+            .map(project_compaction_message)
+            .collect(),
         previous_summary,
         previous_modified_files,
         previous_read_files,
@@ -792,6 +797,78 @@ fn format_archive_pointer(session_id: &str, start_seq: i64, end_seq: i64) -> Str
     format!(
         r#"<archived-transcript session="{escaped_id}" seq="{start_seq}..={end_seq}" command="ox sessions show {escaped_id} --full" />"#
     )
+}
+
+fn project_compaction_message(message: &Message) -> WireMessage {
+    let role = match message.role {
+        Role::User => WireRole::User,
+        Role::Assistant => WireRole::Assistant,
+    };
+    let content = message
+        .content
+        .iter()
+        .map(project_compaction_block)
+        .collect();
+    WireMessage { role, content }
+}
+
+fn project_compaction_block(block: &ContentBlock) -> WireContentBlock {
+    match block {
+        ContentBlock::Text { text } => WireContentBlock::Text { text: text.clone() },
+        ContentBlock::Attachment {
+            media_type,
+            filename,
+            source,
+        } => {
+            let wire_source = match source {
+                AttachmentSource::Base64 { data } => WireAttachmentSource::Omitted {
+                    size_bytes: Some(base64_decoded_size(data)),
+                },
+                AttachmentSource::BlobRef { sha256, size_bytes } => WireAttachmentSource::BlobRef {
+                    sha256: sha256.clone(),
+                    size_bytes: *size_bytes,
+                },
+            };
+            WireContentBlock::Attachment {
+                media_type: media_type.clone(),
+                filename: filename.clone(),
+                source: Some(wire_source),
+            }
+        }
+        ContentBlock::Reasoning { text, signature } => WireContentBlock::Reasoning {
+            text: text.clone(),
+            signature: signature.clone(),
+        },
+        ContentBlock::RedactedReasoning { data } => {
+            WireContentBlock::RedactedReasoning { data: data.clone() }
+        }
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+        } => WireContentBlock::ToolCall {
+            id: id.clone(),
+            name: name.clone(),
+            arguments: arguments.clone(),
+            thought_signature: thought_signature.clone(),
+        },
+        ContentBlock::ToolResult {
+            call_id,
+            content,
+            is_error,
+        } => WireContentBlock::ToolResult {
+            call_id: call_id.clone(),
+            content: content.clone(),
+            is_error: *is_error,
+        },
+    }
+}
+
+fn base64_decoded_size(data: &str) -> u64 {
+    let trimmed = data.trim_end_matches('=');
+    let bytes = trimmed.len().saturating_mul(3) / 4;
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

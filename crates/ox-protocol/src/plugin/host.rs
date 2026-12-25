@@ -151,6 +151,17 @@ pub struct HostCompleteResult {
     pub stop_reason: Option<String>,
 }
 
+/// Result returned by the host for a `host/emit_hint` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostEmitHintResult {
+    /// Whether the hint was accepted for TUI evaluation.
+    pub accepted: bool,
+    /// Optional human-readable explanation when [`Self::accepted`] is `false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Parameters for the standardized `host/send_message` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

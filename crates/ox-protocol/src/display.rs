@@ -8,6 +8,13 @@ use anstyle_parse::{Parser, Perform, Utf8Parser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Maximum number of blocks retained in a [`ToolDisplay`] after clamping.
+pub const MAX_DISPLAY_BLOCKS: usize = 64;
+
+/// Maximum number of key-value entries retained in a [`DisplayBlock::Fields`] block after
+/// clamping.
+pub const MAX_DISPLAY_FIELDS: usize = 64;
+
 /// Maximum number of lines retained in a single [`DisplayBlock`] after clamping.
 pub const MAX_DISPLAY_LINES: usize = 200;
 
@@ -36,7 +43,11 @@ pub struct ToolDisplay {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<String>,
     /// Ordered semantic content blocks rendered when expanding the tool output.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::deserialize_tolerant_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub blocks: Vec<DisplayBlock>,
 }
 
@@ -73,13 +84,19 @@ impl ToolDisplay {
         self
     }
 
-    /// Sanitizes single-line fields and clamps every block body to
+    /// Sanitizes single-line fields, caps block and field counts to
+    /// ([`MAX_DISPLAY_BLOCKS`], [`MAX_DISPLAY_FIELDS`]), and clamps every block body to
     /// ([`MAX_DISPLAY_LINES`], [`MAX_DISPLAY_BYTES`]).
     #[must_use]
     pub fn clamp(self) -> Self {
         let summary = self.summary.as_deref().and_then(sanitize_single_line);
         let preview = self.preview.as_deref().and_then(sanitize_single_line);
-        let blocks = self.blocks.into_iter().map(clamp_block).collect();
+        let blocks = self
+            .blocks
+            .into_iter()
+            .take(MAX_DISPLAY_BLOCKS)
+            .map(clamp_block)
+            .collect();
         Self {
             summary,
             preview,
@@ -538,6 +555,7 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
                     let value = sanitize_single_line(&field.value).unwrap_or_default();
                     Some(DisplayField { key, value })
                 })
+                .take(MAX_DISPLAY_FIELDS)
                 .collect();
             DisplayBlock::Fields {
                 title: title.as_deref().and_then(sanitize_single_line),
@@ -606,10 +624,10 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DisplayBlock, DisplayField, MAX_DIFF_TEXT_BYTES, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES,
-        MAX_SUMMARY_CHARS, ToolDisplay, extract_display_summary, lang_from_path,
-        sanitize_single_line, sanitize_single_line_checked, strip_ansi_and_controls_with,
-        truncate_display_text,
+        DisplayBlock, DisplayField, MAX_DIFF_TEXT_BYTES, MAX_DISPLAY_BLOCKS, MAX_DISPLAY_BYTES,
+        MAX_DISPLAY_FIELDS, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS, ToolDisplay,
+        extract_display_summary, lang_from_path, sanitize_single_line,
+        sanitize_single_line_checked, strip_ansi_and_controls_with, truncate_display_text,
     };
 
     #[test]
@@ -1252,5 +1270,82 @@ mod tests {
                 ..
             } if content == diff
         ));
+    }
+
+    #[test]
+    fn tool_display_clamp_caps_block_and_field_counts() {
+        let mut display = ToolDisplay::default();
+        for idx in 0..MAX_DISPLAY_BLOCKS + 10 {
+            display.blocks.push(DisplayBlock::Text {
+                title: None,
+                content: format!("block {idx}"),
+                is_error: false,
+                truncated: false,
+                omitted_lines: None,
+            });
+        }
+        let clamped_blocks = display.clamp();
+        assert_eq!(clamped_blocks.blocks.len(), MAX_DISPLAY_BLOCKS);
+        assert!(matches!(
+            &clamped_blocks.blocks[MAX_DISPLAY_BLOCKS - 1],
+            DisplayBlock::Text { content, .. } if content == &format!("block {}", MAX_DISPLAY_BLOCKS - 1)
+        ));
+
+        let fields = (0..MAX_DISPLAY_FIELDS + 10)
+            .map(|idx| DisplayField {
+                key: format!("k{idx}"),
+                value: format!("v{idx}"),
+            })
+            .collect();
+        let clamped_fields = ToolDisplay::default()
+            .with_block(DisplayBlock::Fields {
+                title: Some("Many".into()),
+                fields,
+            })
+            .clamp();
+        match &clamped_fields.blocks[0] {
+            DisplayBlock::Fields { fields, .. } => {
+                assert_eq!(fields.len(), MAX_DISPLAY_FIELDS);
+                assert_eq!(
+                    fields[MAX_DISPLAY_FIELDS - 1].key,
+                    format!("k{}", MAX_DISPLAY_FIELDS - 1)
+                );
+            }
+            other => panic!("expected Fields block, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tool_display_skips_unknown_block_variants_and_rejects_non_array_blocks() {
+        let parsed = ToolDisplay::from_value(json!({
+            "summary": "mixed",
+            "blocks": [
+                { "type": "text", "content": "before" },
+                { "type": "future_chart", "series": [1, 2, 3] },
+                { "type": "markdown", "content": "**after**" }
+            ]
+        }))
+        .expect("unknown DisplayBlock variants should be skipped");
+        assert_eq!(parsed.summary.as_deref(), Some("mixed"));
+        assert_eq!(
+            parsed.blocks,
+            vec![
+                DisplayBlock::Text {
+                    title: None,
+                    content: "before".into(),
+                    is_error: false,
+                    truncated: false,
+                    omitted_lines: None,
+                },
+                DisplayBlock::Markdown {
+                    title: None,
+                    content: "**after**".into(),
+                    truncated: false,
+                    omitted_lines: None,
+                },
+            ]
+        );
+
+        assert!(ToolDisplay::from_value(json!({ "blocks": "not-an-array" })).is_err());
     }
 }

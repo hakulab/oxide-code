@@ -65,6 +65,9 @@ pub struct TaskOutputParams {
     pub stream: TaskOutputStream,
     /// Incremental UTF-8 output chunk.
     pub chunk: String,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Terminal state reported by a `task/finished` notification.
@@ -94,6 +97,9 @@ pub struct TaskFinishedParams {
     /// Optional short summary of the task outcome.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Parameters for the `task/cancel` host request.
@@ -102,6 +108,9 @@ pub struct TaskFinishedParams {
 pub struct TaskCancelParams {
     /// Plugin-local identifier of the background task to cancel.
     pub task_id: String,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 /// Result returned by a plugin in response to `task/cancel`.

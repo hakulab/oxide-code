@@ -42,12 +42,14 @@ async fn workspace_host_callback_tracks_plugin_tasks_and_delivers_completions() 
         task_id: "bg-1".into(),
         stream: TaskOutputStream::Stdout,
         chunk: "test ok\n".into(),
+        session_id: None,
     };
     let finished = TaskFinishedParams {
         task_id: "bg-1".into(),
         state: TaskFinalState::Completed,
         exit_code: Some(0),
         summary: Some("all passed".into()),
+        session_id: None,
     };
 
     scoped
@@ -312,6 +314,7 @@ async fn per_session_mailbox_isolates_send_message_list_peers_and_task_completio
                 state: TaskFinalState::Completed,
                 exit_code: Some(0),
                 summary: None,
+                session_id: None,
             })
             .expect("serialize finished"),
         )

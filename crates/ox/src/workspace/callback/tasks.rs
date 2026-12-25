@@ -106,6 +106,7 @@ impl WorkspaceHostCallback {
                 state: TaskFinalState::Failed,
                 exit_code: None,
                 summary: Some(reason.to_owned()),
+                session_id: task.session_id.clone(),
             };
             if let Some(mailbox) = self.resolve_mailbox(task.session_id.as_deref()) {
                 deliver_task_completion(&mailbox, &plugin_name, Some(&task), &params);

@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ox_sys::sync::lock_unpoisoned;
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as TokioMutex, mpsc};
@@ -38,18 +39,19 @@ pub use ox_protocol::plugin::{
     FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
     HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
     HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
-    HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
-    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    HostSendMessageResult, InitializeParams, METHOD_SERVICE_RESTART, METHOD_TASK_CANCEL,
-    METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
-    NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest,
-    PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED,
-    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult,
-    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
-    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    HostCompleteResult, HostEmitHintResult, HostInvokeToolParams, HostInvokeToolResult,
+    HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostRequest,
+    HostSendMessageParams, HostSendMessageResult, InitializeParams, METHOD_SERVICE_RESTART,
+    METHOD_TASK_CANCEL, METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
+    METHOD_TASK_STARTED, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities,
+    PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
+    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
+    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
+    ServiceRestartResult, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
+    TaskDetachParams, TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
+    WireAttachmentSource, WireContentBlock, WireMessage, WireRole, negotiate_protocol,
 };
 
 pub use self::lifecycle::{
@@ -507,9 +509,9 @@ impl PluginClient {
     }
 
     /// Requests a custom conversation compaction summary via `compaction/compact`.
-    pub async fn compact(
+    pub async fn compact<M: Serialize>(
         &self,
-        params: &CompactionRpcParams,
+        params: &ox_protocol::plugin::CompactionRpcParams<M>,
     ) -> Result<CompactionRpcResult, PluginError> {
         let raw_params = serde_json::to_value(params)?;
         let result = self
@@ -522,6 +524,7 @@ impl PluginClient {
     pub async fn cancel_task(&self, task_id: &str) -> Result<TaskCancelResult, PluginError> {
         let params = serde_json::to_value(TaskCancelParams {
             task_id: task_id.to_owned(),
+            session_id: None,
         })?;
         let result = self
             .request(METHOD_TASK_CANCEL, params, CrashReplay::Forbid)

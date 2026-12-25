@@ -156,6 +156,9 @@ pub enum PluginServiceState {
     Degraded,
     /// Service failed to initialize or is unavailable.
     Failed,
+    /// Unrecognized health state emitted by a newer plugin.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Status entry for a single sub-service managed by a plugin.

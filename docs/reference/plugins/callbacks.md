@@ -67,7 +67,8 @@ Request:
       "environment": "staging"
     },
     // Optional (omitted when unset)
-    "reason": "Deploys build artifacts to staging"
+    "reason": "Deploys build artifacts to staging",
+    "session_id": "session-1" // routes to a specific session in multi-session hosts
   }
 }
 ```
@@ -96,7 +97,7 @@ Invokes another tool registered in the host tool registry after passing through 
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 103,
@@ -105,7 +106,9 @@ Request:
     "name": "read",
     "arguments": {
       "path": "Cargo.toml"
-    }
+    },
+    // Optional (omitted when unset)
+    "session_id": "session-1" // routes to a specific session in multi-session hosts
   }
 }
 ```
@@ -142,6 +145,7 @@ Request:
     "profile": "fast", // mutually exclusive with `model`
     "reasoning_effort": "low",
     "max_tokens": 512,
+    "session_id": "session-1", // routes to a specific session in multi-session hosts
     "timeout_ms": 15000
   }
 }
@@ -311,7 +315,9 @@ Notification:
   "params": {
     "task_id": "task-1",
     "stream": "stdout", // "stdout" or "stderr"
-    "chunk": "running 12 tests...\n"
+    "chunk": "running 12 tests...\n",
+    // Optional (omitted when unset)
+    "session_id": "session-1" // routes task updates to a specific session in multi-session hosts
   }
 }
 ```
@@ -331,7 +337,8 @@ Notification:
     "state": "completed", // "completed", "failed", or "cancelled"
     // Optional (omitted when unset)
     "exit_code": 0,
-    "summary": "All tests passed"
+    "summary": "All tests passed",
+    "session_id": "session-1" // routes completion notifications to a specific session in multi-session hosts
   }
 }
 ```

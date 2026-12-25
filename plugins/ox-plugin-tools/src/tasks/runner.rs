@@ -136,6 +136,7 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
         state: final_state,
         exit_code,
         summary: Some(notification_summary),
+        session_id: None,
     };
     emit_notification(
         notifications.as_ref(),
@@ -313,6 +314,7 @@ pub(super) fn emit_task_output(
         task_id: task_id.to_owned(),
         stream,
         chunk,
+        session_id: None,
     };
     emit_notification(notifications, METHOD_TASK_OUTPUT, &params);
 }

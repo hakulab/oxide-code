@@ -502,6 +502,7 @@ impl App {
                     PluginServiceState::AuthRequired => (NoticeSeverity::Warn, "auth required"),
                     PluginServiceState::Degraded => (NoticeSeverity::Warn, "degraded"),
                     PluginServiceState::Failed => (NoticeSeverity::Error, "failed"),
+                    PluginServiceState::Unknown => (NoticeSeverity::Warn, "unknown"),
                 };
                 let key = format!(
                     "{PLUGIN_SERVICE_NOTICE_PREFIX}{}.{}",

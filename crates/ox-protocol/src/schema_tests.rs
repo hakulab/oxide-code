@@ -8,27 +8,28 @@ use serde_json::{Value, json};
 
 use crate::display::{DisplayBlock, DisplayField, ToolDisplay};
 use crate::plugin::{
-    AttachmentConvertParams, AttachmentConvertResult, CommandInvokeParams, CommandListResult,
-    CompactionRpcParams, CompactionRpcResult, FileChangeSnapshot, HookErrorPolicy, HookEvent,
-    HookInput, HookSpecificOutput, HookUsage, HostAskPermissionParams, HostAskPermissionResult,
-    HostCapabilities, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
-    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
-    HostSendMessageParams, HostSendMessageResult, InitializeParams, InputModality,
-    NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PermissionDecision, PluginCapabilities,
-    PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
-    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection, PromptSectionsParams,
-    PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    AttachmentConvertParams, AttachmentConvertResult, CancelRequestParams, CommandInvokeParams,
+    CommandListResult, CompactionRpcParams, CompactionRpcResult, FileChangeSnapshot,
+    HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, HostAskPermissionParams,
+    HostAskPermissionResult, HostCapabilities, HostCompleteParams, HostCompleteResult,
+    HostEmitHintResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
+    HostListPeersResult, HostLogLevel, HostLogParams, HostSendMessageParams, HostSendMessageResult,
+    InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
+    PermissionDecision, PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext,
+    PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
+    PluginHookSubscription, PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection,
+    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
+    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
     SessionContextSnapshot, SessionMode, TaskCancelParams, TaskCancelResult, TaskDetachParams,
     TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource,
+    WireContentBlock, WireMessage, WireRole, negotiate_protocol,
 };
-use crate::sandbox::SandboxSpec;
+use crate::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use crate::tui::{
     AnsiPalette, ContextInput, GlyphsInput, HitRegionAction, ModelInput, PluginThemeInput,
     PluginViewPayload, RenderContextInput, StatusLineInput, StatusLineOutput, SurfaceHitRegion,
-    ThemeInput, ThemeStyle, ViewFilter, ViewTab,
+    ThemeInput, ThemeStyle, TranscriptViewHintsInput, TranscriptViewMode, ViewFilter, ViewTab,
 };
 
 #[test]
@@ -390,6 +391,7 @@ fn current_v1_wire_schema() -> Value {
 
     insert_schema::<AttachmentConvertParams>(&mut schemas, "AttachmentConvertParams");
     insert_schema::<AttachmentConvertResult>(&mut schemas, "AttachmentConvertResult");
+    insert_schema::<CancelRequestParams>(&mut schemas, "CancelRequestParams");
     insert_schema::<CommandInvokeParams>(&mut schemas, "CommandInvokeParams");
     insert_schema::<CommandListResult>(&mut schemas, "CommandListResult");
     insert_schema::<CompactionRpcParams>(&mut schemas, "CompactionRpcParams");
@@ -405,6 +407,7 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<HostCapabilities>(&mut schemas, "HostCapabilities");
     insert_schema::<HostCompleteParams>(&mut schemas, "HostCompleteParams");
     insert_schema::<HostCompleteResult>(&mut schemas, "HostCompleteResult");
+    insert_schema::<HostEmitHintResult>(&mut schemas, "HostEmitHintResult");
     insert_schema::<HostInvokeToolParams>(&mut schemas, "HostInvokeToolParams");
     insert_schema::<HostInvokeToolResult>(&mut schemas, "HostInvokeToolResult");
     insert_schema::<HostListPeersParams>(&mut schemas, "HostListPeersParams");
@@ -451,11 +454,16 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<ToolCallParams>(&mut schemas, "ToolCallParams");
     insert_schema::<ToolCallResult>(&mut schemas, "ToolCallResult");
     insert_schema::<ToolDefinition>(&mut schemas, "ToolDefinition");
+    insert_schema::<WireAttachmentSource>(&mut schemas, "WireAttachmentSource");
+    insert_schema::<WireContentBlock>(&mut schemas, "WireContentBlock");
+    insert_schema::<WireMessage>(&mut schemas, "WireMessage");
+    insert_schema::<WireRole>(&mut schemas, "WireRole");
 
     insert_schema::<DisplayBlock>(&mut schemas, "DisplayBlock");
     insert_schema::<DisplayField>(&mut schemas, "DisplayField");
     insert_schema::<ToolDisplay>(&mut schemas, "ToolDisplay");
 
+    insert_schema::<LinuxSandboxBackend>(&mut schemas, "LinuxSandboxBackend");
     insert_schema::<SandboxSpec>(&mut schemas, "SandboxSpec");
 
     insert_schema::<AnsiPalette>(&mut schemas, "AnsiPalette");
@@ -471,6 +479,8 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<SurfaceHitRegion>(&mut schemas, "SurfaceHitRegion");
     insert_schema::<ThemeInput>(&mut schemas, "ThemeInput");
     insert_schema::<ThemeStyle>(&mut schemas, "ThemeStyle");
+    insert_schema::<TranscriptViewHintsInput>(&mut schemas, "TranscriptViewHintsInput");
+    insert_schema::<TranscriptViewMode>(&mut schemas, "TranscriptViewMode");
     insert_schema::<ViewFilter>(&mut schemas, "ViewFilter");
     insert_schema::<ViewTab>(&mut schemas, "ViewTab");
 

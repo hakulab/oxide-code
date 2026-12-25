@@ -913,21 +913,26 @@ fn plugin_task_events_track_elapsed_live_summary_shell_preview_and_disable_messa
     assert_eq!(task.live_summary().as_deref(), Some("Run test suite"));
     assert_eq!(task.elapsed(t1), Duration::from_secs(14));
 
+    let push_output = |app: &mut crate::App, stream, chunk: String| {
+        app.apply_plugin_task_event_at(
+            PluginTaskEvent::Output {
+                plugin_name: "tools".into(),
+                params: TaskOutputParams {
+                    task_id: "bg-1".into(),
+                    stream,
+                    chunk,
+                    session_id: None,
+                },
+            },
+            t1,
+        );
+    };
+
     let osc_chunk = concat!(
         "compiling...\n\x1b]0;build title\x07\x1b[32m",
         "running 42 tests \x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\\x1b[0m\n\n"
     );
-    app.apply_plugin_task_event_at(
-        PluginTaskEvent::Output {
-            plugin_name: "tools".into(),
-            params: TaskOutputParams {
-                task_id: "bg-1".into(),
-                stream: TaskOutputStream::Stdout,
-                chunk: osc_chunk.into(),
-            },
-        },
-        t1,
-    );
+    push_output(&mut app, TaskOutputStream::Stdout, osc_chunk.into());
     assert_eq!(
         app.background_tasks()[0].live_summary().as_deref(),
         Some("running 42 tests docs")
@@ -950,16 +955,10 @@ fn plugin_task_events_track_elapsed_live_summary_shell_preview_and_disable_messa
         }))
     );
 
-    app.apply_plugin_task_event_at(
-        PluginTaskEvent::Output {
-            plugin_name: "tools".into(),
-            params: TaskOutputParams {
-                task_id: "bg-1".into(),
-                stream: TaskOutputStream::Stderr,
-                chunk: "x".repeat(MAX_TASK_PREVIEW_BYTES + 4096),
-            },
-        },
-        t1,
+    push_output(
+        &mut app,
+        TaskOutputStream::Stderr,
+        "x".repeat(MAX_TASK_PREVIEW_BYTES + 4096),
     );
     assert!(app.background_tasks()[0].preview_bytes() <= MAX_TASK_PREVIEW_BYTES);
 
@@ -971,6 +970,7 @@ fn plugin_task_events_track_elapsed_live_summary_shell_preview_and_disable_messa
                 state: TaskFinalState::Completed,
                 exit_code: Some(0),
                 summary: Some("42 passed".into()),
+                session_id: None,
             },
         },
         t1,

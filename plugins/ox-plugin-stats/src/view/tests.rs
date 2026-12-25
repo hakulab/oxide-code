@@ -35,7 +35,7 @@ fn strip_ansi(input: &str) -> String {
 }
 
 fn tab_plain(view: &StatsView, tab_idx: usize) -> String {
-    view.tabs[tab_idx]
+    view.tabs.as_deref().expect("stats view tabs")[tab_idx]
         .lines
         .iter()
         .map(|l| strip_ansi(l))
@@ -182,7 +182,7 @@ fn build_stats_view_emits_four_tabs_and_all_four_timeframe_filters() {
     assert_eq!(view.active_filter.as_deref(), Some("30d"));
     let filter_ids: Vec<&str> = view.filters.iter().map(|f| f.id.as_str()).collect();
     assert_eq!(filter_ids, vec!["24h", "7d", "30d", "all"]);
-    assert_eq!(view.tabs.len(), 4);
+    assert_eq!(view.tabs.as_deref().expect("stats view tabs").len(), 4);
 
     let overview = tab_plain(&view, 0);
     assert!(overview.contains("Sessions"));
@@ -254,12 +254,13 @@ fn ascii_mode_emits_zero_unicode_middle_dots_across_all_tabs() {
         theme: StatsTheme::default(),
     };
     let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ascii_ctx);
-    for idx in 0..view.tabs.len() {
+    let tabs = view.tabs.as_deref().expect("stats view tabs");
+    for (idx, tab) in tabs.iter().enumerate() {
         let plain = tab_plain(&view, idx);
         assert!(
             !plain.contains('·'),
             "tab `{}` emitted Unicode middle dot in ASCII mode:\n{plain}",
-            view.tabs[idx].label
+            tab.label
         );
     }
     let context = tab_plain(&view, 3);
@@ -1037,8 +1038,9 @@ fn build_stats_view_never_overflows_viewport_width_including_narrow_widths() {
             theme: StatsTheme::default(),
         };
         let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx);
-        assert_eq!(view.tabs.len(), 4);
-        for tab in &view.tabs {
+        let tabs = view.tabs.as_deref().expect("stats view tabs");
+        assert_eq!(tabs.len(), 4);
+        for tab in tabs {
             for (row_idx, line) in tab.lines.iter().enumerate() {
                 let plain = strip_ansi(line);
                 assert!(
@@ -1090,6 +1092,8 @@ fn tools_footer_weights_averages_by_non_null_sample_counts() {
     let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
     let tools_tab = view
         .tabs
+        .as_deref()
+        .expect("stats view tabs")
         .iter()
         .find(|t| t.id.as_deref() == Some("tools"))
         .expect("tools tab");

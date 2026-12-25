@@ -505,6 +505,7 @@ fn format_service_status_bullet(status: &PluginServiceStatus) -> String {
             None => format!("`{}`: failed", status.name),
         },
         PluginServiceState::Degraded => format!("`{}`: degraded", status.name),
+        PluginServiceState::Unknown => format!("`{}`: unknown", status.name),
     }
 }
 
@@ -530,6 +531,9 @@ fn format_single_reconnect_summary(status: &PluginServiceStatus) -> String {
         },
         PluginServiceState::Degraded => {
             format!("Reconnected MCP server `{}`: degraded.", status.name)
+        }
+        PluginServiceState::Unknown => {
+            format!("Reconnected MCP server `{}`: unknown.", status.name)
         }
     }
 }

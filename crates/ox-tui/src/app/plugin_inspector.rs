@@ -190,6 +190,10 @@ impl App {
                     InspectorStatus::Error,
                     format_service_detail(service, "failed"),
                 ),
+                PluginServiceState::Unknown => (
+                    InspectorStatus::Warn,
+                    format_service_detail(service, "unknown"),
+                ),
             }
         };
 

@@ -2096,6 +2096,7 @@ version = "0.3.0-alpha.3"
 dependencies = [
  "indoc",
  "rustix",
+ "schemars",
  "serde",
  "serde_json",
  "tempfile",

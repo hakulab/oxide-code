@@ -299,7 +299,7 @@ fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_theme_colors(
     for (color, expected) in [
         (Color::Cyan, Some("cyan")),
         (Color::Rgb(0x12, 0x34, 0x56), Some("#123456")),
-        (Color::Indexed(42), None),
+        (Color::Indexed(42), Some("42")),
     ] {
         let style =
             theme_style_from_style(Style::default().fg(color).remove_modifier(Modifier::BOLD));

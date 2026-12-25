@@ -11,14 +11,154 @@ const DEFAULT_STATUS_SEPARATOR: &str = " · ";
 /// Maximum number of clickable hit regions accepted per rendered plugin surface.
 pub const MAX_HIT_REGIONS: usize = 64;
 
+/// Canonical terminal color parsed from a wire color string (`#RRGGBB`, ANSI color name,
+/// `"reset"`, or 256-color palette index `"0"`..`"255"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WireColor {
+    /// Reset foreground or background to the terminal default (`"reset"`).
+    Reset,
+    /// ANSI color 0 (SGR 30 / 40).
+    Black,
+    /// ANSI color 1 (SGR 31 / 41).
+    Red,
+    /// ANSI color 2 (SGR 32 / 42).
+    Green,
+    /// ANSI color 3 (SGR 33 / 43).
+    Yellow,
+    /// ANSI color 4 (SGR 34 / 44).
+    Blue,
+    /// ANSI color 5 (SGR 35 / 45).
+    Magenta,
+    /// ANSI color 6 (SGR 36 / 46).
+    Cyan,
+    /// ANSI color 7 (SGR 37 / 47, serialized as `"gray"`).
+    Gray,
+    /// ANSI color 8 (SGR 90 / 100, serialized as `"dark_gray"`).
+    DarkGray,
+    /// ANSI color 9 (SGR 91 / 101, serialized as `"light_red"`).
+    LightRed,
+    /// ANSI color 10 (SGR 92 / 102, serialized as `"light_green"`).
+    LightGreen,
+    /// ANSI color 11 (SGR 93 / 103, serialized as `"light_yellow"`).
+    LightYellow,
+    /// ANSI color 12 (SGR 94 / 104, serialized as `"light_blue"`).
+    LightBlue,
+    /// ANSI color 13 (SGR 95 / 105, serialized as `"light_magenta"`).
+    LightMagenta,
+    /// ANSI color 14 (SGR 96 / 106, serialized as `"light_cyan"`).
+    LightCyan,
+    /// ANSI color 15 (SGR 97 / 107, serialized as `"white"`).
+    White,
+    /// 256-color palette index (`0..=255`).
+    Indexed(u8),
+    /// 24-bit true-color RGB triple (`#RRGGBB`).
+    Rgb(u8, u8, u8),
+}
+
+impl WireColor {
+    /// Formats this color as an ANSI SGR parameter sequence (without leading `\x1b[` or trailing
+    /// `m`).
+    #[must_use]
+    pub fn to_sgr(self, is_bg: bool) -> String {
+        match self {
+            Self::Rgb(r, g, b) => {
+                let prefix = if is_bg { 48 } else { 38 };
+                format!("{prefix};2;{r};{g};{b}")
+            }
+            Self::Indexed(idx) => {
+                let prefix = if is_bg { 48 } else { 38 };
+                format!("{prefix};5;{idx}")
+            }
+            other => {
+                let base: u8 = match other {
+                    Self::Black => 30,
+                    Self::Red => 31,
+                    Self::Green => 32,
+                    Self::Yellow => 33,
+                    Self::Blue => 34,
+                    Self::Magenta => 35,
+                    Self::Cyan => 36,
+                    Self::Gray => 37,
+                    Self::Reset => 39,
+                    Self::DarkGray => 90,
+                    Self::LightRed => 91,
+                    Self::LightGreen => 92,
+                    Self::LightYellow => 93,
+                    Self::LightBlue => 94,
+                    Self::LightMagenta => 95,
+                    Self::LightCyan => 96,
+                    Self::White => 97,
+                    Self::Indexed(_) | Self::Rgb(_, _, _) => unreachable!(),
+                };
+                let code = base + if is_bg { 10 } else { 0 };
+                code.to_string()
+            }
+        }
+    }
+}
+
+/// Parses a wire color string into a [`WireColor`].
+///
+/// Accepts `#RRGGBB` hex colors, named ANSI colors (including `light_*`, `bright_*`, and
+/// hyphenated aliases), `"reset"`, and 256-color palette indices (`"0"`..`"255"`), trimming
+/// surrounding whitespace.
+#[must_use]
+pub fn parse_wire_color(raw: &str) -> Option<WireColor> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        if hex.len() != 6 || !hex.is_ascii() {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        return Some(WireColor::Rgb(r, g, b));
+    }
+
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.parse::<u8>().ok().map(WireColor::Indexed);
+    }
+
+    let color = match trimmed.to_ascii_lowercase().as_str() {
+        "reset" => WireColor::Reset,
+        "black" => WireColor::Black,
+        "red" => WireColor::Red,
+        "green" => WireColor::Green,
+        "yellow" => WireColor::Yellow,
+        "blue" => WireColor::Blue,
+        "magenta" => WireColor::Magenta,
+        "cyan" => WireColor::Cyan,
+        "gray" | "grey" => WireColor::Gray,
+        "dark_gray" | "dark-gray" | "darkgray" | "dark_grey" | "dark-grey" | "darkgrey"
+        | "bright_black" | "bright-black" => WireColor::DarkGray,
+        "light_red" | "light-red" | "bright_red" | "bright-red" => WireColor::LightRed,
+        "light_green" | "light-green" | "bright_green" | "bright-green" => WireColor::LightGreen,
+        "light_yellow" | "light-yellow" | "bright_yellow" | "bright-yellow" => {
+            WireColor::LightYellow
+        }
+        "light_blue" | "light-blue" | "bright_blue" | "bright-blue" => WireColor::LightBlue,
+        "light_magenta" | "light-magenta" | "bright_magenta" | "bright-magenta" => {
+            WireColor::LightMagenta
+        }
+        "light_cyan" | "light-cyan" | "bright_cyan" | "bright-cyan" => WireColor::LightCyan,
+        "white" | "bright_white" | "bright-white" => WireColor::White,
+        _ => return None,
+    };
+    Some(color)
+}
+
 /// Serializable style slot passed to plugins in render and statusline contexts.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ThemeStyle {
-    /// Foreground color (`#RRGGBB` hex or ANSI color name).
+    /// Foreground color (`#RRGGBB` hex, ANSI color name, `"reset"`, or `"0"`..`"255"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fg: Option<String>,
-    /// Background color (`#RRGGBB` hex or ANSI color name).
+    /// Background color (`#RRGGBB` hex, ANSI color name, `"reset"`, or `"0"`..`"255"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bg: Option<String>,
     /// Bold text modifier.
@@ -482,7 +622,11 @@ pub struct StatusLineOutput {
     /// ANSI SGR-styled lines to render in the status bar.
     pub lines: Vec<String>,
     /// Optional clickable regions in 0-based statusline-local cell coordinates.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::deserialize_tolerant_vec",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub regions: Vec<SurfaceHitRegion>,
 }
 
@@ -503,39 +647,7 @@ const fn default_region_height() -> u16 {
 }
 
 fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
-    if let Some(hex) = color.strip_prefix('#')
-        && hex.len() == 6
-        && hex.is_ascii()
-    {
-        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-        let prefix = if is_bg { 48 } else { 38 };
-        return Some(format!("{prefix};2;{r};{g};{b}"));
-    }
-
-    let base: u8 = match color {
-        "black" => 30,
-        "red" => 31,
-        "green" => 32,
-        "yellow" => 33,
-        "blue" => 34,
-        "magenta" => 35,
-        "cyan" => 36,
-        "gray" => 37,
-        "reset" => 39,
-        "dark_gray" => 90,
-        "light_red" => 91,
-        "light_green" => 92,
-        "light_yellow" => 93,
-        "light_blue" => 94,
-        "light_magenta" => 95,
-        "light_cyan" => 96,
-        "white" => 97,
-        _ => return None,
-    };
-    let code = base + if is_bg { 10 } else { 0 };
-    Some(code.to_string())
+    parse_wire_color(color).map(|parsed| parsed.to_sgr(is_bg))
 }
 
 #[cfg(test)]
@@ -544,12 +656,46 @@ mod tests {
 
     use super::{
         ContextInput, GlyphsInput, HitRegionAction, ModelInput, StatusLineInput, StatusLineOutput,
-        SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode,
+        SurfaceHitRegion, ThemeInput, ThemeStyle, TranscriptViewMode, WireColor, parse_wire_color,
     };
     use crate::plugin::SessionMode;
 
     #[test]
-    fn theme_style_to_ansi_sgr_formats_rgb_named_reset_and_modifiers() {
+    fn parse_wire_color_handles_hex_named_reset_indexed_and_invalid() {
+        let cases = [
+            ("#89b4fa", Some(WireColor::Rgb(137, 180, 250))),
+            ("  #1E1E2E ", Some(WireColor::Rgb(30, 30, 46))),
+            ("black", Some(WireColor::Black)),
+            ("gray", Some(WireColor::Gray)),
+            ("grey", Some(WireColor::Gray)),
+            ("dark_gray", Some(WireColor::DarkGray)),
+            ("dark-gray", Some(WireColor::DarkGray)),
+            ("bright_black", Some(WireColor::DarkGray)),
+            ("light_cyan", Some(WireColor::LightCyan)),
+            ("bright_cyan", Some(WireColor::LightCyan)),
+            ("white", Some(WireColor::White)),
+            ("bright_white", Some(WireColor::White)),
+            ("reset", Some(WireColor::Reset)),
+            ("0", Some(WireColor::Indexed(0))),
+            ("208", Some(WireColor::Indexed(208))),
+            ("255", Some(WireColor::Indexed(255))),
+            ("256", None),
+            ("+5", None),
+            ("-1", None),
+            ("", None),
+            ("   ", None),
+            ("#12345", None),
+            ("#a\u{00e9}a\u{00e9}", None),
+            ("chartreuse", None),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(parse_wire_color(raw), expected, "raw `{raw}`");
+        }
+    }
+
+    #[test]
+    fn theme_style_to_ansi_sgr_formats_rgb_indexed_named_reset_and_modifiers() {
         let rgb_bold = ThemeStyle {
             fg: Some("#89b4fa".into()),
             bg: Some("#1e1e2e".into()),
@@ -562,8 +708,15 @@ mod tests {
             "\x1b[1;3;38;2;137;180;250;48;2;30;30;46m"
         );
 
+        let indexed = ThemeStyle {
+            fg: Some("208".into()),
+            bg: Some("235".into()),
+            ..ThemeStyle::default()
+        };
+        assert_eq!(indexed.to_ansi_sgr(), "\x1b[38;5;208;48;5;235m");
+
         let named = ThemeStyle {
-            fg: Some("light_cyan".into()),
+            fg: Some("bright_cyan".into()),
             bg: Some("reset".into()),
             dim: Some(true),
             underlined: Some(true),
@@ -622,6 +775,33 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&parsed).expect("serialize with regions"))
                 .expect("roundtrip");
         assert_eq!(roundtrip, parsed);
+
+        let tolerant: StatusLineOutput = serde_json::from_value(json!({
+            "lines": ["model 21%"],
+            "regions": [
+                {
+                    "row": 0,
+                    "col": 0,
+                    "width": 5,
+                    "action": { "type": "future_popover", "id": "details" }
+                },
+                {
+                    "row": 0,
+                    "col": 6,
+                    "width": 3,
+                    "action": { "type": "slash_command", "command": "/context" }
+                }
+            ]
+        }))
+        .expect("unknown HitRegionAction variants should be skipped");
+        assert_eq!(tolerant.regions, parsed.regions);
+        assert!(
+            serde_json::from_value::<StatusLineOutput>(json!({
+                "lines": ["ok"],
+                "regions": "not-an-array"
+            }))
+            .is_err()
+        );
     }
 
     #[test]
