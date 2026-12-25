@@ -22,8 +22,8 @@ use self::theme::{Breakpoint, DrawCtx, ViewGlyphs, fg_only};
 pub use self::theme::{RenderContext, StatsTheme};
 use crate::db::{CostCoverage, StatsRange, StatsReport, ToolUsageSummary, UsageSummary};
 use crate::format::{
-    EMPTY_METRIC, format_bytes, format_calls, format_cost_usd, format_days, format_duration_ms,
-    format_opt, format_pct, format_tokens, format_tps, format_tps_value, format_turns,
+    format_bytes, format_calls, format_cost_coverage, format_days, format_duration_ms, format_opt,
+    format_pct, format_tokens, format_tps, format_tps_value, format_turns,
 };
 use crate::metrics::summarize_tools;
 
@@ -112,11 +112,12 @@ fn build_overview_tab(
         if report.heatmap.is_empty() {
             lines.extend(render_table_lines(&highlights, width, ctx));
         } else if ctx.breakpoint == Breakpoint::Wide {
+            let (_, sep_w) = wide_vertical_divider(ctx);
             lines.extend(render_heatmap_and_table(
                 &report.heatmap,
                 &highlights,
                 width,
-                wide_kpi_center_split_x(width, 3),
+                wide_kpi_center_split_x(width, sep_w),
                 ctx,
             ));
         } else {
@@ -330,37 +331,31 @@ fn build_kpi_items(usage: &UsageSummary, sep: &str) -> Vec<KpiItem> {
         (None, Some(t)) => Some(format!("TTFT {}", format_duration_ms(t))),
         (None, None) => None,
     };
-    let fourth = match usage.cost_coverage() {
+    let cov = usage.cost_coverage();
+    let fourth = match cov {
         CostCoverage::None | CostCoverage::Partial { cost_micros: 0, .. } => (
             "Output TPS",
             format_opt(usage.output_tps, format_tps),
             latency,
         ),
-        CostCoverage::Partial {
-            cost_micros,
-            priced_turns,
-            total_turns,
-        } => {
-            let mut parts = vec![format!("{priced_turns}/{total_turns} priced")];
+        CostCoverage::Partial { .. } | CostCoverage::Complete(_) => {
+            let mut parts = Vec::new();
+            if let CostCoverage::Partial {
+                priced_turns,
+                total_turns,
+                ..
+            } = cov
+            {
+                parts.push(format!("{priced_turns}/{total_turns} priced"));
+            }
             if let Some(tps) = usage.output_tps {
                 parts.push(format_tps(tps));
             }
             if let Some(lat) = latency {
                 parts.push(lat);
             }
-            (
-                "Est. Cost",
-                format!("~{}", format_cost_usd(cost_micros)),
-                Some(parts.join(sep)),
-            )
-        }
-        CostCoverage::Complete(cost_micros) => {
-            let detail = match (usage.output_tps, latency) {
-                (Some(tps), Some(lat)) => Some(format!("{}{sep}{lat}", format_tps(tps))),
-                (Some(tps), None) => Some(format_tps(tps)),
-                (None, lat) => lat,
-            };
-            ("Est. Cost", format_cost_usd(cost_micros), detail)
+            let detail = (!parts.is_empty()).then(|| parts.join(sep));
+            ("Est. Cost", format_cost_coverage(cov), detail)
         }
     };
 
@@ -380,19 +375,6 @@ fn build_kpi_items(usage: &UsageSummary, sep: &str) -> Vec<KpiItem> {
     ]
 }
 
-pub(super) fn wide_kpi_center_split_x(width: u16, sep_w: u16) -> u16 {
-    let constraints = [
-        Constraint::Fill(1),
-        Constraint::Length(sep_w),
-        Constraint::Fill(1),
-        Constraint::Length(sep_w),
-        Constraint::Fill(1),
-        Constraint::Length(sep_w),
-        Constraint::Fill(1),
-    ];
-    Layout::horizontal(constraints).split(Rect::new(0, 0, width, 1))[3].x
-}
-
 fn render_kpi_strip(items: &[KpiItem], width: u16, ctx: DrawCtx) -> Vec<String> {
     if items.is_empty() || width == 0 {
         return Vec::new();
@@ -404,12 +386,13 @@ fn render_kpi_strip(items: &[KpiItem], width: u16, ctx: DrawCtx) -> Vec<String> 
             Breakpoint::Narrow => 2,
         })
         .max(1);
-    let sep = if ctx.breakpoint == Breakpoint::Wide {
-        format!(" {} ", ctx.glyphs.rule_v)
+    let (sep, sep_w) = if ctx.breakpoint == Breakpoint::Wide {
+        wide_vertical_divider(ctx)
     } else {
-        format!("{} ", ctx.glyphs.rule_v)
+        let sep = format!("{} ", ctx.glyphs.rule_v);
+        let sep_w = u16::try_from(sep.width()).unwrap_or(2);
+        (sep, sep_w)
     };
-    let sep_w = u16::try_from(sep.width()).unwrap_or(2);
     let total_h: u16 = items
         .chunks(cols)
         .enumerate()
@@ -461,6 +444,25 @@ fn render_kpi_strip(items: &[KpiItem], width: u16, ctx: DrawCtx) -> Vec<String> 
             row_y = row_y.saturating_add(row_h);
         }
     })
+}
+
+fn wide_kpi_center_split_x(width: u16, sep_w: u16) -> u16 {
+    let constraints = [
+        Constraint::Fill(1),
+        Constraint::Length(sep_w),
+        Constraint::Fill(1),
+        Constraint::Length(sep_w),
+        Constraint::Fill(1),
+        Constraint::Length(sep_w),
+        Constraint::Fill(1),
+    ];
+    Layout::horizontal(constraints).split(Rect::new(0, 0, width, 1))[3].x
+}
+
+fn wide_vertical_divider(ctx: DrawCtx) -> (String, u16) {
+    let sep = format!(" {} ", ctx.glyphs.rule_v);
+    let width = u16::try_from(sep.width()).unwrap_or(3);
+    (sep, width)
 }
 
 fn render_bar_list(title: &str, items: &[BarItem], width: u16, ctx: DrawCtx) -> Vec<String> {
@@ -628,16 +630,6 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
         row_swatches: Vec::new(),
         footer: None,
         post_footer_rows: Vec::new(),
-    }
-}
-
-fn format_cost_coverage(cov: CostCoverage) -> String {
-    match cov {
-        CostCoverage::Complete(cost_micros) => format_cost_usd(cost_micros),
-        CostCoverage::Partial { cost_micros: 0, .. } | CostCoverage::None => {
-            EMPTY_METRIC.to_owned()
-        }
-        CostCoverage::Partial { cost_micros, .. } => format!("~{}", format_cost_usd(cost_micros)),
     }
 }
 

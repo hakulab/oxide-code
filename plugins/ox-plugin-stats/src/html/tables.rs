@@ -2,9 +2,9 @@
 
 use maud::{Html, html};
 
-use crate::db::{ModelUsageSummary, ToolUsageSummary, UsageSummary};
+use crate::db::{CostCoverage, ModelUsageSummary, ToolUsageSummary, UsageSummary};
 use crate::format::{
-    format_bytes, format_cost_usd, format_duration_ms, format_int, format_opt, format_pct,
+    format_bytes, format_cost_coverage, format_duration_ms, format_int, format_opt, format_pct,
     format_tokens, format_tps,
 };
 use crate::metrics::{i64_to_f64, summarize_tools};
@@ -169,7 +169,7 @@ pub(super) fn render_models_table(usage: &UsageSummary) -> Html {
                 opt_f64_cell(model.avg_duration_ms, format_duration_ms),
                 opt_f64_cell(model.avg_ttft_ms, format_duration_ms),
                 opt_f64_cell(model.output_tps, format_tps),
-                opt_i64_cell(model.cost_micros, format_cost_usd),
+                cost_coverage_cell(model.cost_coverage()),
             ]
         })
         .collect();
@@ -184,7 +184,7 @@ pub(super) fn render_models_table(usage: &UsageSummary) -> Html {
         format_opt(usage.avg_duration_ms, format_duration_ms),
         format_opt(usage.avg_ttft_ms, format_duration_ms),
         format_opt(usage.output_tps, format_tps),
-        format_opt(usage.cost_micros, format_cost_usd),
+        format_cost_coverage(usage.cost_coverage()),
     ];
 
     render_sortable_table(&SortableTable {
@@ -381,6 +381,20 @@ fn opt_i64_cell(value: Option<i64>, format: fn(i64) -> String) -> SortableCell {
     SortableCell {
         display: format_opt(value, format),
         sort_value: value.map(|v| v.to_string()),
+        mono: false,
+    }
+}
+
+fn cost_coverage_cell(coverage: CostCoverage) -> SortableCell {
+    let sort_value = match coverage {
+        CostCoverage::None | CostCoverage::Partial { cost_micros: 0, .. } => None,
+        CostCoverage::Partial { cost_micros, .. } | CostCoverage::Complete(cost_micros) => {
+            Some(cost_micros.to_string())
+        }
+    };
+    SortableCell {
+        display: format_cost_coverage(coverage),
+        sort_value,
         mono: false,
     }
 }

@@ -321,29 +321,8 @@ pub enum CostCoverage {
         /// Total number of recorded turns.
         total_turns: u64,
     },
-    /// Every recorded turn had a recorded cost.
+    /// Every recorded turn had a recorded cost, with the total in microdollars.
     Complete(i64),
-}
-
-fn resolve_cost_coverage(
-    cost_micros: Option<i64>,
-    priced_turns: u64,
-    total_turns: u64,
-) -> CostCoverage {
-    let Some(cost_micros) = cost_micros else {
-        return CostCoverage::None;
-    };
-    if priced_turns == 0 {
-        CostCoverage::None
-    } else if priced_turns < total_turns {
-        CostCoverage::Partial {
-            cost_micros,
-            priced_turns,
-            total_turns,
-        }
-    } else {
-        CostCoverage::Complete(cost_micros)
-    }
 }
 
 /// Aggregated usage statistics for a single model.
@@ -439,6 +418,27 @@ impl UsageSummary {
     /// Returns whether recorded costs cover none, part, or all of the window's turns.
     pub fn cost_coverage(&self) -> CostCoverage {
         resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
+    }
+}
+
+fn resolve_cost_coverage(
+    cost_micros: Option<i64>,
+    priced_turns: u64,
+    total_turns: u64,
+) -> CostCoverage {
+    let Some(cost_micros) = cost_micros else {
+        return CostCoverage::None;
+    };
+    if priced_turns == 0 {
+        CostCoverage::None
+    } else if priced_turns < total_turns {
+        CostCoverage::Partial {
+            cost_micros,
+            priced_turns,
+            total_turns,
+        }
+    } else {
+        CostCoverage::Complete(cost_micros)
     }
 }
 

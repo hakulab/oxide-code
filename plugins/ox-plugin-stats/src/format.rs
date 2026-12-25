@@ -3,7 +3,7 @@
 use jiff::Timestamp;
 use jiff::tz::Offset;
 
-use crate::db::{compute_cache_hit_pct, u64_to_f64};
+use crate::db::{CostCoverage, compute_cache_hit_pct, u64_to_f64};
 
 pub(crate) const EMPTY_METRIC: &str = "--";
 
@@ -46,6 +46,16 @@ pub(crate) fn format_cost_usd(cost_micros: i64) -> String {
     let dollars = scaled / 10_000;
     let frac = scaled % 10_000;
     format!("{sign}${dollars}.{frac:04}")
+}
+
+pub(crate) fn format_cost_coverage(cov: CostCoverage) -> String {
+    match cov {
+        CostCoverage::None | CostCoverage::Partial { cost_micros: 0, .. } => {
+            EMPTY_METRIC.to_owned()
+        }
+        CostCoverage::Partial { cost_micros, .. } => format!("~{}", format_cost_usd(cost_micros)),
+        CostCoverage::Complete(cost_micros) => format_cost_usd(cost_micros),
+    }
 }
 
 pub(crate) fn format_pct(pct: f64) -> String {
@@ -101,26 +111,22 @@ pub(crate) fn format_cache_hit(
 }
 
 pub(crate) fn format_days(days: u64) -> String {
-    if days == 1 {
-        "1 day".to_owned()
-    } else {
-        format!("{days} days")
-    }
+    format_count(days, "day", "days")
 }
 
 pub(crate) fn format_calls(calls: u64) -> String {
-    if calls == 1 {
-        "1 call".to_owned()
-    } else {
-        format!("{calls} calls")
-    }
+    format_count(calls, "call", "calls")
 }
 
 pub(crate) fn format_turns(turns: u64) -> String {
-    if turns == 1 {
-        "1 turn".to_owned()
+    format_count(turns, "turn", "turns")
+}
+
+fn format_count(count: u64, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
     } else {
-        format!("{turns} turns")
+        format!("{count} {plural}")
     }
 }
 
@@ -158,10 +164,11 @@ fn timestamp_to_datetime(now_ms: i64) -> jiff::civil::DateTime {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_bytes, format_calls, format_cost_usd, format_days, format_display_timestamp,
-        format_duration_ms, format_filename_timestamp, format_int, format_opt, format_pct,
-        format_tokens, format_tps, format_tps_value, format_turns,
+        format_bytes, format_calls, format_cost_coverage, format_cost_usd, format_days,
+        format_display_timestamp, format_duration_ms, format_filename_timestamp, format_int,
+        format_opt, format_pct, format_tokens, format_tps, format_tps_value, format_turns,
     };
+    use crate::db::CostCoverage;
 
     #[test]
     fn format_int_groups_us_thousands() {
@@ -244,6 +251,24 @@ mod tests {
         assert_eq!(format_turns(0), "0 turns");
         assert_eq!(format_turns(1), "1 turn");
         assert_eq!(format_turns(2), "2 turns");
+        assert_eq!(format_cost_coverage(CostCoverage::None), "--");
+        assert_eq!(
+            format_cost_coverage(CostCoverage::Partial {
+                cost_micros: 0,
+                priced_turns: 1,
+                total_turns: 2,
+            }),
+            "--"
+        );
+        assert_eq!(
+            format_cost_coverage(CostCoverage::Partial {
+                cost_micros: 12_500,
+                priced_turns: 1,
+                total_turns: 2,
+            }),
+            "~$0.0125"
+        );
+        assert_eq!(format_cost_coverage(CostCoverage::Complete(0)), "$0.0000");
 
         assert_eq!(format_display_timestamp(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_filename_timestamp(0), "19700101-000000");

@@ -16,9 +16,9 @@ use self::charts::render_trends;
 use self::heatmap::render_heatmap;
 use self::highlights::derive_highlights;
 use self::tables::{render_models_table, render_tools_table};
-use crate::db::{StatsRange, StatsReport, UsageSummary};
+use crate::db::{CostCoverage, StatsRange, StatsReport, UsageSummary};
 use crate::format::{
-    EMPTY_METRIC, format_cost_usd, format_display_timestamp, format_duration_ms,
+    EMPTY_METRIC, format_cost_coverage, format_display_timestamp, format_duration_ms,
     format_filename_timestamp, format_int, format_opt, format_pct, format_tokens, format_tps,
 };
 use crate::metrics::optional_ratio_pct;
@@ -131,6 +131,24 @@ fn render_kpis(usage: &UsageSummary) -> Html {
         "No turns recorded".to_owned()
     };
 
+    let cost_coverage = usage.cost_coverage();
+    let cost_value = format_cost_coverage(cost_coverage);
+    let cost_sub = match cost_coverage {
+        CostCoverage::None | CostCoverage::Partial { cost_micros: 0, .. } => {
+            "Unpriced turns".to_owned()
+        }
+        CostCoverage::Partial {
+            priced_turns,
+            total_turns,
+            ..
+        } => format!(
+            "{} / {} turns priced",
+            format_int(priced_turns),
+            format_int(total_turns)
+        ),
+        CostCoverage::Complete(_) => "Recorded provider spend".to_owned(),
+    };
+
     let cards = [
         (
             "Sessions",
@@ -146,15 +164,7 @@ fn render_kpis(usage: &UsageSummary) -> Html {
                 format_tokens(usage.output_tokens)
             ),
         ),
-        (
-            "Est. cost",
-            format_opt(usage.cost_micros, format_cost_usd),
-            if usage.cost_micros.is_none() {
-                "Unpriced turns".to_owned()
-            } else {
-                "Recorded provider spend".to_owned()
-            },
-        ),
+        ("Est. cost", cost_value, cost_sub),
         (
             "Cache hit rate",
             format_opt(usage.cache_hit_pct, format_pct),

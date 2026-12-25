@@ -264,6 +264,294 @@ fn overview_swaps_fourth_kpi_to_output_tps_when_unpriced() {
 }
 
 #[test]
+fn complete_zero_cost_shows_est_cost_in_overview_kpi() {
+    let mut report = sample_report();
+    report.usage.turns = 2;
+    report.usage.priced_turns = 2;
+    report.usage.cost_micros = Some(0);
+    report.usage.by_model[0].turns = 2;
+    report.usage.by_model[0].priced_turns = 2;
+    report.usage.by_model[0].cost_micros = Some(0);
+
+    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let overview = tab_plain(&view, 0);
+
+    assert!(overview.contains("Est. Cost"), "{overview}");
+    assert!(overview.contains("$0.0000"), "{overview}");
+    assert!(!overview.contains("Output TPS"), "{overview}");
+}
+
+#[test]
+fn partial_nonzero_cost_marks_approximate_value_and_coverage() {
+    let mut report = sample_report();
+    report.usage.turns = 4;
+    report.usage.priced_turns = 2;
+    report.usage.cost_micros = Some(125_000);
+    report.usage.by_model[0].turns = 4;
+    report.usage.by_model[0].priced_turns = 2;
+    report.usage.by_model[0].cost_micros = Some(125_000);
+
+    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let overview = tab_plain(&view, 0);
+    let models = tab_plain(&view, 1);
+    let table = models
+        .split("Model Breakdown")
+        .nth(1)
+        .expect("Model Breakdown section");
+
+    assert!(overview.contains("Est. Cost"), "{overview}");
+    assert!(overview.contains("~$0.1250"), "{overview}");
+    assert!(overview.contains("2/4 priced"), "{overview}");
+
+    let model_row = table
+        .lines()
+        .find(|l| l.contains("test-model"))
+        .expect("model row");
+    let total_row = table
+        .lines()
+        .find(|l| l.starts_with("Total"))
+        .expect("Total row");
+    assert!(model_row.trim_end().ends_with("~$0.1250"), "`{model_row}`");
+    assert!(total_row.trim_end().ends_with("~$0.1250"), "`{total_row}`");
+}
+
+#[test]
+fn partial_zero_cost_falls_back_to_output_tps_and_hides_zero_cost() {
+    let mut report = sample_report();
+    report.usage.turns = 3;
+    report.usage.priced_turns = 1;
+    report.usage.cost_micros = Some(0);
+    report.usage.by_model = vec![
+        ModelUsageSummary {
+            model: "mixed-model".to_owned(),
+            turns: 2,
+            error_turns: 0,
+            share_pct: 66.7,
+            input_tokens: 80_000,
+            output_tokens: 20_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            output_tps: Some(40.0),
+            avg_duration_ms: None,
+            avg_ttft_ms: None,
+            cost_micros: Some(0),
+            priced_turns: 1,
+        },
+        ModelUsageSummary {
+            model: "local-free".to_owned(),
+            turns: 1,
+            error_turns: 0,
+            share_pct: 33.3,
+            input_tokens: 40_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            output_tps: Some(50.0),
+            avg_duration_ms: None,
+            avg_ttft_ms: None,
+            cost_micros: Some(0),
+            priced_turns: 1,
+        },
+    ];
+
+    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let overview = tab_plain(&view, 0);
+    let models = tab_plain(&view, 1);
+    let table = models
+        .split("Model Breakdown")
+        .nth(1)
+        .expect("Model Breakdown section");
+
+    assert!(overview.contains("Output TPS"), "{overview}");
+    assert!(!overview.contains("Est. Cost"), "{overview}");
+    assert!(!overview.contains("$0.0000"), "{overview}");
+
+    let mixed_row = table
+        .lines()
+        .find(|l| l.contains("mixed-model"))
+        .expect("mixed-model row");
+    let local_row = table
+        .lines()
+        .find(|l| l.contains("local-free"))
+        .expect("local-free row");
+    let total_row = table
+        .lines()
+        .find(|l| l.starts_with("Total"))
+        .expect("Total row");
+    assert!(mixed_row.trim_end().ends_with("--"), "`{mixed_row}`");
+    assert!(local_row.trim_end().ends_with("$0.0000"), "`{local_row}`");
+    assert!(total_row.trim_end().ends_with("--"), "`{total_row}`");
+}
+
+#[test]
+fn wide_overview_aligns_kpi_and_highlights_dividers_and_fills_highlights_rule() {
+    let report = sample_report();
+
+    for width in [98u16, 99, 102, 120, 161] {
+        let ctx = RenderContext {
+            width,
+            glyphs: GlyphsInput::default(),
+            theme: StatsTheme::default(),
+        };
+        let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
+        let overview = tab_plain(&view, 0);
+        let lines: Vec<&str> = overview.lines().collect();
+
+        let kpi_line = lines[0];
+        let kpi_dividers: Vec<usize> = kpi_line
+            .match_indices('│')
+            .map(|(byte_idx, _)| kpi_line[..byte_idx].width())
+            .collect();
+        assert_eq!(
+            kpi_dividers.len(),
+            3,
+            "width {width} expected 3 KPI dividers in `{kpi_line}`"
+        );
+        let kpi_center_col = kpi_dividers[1];
+
+        let highlights_heading_idx = lines
+            .iter()
+            .position(|l| l.contains("Highlights"))
+            .unwrap_or_else(|| panic!("width {width} missing Highlights heading:\n{overview}"));
+        let highlights_line = lines[highlights_heading_idx];
+        let highlights_divider_byte = highlights_line
+            .find('│')
+            .unwrap_or_else(|| panic!("width {width} missing Highlights divider:\n{overview}"));
+        let highlights_divider_col = highlights_line[..highlights_divider_byte].width();
+        assert_eq!(
+            highlights_divider_col, kpi_center_col,
+            "width {width} divider mismatch: kpi={kpi_center_col}, highlights={highlights_divider_col}\n{overview}"
+        );
+
+        let rule_line = lines[highlights_heading_idx + 1];
+        let rule_divider_byte = rule_line
+            .find('│')
+            .unwrap_or_else(|| panic!("width {width} missing rule divider:\n{overview}"));
+        let right_rule = &rule_line[rule_divider_byte + '│'.len_utf8()..];
+        let expected_right_w = usize::from(width) - (highlights_divider_col + 2);
+        let rule_chars = right_rule.chars().filter(|&c| c == '─').count();
+        assert_eq!(
+            rule_chars, expected_right_w,
+            "width {width} Highlights rule should fill right column ({expected_right_w}), got {rule_chars}:\n{rule_line}"
+        );
+
+        if width == 161 {
+            let models = tab_plain(&view, 1);
+            let models_rule = models
+                .split("Model Breakdown")
+                .nth(1)
+                .and_then(|section| section.lines().find(|l| l.contains('─')))
+                .expect("Model Breakdown horizontal rule");
+            let models_rule_chars = models_rule.chars().filter(|&c| c == '─').count();
+            assert!(
+                models_rule_chars < usize::from(width),
+                "fill_width=false table should stay compact at width {width}, got {models_rule_chars}"
+            );
+        }
+    }
+}
+
+#[test]
+fn top_models_uses_legible_bar_glyphs_and_pluralizes_turns() {
+    let mut report = sample_report();
+    report.usage.turns = 1;
+    report.usage.error_turns = 1;
+    report.usage.priced_turns = 1;
+    report.usage.by_model = vec![
+        ModelUsageSummary {
+            model: "single-turn-model".to_owned(),
+            turns: 1,
+            error_turns: 1,
+            share_pct: 60.0,
+            input_tokens: 60_000,
+            output_tokens: 15_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            output_tps: None,
+            avg_duration_ms: None,
+            avg_ttft_ms: None,
+            cost_micros: Some(500_000),
+            priced_turns: 1,
+        },
+        ModelUsageSummary {
+            model: "multi-turn-model".to_owned(),
+            turns: 2,
+            error_turns: 0,
+            share_pct: 40.0,
+            input_tokens: 40_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            output_tps: None,
+            avg_duration_ms: None,
+            avg_ttft_ms: None,
+            cost_micros: Some(300_000),
+            priced_turns: 2,
+        },
+    ];
+
+    let unicode_view =
+        build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let unicode_overview = tab_plain(&unicode_view, 0);
+    assert!(
+        unicode_overview.contains("1 turn · 1 err"),
+        "expected singular `1 turn · 1 err` in Sessions KPI:\n{unicode_overview}"
+    );
+    assert!(
+        !unicode_overview.contains("1 turns"),
+        "must not render `1 turns`:\n{unicode_overview}"
+    );
+    assert!(
+        unicode_overview.contains("2 turns"),
+        "expected plural `2 turns`:\n{unicode_overview}"
+    );
+    let top_models_section = unicode_overview
+        .split("Top Models")
+        .nth(1)
+        .expect("Top Models section");
+    assert!(
+        top_models_section.contains("1 turn"),
+        "expected singular `1 turn` in Top Models:\n{top_models_section}"
+    );
+    assert!(
+        top_models_section.contains('▆'),
+        "Unicode bar should use `▆`:\n{top_models_section}"
+    );
+    assert!(
+        !top_models_section.contains('█'),
+        "Unicode bar must not use full block `█`:\n{top_models_section}"
+    );
+
+    let ascii_ctx = RenderContext {
+        width: 102,
+        glyphs: GlyphsInput {
+            ascii: true,
+            nerd: false,
+            ..GlyphsInput::default()
+        },
+        theme: StatsTheme::default(),
+    };
+    let ascii_view = build_stats_view(StatsRange::Month, &report, None, &ascii_ctx);
+    let ascii_overview = tab_plain(&ascii_view, 0);
+    let ascii_top_models = ascii_overview
+        .split("Top Models")
+        .nth(1)
+        .expect("ASCII Top Models section");
+    assert!(
+        ascii_top_models.contains('#'),
+        "ASCII bar should use `#`:\n{ascii_top_models}"
+    );
+    assert!(
+        !ascii_top_models.contains('▆'),
+        "ASCII bar must not contain `▆`:\n{ascii_top_models}"
+    );
+}
+
+#[test]
 fn overview_keeps_populated_heatmap_when_timeframe_is_empty() {
     let report = StatsReport {
         heatmap: vec![
@@ -799,256 +1087,4 @@ fn tools_footer_weights_averages_by_non_null_sample_counts() {
 
     assert!(footer.contains("250ms"), "expected 250ms in `{footer}`");
     assert!(footer.contains("400 B"), "expected 400 B in `{footer}`");
-}
-
-#[test]
-fn wide_overview_aligns_kpi_and_highlights_dividers_and_fills_highlights_rule() {
-    let report = sample_report();
-
-    for width in [98u16, 99, 102, 120, 161] {
-        let ctx = RenderContext {
-            width,
-            glyphs: GlyphsInput::default(),
-            theme: StatsTheme::default(),
-        };
-        let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
-        let overview = tab_plain(&view, 0);
-        let lines: Vec<&str> = overview.lines().collect();
-
-        let kpi_line = lines[0];
-        let kpi_dividers: Vec<usize> = kpi_line
-            .match_indices('│')
-            .map(|(byte_idx, _)| kpi_line[..byte_idx].width())
-            .collect();
-        assert_eq!(
-            kpi_dividers.len(),
-            3,
-            "width {width} expected 3 KPI dividers in `{kpi_line}`"
-        );
-        let kpi_center_col = kpi_dividers[1];
-
-        let highlights_heading_idx = lines
-            .iter()
-            .position(|l| l.contains("Highlights"))
-            .unwrap_or_else(|| panic!("width {width} missing Highlights heading:\n{overview}"));
-        let highlights_line = lines[highlights_heading_idx];
-        let highlights_divider_byte = highlights_line
-            .find('│')
-            .unwrap_or_else(|| panic!("width {width} missing Highlights divider:\n{overview}"));
-        let highlights_divider_col = highlights_line[..highlights_divider_byte].width();
-        assert_eq!(
-            highlights_divider_col, kpi_center_col,
-            "width {width} divider mismatch: kpi={kpi_center_col}, highlights={highlights_divider_col}\n{overview}"
-        );
-
-        let rule_line = lines[highlights_heading_idx + 1];
-        let rule_divider_byte = rule_line
-            .find('│')
-            .unwrap_or_else(|| panic!("width {width} missing rule divider:\n{overview}"));
-        let right_rule = &rule_line[rule_divider_byte + '│'.len_utf8()..];
-        let expected_right_w = usize::from(width) - (highlights_divider_col + 2);
-        let rule_chars = right_rule.chars().filter(|&c| c == '─').count();
-        assert_eq!(
-            rule_chars, expected_right_w,
-            "width {width} Highlights rule should fill right column ({expected_right_w}), got {rule_chars}:\n{rule_line}"
-        );
-    }
-}
-
-#[test]
-fn top_models_uses_legible_bar_glyphs_and_pluralizes_turns() {
-    let mut report = sample_report();
-    report.usage.turns = 1;
-    report.usage.error_turns = 0;
-    report.usage.priced_turns = 1;
-    report.usage.by_model = vec![
-        ModelUsageSummary {
-            model: "single-turn-model".to_owned(),
-            turns: 1,
-            error_turns: 0,
-            share_pct: 60.0,
-            input_tokens: 60_000,
-            output_tokens: 15_000,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_hit_pct: None,
-            output_tps: None,
-            avg_duration_ms: None,
-            avg_ttft_ms: None,
-            cost_micros: Some(500_000),
-            priced_turns: 1,
-        },
-        ModelUsageSummary {
-            model: "multi-turn-model".to_owned(),
-            turns: 2,
-            error_turns: 0,
-            share_pct: 40.0,
-            input_tokens: 40_000,
-            output_tokens: 10_000,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_hit_pct: None,
-            output_tps: None,
-            avg_duration_ms: None,
-            avg_ttft_ms: None,
-            cost_micros: Some(300_000),
-            priced_turns: 2,
-        },
-    ];
-
-    let unicode_view =
-        build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
-    let unicode_overview = tab_plain(&unicode_view, 0);
-    assert!(
-        unicode_overview.contains("1 turn"),
-        "expected singular `1 turn`:\n{unicode_overview}"
-    );
-    assert!(
-        !unicode_overview.contains("1 turns"),
-        "must not render `1 turns`:\n{unicode_overview}"
-    );
-    assert!(
-        unicode_overview.contains("2 turns"),
-        "expected plural `2 turns`:\n{unicode_overview}"
-    );
-    let top_models_section = unicode_overview
-        .split("Top Models")
-        .nth(1)
-        .expect("Top Models section");
-    assert!(
-        top_models_section.contains('▆'),
-        "Unicode bar should use `▆`:\n{top_models_section}"
-    );
-    assert!(
-        !top_models_section.contains('█'),
-        "Unicode bar must not use full block `█`:\n{top_models_section}"
-    );
-
-    let ascii_ctx = RenderContext {
-        width: 102,
-        glyphs: GlyphsInput {
-            ascii: true,
-            nerd: false,
-            ..GlyphsInput::default()
-        },
-        theme: StatsTheme::default(),
-    };
-    let ascii_view = build_stats_view(StatsRange::Month, &report, None, &ascii_ctx);
-    let ascii_overview = tab_plain(&ascii_view, 0);
-    let ascii_top_models = ascii_overview
-        .split("Top Models")
-        .nth(1)
-        .expect("ASCII Top Models section");
-    assert!(
-        ascii_top_models.contains('#'),
-        "ASCII bar should use `#`:\n{ascii_top_models}"
-    );
-    assert!(
-        !ascii_top_models.contains('▆'),
-        "ASCII bar must not contain `▆`:\n{ascii_top_models}"
-    );
-}
-
-#[test]
-fn partial_zero_cost_falls_back_to_output_tps_and_hides_zero_cost() {
-    let mut report = sample_report();
-    report.usage.turns = 3;
-    report.usage.priced_turns = 1;
-    report.usage.cost_micros = Some(0);
-    report.usage.by_model = vec![
-        ModelUsageSummary {
-            model: "mixed-model".to_owned(),
-            turns: 2,
-            error_turns: 0,
-            share_pct: 66.7,
-            input_tokens: 80_000,
-            output_tokens: 20_000,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_hit_pct: None,
-            output_tps: Some(40.0),
-            avg_duration_ms: None,
-            avg_ttft_ms: None,
-            cost_micros: Some(0),
-            priced_turns: 1,
-        },
-        ModelUsageSummary {
-            model: "local-free".to_owned(),
-            turns: 1,
-            error_turns: 0,
-            share_pct: 33.3,
-            input_tokens: 40_000,
-            output_tokens: 10_000,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            cache_hit_pct: None,
-            output_tps: Some(50.0),
-            avg_duration_ms: None,
-            avg_ttft_ms: None,
-            cost_micros: Some(0),
-            priced_turns: 1,
-        },
-    ];
-
-    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
-    let overview = tab_plain(&view, 0);
-    let models = tab_plain(&view, 1);
-    let table = models
-        .split("Model Breakdown")
-        .nth(1)
-        .expect("Model Breakdown section");
-
-    assert!(overview.contains("Output TPS"), "{overview}");
-    assert!(!overview.contains("Est. Cost"), "{overview}");
-    assert!(!overview.contains("$0.0000"), "{overview}");
-
-    let mixed_row = table
-        .lines()
-        .find(|l| l.contains("mixed-model"))
-        .expect("mixed-model row");
-    let local_row = table
-        .lines()
-        .find(|l| l.contains("local-free"))
-        .expect("local-free row");
-    let total_row = table
-        .lines()
-        .find(|l| l.starts_with("Total"))
-        .expect("Total row");
-    assert!(mixed_row.trim_end().ends_with("--"), "`{mixed_row}`");
-    assert!(local_row.trim_end().ends_with("$0.0000"), "`{local_row}`");
-    assert!(total_row.trim_end().ends_with("--"), "`{total_row}`");
-}
-
-#[test]
-fn partial_nonzero_cost_marks_approximate_value_and_coverage() {
-    let mut report = sample_report();
-    report.usage.turns = 4;
-    report.usage.priced_turns = 2;
-    report.usage.cost_micros = Some(125_000);
-    report.usage.by_model[0].turns = 4;
-    report.usage.by_model[0].priced_turns = 2;
-    report.usage.by_model[0].cost_micros = Some(125_000);
-
-    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
-    let overview = tab_plain(&view, 0);
-    let models = tab_plain(&view, 1);
-    let table = models
-        .split("Model Breakdown")
-        .nth(1)
-        .expect("Model Breakdown section");
-
-    assert!(overview.contains("Est. Cost"), "{overview}");
-    assert!(overview.contains("~$0.1250"), "{overview}");
-    assert!(overview.contains("2/4 priced"), "{overview}");
-
-    let model_row = table
-        .lines()
-        .find(|l| l.contains("test-model"))
-        .expect("model row");
-    let total_row = table
-        .lines()
-        .find(|l| l.starts_with("Total"))
-        .expect("Total row");
-    assert!(model_row.trim_end().ends_with("~$0.1250"), "`{model_row}`");
-    assert!(total_row.trim_end().ends_with("~$0.1250"), "`{total_row}`");
 }

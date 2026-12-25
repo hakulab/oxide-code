@@ -7,13 +7,12 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
-use super::section_heading_line;
 use super::table::{TableSpec, render_table_widget, table_height};
 use super::theme::{DrawCtx, StatsTheme, fg_only};
+use super::{section_heading_line, wide_vertical_divider};
 use crate::db::{DailyActivity, parse_ymd};
 use crate::metrics::active_days_count;
 
-const PAIR_GAP_WIDTH: u16 = 3;
 const HEATMAP_GUTTER_WIDTH: usize = 4;
 
 pub(super) fn render_heatmap(days: &[DailyActivity], width: u16, ctx: DrawCtx) -> Vec<String> {
@@ -31,10 +30,10 @@ pub(super) fn render_heatmap_and_table(
     days: &[DailyActivity],
     table: &TableSpec,
     width: u16,
-    split_x: u16,
+    left_w: u16,
     ctx: DrawCtx,
 ) -> Vec<String> {
-    let left_w = split_x;
+    let (divider, divider_w) = wide_vertical_divider(ctx);
     let left_lines = heatmap_lines(days, left_w, ctx);
     let left_h = u16::try_from(left_lines.len()).unwrap_or(0);
     let height = left_h.max(table_height(table));
@@ -44,13 +43,13 @@ pub(super) fn render_heatmap_and_table(
     render_widget_to_ansi(width, height, |frame| {
         let cols = Layout::horizontal([
             Constraint::Length(left_w),
-            Constraint::Length(PAIR_GAP_WIDTH),
+            Constraint::Length(divider_w),
             Constraint::Min(0),
         ])
         .split(frame.area());
         frame.render_widget(Paragraph::new(left_lines), cols[0]);
         let rule_lines: Vec<Line<'static>> = (0..height)
-            .map(|_| Line::styled(format!(" {} ", ctx.glyphs.rule_v), ctx.theme.border))
+            .map(|_| Line::styled(divider.clone(), ctx.theme.border))
             .collect();
         frame.render_widget(Paragraph::new(rule_lines), cols[1]);
         render_table_widget(frame, cols[2], table, ctx);

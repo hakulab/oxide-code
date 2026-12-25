@@ -185,6 +185,34 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
 }
 
 #[test]
+fn render_html_report_formats_partial_cost_coverage_in_kpis_and_models_table() {
+    let mut partial_zero = sample_report();
+    partial_zero.usage.turns = 3;
+    partial_zero.usage.priced_turns = 1;
+    partial_zero.usage.cost_micros = Some(0);
+    partial_zero.usage.by_model[0].turns = 3;
+    partial_zero.usage.by_model[0].priced_turns = 1;
+    partial_zero.usage.by_model[0].cost_micros = Some(0);
+
+    let zero_html = render_html_report(StatsRange::Month, &partial_zero, 1_750_000_000_000);
+    assert!(zero_html.contains("Unpriced turns"));
+    assert!(zero_html.contains(r#"<td class="num">--</td>"#));
+    assert!(!zero_html.contains(r#"data-sort-value="0">$0.0000"#));
+
+    let mut partial_nonzero = sample_report();
+    partial_nonzero.usage.turns = 4;
+    partial_nonzero.usage.priced_turns = 2;
+    partial_nonzero.usage.cost_micros = Some(125_000);
+    partial_nonzero.usage.by_model[0].turns = 4;
+    partial_nonzero.usage.by_model[0].priced_turns = 2;
+    partial_nonzero.usage.by_model[0].cost_micros = Some(125_000);
+
+    let partial_html = render_html_report(StatsRange::Month, &partial_nonzero, 1_750_000_000_000);
+    assert!(partial_html.contains("2 / 4 turns priced"));
+    assert!(partial_html.contains(r#"data-sort-value="125000">~$0.1250</td>"#));
+}
+
+#[test]
 fn render_html_report_handles_empty_single_point_zero_cost_and_long_series() {
     let empty_html = render_html_report(StatsRange::Day, &StatsReport::default(), 0);
     assert!(empty_html.contains("Last 24 Hours"));
