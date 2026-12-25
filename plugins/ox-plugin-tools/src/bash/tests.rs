@@ -701,9 +701,9 @@ fn build_tool_output_attaches_sandbox_hint_only_for_failed_sandboxed_permission_
     assert!(!succeeded.content.contains("[sandbox:"));
 }
 
-#[test]
-fn build_tool_output_uses_streaming_denial_detector_past_tail_window() {
-    let dir = tempdir().expect("tempdir");
+#[tokio::test]
+async fn foreground_readers_stream_denial_detector_past_tail_window() {
+    let dir = crate::test_support::bash_fixture_dir();
     let canonical_root = fs::canonicalize(dir.path()).expect("canonical root");
     let runtime = SandboxRuntime::new(
         SandboxSpec {
@@ -718,27 +718,40 @@ fn build_tool_output_uses_streaming_denial_detector_past_tail_window() {
         None,
     );
 
-    let mut detector = crate::sandbox::DenialDetector::default();
-    detector.observe(b"Permission denied\n");
-    detector.observe(&vec![b'x'; MAX_OUTPUT_BYTES + 1024]);
-    let rolled_past_tail = build_tool_output(
-        "noisy-denied",
-        StreamCapture::default(),
-        StreamCapture {
-            bytes: vec![b'x'; MAX_OUTPUT_BYTES],
-            truncated: true,
-            spill: None,
-            denial: Some(detector),
-        },
-        Termination::Exited(1),
-        Some(&runtime),
+    let mut cmd = build_bash_command(
+        "printf 'Permission ' >&2; sh command.sh permission-denied",
+        dir.path(),
+        None,
+        None,
+    )
+    .expect("build cmd");
+    let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+    let mut readers = super::capture::ForegroundReaders::spawn(&mut child, true);
+    let status = readers.wait_for_exit(&mut child).await.expect("wait exit");
+    let (stdout_capture, mut stderr_capture) = readers.take_captures().expect("take captures");
+    assert!(
+        stderr_capture.truncated,
+        "fixture stderr should exceed MAX_OUTPUT_BYTES"
     );
     assert!(
-        rolled_past_tail
-            .content
-            .contains("[sandbox: Command ran inside the "),
-        "streaming denial detector should preserve foreground sandbox hint past 64 KiB: {}",
-        rolled_past_tail.content
+        !String::from_utf8_lossy(&stderr_capture.bytes).contains("Permission denied"),
+        "denial line should have rolled out of 64 KiB tail window"
+    );
+    // Drop spill file before build_tool_output so no temp log is left in /tmp.
+    stderr_capture.spill = None;
+
+    let output = build_tool_output(
+        "sh command.sh permission-denied",
+        stdout_capture,
+        stderr_capture,
+        Termination::from_exit_status(status),
+        Some(&runtime),
+    );
+    assert!(output.is_error);
+    assert!(
+        output.content.contains("[sandbox: Command ran inside the "),
+        "foreground streaming detector should preserve sandbox hint past 64 KiB: {}",
+        output.content
     );
 }
 

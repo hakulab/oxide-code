@@ -1349,6 +1349,11 @@ async fn initialize_with_sandbox_enforces_bash_and_escape_hatch() {
             sandboxed.is_error,
             "sandboxed bash must block outside write"
         );
+        assert!(
+            sandboxed.content.contains("[sandbox:"),
+            "foreground sandboxed permission failure must include sandbox hint: {}",
+            sandboxed.content
+        );
         assert!(!blocked_file.exists());
     }
 

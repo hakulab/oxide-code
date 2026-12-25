@@ -1132,7 +1132,7 @@ fn http_status_display_projects_json_error_message() {
         (
             "nested_error_message",
             400,
-            serde_json::json!({
+            json!({
                 "error": {
                     "type": "invalid_request_error",
                     "message": "model not found",

@@ -324,6 +324,9 @@ impl McpBridge {
     }
 
     fn resolve_client(&self, server_name: &str) -> Result<Arc<McpClient>, RpcError> {
+        if self.shutting_down {
+            return Err(RpcError::invalid_request("bridge is shutting down"));
+        }
         if let Some(client) = self.clients.get(server_name) {
             return Ok(Arc::clone(client));
         }

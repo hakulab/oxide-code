@@ -76,6 +76,20 @@ pub enum ClientError {
     UnsupportedContent(String),
 }
 
+fn format_http_error(err: &dyn std::error::Error) -> String {
+    let mut out = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let detail = cause.to_string();
+        if !detail.is_empty() && !out.contains(&detail) {
+            out.push_str(": ");
+            out.push_str(&detail);
+        }
+        source = cause.source();
+    }
+    out
+}
+
 fn format_http_status_body(body: &str) -> Cow<'_, str> {
     let trimmed = body.trim();
     if let Some(message) = extract_json_error_message(trimmed) {
@@ -100,20 +114,6 @@ pub(crate) fn extract_json_error_message(raw: &str) -> Option<String> {
         .and_then(Value::as_str)?
         .trim();
     (!message.is_empty()).then(|| message.to_owned())
-}
-
-fn format_http_error(err: &dyn std::error::Error) -> String {
-    let mut out = err.to_string();
-    let mut source = err.source();
-    while let Some(cause) = source {
-        let detail = cause.to_string();
-        if !detail.is_empty() && !out.contains(&detail) {
-            out.push_str(": ");
-            out.push_str(&detail);
-        }
-        source = cause.source();
-    }
-    out
 }
 
 /// Reason a model stopped generating tokens.

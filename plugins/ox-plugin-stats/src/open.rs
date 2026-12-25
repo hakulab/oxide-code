@@ -54,8 +54,6 @@ fn is_uri_path_unreserved(byte: u8) -> bool {
 mod tests {
     use std::path::Path;
 
-    use ox_sys::process::{DEFAULT_LAUNCHER_WAIT_TIMEOUT, open_with_program};
-
     use super::file_uri_from_path;
 
     #[test]
@@ -82,34 +80,5 @@ mod tests {
                 "input={input}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn launch_with_program_handles_success_failure_and_missing_binary() {
-        open_with_program(
-            "true",
-            Path::new("/tmp/report.html"),
-            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
-        )
-        .await
-        .expect("true should succeed");
-
-        let err = open_with_program(
-            "false",
-            Path::new("/tmp/report.html"),
-            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
-        )
-        .await
-        .expect_err("false should report non-zero exit");
-        assert!(err.to_string().contains("exited with status"));
-
-        let missing = open_with_program(
-            "ox-nonexistent-report-launcher-binary",
-            Path::new("/tmp/report.html"),
-            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
-        )
-        .await
-        .expect_err("missing binary should fail to spawn");
-        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
     }
 }

@@ -277,9 +277,10 @@ async fn execute_complete_stream(
         let base = format!(
             "completion {operation} failed: {err} (stage={stage_name}, model={model}, provider={provider})"
         );
+        // Guard truncates diagnostics, so keep routing advice ahead of provider response bodies.
         match fallback_note {
             Some(note) if step != CompleteStage::Streaming => {
-                HostCompleteError::Internal(format!("{base}\n{note}"))
+                HostCompleteError::Internal(format!("{note}\n{base}"))
             }
             _ => HostCompleteError::Internal(base),
         }
@@ -677,55 +678,67 @@ mod tests {
 
     #[tokio::test]
     async fn run_host_complete_annotates_raw_fallback_errors_with_configured_key_guidance() {
-        let matching_wire: Arc<dyn Wire> =
-            Arc::new(ScriptedWire::new(vec![Err(ClientError::HttpStatus {
-                status: 400,
-                body: serde_json::json!({
+        let params = raw_complete_params("raw-fast-wire-id");
+        let bodies = [
+            (
+                "json",
+                serde_json::json!({
                     "error": {
                         "message": "unknown model: raw-fast-wire-id",
                         "details": "x".repeat(2000),
                     }
                 })
                 .to_string(),
-            })]));
-        let matching_resolver = TestResolver {
-            wire: Arc::clone(&matching_wire),
-            model: "raw-fast-wire-id".into(),
-            provider: Some("openai_responses".into()),
-            resolution: ModelResolution::RawFallback {
-                requested: "raw-fast-wire-id".into(),
-                session_provider_alias: Some("openai".into()),
-                matching_configured_keys: vec![("fast".into(), "google".into())],
-            },
-            configured_keys: vec![("main".into(), "openai".into())],
-        };
-        let params = raw_complete_params("raw-fast-wire-id");
+            ),
+            ("plain_text", "unknown model: raw-fast-wire-id".repeat(25)),
+        ];
 
-        let matching_err = run_host_complete_cancellable(
-            Arc::clone(&matching_wire),
-            TEST_MODEL,
-            &params,
-            Some(&matching_resolver),
-            None,
-        )
-        .await
-        .expect_err("raw fallback wire error should fail")
-        .to_string();
-        // Guard caps classifier diagnostics at 512 characters.
-        let prefix: String = matching_err.chars().take(512).collect();
-        assert!(matching_err.contains("unknown model: raw-fast-wire-id"));
-        assert!(
-            matching_err.contains("`raw-fast-wire-id` is not a configured `[models.<key>]` alias"),
-            "got: {matching_err}"
-        );
-        assert!(
-            matching_err.contains("provider `openai` (wire: openai_responses)"),
-            "got: {matching_err}"
-        );
-        assert!(
-            prefix.contains("Configured model keys for this wire ID: `fast` (provider: google)"),
-            "got: {prefix}"
-        );
+        for (label, body) in bodies {
+            let wire: Arc<dyn Wire> =
+                Arc::new(ScriptedWire::new(vec![Err(ClientError::HttpStatus {
+                    status: 400,
+                    body,
+                })]));
+            let resolver = TestResolver {
+                wire: Arc::clone(&wire),
+                model: "raw-fast-wire-id".into(),
+                provider: Some("openai_responses".into()),
+                resolution: ModelResolution::RawFallback {
+                    requested: "raw-fast-wire-id".into(),
+                    session_provider_alias: Some("openai".into()),
+                    matching_configured_keys: vec![("fast".into(), "google".into())],
+                },
+                configured_keys: vec![("main".into(), "openai".into())],
+            };
+
+            let err = run_host_complete_cancellable(
+                Arc::clone(&wire),
+                TEST_MODEL,
+                &params,
+                Some(&resolver),
+                None,
+            )
+            .await
+            .expect_err("raw fallback wire error should fail")
+            .to_string();
+            // Guard caps classifier diagnostics at 512 characters.
+            let prefix: String = err.chars().take(512).collect();
+            assert!(err.contains("unknown model: raw-fast-wire-id"), "{label}");
+            assert!(!err.contains("\"details\""), "{label}: {err}");
+            assert!(
+                err.contains("`raw-fast-wire-id` is not a configured `[models.<key>]` alias"),
+                "{label}: {err}"
+            );
+            assert!(
+                err.contains("provider `openai` (wire: openai_responses)"),
+                "{label}: {err}"
+            );
+            assert!(
+                prefix
+                    .contains("Configured model keys for this wire ID: `fast` (provider: google)"),
+                "{label}: {prefix}"
+            );
+        }
 
         let fallback_wire: Arc<dyn Wire> =
             Arc::new(ScriptedWire::new(vec![Err(ClientError::HttpStatus {

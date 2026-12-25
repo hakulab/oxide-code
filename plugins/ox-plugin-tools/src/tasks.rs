@@ -248,10 +248,10 @@ impl BackgroundTaskStore {
         )
         .await;
         if let Some(denial) = req.stdout_capture.denial {
-            stdout_tail.attach_denial(Some(denial));
+            stdout_tail.attach_denial(denial);
         }
         if let Some(denial) = req.stderr_capture.denial {
-            stderr_tail.attach_denial(Some(denial));
+            stderr_tail.attach_denial(denial);
         }
         log_writer.lock().await.flush().await;
 
@@ -610,8 +610,8 @@ impl TailRingBuffer {
         }
     }
 
-    fn attach_denial(&mut self, denial: Option<DenialDetector>) {
-        self.denial = denial;
+    fn attach_denial(&mut self, denial: DenialDetector) {
+        self.denial = Some(denial);
     }
 
     fn push(&mut self, data: &[u8]) {

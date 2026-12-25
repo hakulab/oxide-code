@@ -3061,68 +3061,9 @@ fn background_notifications_display_roundtrips_through_sqlite() {
 #[test]
 fn legacy_subagent_notifications_and_unknown_display_degrade_safely_for_load_and_gc() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
-    store
-        .create_session("s-keep", "Legacy display session", TEST_MODEL, "/work")
-        .expect("create kept session");
-    store
-        .create_session("s-prune", "Prunable session", TEST_MODEL, "/work")
-        .expect("create prunable session");
-
-    let legacy_display = indoc! {r#"
-        {
-            "kind": "subagent_notifications",
-            "notifications": [
-                {
-                    "agent_name": "worker-1",
-                    "description": "Audit attachments",
-                    "status": "completed",
-                    "summary": "Checked \"blob_ref\" handling",
-                    "detail": "Mentioned \"blob_ref\" in output."
-                }
-            ]
-        }
-    "#};
-    let unknown_display = indoc! {r#"
-        {
-            "kind": "future_widget",
-            "payload": "contains \"blob_ref\" marker"
-        }
-    "#};
-
-    store
-        .conn
-        .execute(
-            indoc! {"
-                INSERT INTO messages (session_id, seq, role, content, loaded_skills, display, created_at)
-                VALUES (?1, 0, 'user', '[{\"type\":\"text\",\"text\":\"legacy\"}]', '[]', ?2, 1000),
-                       (?1, 1, 'user', '[{\"type\":\"text\",\"text\":\"unknown\"}]', '[]', ?3, 1001)
-            "},
-            params!["s-keep", legacy_display, unknown_display],
-        )
-        .expect("seed legacy and unknown display rows");
-
     let orphan_sha = "1111111111111111111111111111111111111111111111111111111111111111";
-    store
-        .conn
-        .execute(
-            "INSERT INTO blobs (sha256, media_type, data, size_bytes, created_at) VALUES (?1, 'text/plain', X'6869', 2, 1000)",
-            params![orphan_sha],
-        )
-        .expect("seed orphan blob");
-    store
-        .conn
-        .execute(
-            "UPDATE sessions SET updated_at = 100 WHERE id = 's-prune'",
-            [],
-        )
-        .expect("backdate prunable session");
-    store
-        .conn
-        .execute(
-            "UPDATE sessions SET updated_at = 9000 WHERE id = 's-keep'",
-            [],
-        )
-        .expect("set kept session timestamp");
+    let protected_sha = "2222222222222222222222222222222222222222222222222222222222222222";
+    seed_legacy_and_unknown_display_fixture(&store, orphan_sha, protected_sha);
 
     let loaded_raw = store.load_messages("s-keep").expect("load raw messages");
     let loaded_active = store
@@ -3155,6 +3096,18 @@ fn legacy_subagent_notifications_and_unknown_display_degrade_safely_for_load_and
         .expect("gc_orphan_blobs should tolerate legacy and unknown display JSON");
     assert_eq!(gc_report.pruned_blobs, 1);
     assert_eq!(gc_report.reclaimed_bytes, 2);
+    let protected_exists: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM blobs WHERE sha256 = ?1",
+            params![protected_sha],
+            |row| row.get(0),
+        )
+        .expect("query protected blob");
+    assert_eq!(
+        protected_exists, 1,
+        "blob referenced by unrecognized future display JSON must not be prematurely GC'd"
+    );
 
     let prune_report = store
         .prune_sessions_at(
@@ -3167,4 +3120,79 @@ fn legacy_subagent_notifications_and_unknown_display_degrade_safely_for_load_and
         .expect("prune_sessions should tolerate legacy and unknown display JSON");
     assert_eq!(prune_report.pruned_sessions.len(), 1);
     assert_eq!(prune_report.pruned_sessions[0].id, "s-prune");
+}
+
+fn seed_legacy_and_unknown_display_fixture(
+    store: &SessionStore,
+    orphan_sha: &str,
+    protected_sha: &str,
+) {
+    store
+        .create_session("s-keep", "Legacy display session", TEST_MODEL, "/work")
+        .expect("create kept session");
+    store
+        .create_session("s-prune", "Prunable session", TEST_MODEL, "/work")
+        .expect("create prunable session");
+
+    let legacy_display = indoc! {r#"
+        {
+            "kind": "subagent_notifications",
+            "notifications": [
+                {
+                    "agent_name": "worker-1",
+                    "description": "Audit attachments",
+                    "status": "completed",
+                    "summary": "Checked \"blob_ref\" handling",
+                    "detail": "Mentioned \"blob_ref\" in output."
+                }
+            ]
+        }
+    "#};
+    let unknown_display = indoc! {r#"
+        {
+            "kind": "future_widget",
+            "attachment": {
+                "kind": "blob_ref",
+                "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+                "size_bytes": 4
+            }
+        }
+    "#};
+
+    store
+        .conn
+        .execute(
+            indoc! {r#"
+                INSERT INTO messages (session_id, seq, role, content, loaded_skills, display, created_at)
+                VALUES (?1, 0, 'user', '[{"type":"text","text":"legacy"}]', '[]', ?2, 1000),
+                       (?1, 1, 'user', '[{"type":"text","text":"unknown"}]', '[]', ?3, 1001)
+            "#},
+            params!["s-keep", legacy_display, unknown_display],
+        )
+        .expect("seed legacy and unknown display rows");
+    store
+        .conn
+        .execute(
+            indoc! {"
+                INSERT INTO blobs (sha256, media_type, data, size_bytes, created_at)
+                VALUES (?1, 'text/plain', X'6869', 2, 1000),
+                       (?2, 'text/plain', X'74657374', 4, 1001)
+            "},
+            params![orphan_sha, protected_sha],
+        )
+        .expect("seed orphan and future-display-referenced blobs");
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET updated_at = 100 WHERE id = 's-prune'",
+            [],
+        )
+        .expect("backdate prunable session");
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET updated_at = 9000 WHERE id = 's-keep'",
+            [],
+        )
+        .expect("set kept session timestamp");
 }

@@ -331,7 +331,7 @@ async fn read_pipe_capped<R: AsyncRead + Unpin>(
 }
 
 /// Default time to wait for a platform launcher (`open` / `xdg-open`) to exit before detaching.
-pub const DEFAULT_LAUNCHER_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
+const DEFAULT_LAUNCHER_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Returns the platform browser / default-viewer launcher binary name (`open` on macOS,
 /// `xdg-open` elsewhere).
@@ -354,26 +354,32 @@ pub const fn platform_open_program() -> &'static str {
 pub async fn open_in_browser(target: impl AsRef<OsStr>) -> io::Result<()> {
     open_with_program(
         platform_open_program(),
-        target,
+        target.as_ref(),
         DEFAULT_LAUNCHER_WAIT_TIMEOUT,
     )
     .await
 }
 
-/// Launches `program` with `target` and detached stdio, waiting up to `wait_timeout` for early
-/// exit failures and spawning a background reaper if the launcher remains running.
-pub async fn open_with_program(
+/// Spawns the platform browser / default-viewer launcher for `target` without waiting for exit,
+/// reaping the child process in a background Tokio task so it never becomes a zombie.
+///
+/// Returns an [`io::Error`] if called outside an active Tokio runtime instead of panicking or
+/// leaking an un-reaped child process.
+pub fn spawn_detached_opener(target: impl AsRef<OsStr>) -> io::Result<()> {
+    let handle = tokio::runtime::Handle::try_current().map_err(|err| {
+        io::Error::other(format!("detached opener requires a Tokio runtime: {err}"))
+    })?;
+    let child = spawn_detached(platform_open_program(), target.as_ref())?;
+    reap_in_background(&handle, child);
+    Ok(())
+}
+
+async fn open_with_program(
     program: &str,
-    target: impl AsRef<OsStr>,
+    target: &OsStr,
     wait_timeout: Duration,
 ) -> io::Result<()> {
-    let mut child = Command::new(program)
-        .arg(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(false)
-        .spawn()?;
+    let mut child = spawn_detached(program, target)?;
 
     match tokio::time::timeout(wait_timeout, child.wait()).await {
         Ok(Ok(status)) if status.success() => Ok(()),
@@ -382,33 +388,32 @@ pub async fn open_with_program(
         ))),
         Ok(Err(err)) => Err(err),
         Err(_elapsed) => {
-            // Reap the detached launcher in the background so it never becomes a zombie.
-            _ = tokio::spawn(async move {
-                _ = child.wait().await;
-            });
+            reap_in_background(&tokio::runtime::Handle::current(), child);
             Ok(())
         }
     }
 }
 
-/// Spawns the platform browser / default-viewer launcher for `target` without waiting for exit,
-/// reaping the child process in a background Tokio task so it never becomes a zombie.
-pub fn spawn_detached_opener(target: impl AsRef<OsStr>) -> io::Result<()> {
-    let mut child = Command::new(platform_open_program())
+fn spawn_detached(program: &str, target: &OsStr) -> io::Result<Child> {
+    Command::new(program)
         .arg(target)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(false)
-        .spawn()?;
-    _ = tokio::spawn(async move {
+        .spawn()
+}
+
+fn reap_in_background(handle: &tokio::runtime::Handle, mut child: Child) {
+    // Reap the detached launcher in the background so it never becomes a zombie.
+    _ = handle.spawn(async move {
         _ = child.wait().await;
     });
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
@@ -417,8 +422,9 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD,
-        assert_process_exits, fixture_script, grandchild_script, is_pid_alive, wait_for_pid_file,
+        DEFAULT_LAUNCHER_WAIT_TIMEOUT, ProcessGroupChild, ProcessGroupGuard, ProcessOutput,
+        TERM_GRACE_PERIOD, assert_process_exits, fixture_script, grandchild_script, is_pid_alive,
+        open_with_program, spawn_detached_opener, wait_for_pid_file,
     };
 
     #[tokio::test]
@@ -706,5 +712,50 @@ mod tests {
         assert_eq!(output.stdout.len(), 1024);
         assert!(output.stdout.iter().all(|&b| b == b'x'));
         assert_eq!(output.stderr, b"eeeeeeeeeeeeeeee");
+    }
+
+    #[tokio::test]
+    async fn open_with_program_handles_success_failure_missing_binary_and_timeout_detach() {
+        open_with_program(
+            "true",
+            OsStr::new("/tmp/report.html"),
+            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
+        )
+        .await
+        .expect("true should succeed");
+
+        let err = open_with_program(
+            "false",
+            OsStr::new("/tmp/report.html"),
+            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
+        )
+        .await
+        .expect_err("false should report non-zero exit");
+        assert!(err.to_string().contains("exited with status"));
+
+        let missing = open_with_program(
+            "ox-nonexistent-report-launcher-binary",
+            OsStr::new("/tmp/report.html"),
+            DEFAULT_LAUNCHER_WAIT_TIMEOUT,
+        )
+        .await
+        .expect_err("missing binary should fail to spawn");
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+
+        let started = Instant::now();
+        open_with_program("sleep", OsStr::new("0.1"), Duration::from_millis(10))
+            .await
+            .expect("slow launcher should detach cleanly on timeout");
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "timeout detach should return promptly without waiting for child exit"
+        );
+    }
+
+    #[test]
+    fn spawn_detached_opener_returns_error_outside_tokio_runtime() {
+        let err = spawn_detached_opener("https://example.com")
+            .expect_err("calling outside Tokio runtime should return error without panicking");
+        assert!(err.to_string().contains("Tokio runtime"));
     }
 }
