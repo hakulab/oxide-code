@@ -521,6 +521,7 @@ async fn has_hooks_for_checks_command_and_plugin_hooks() {
             event: HookEvent::PromptWait,
             matchers: Vec::new(),
             on_error: HookErrorPolicy::Allow,
+            stage: None,
         }],
     );
     let plugin = Arc::new(
@@ -545,6 +546,7 @@ async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher()
                 event: HookEvent::PreToolUse,
                 matchers: vec!["mcp__*".into()],
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
         ))
         .on_request("hook/invoke", |params| {
@@ -608,6 +610,7 @@ async fn runner_plugin_hooks_block_and_error_policies() {
                 event: HookEvent::PreToolUse,
                 matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
         ))
         .on_request("hook/invoke", |_| {
@@ -632,6 +635,7 @@ async fn runner_plugin_hooks_block_and_error_policies() {
                 event: HookEvent::PreToolUse,
                 matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Block,
+                stage: None,
             }],
         ))
         .on_request("hook/invoke", |_| {
@@ -654,6 +658,7 @@ async fn runner_plugin_hooks_block_and_error_policies() {
                 event: HookEvent::PreToolUse,
                 matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
         ))
         .on_request("hook/invoke", |_| {
@@ -696,6 +701,7 @@ async fn failing_allow_hook_continues_to_remaining_command_and_plugin_hooks() {
                 event: HookEvent::PreToolUse,
                 matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Block,
+                stage: None,
             }],
         ))
         .on_request("hook/invoke", |_| {
@@ -927,6 +933,7 @@ async fn runner_without_plugin_excludes_named_plugin_only() {
                 event: HookEvent::Stop,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
         ))
         .on_request("hook/invoke", |_| {
@@ -943,6 +950,7 @@ async fn runner_without_plugin_excludes_named_plugin_only() {
                 event: HookEvent::Stop,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             }],
         ))
         .on_request("hook/invoke", |_| {
@@ -997,6 +1005,7 @@ async fn plugin_hook_invoke_forwards_and_omits_trusted() {
         event: HookEvent::SessionStart,
         matchers: Vec::new(),
         on_error: HookErrorPolicy::Allow,
+        stage: None,
     });
     let client = Arc::new(
         ScriptedPlugin::new(manifest)
@@ -1316,6 +1325,7 @@ async fn permission_plugin(
             event: HookEvent::PermissionRequest,
             matchers: vec!["mcp__*".into()],
             on_error,
+            stage: None,
         }],
     );
     Arc::new(
@@ -1360,7 +1370,7 @@ async fn has_permission_classifier_detects_capability_and_permission_hooks() {
     let dir = tempdir().unwrap();
     let input = HookInput::permission_request(dir.path(), "mcp__docs__search", json!({}), None);
     let (decision, matched) = sub_runner
-        .evaluate_permission_cancellable(&input, None)
+        .evaluate_permission_cancellable(&input, None, None)
         .await;
     assert!(decision.is_none());
     assert!(!matched);

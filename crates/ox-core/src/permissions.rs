@@ -14,7 +14,9 @@ pub use cache::{
 pub use ox_protocol::plugin::SessionMode;
 
 use crate::agent::PermissionHandler;
-use crate::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision};
+use crate::hooks::{
+    HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision, PermissionHookStage,
+};
 use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
 /// User-facing guidance emitted when [`SessionMode::Auto`] is requested without an active
@@ -59,6 +61,8 @@ pub struct PermissionRequest<'a> {
     pub summary: Option<&'a str>,
     /// Whether the tool is declared read-only, when known.
     pub read_only: Option<bool>,
+    /// When `true`, skips session permission cache lookup and marks the prompt uncacheable.
+    pub bypass_session_cache: bool,
 }
 
 impl<'a> PermissionRequest<'a> {
@@ -72,6 +76,7 @@ impl<'a> PermissionRequest<'a> {
             tool_call_id: None,
             summary: None,
             read_only: None,
+            bypass_session_cache: false,
         }
     }
 
@@ -100,6 +105,13 @@ impl<'a> PermissionRequest<'a> {
     #[must_use]
     pub const fn with_read_only(mut self, read_only: Option<bool>) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// Configures whether this request bypasses the session permission cache.
+    #[must_use]
+    pub const fn with_bypass_session_cache(mut self, bypass: bool) -> Self {
+        self.bypass_session_cache = bypass;
         self
     }
 }
@@ -175,14 +187,20 @@ pub async fn evaluate_pre_tool_use(
 /// Evaluates whether `request` may execute.
 ///
 /// Precedence:
-/// 1. [`SessionMode::Yolo`] allows immediately, bypassing `PermissionRequest` hooks and handlers.
-/// 2. `PermissionRequest` hooks (`Deny` blocks, `Allow` allows unless `request` is an unsandboxed
-///    `bash` invocation with `sandbox: false`, and `Ask` delegates to the handler).
-/// 3. Read-only pass-through allows when `request.read_only == Some(true)`, not unsandboxed `bash`,
-///    no hook decided, and no handler opts into unspecified checks.
-/// 4. Unsandboxed `bash` (`sandbox: false`) and non-read-only tools with no decisive hook verdict
-///    (including `Auto` classifier no-opinion, timeout, or error) delegate to the fallback
-///    [`PermissionHandler`], or return [`PermissionDecision::Ask`] if absent.
+/// 1. [`SessionMode::Yolo`] allows immediately, bypassing `PermissionRequest` hooks, the session
+///    cache, and interactive handlers.
+/// 2. Stage 1 (`Policy`) `PermissionRequest` hooks: `Deny` blocks immediately, `Allow` allows
+///    immediately unless `request` is unsandboxed `bash` (`sandbox: false`), and `Ask` jumps
+///    directly to interactive confirmation with `bypass_session_cache: true` (or headless `Ask`),
+///    skipping the session cache and Stage 2.
+/// 3. Session permission cache: returns a cached `Allow` or `Deny` from
+///    [`PermissionHandler::lookup_cached`] unless `request.bypass_session_cache` is set.
+/// 4. Stage 2 (`Classifier`) `PermissionRequest` hooks: `Deny` blocks immediately, `Allow` allows
+///    immediately unless `request` is unsandboxed `bash` outside [`SessionMode::Auto`], and `Ask`
+///    or no decision falls through.
+/// 5. Read-only pass-through allows when `request.read_only == Some(true)`, not unsandboxed
+///    `bash`, no hook decided, and no handler opts into unspecified checks. Otherwise delegates to
+///    the fallback [`PermissionHandler`] or returns [`PermissionDecision::Ask`] when absent.
 pub async fn evaluate_tool_permission(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
@@ -237,52 +255,78 @@ async fn evaluate_permission_inner(
     }
 
     let unsandboxed_bash = is_unsandboxed_bash(request);
+    let requires_approval = unsandboxed_bash || request.read_only != Some(true);
 
-    let (hook_outcome, classifier_matched) =
-        if ctx.hooks.has_hooks_for(HookEvent::PermissionRequest) {
-            let perm_input = build_permission_hook_input(ctx, request);
-            ctx.hooks
-                .evaluate_permission_cancellable(&perm_input, ctx.cancel)
-                .await
-        } else {
-            (None, false)
-        };
-
+    let (policy_outcome, policy_matched) =
+        run_permission_stage(ctx, request, PermissionHookStage::Policy).await;
     if ctx.cancel.is_some_and(CancellationToken::is_cancelled) {
+        return cancelled_outcome();
+    }
+
+    let (policy_decision, policy_reason) = split_hook_outcome(policy_outcome);
+    match policy_decision {
+        Some(PermissionDecision::Allow) if !unsandboxed_bash => {
+            return PermissionCheckOutcome {
+                decision: PermissionDecision::Allow,
+                reason: policy_reason,
+            };
+        }
+        Some(PermissionDecision::Deny) => {
+            return PermissionCheckOutcome {
+                decision: PermissionDecision::Deny,
+                reason: policy_reason,
+            };
+        }
+        Some(PermissionDecision::Ask) => {
+            let reason = resolve_approval_reason(
+                ctx.session_mode,
+                request,
+                policy_reason.as_deref(),
+                policy_matched,
+            );
+            return delegate_to_handler(ctx, request, reason.as_deref(), true).await;
+        }
+        Some(PermissionDecision::Allow) | None => {}
+    }
+
+    if !request.bypass_session_cache
+        && let Some(cached) = ctx.handler.and_then(|h| h.lookup_cached(request))
+    {
         return PermissionCheckOutcome {
-            decision: PermissionDecision::Ask,
+            decision: cached,
             reason: None,
         };
     }
 
-    let (hook_decision, hook_reason) = match hook_outcome {
-        Some(outcome) => (Some(outcome.decision), outcome.reason),
-        None => (None, None),
-    };
+    let (classifier_outcome, classifier_stage_matched) =
+        run_permission_stage(ctx, request, PermissionHookStage::Classifier).await;
+    if ctx.cancel.is_some_and(CancellationToken::is_cancelled) {
+        return cancelled_outcome();
+    }
 
-    match hook_decision {
-        Some(PermissionDecision::Allow) if !unsandboxed_bash => {
+    let (classifier_decision, classifier_reason) = split_hook_outcome(classifier_outcome);
+    match classifier_decision {
+        Some(PermissionDecision::Allow)
+            if !unsandboxed_bash || ctx.session_mode == SessionMode::Auto =>
+        {
             return PermissionCheckOutcome {
                 decision: PermissionDecision::Allow,
-                reason: hook_reason,
+                reason: classifier_reason,
             };
         }
-
         Some(PermissionDecision::Deny) => {
             return PermissionCheckOutcome {
                 decision: PermissionDecision::Deny,
-                reason: hook_reason,
+                reason: classifier_reason,
             };
         }
-
         Some(PermissionDecision::Allow | PermissionDecision::Ask) | None => {}
     }
 
-    let requires_approval = unsandboxed_bash || request.read_only != Some(true);
-
+    let any_hook_decided = policy_decision.is_some() || classifier_decision.is_some();
     if allow_when_unspecified
         && !requires_approval
-        && hook_decision.is_none()
+        && !any_hook_decided
         && ctx.handler.is_none_or(|h| !h.handles_unspecified())
     {
         return PermissionCheckOutcome {
@@ -291,18 +335,80 @@ async fn evaluate_permission_inner(
         };
     }
 
+    let hook_reason = classifier_reason.or(policy_reason);
+    let classifier_matched = policy_matched || classifier_stage_matched;
+    let reason = resolve_approval_reason(
+        ctx.session_mode,
+        request,
+        hook_reason.as_deref(),
+        classifier_matched,
+    );
+    delegate_to_handler(
+        ctx,
+        request,
+        reason.as_deref(),
+        request.bypass_session_cache,
+    )
+    .await
+}
+
+const fn cancelled_outcome() -> PermissionCheckOutcome {
+    PermissionCheckOutcome {
+        decision: PermissionDecision::Ask,
+        reason: None,
+    }
+}
+
+async fn run_permission_stage(
+    ctx: &PermissionGateContext<'_>,
+    request: &PermissionRequest<'_>,
+    stage: PermissionHookStage,
+) -> (Option<crate::hooks::PermissionHookOutcome>, bool) {
+    if !ctx.hooks.has_permission_hooks_for_stage(stage) {
+        return (None, false);
+    }
+    let perm_input = build_permission_hook_input(ctx, request, stage);
+    ctx.hooks
+        .evaluate_permission_cancellable(&perm_input, Some(stage), ctx.cancel)
+        .await
+}
+
+fn split_hook_outcome(
+    outcome: Option<crate::hooks::PermissionHookOutcome>,
+) -> (Option<PermissionDecision>, Option<String>) {
+    match outcome {
+        Some(outcome) => (Some(outcome.decision), outcome.reason),
+        None => (None, None),
+    }
+}
+
+fn resolve_approval_reason(
+    mode: SessionMode,
+    request: &PermissionRequest<'_>,
+    hook_reason: Option<&str>,
+    classifier_matched: bool,
+) -> Option<String> {
+    let unsandboxed_bash = is_unsandboxed_bash(request);
+    let requires_approval = unsandboxed_bash || request.read_only != Some(true);
     let unsandboxed_reason = unsandboxed_bash.then(|| format_unsandboxed_bash_reason(request));
-    let default_reason =
-        default_approval_reason(ctx.session_mode, requires_approval, classifier_matched);
-    let effective_reason = unsandboxed_reason
-        .as_deref()
-        .or(hook_reason.as_deref())
-        .or(request.reason)
-        .or(default_reason);
+    let default_reason = default_approval_reason(mode, requires_approval, classifier_matched);
+    unsandboxed_reason
+        .or_else(|| hook_reason.map(str::to_owned))
+        .or_else(|| request.reason.map(str::to_owned))
+        .or_else(|| default_reason.map(str::to_owned))
+}
+
+async fn delegate_to_handler(
+    ctx: &PermissionGateContext<'_>,
+    request: &PermissionRequest<'_>,
+    effective_reason: Option<&str>,
+    bypass_session_cache: bool,
+) -> PermissionCheckOutcome {
     match ctx.handler {
         Some(handler) => {
             let effective_request = PermissionRequest {
                 reason: effective_reason,
+                bypass_session_cache,
                 ..*request
             };
             let decision = handler.check(&effective_request).await;
@@ -356,6 +462,7 @@ const fn default_approval_reason(
 fn build_permission_hook_input(
     ctx: &PermissionGateContext<'_>,
     request: &PermissionRequest<'_>,
+    stage: PermissionHookStage,
 ) -> HookInput {
     let mut input = HookInput::permission_request(
         ctx.cwd,
@@ -366,6 +473,7 @@ fn build_permission_hook_input(
     .with_trusted(ctx.trusted)
     .with_session_id(ctx.session_id.map(str::to_owned))
     .with_session_mode(ctx.session_mode)
+    .with_permission_stage(stage)
     .with_tool_read_only(request.read_only);
     if let Some(model) = ctx.model {
         input = input.with_model(model);
@@ -390,8 +498,11 @@ mod tests {
         evaluate_tool_permission,
     };
     use crate::agent::PermissionHandler;
-    use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
-    use crate::test_support::hook_response;
+    use crate::hooks::{
+        HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision, PermissionHookStage,
+    };
+    use crate::plugin::{PluginCapabilities, PluginHookSubscription, PluginManifest};
+    use crate::test_support::{ScriptedPlugin, ScriptedReply, hook_response};
 
     #[tokio::test]
     async fn evaluate_tool_permission_follows_three_step_precedence() {
@@ -690,6 +801,204 @@ mod tests {
         assert_eq!(outcome.decision, PermissionDecision::Ask);
         assert_eq!(outcome.reason, None);
         assert_eq!(handler.calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn five_step_precedence_honors_policy_ask_and_session_cache_short_circuit() {
+        let dir = TempDir::new().expect("create temp dir");
+        let (policy_plugin, classifier_plugin, policy_calls, classifier_calls) =
+            connect_two_stage_plugins().await;
+        let hooks = HookRunner::default().with_plugins(vec![
+            std::sync::Arc::clone(&policy_plugin),
+            std::sync::Arc::clone(&classifier_plugin),
+        ]);
+
+        let cached_handler = CachingRecordingHandler {
+            cached: Some(PermissionDecision::Allow),
+            check_decision: PermissionDecision::Deny,
+            last_bypass: std::sync::Mutex::new(None),
+            calls: AtomicUsize::new(0),
+        };
+        let auto_ctx = gate_ctx(dir.path(), SessionMode::Auto, &hooks, Some(&cached_handler));
+
+        // Policy Ask skips session cache and Stage 2, setting bypass_session_cache: true.
+        let protected_args = json!({ "path": ".git/hooks/pre-commit" });
+        let protected_outcome =
+            evaluate_tool_permission(&auto_ctx, &PermissionRequest::new("edit", &protected_args))
+                .await;
+        assert_eq!(protected_outcome.decision, PermissionDecision::Deny);
+        assert_eq!(cached_handler.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *cached_handler.last_bypass.lock().expect("lock"),
+            Some(true)
+        );
+        assert_eq!(classifier_calls.load(Ordering::SeqCst), 0);
+
+        // Policy None + session cache hit returns cached decision without invoking Stage 2.
+        let normal_args = json!({ "path": "src/lib.rs" });
+        let cached_outcome =
+            evaluate_tool_permission(&auto_ctx, &PermissionRequest::new("edit", &normal_args))
+                .await;
+        assert_eq!(cached_outcome.decision, PermissionDecision::Allow);
+        assert_eq!(cached_handler.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(classifier_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(policy_calls.load(Ordering::SeqCst), 2);
+
+        _ = policy_plugin.shutdown().await;
+        _ = classifier_plugin.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unsandboxed_bash_stage_two_classifier_allows_in_auto_but_escalates_in_manual() {
+        let dir = TempDir::new().expect("create temp dir");
+        let (policy_plugin, classifier_plugin, _policy_calls, classifier_calls) =
+            connect_two_stage_plugins().await;
+        let hooks = HookRunner::default().with_plugins(vec![
+            std::sync::Arc::clone(&policy_plugin),
+            std::sync::Arc::clone(&classifier_plugin),
+        ]);
+
+        let uncached_handler = CachingRecordingHandler {
+            cached: None,
+            check_decision: PermissionDecision::Deny,
+            last_bypass: std::sync::Mutex::new(None),
+            calls: AtomicUsize::new(0),
+        };
+        let unsandboxed_args = json!({
+            "command": "docker ps",
+            "sandbox": false,
+            "reason": "list running local containers",
+        });
+        let unsandboxed_req = PermissionRequest::new("bash", &unsandboxed_args);
+
+        let auto_ctx = gate_ctx(
+            dir.path(),
+            SessionMode::Auto,
+            &hooks,
+            Some(&uncached_handler),
+        );
+        let auto_unsandboxed = evaluate_tool_permission(&auto_ctx, &unsandboxed_req).await;
+        assert_eq!(auto_unsandboxed.decision, PermissionDecision::Allow);
+        assert_eq!(
+            auto_unsandboxed.reason.as_deref(),
+            Some("approved by classifier")
+        );
+        assert_eq!(classifier_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(uncached_handler.calls.load(Ordering::SeqCst), 0);
+
+        let manual_ctx = gate_ctx(
+            dir.path(),
+            SessionMode::Manual,
+            &hooks,
+            Some(&uncached_handler),
+        );
+        let manual_unsandboxed = evaluate_tool_permission(&manual_ctx, &unsandboxed_req).await;
+        assert_eq!(manual_unsandboxed.decision, PermissionDecision::Deny);
+        assert_eq!(classifier_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(uncached_handler.calls.load(Ordering::SeqCst), 1);
+
+        _ = policy_plugin.shutdown().await;
+        _ = classifier_plugin.shutdown().await;
+    }
+
+    async fn connect_two_stage_plugins() -> (
+        std::sync::Arc<crate::plugin::PluginClient>,
+        std::sync::Arc<crate::plugin::PluginClient>,
+        std::sync::Arc<AtomicUsize>,
+        std::sync::Arc<AtomicUsize>,
+    ) {
+        let policy_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let policy_calls_ref = std::sync::Arc::clone(&policy_calls);
+        let classifier_calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let classifier_calls_ref = std::sync::Arc::clone(&classifier_calls);
+
+        let policy_plugin = std::sync::Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                capabilities: PluginCapabilities {
+                    permission_classifier: true,
+                    ..PluginCapabilities::default()
+                },
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: vec!["edit".into()],
+                    on_error: HookErrorPolicy::Allow,
+                    stage: Some(PermissionHookStage::Policy),
+                }],
+                ..PluginManifest::new("policy-plugin", "0.1.0")
+            })
+            .on_request("hook/invoke", move |params| {
+                policy_calls_ref.fetch_add(1, Ordering::SeqCst);
+                let path = params["tool_input"]["path"].as_str().unwrap_or_default();
+                if path.contains(".git/hooks") {
+                    ScriptedReply::Result(json!({
+                        "hookSpecificOutput": {
+                            "permissionDecision": "ask",
+                            "permissionDecisionReason": "protected ask_paths",
+                        }
+                    }))
+                } else {
+                    ScriptedReply::Result(json!({}))
+                }
+            })
+            .connect()
+            .await
+            .expect("connect policy plugin"),
+        );
+
+        let classifier_plugin = std::sync::Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                capabilities: PluginCapabilities {
+                    permission_classifier: true,
+                    ..PluginCapabilities::default()
+                },
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                    stage: Some(PermissionHookStage::Classifier),
+                }],
+                ..PluginManifest::new("classifier-plugin", "0.1.0")
+            })
+            .on_request("hook/invoke", move |_params| {
+                classifier_calls_ref.fetch_add(1, Ordering::SeqCst);
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "permissionDecision": "allow",
+                        "permissionDecisionReason": "approved by classifier",
+                    }
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect classifier plugin"),
+        );
+
+        (
+            policy_plugin,
+            classifier_plugin,
+            policy_calls,
+            classifier_calls,
+        )
+    }
+
+    struct CachingRecordingHandler {
+        cached: Option<PermissionDecision>,
+        check_decision: PermissionDecision,
+        last_bypass: std::sync::Mutex<Option<bool>>,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PermissionHandler for CachingRecordingHandler {
+        fn lookup_cached(&self, _request: &PermissionRequest<'_>) -> Option<PermissionDecision> {
+            self.cached
+        }
+
+        async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.last_bypass.lock().expect("lock") = Some(request.bypass_session_cache);
+            self.check_decision
+        }
     }
 
     fn gate_ctx<'a>(

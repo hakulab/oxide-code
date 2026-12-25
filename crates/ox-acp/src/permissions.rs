@@ -29,6 +29,9 @@ pub(crate) struct PendingAcpPermission {
 
 impl PendingAcpPermission {
     pub(crate) fn lookup_cached(&self) -> Option<PermissionDecision> {
+        if !self.cache_target.is_cacheable() {
+            return None;
+        }
         self.cache.lookup(&self.as_permission_request())
     }
 
@@ -77,11 +80,21 @@ impl PermissionHandler for AcpPermissionHandler {
         true
     }
 
+    fn lookup_cached(&self, request: &PermissionRequest<'_>) -> Option<PermissionDecision> {
+        self.cache.lookup(request)
+    }
+
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
-        if let Some(decision) = self.cache.lookup(request) {
+        if !request.bypass_session_cache
+            && let Some(decision) = self.cache.lookup(request)
+        {
             return decision;
         }
-        let cache_target = classify_permission_target(request);
+        let cache_target = if request.bypass_session_cache {
+            PermissionCacheTarget::Uncacheable
+        } else {
+            classify_permission_target(request)
+        };
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingAcpPermission {
             is_root: self.is_root,
@@ -202,5 +215,38 @@ mod tests {
         let args = json!({ "command": "ls" });
         let req = PermissionRequest::new("bash", &args);
         assert_eq!(handler.check(&req).await, PermissionDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn acp_permission_handler_lookup_cached_and_bypass_session_cache() {
+        let (handler, mut rx) = permission_channel();
+        let args = json!({ "path": ".git/hooks/pre-commit" });
+        let req = PermissionRequest::new("edit", &args);
+
+        assert_eq!(handler.lookup_cached(&req), None);
+        assert!(handler.cache.record(&req, PermissionDecision::Allow));
+        assert_eq!(handler.lookup_cached(&req), Some(PermissionDecision::Allow));
+
+        let check_task = tokio::spawn({
+            let handler = std::sync::Arc::clone(&handler);
+            async move {
+                let args = json!({ "path": ".git/hooks/pre-commit" });
+                let req = PermissionRequest::new("edit", &args).with_bypass_session_cache(true);
+                handler.check(&req).await
+            }
+        });
+
+        let pending = rx
+            .recv()
+            .await
+            .expect("bypass_session_cache must skip cache and enqueue pending permission");
+        assert!(!pending.cache_target.is_cacheable());
+        assert_eq!(
+            pending.lookup_cached(),
+            None,
+            "uncacheable pending request must not resolve from session cache"
+        );
+        pending.respond(PermissionDecision::Deny);
+        assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
     }
 }

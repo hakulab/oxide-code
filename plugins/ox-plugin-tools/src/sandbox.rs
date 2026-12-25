@@ -2,8 +2,6 @@
 
 use std::env;
 use std::io::ErrorKind;
-#[cfg(target_os = "macos")]
-use std::path::Component;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -191,31 +189,11 @@ impl SandboxRuntime {
 fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let mut path_comps = path.components();
-        for prefix_comp in prefix.components() {
-            let Some(path_comp) = path_comps.next() else {
-                return false;
-            };
-            if !component_eq_ignore_case(path_comp, prefix_comp) {
-                return false;
-            }
-        }
-        true
+        ox_sys::fs::path_starts_with_case_insensitive(path, prefix)
     }
     #[cfg(not(target_os = "macos"))]
     {
         path.starts_with(prefix)
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn component_eq_ignore_case(a: Component<'_>, b: Component<'_>) -> bool {
-    match (a, b) {
-        (Component::Normal(lhs), Component::Normal(rhs)) => match (lhs.to_str(), rhs.to_str()) {
-            (Some(l), Some(r)) => l.to_lowercase() == r.to_lowercase(),
-            _ => lhs == rhs,
-        },
-        _ => a == b,
     }
 }
 

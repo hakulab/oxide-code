@@ -1417,6 +1417,7 @@ async fn user_prompt_submit_hook_runner(
         event: HookEvent::UserPromptSubmit,
         matchers: Vec::new(),
         on_error: HookErrorPolicy::Allow,
+        stage: None,
     }];
     let plugin = Arc::new(
         ScriptedPlugin::new(manifest)

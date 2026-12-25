@@ -7,7 +7,8 @@ use std::sync::LazyLock;
 use anyhow::{Context as _, Result, bail};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use ox_protocol::plugin::{
-    HookErrorPolicy, HookEvent, PluginHookSubscription, ReasoningEffort, SessionMode,
+    HookErrorPolicy, HookEvent, PermissionHookStage, PluginHookSubscription, ReasoningEffort,
+    SessionMode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -733,16 +734,19 @@ impl GuardConfig {
         })
     }
 
-    /// Aggregates `[file_edits]` and rule declarations into at most one [`PluginHookSubscription`]
-    /// per [`HookEvent`].
+    /// Aggregates `[file_edits]` and rule declarations into [`PluginHookSubscription`] entries.
     ///
-    /// - Preserves first-seen event order.
-    /// - Emits empty `matchers` when any rule for an event has empty matchers or `"*"`.
+    /// - Emits a [`PermissionHookStage::Policy`] subscription (`["edit", "write"]`) when
+    ///   `[file_edits]` is enabled, and a separate [`PermissionHookStage::Classifier`]
+    ///   subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`.
+    /// - Preserves first-seen `(event, stage)` order with at most one subscription per pair.
+    /// - Emits empty `matchers` when any rule in a group has empty matchers or `"*"`.
     /// - Otherwise emits the deduplicated union of matchers in declaration order.
-    /// - Sets `on_error` to [`HookErrorPolicy::Block`] if any rule for that event uses `block`.
+    /// - Sets `on_error` to [`HookErrorPolicy::Block`] if any rule in a group uses `block`.
     pub fn subscriptions(&self) -> Vec<PluginHookSubscription> {
         struct EventAggregate {
             event: HookEvent,
+            stage: Option<PermissionHookStage>,
             match_all: bool,
             matchers: Vec<String>,
             on_error: HookErrorPolicy,
@@ -756,17 +760,24 @@ impl GuardConfig {
         {
             groups.push(EventAggregate {
                 event: HookEvent::PermissionRequest,
+                stage: Some(PermissionHookStage::Policy),
                 match_all: false,
                 matchers: vec!["edit".to_owned(), "write".to_owned()],
                 on_error: HookErrorPolicy::Allow,
             });
         }
         for rule in self.effective_rules() {
-            let agg = if let Some(existing) = groups.iter_mut().find(|g| g.event == rule.event) {
+            let stage = (rule.event == HookEvent::PermissionRequest)
+                .then_some(PermissionHookStage::Classifier);
+            let agg = if let Some(existing) = groups
+                .iter_mut()
+                .find(|g| g.event == rule.event && g.stage == stage)
+            {
                 existing
             } else {
                 groups.push(EventAggregate {
                     event: rule.event,
+                    stage,
                     match_all: false,
                     matchers: Vec::new(),
                     on_error: HookErrorPolicy::Allow,
@@ -802,6 +813,7 @@ impl GuardConfig {
                     agg.matchers
                 },
                 on_error: agg.on_error,
+                stage: agg.stage,
             })
             .collect()
     }

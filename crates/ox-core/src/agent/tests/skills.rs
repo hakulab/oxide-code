@@ -370,6 +370,7 @@ async fn steering_user_prompt_submit_hook_tracks_allowed_and_ignores_blocked_ski
         event: HookEvent::UserPromptSubmit,
         matchers: Vec::new(),
         on_error: HookErrorPolicy::Allow,
+        stage: None,
     }];
     let plugin = Arc::new(
         ScriptedPlugin::new(manifest)

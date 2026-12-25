@@ -49,7 +49,8 @@ enum PathPrefix {
 }
 
 fn format_basename(path: &Path, home: Option<&Path>) -> String {
-    if home.is_some_and(|h| path == h) {
+    let collapsed = ox_sys::fs::collapse_tilde(path, home);
+    if collapsed != path && collapsed == Path::new("~") {
         return "~".to_owned();
     }
     if let Some(name) = path.file_name() {
@@ -105,16 +106,20 @@ fn format_full(path: &Path, home: Option<&Path>, max_depth: Option<usize>, ascii
 }
 
 fn split_display_path(path: &Path, home: Option<&Path>) -> (PathPrefix, Vec<String>) {
-    if let Some(home_path) = home
-        && let Ok(rel) = path.strip_prefix(home_path)
-    {
-        let mut segments = Vec::new();
-        for comp in rel.components() {
-            if let Component::Normal(part) = comp {
-                segments.push(part.to_string_lossy().into_owned());
-            }
+    let collapsed = ox_sys::fs::collapse_tilde(path, home);
+    if collapsed != path {
+        if collapsed == Path::new("~") {
+            return (PathPrefix::Home, Vec::new());
         }
-        return (PathPrefix::Home, segments);
+        if let Ok(rel) = collapsed.strip_prefix("~") {
+            let mut segments = Vec::new();
+            for comp in rel.components() {
+                if let Component::Normal(part) = comp {
+                    segments.push(part.to_string_lossy().into_owned());
+                }
+            }
+            return (PathPrefix::Home, segments);
+        }
     }
 
     let mut has_root = false;
@@ -373,6 +378,54 @@ mod tests {
             )
             .as_deref(),
             Some("app dir")
+        );
+    }
+
+    #[test]
+    fn ignores_root_and_relative_home_while_keeping_literal_tilde_unprefixed() {
+        let full_cfg = DirConfig {
+            style: DirStyle::Full,
+            max_depth: None,
+        };
+        let fish_cfg = DirConfig {
+            style: DirStyle::Fish,
+            max_depth: None,
+        };
+
+        assert_eq!(
+            format_dir("/", Some(Path::new("/")), None, DirConfig::default(), false).as_deref(),
+            Some("/")
+        );
+        assert_eq!(
+            format_dir("/var/log", Some(Path::new("/")), None, full_cfg, false).as_deref(),
+            Some("/var/log")
+        );
+        assert_eq!(
+            format_dir("/var/log", Some(Path::new("/")), None, fish_cfg, false).as_deref(),
+            Some("/v/log")
+        );
+        assert_eq!(
+            format_dir(
+                "rel/home/src",
+                Some(Path::new("rel/home")),
+                None,
+                full_cfg,
+                false
+            )
+            .as_deref(),
+            Some("rel/home/src")
+        );
+        assert_eq!(
+            format_dir("~", None, None, full_cfg, false).as_deref(),
+            Some("~")
+        );
+        assert_eq!(
+            format_dir("~/sub", None, None, full_cfg, false).as_deref(),
+            Some("~/sub")
+        );
+        assert_eq!(
+            format_dir("~", None, None, fish_cfg, false).as_deref(),
+            Some("~")
         );
     }
 }

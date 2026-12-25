@@ -37,6 +37,18 @@ pub enum HookEvent {
     SessionEnd,
 }
 
+/// Evaluation stage for [`HookEvent::PermissionRequest`] plugin subscriptions.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionHookStage {
+    /// Deterministic policy hooks evaluated before the session permission cache (default).
+    #[default]
+    Policy,
+    /// Classifier hooks evaluated after a session permission cache miss.
+    Classifier,
+}
+
 /// Policy controlling how hook execution errors are handled on blocking-capable events.
 ///
 /// Honored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],
@@ -134,6 +146,9 @@ pub struct HookInput {
     /// [`HookEvent::PromptWait`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Active evaluation stage when firing [`HookEvent::PermissionRequest`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_stage: Option<PermissionHookStage>,
     /// Compaction trigger (`"manual"` or `"auto"`), when firing [`HookEvent::PreCompact`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
@@ -324,6 +339,13 @@ impl HookInput {
         self
     }
 
+    /// Attaches the active [`PermissionHookStage`] to this hook payload.
+    #[must_use]
+    pub const fn with_permission_stage(mut self, stage: PermissionHookStage) -> Self {
+        self.permission_stage = Some(stage);
+        self
+    }
+
     /// Attaches whether the invoked tool is declared read-only to this hook payload.
     #[must_use]
     pub const fn with_tool_read_only(mut self, read_only: Option<bool>) -> Self {
@@ -401,6 +423,7 @@ impl HookInput {
             tool_output: None,
             tool_is_error: None,
             reason: None,
+            permission_stage: None,
             trigger: None,
             custom_instructions: None,
             turn: None,
@@ -431,6 +454,22 @@ pub struct PluginHookSubscription {
     /// Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`]).
     #[serde(default)]
     pub on_error: HookErrorPolicy,
+    /// Optional evaluation stage for [`HookEvent::PermissionRequest`] subscriptions
+    /// (defaults to [`PermissionHookStage::Policy`] when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<PermissionHookStage>,
+}
+
+impl PluginHookSubscription {
+    /// Returns the effective [`PermissionHookStage`] for this subscription
+    /// (defaults to [`PermissionHookStage::Policy`] when [`Self::stage`] is `None`).
+    #[must_use]
+    pub const fn effective_stage(&self) -> PermissionHookStage {
+        match self.stage {
+            Some(stage) => stage,
+            None => PermissionHookStage::Policy,
+        }
+    }
 }
 
 /// Result returned by a plugin in response to `hook/invoke`.

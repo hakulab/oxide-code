@@ -338,25 +338,25 @@ impl From<Component<'_>> for OwnedComponent {
 
 /// Expands a leading `~` or `~/` prefix against `home`, trimming extra leading slashes after `~/`.
 ///
-/// Returns `None` when `path` starts with `~` or `~/` and `home` is `None`. Paths without a tilde
-/// prefix (including non-UTF-8 paths and `~user/...`) are returned unchanged.
+/// Returns `None` when `path` starts with `~` or `~/` and `home` is `None`, empty, or relative.
+/// Paths without a tilde prefix (including non-UTF-8 paths and `~user/...`) are returned unchanged.
 pub fn expand_tilde(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
     let raw = path.to_str();
     if raw == Some("~") {
-        return home.map(Path::to_path_buf);
+        return valid_home_dir(home).map(Path::to_path_buf);
     }
     if let Some(rest) = raw.and_then(|s| s.strip_prefix("~/")) {
-        return home.map(|dir| dir.join(rest.trim_start_matches('/')));
+        return valid_home_dir(home).map(|dir| dir.join(rest.trim_start_matches('/')));
     }
     Some(path.to_path_buf())
 }
 
 /// Replaces a leading `home` directory prefix on `path` with `~`.
 ///
-/// Returns `path` unchanged if `home` is `None`, empty, `/`, or not a component prefix of `path`.
+/// Returns `path` unchanged if `home` is `None`, empty, relative, `/`, or not a component prefix
+/// of `path`.
 pub fn collapse_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
-    let Some(home_dir) = home.filter(|dir| !dir.as_os_str().is_empty() && *dir != Path::new("/"))
-    else {
+    let Some(home_dir) = valid_home_dir(home).filter(|dir| *dir != Path::new("/")) else {
         return path.to_path_buf();
     };
     match path.strip_prefix(home_dir) {
@@ -366,10 +366,42 @@ pub fn collapse_tilde(path: &Path, home: Option<&Path>) -> PathBuf {
     }
 }
 
+fn valid_home_dir(home: Option<&Path>) -> Option<&Path> {
+    home.filter(|dir| !dir.as_os_str().is_empty() && dir.is_absolute())
+}
+
+/// Returns `true` when `path` starts with `prefix`, comparing UTF-8 normal path components
+/// case-insensitively and falling back to lossless `OsStr` equality for non-UTF-8 components.
+#[must_use]
+pub fn path_starts_with_case_insensitive(path: &Path, prefix: &Path) -> bool {
+    let mut path_comps = path.components();
+    for prefix_comp in prefix.components() {
+        let Some(path_comp) = path_comps.next() else {
+            return false;
+        };
+        if !component_eq_ignore_case(path_comp, prefix_comp) {
+            return false;
+        }
+    }
+    true
+}
+
+fn component_eq_ignore_case(a: Component<'_>, b: Component<'_>) -> bool {
+    match (a, b) {
+        (Component::Normal(lhs), Component::Normal(rhs)) => match (lhs.to_str(), rhs.to_str()) {
+            (Some(l), Some(r)) => l.to_lowercase() == r.to_lowercase(),
+            _ => lhs == rhs,
+        },
+        _ => a == b,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::fs;
     use std::io::{ErrorKind, Read as _};
+    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -381,7 +413,7 @@ mod tests {
         atomic_create, atomic_write, atomic_write_private, atomic_write_with_mode_bits,
         canonicalize_best_effort, collapse_tilde, ensure_private_dir, ensure_private_parent_dir,
         expand_tilde, list_files_with_extension, open_private_lock_file, open_regular_nonblocking,
-        read_optional, set_private_file_mode,
+        path_starts_with_case_insensitive, read_optional, set_private_file_mode,
     };
 
     fn assert_mode(path: &Path, mask: u32, expected: u32) {
@@ -759,6 +791,13 @@ mod tests {
             ),
             ("tilde without home", "~", None, None),
             ("tilde subpath without home", "~/.ssh", None, None),
+            ("tilde with empty home", "~/.ssh", Some(Path::new("")), None),
+            (
+                "tilde with relative home",
+                "~/.ssh",
+                Some(Path::new("relative/home")),
+                None,
+            ),
             (
                 "other user tilde unchanged",
                 "~other/dir",
@@ -808,6 +847,12 @@ mod tests {
             ("missing home", "/home/u/notes", None, "/home/u/notes"),
             ("empty home", "/home/u/notes", Some(empty), "/home/u/notes"),
             (
+                "relative home ignored",
+                "relative/home/notes",
+                Some(Path::new("relative/home")),
+                "relative/home/notes",
+            ),
+            (
                 "root home ignored",
                 "/tmp/work",
                 Some(Path::new("/")),
@@ -819,5 +864,46 @@ mod tests {
             let actual = collapse_tilde(Path::new(input), home_opt);
             assert_eq!(actual, PathBuf::from(expected), "case `{label}`");
         }
+    }
+
+    #[test]
+    fn path_starts_with_case_insensitive_matches_utf8_and_preserves_non_utf8_bytes() {
+        let cases = [
+            ("exact match", "/work/.git/hooks", "/work/.git/hooks", true),
+            (
+                "mixed case",
+                "/Work/.GIT/Hooks/pre",
+                "/work/.git/hooks",
+                true,
+            ),
+            (
+                "component boundary",
+                "/work/.gitignore",
+                "/work/.git",
+                false,
+            ),
+            ("shorter path", "/work", "/work/.git", false),
+            ("relative vs absolute", "work/.git", "/work/.git", false),
+        ];
+
+        for (label, path, prefix, expected) in cases {
+            assert_eq!(
+                path_starts_with_case_insensitive(Path::new(path), Path::new(prefix)),
+                expected,
+                "case `{label}`"
+            );
+        }
+
+        let non_utf8_a = Path::new(OsStr::from_bytes(b"/work/\xff/file"));
+        let non_utf8_b = Path::new(OsStr::from_bytes(b"/work/\xfe/file"));
+        let non_utf8_prefix = Path::new(OsStr::from_bytes(b"/WORK/\xff"));
+        assert!(path_starts_with_case_insensitive(
+            non_utf8_a,
+            non_utf8_prefix
+        ));
+        assert!(!path_starts_with_case_insensitive(
+            non_utf8_b,
+            non_utf8_prefix
+        ));
     }
 }

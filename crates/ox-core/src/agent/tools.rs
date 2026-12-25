@@ -287,21 +287,8 @@ async fn run_pre_tool_hooks(
     arguments: &mut Value,
     read_only: Option<bool>,
 ) -> (Option<ToolOutput>, Option<String>) {
-    if !ctx.runtime.hooks.has_hooks_for(HookEvent::PreToolUse) {
-        return (None, None);
-    }
     let session_id = ctx.session_id();
-    let gate_ctx = PermissionGateContext {
-        cwd: &ctx.runtime.tool_ctx.cwd,
-        trusted: ctx.runtime.tool_ctx.trusted,
-        session_id: session_id.as_deref(),
-        session_mode: ctx.session_mode(),
-        hooks: &ctx.runtime.hooks,
-        handler: ctx.runtime.permission_handler.as_deref(),
-        model: state.model,
-        provider: state.provider,
-        cancel: state.cancel,
-    };
+    let gate_ctx = build_permission_gate_context(ctx, state, session_id.as_deref());
     match evaluate_pre_tool_use(&gate_ctx, name, arguments, read_only).await {
         PreToolUseDecision::Block { message } => (Some(ToolOutput::error(message)), None),
         PreToolUseDecision::Allow { system_message } => (None, system_message),
@@ -502,17 +489,7 @@ async fn check_tool_permission(
     read_only: Option<bool>,
 ) -> Option<ToolOutput> {
     let session_id = ctx.session_id();
-    let gate_ctx = PermissionGateContext {
-        cwd: &ctx.runtime.tool_ctx.cwd,
-        trusted: ctx.runtime.tool_ctx.trusted,
-        session_id: session_id.as_deref(),
-        session_mode: ctx.session_mode(),
-        hooks: &ctx.runtime.hooks,
-        handler: ctx.runtime.permission_handler.as_deref(),
-        model: state.model,
-        provider: state.provider,
-        cancel: state.cancel,
-    };
+    let gate_ctx = build_permission_gate_context(ctx, state, session_id.as_deref());
     let request = PermissionRequest::new(tool_name, arguments)
         .with_tool_call_id(Some(tool_call_id))
         .with_summary(summary)
@@ -523,6 +500,24 @@ async fn check_tool_permission(
         decision @ (PermissionDecision::Deny | PermissionDecision::Ask) => Some(ToolOutput::error(
             format_permission_denied(decision, outcome.reason.as_deref()),
         )),
+    }
+}
+
+fn build_permission_gate_context<'a>(
+    ctx: &'a RunContext,
+    state: &'a ToolBatchState<'_>,
+    session_id: Option<&'a str>,
+) -> PermissionGateContext<'a> {
+    PermissionGateContext {
+        cwd: &ctx.runtime.tool_ctx.cwd,
+        trusted: ctx.runtime.tool_ctx.trusted,
+        session_id,
+        session_mode: ctx.session_mode(),
+        hooks: &ctx.runtime.hooks,
+        handler: ctx.runtime.permission_handler.as_deref(),
+        model: state.model,
+        provider: state.provider,
+        cancel: state.cancel,
     }
 }
 

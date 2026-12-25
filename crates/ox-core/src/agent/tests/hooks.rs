@@ -824,21 +824,25 @@ async fn agent_workspace_trust_propagates_to_plugin_tools_and_hooks() {
                 event: HookEvent::SessionStart,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             },
             PluginHookSubscription {
                 event: HookEvent::PreToolUse,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             },
             PluginHookSubscription {
                 event: HookEvent::PostToolUse,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             },
             PluginHookSubscription {
                 event: HookEvent::SessionEnd,
                 matchers: Vec::new(),
                 on_error: HookErrorPolicy::Allow,
+                stage: None,
             },
         ]);
 
@@ -1014,11 +1018,13 @@ async fn connect_telemetry_probe_plugin() -> (
             event: HookEvent::TurnEnd,
             matchers: Vec::new(),
             on_error: HookErrorPolicy::Allow,
+            stage: None,
         },
         PluginHookSubscription {
             event: HookEvent::PostToolUse,
             matchers: Vec::new(),
             on_error: HookErrorPolicy::Allow,
+            stage: None,
         },
     ];
     let client = Arc::new(
@@ -1308,6 +1314,7 @@ async fn plan_mode_rechecks_live_read_only_spec_after_pre_tool_use() {
             event: HookEvent::PreToolUse,
             matchers: vec!["flaky_read".into()],
             on_error: HookErrorPolicy::Allow,
+            stage: None,
         }],
         ..test_manifest("downgrader")
     };
@@ -1363,6 +1370,7 @@ async fn cancelling_during_user_prompt_submit_hook_emits_prompt_rejected() {
             event: HookEvent::UserPromptSubmit,
             matchers: Vec::new(),
             on_error: HookErrorPolicy::Block,
+            stage: None,
         }],
         ..test_manifest("slow-screener")
     };
@@ -1411,6 +1419,94 @@ async fn cancelling_during_user_prompt_submit_hook_emits_prompt_rejected() {
         wire.recorded_requests().is_empty(),
         "unscreened prompt must not be sent to the wire after cancellation"
     );
+
+    _ = plugin.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_peer_mail_and_background_notifications_skip_user_prompt_submit_hook() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("peer reply"),
+        text_turn("bg reply"),
+    ]));
+    let hook_calls = Arc::new(AtomicUsize::new(0));
+    let hook_calls_ref = Arc::clone(&hook_calls);
+
+    let manifest = PluginManifest {
+        hooks: vec![PluginHookSubscription {
+            event: HookEvent::UserPromptSubmit,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Block,
+            stage: None,
+        }],
+        ..test_manifest("prompt-blocker")
+    };
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |_| {
+                hook_calls_ref.fetch_add(1, Ordering::SeqCst);
+                ScriptedReply::Result(json!({ "block": true, "reason": "blocked" }))
+            })
+            .connect()
+            .await
+            .expect("connect prompt blocker plugin"),
+    );
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
+
+    // 1. PeerMail prompt_origin skips UserPromptSubmit even when the hook would block.
+    let peer_events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("peer mail wake-up")],
+            RunOptions::default().with_prompt_origin(super::super::SteeringOrigin::PeerMail),
+        )
+        .collect()
+        .await;
+    assert!(
+        peer_events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Done { .. })),
+        "peer mail wake-up should complete: {peer_events:?}"
+    );
+    assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+
+    // 2. BackgroundNotifications message skips UserPromptSubmit even with default User origin.
+    let bg_msg = Message::user("background task done").with_display(
+        crate::message::MessageDisplay::BackgroundNotifications {
+            notifications: Vec::new(),
+        },
+    );
+    let bg_events: Vec<AgentEvent> = agent
+        .run(vec![bg_msg], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        bg_events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Done { .. })),
+        "background notification wake-up should complete: {bg_events:?}"
+    );
+    assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+
+    // 3. Normal user prompt still triggers UserPromptSubmit and gets blocked.
+    let user_events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("hello")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        user_events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::PromptRejected { reason } if reason == "blocked")),
+        "normal user prompt should still trigger UserPromptSubmit: {user_events:?}"
+    );
+    assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
 
     _ = plugin.shutdown().await;
 }

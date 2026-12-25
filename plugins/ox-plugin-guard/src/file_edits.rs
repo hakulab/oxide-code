@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use globset::GlobBuilder;
 use ox_protocol::plugin::{HookSpecificOutput, PermissionDecision, PluginHookResult, SessionMode};
-use ox_sys::fs::{canonicalize_best_effort, expand_tilde};
+use ox_sys::fs::{canonicalize_best_effort, expand_tilde, path_starts_with_case_insensitive};
 use serde_json::Value;
 
 use crate::config::FileEditsConfig;
@@ -152,7 +152,9 @@ impl CompiledFileEdits {
         let cwd_str = cwd.filter(|dir| !dir.trim().is_empty())?;
 
         let canonical_cwd = canonicalize_best_effort(Path::new(cwd_str))?;
-        let canonical_home = home.and_then(canonicalize_best_effort);
+        let canonical_home = home
+            .filter(|dir| !dir.as_os_str().is_empty() && dir.is_absolute())
+            .and_then(canonicalize_best_effort);
         let target = canonicalize_best_effort(&canonical_cwd.join(raw_path))?;
 
         for pattern in &self.deny_paths {
@@ -325,21 +327,6 @@ fn escape_glob_literal(raw: &str) -> String {
         escaped.push(ch);
     }
     escaped
-}
-
-fn path_starts_with_case_insensitive(path: &Path, prefix: &Path) -> bool {
-    let mut path_comps = path.components();
-    for prefix_comp in prefix.components() {
-        let Some(path_comp) = path_comps.next() else {
-            return false;
-        };
-        let path_part = path_comp.as_os_str().to_string_lossy().to_lowercase();
-        let prefix_part = prefix_comp.as_os_str().to_string_lossy().to_lowercase();
-        if path_part != prefix_part {
-            return false;
-        }
-    }
-    true
 }
 
 #[cfg(test)]
@@ -791,6 +778,39 @@ mod tests {
             manual_shared, None,
             "auto-only session_modes should not match Manual"
         );
+    }
+
+    #[test]
+    fn empty_or_relative_home_does_not_expand_tilde_against_cwd() {
+        let root = TempDir::new().expect("temp root");
+        let workspace = root.path().join("workspace");
+        fs::create_dir_all(workspace.join(".ssh")).expect("create workspace .ssh");
+
+        let policy = CompiledFileEdits::from_config(&FileEditsConfig {
+            enabled: Some(true),
+            allow_paths: Some(vec!["~/.ssh".to_owned()]),
+            ask_paths: Some(Vec::new()),
+            ..FileEditsConfig::default()
+        })
+        .expect("enabled policy");
+        let cwd = workspace.to_string_lossy();
+
+        for (label, home) in [
+            ("empty home", std::path::Path::new("")),
+            ("relative home", std::path::Path::new("relative/home")),
+        ] {
+            let decision = policy.evaluate_with_home(
+                Some("write"),
+                Some(SessionMode::Auto),
+                Some(&cwd),
+                Some(&json!({ "path": ".ssh/config" })),
+                Some(home),
+            );
+            assert_eq!(
+                decision, None,
+                "case `{label}` must not expand tilde against cwd"
+            );
+        }
     }
 
     fn enabled_default() -> CompiledFileEdits {

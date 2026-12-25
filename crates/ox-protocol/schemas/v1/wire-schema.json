@@ -1110,6 +1110,21 @@
         },
         "type": "object"
       },
+      "PermissionHookStage": {
+        "description": "Evaluation stage for [`HookEvent::PermissionRequest`] plugin subscriptions.",
+        "oneOf": [
+          {
+            "const": "policy",
+            "description": "Deterministic policy hooks evaluated before the session permission cache (default).",
+            "type": "string"
+          },
+          {
+            "const": "classifier",
+            "description": "Classifier hooks evaluated after a session permission cache miss.",
+            "type": "string"
+          }
+        ]
+      },
       "PromptWaitKind": {
         "description": "Kind of interactive input wait reported on [`HookEvent::PromptWait`].",
         "oneOf": [
@@ -1183,6 +1198,17 @@
       "model": {
         "description": "Active model identifier, when firing [`HookEvent::TurnEnd`].",
         "type": ["string", "null"]
+      },
+      "permission_stage": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PermissionHookStage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Active evaluation stage when firing [`HookEvent::PermissionRequest`]."
       },
       "prompt": {
         "description": "User prompt text, when firing [`HookEvent::UserPromptSubmit`].",
@@ -2368,6 +2394,21 @@
           }
         ]
       },
+      "PermissionHookStage": {
+        "description": "Evaluation stage for [`HookEvent::PermissionRequest`] plugin subscriptions.",
+        "oneOf": [
+          {
+            "const": "policy",
+            "description": "Deterministic policy hooks evaluated before the session permission cache (default).",
+            "type": "string"
+          },
+          {
+            "const": "classifier",
+            "description": "Classifier hooks evaluated after a session permission cache miss.",
+            "type": "string"
+          }
+        ]
+      },
       "PluginCapabilities": {
         "description": "Optional plugin-side protocol capabilities advertised in [`PluginManifest`].",
         "properties": {
@@ -2506,6 +2547,17 @@
             "$ref": "#/$defs/HookErrorPolicy",
             "default": "allow",
             "description": "Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`])."
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PermissionHookStage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional evaluation stage for [`HookEvent::PermissionRequest`] subscriptions\n(defaults to [`PermissionHookStage::Policy`] when omitted)."
           }
         },
         "required": ["event"],
@@ -2987,6 +3039,21 @@
             "type": "string"
           }
         ]
+      },
+      "PermissionHookStage": {
+        "description": "Evaluation stage for [`HookEvent::PermissionRequest`] plugin subscriptions.",
+        "oneOf": [
+          {
+            "const": "policy",
+            "description": "Deterministic policy hooks evaluated before the session permission cache (default).",
+            "type": "string"
+          },
+          {
+            "const": "classifier",
+            "description": "Classifier hooks evaluated after a session permission cache miss.",
+            "type": "string"
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3007,6 +3074,17 @@
         "$ref": "#/$defs/HookErrorPolicy",
         "default": "allow",
         "description": "Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`])."
+      },
+      "stage": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PermissionHookStage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional evaluation stage for [`HookEvent::PermissionRequest`] subscriptions\n(defaults to [`PermissionHookStage::Policy`] when omitted)."
       }
     },
     "required": ["event"],
@@ -3086,6 +3164,21 @@
           {
             "const": "SessionEnd",
             "description": "Fired when an agent session ends.",
+            "type": "string"
+          }
+        ]
+      },
+      "PermissionHookStage": {
+        "description": "Evaluation stage for [`HookEvent::PermissionRequest`] plugin subscriptions.",
+        "oneOf": [
+          {
+            "const": "policy",
+            "description": "Deterministic policy hooks evaluated before the session permission cache (default).",
+            "type": "string"
+          },
+          {
+            "const": "classifier",
+            "description": "Classifier hooks evaluated after a session permission cache miss.",
             "type": "string"
           }
         ]
@@ -3208,6 +3301,17 @@
             "$ref": "#/$defs/HookErrorPolicy",
             "default": "allow",
             "description": "Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`])."
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PermissionHookStage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional evaluation stage for [`HookEvent::PermissionRequest`] subscriptions\n(defaults to [`PermissionHookStage::Policy`] when omitted)."
           }
         },
         "required": ["event"],
@@ -4247,6 +4351,21 @@
           }
         ]
       },
+      "PermissionHookStage": {
+        "description": "Evaluation stage for [`HookEvent::PermissionRequest`] plugin subscriptions.",
+        "oneOf": [
+          {
+            "const": "policy",
+            "description": "Deterministic policy hooks evaluated before the session permission cache (default).",
+            "type": "string"
+          },
+          {
+            "const": "classifier",
+            "description": "Classifier hooks evaluated after a session permission cache miss.",
+            "type": "string"
+          }
+        ]
+      },
       "PluginCapabilities": {
         "description": "Optional plugin-side protocol capabilities advertised in [`PluginManifest`].",
         "properties": {
@@ -4365,6 +4484,17 @@
             "$ref": "#/$defs/HookErrorPolicy",
             "default": "allow",
             "description": "Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`])."
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PermissionHookStage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional evaluation stage for [`HookEvent::PermissionRequest`] subscriptions\n(defaults to [`PermissionHookStage::Policy`] when omitted)."
           }
         },
         "required": ["event"],

@@ -1389,6 +1389,7 @@ mod tests {
             event: HookEvent::PreToolUse,
             matchers: Vec::new(),
             on_error: HookErrorPolicy::Allow,
+            stage: None,
         });
         let client = ScriptedPlugin::new(with_hook.clone())
             .on_request("hook/invoke", |_| {

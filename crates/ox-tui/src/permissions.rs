@@ -74,11 +74,21 @@ impl PermissionHandler for TuiPermissionHandler {
         false
     }
 
+    fn lookup_cached(&self, request: &PermissionRequest<'_>) -> Option<PermissionDecision> {
+        self.cache.lookup(request)
+    }
+
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
-        if let Some(decision) = self.cache.lookup(request) {
+        if !request.bypass_session_cache
+            && let Some(decision) = self.cache.lookup(request)
+        {
             return decision;
         }
-        let cache_target = classify_permission_target(request);
+        let cache_target = if request.bypass_session_cache {
+            PermissionCacheTarget::Uncacheable
+        } else {
+            classify_permission_target(request)
+        };
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingPermissionRequest {
             tool_name: request.tool_name.to_owned(),
@@ -98,4 +108,48 @@ pub fn permission_channel() -> (Arc<TuiPermissionHandler>, PermissionRequestRece
     let (tx, rx) = mpsc::unbounded_channel();
     let cache = Arc::new(SessionPermissionCache::new());
     (Arc::new(TuiPermissionHandler { tx, cache }), rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use ox_core::agent::{PermissionHandler as _, PermissionRequest};
+    use ox_core::hooks::PermissionDecision;
+    use ox_core::permissions::PermissionCacheTarget;
+    use serde_json::json;
+
+    use super::permission_channel;
+
+    #[tokio::test]
+    async fn lookup_cached_and_bypass_session_cache_skip_cache_and_mark_uncacheable() {
+        let (handler, mut rx) = permission_channel();
+        let args = json!({ "path": ".git/hooks/pre-commit" });
+        let req = PermissionRequest::new("edit", &args);
+
+        assert_eq!(handler.lookup_cached(&req), None);
+        assert!(
+            handler
+                .session_cache()
+                .record(&req, PermissionDecision::Allow)
+        );
+        assert_eq!(handler.lookup_cached(&req), Some(PermissionDecision::Allow));
+
+        let bypass_req = req.with_bypass_session_cache(true);
+        let check_task = tokio::spawn({
+            let handler = std::sync::Arc::clone(&handler);
+            async move {
+                let args = json!({ "path": ".git/hooks/pre-commit" });
+                let req = PermissionRequest::new("edit", &args).with_bypass_session_cache(true);
+                handler.check(&req).await
+            }
+        });
+
+        let pending = rx
+            .recv()
+            .await
+            .expect("bypass_session_cache must prompt instead of using cache");
+        assert_eq!(pending.cache_target, PermissionCacheTarget::Uncacheable);
+        assert!(bypass_req.bypass_session_cache);
+        pending.respond(PermissionDecision::Deny);
+        assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
+    }
 }

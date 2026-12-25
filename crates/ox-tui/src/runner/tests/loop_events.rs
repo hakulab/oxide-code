@@ -3059,6 +3059,7 @@ async fn prompt_block_hook_runner(
             event: HookEvent::UserPromptSubmit,
             matchers: Vec::new(),
             on_error: HookErrorPolicy::Allow,
+            stage: None,
         }],
         ..PluginManifest::new("prompt-guard", "0.1.0")
     };

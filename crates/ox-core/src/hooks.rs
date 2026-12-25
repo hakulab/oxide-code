@@ -20,7 +20,7 @@ use crate::plugin::{PluginClient, PluginError};
 
 pub use ox_protocol::plugin::{
     HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PermissionDecision,
-    PromptWaitKind,
+    PermissionHookStage, PromptWaitKind,
 };
 
 /// Maximum number of characters logged for a command hook's `source`.
@@ -238,6 +238,25 @@ impl HookRunner {
                 .any(|plugin| plugin.manifest().hooks.iter().any(|sub| sub.event == event))
     }
 
+    /// Returns `true` when at least one command hook or plugin subscription handles
+    /// [`HookEvent::PermissionRequest`] in `stage`.
+    ///
+    /// Command hooks always run in [`PermissionHookStage::Policy`].
+    #[must_use]
+    pub fn has_permission_hooks_for_stage(&self, stage: PermissionHookStage) -> bool {
+        let has_command_hook = stage != PermissionHookStage::Classifier
+            && self
+                .hooks
+                .iter()
+                .any(|hook| hook.event == HookEvent::PermissionRequest);
+        has_command_hook
+            || self.plugins.iter().any(|plugin| {
+                plugin.manifest().hooks.iter().any(|sub| {
+                    sub.event == HookEvent::PermissionRequest && sub.effective_stage() == stage
+                })
+            })
+    }
+
     /// Returns `true` when any active plugin advertises `PluginCapabilities::permission_classifier`
     /// or any command hook subscribes to [`HookEvent::PermissionRequest`].
     #[must_use]
@@ -266,6 +285,7 @@ impl HookRunner {
         if let Some(short_circuit) = self
             .dispatch_matching_hooks(
                 Cow::Borrowed(input),
+                None,
                 None,
                 |current_input, executed, on_error, _| {
                     let (decision, intervened, error) =
@@ -301,23 +321,30 @@ impl HookRunner {
     ///
     /// Returns `None` when no matching hook renders a decision.
     pub async fn evaluate_permission(&self, input: &HookInput) -> Option<PermissionHookOutcome> {
-        self.evaluate_permission_cancellable(input, None).await.0
+        self.evaluate_permission_cancellable(input, None, None)
+            .await
+            .0
     }
 
-    /// Evaluates matching [`HookEvent::PermissionRequest`] hooks with optional cancellation.
+    /// Evaluates matching [`HookEvent::PermissionRequest`] hooks with optional stage filtering and
+    /// cancellation.
     ///
-    /// The flag records whether a classifier ran, even if it returned no decision.
-    /// When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and aborts
-    /// cleanly without logging a warning.
+    /// When `stage` is `Some`, command hooks run only when `stage != Some(Classifier)` and plugin
+    /// subscriptions are filtered to those whose [`PluginHookSubscription::effective_stage`]
+    /// matches `stage`. The flag records whether a classifier ran, even if it returned no
+    /// decision. When `cancel` fires, sends `$/cancelRequest` to any in-flight plugin hook and
+    /// aborts cleanly without logging a warning.
     pub(crate) async fn evaluate_permission_cancellable(
         &self,
         input: &HookInput,
+        stage: Option<PermissionHookStage>,
         cancel: Option<&CancellationToken>,
     ) -> (Option<PermissionHookOutcome>, bool) {
         let mut matched = false;
         let outcome = self
             .dispatch_matching_hooks(
                 Cow::Borrowed(input),
+                stage,
                 cancel,
                 |_, executed, on_error, plugin| {
                     matched |= plugin.is_none_or(Self::is_classifier);
@@ -340,6 +367,7 @@ impl HookRunner {
     async fn dispatch_matching_hooks<T>(
         &self,
         mut input: Cow<'_, HookInput>,
+        stage: Option<PermissionHookStage>,
         cancel: Option<&CancellationToken>,
         mut on_executed: impl FnMut(
             &mut Cow<'_, HookInput>,
@@ -348,49 +376,51 @@ impl HookRunner {
             Option<&PluginClient>,
         ) -> HookDispatchOutcome<T>,
     ) -> Option<T> {
-        for hook in &self.hooks {
-            if cancel.is_some_and(CancellationToken::is_cancelled) {
-                return None;
-            }
-            if !hook.matches_input(input.as_ref()) {
-                continue;
-            }
-
-            let started = Instant::now();
-            let raw = tokio::select! {
-                biased;
-                () = cancelled_or_pending(cancel) => {
-                    tracing::debug!(
-                        event = hook_event_name(input.event),
-                        tool = input.tool_name.as_deref(),
-                        source_kind = "command",
-                        "hook cancelled"
-                    );
+        if stage != Some(PermissionHookStage::Classifier) {
+            for hook in &self.hooks {
+                if cancel.is_some_and(CancellationToken::is_cancelled) {
                     return None;
                 }
-                res = execute_hook(hook, input.as_ref()) => res,
-            };
-            let duration_ms = elapsed_millis(started);
-            let exit_code = log_exit_code(&raw);
-            let executed = raw.map_err(|err| err.to_string());
-            let outcome = on_executed(&mut input, executed, hook.on_error, None);
-            log_hook_execution(
-                input.as_ref(),
-                &HookLogMeta {
-                    matchers: &hook.matchers,
-                    source_kind: "command",
-                    source: format_command_source(&hook.command),
-                    exit_code,
-                    error: outcome.error,
-                    duration_ms,
-                    on_error: hook.on_error,
-                    decision: outcome.decision,
-                    intervened: outcome.intervened,
-                },
-            );
+                if !hook.matches_input(input.as_ref()) {
+                    continue;
+                }
 
-            if let Some(short_circuit) = outcome.short_circuit {
-                return Some(short_circuit);
+                let started = Instant::now();
+                let raw = tokio::select! {
+                    biased;
+                    () = cancelled_or_pending(cancel) => {
+                        tracing::debug!(
+                            event = hook_event_name(input.event),
+                            tool = input.tool_name.as_deref(),
+                            source_kind = "command",
+                            "hook cancelled"
+                        );
+                        return None;
+                    }
+                    res = execute_hook(hook, input.as_ref()) => res,
+                };
+                let duration_ms = elapsed_millis(started);
+                let exit_code = log_exit_code(&raw);
+                let executed = raw.map_err(|err| err.to_string());
+                let outcome = on_executed(&mut input, executed, hook.on_error, None);
+                log_hook_execution(
+                    input.as_ref(),
+                    &HookLogMeta {
+                        matchers: &hook.matchers,
+                        source_kind: "command",
+                        source: format_command_source(&hook.command),
+                        exit_code,
+                        error: outcome.error,
+                        duration_ms,
+                        on_error: hook.on_error,
+                        decision: outcome.decision,
+                        intervened: outcome.intervened,
+                    },
+                );
+
+                if let Some(short_circuit) = outcome.short_circuit {
+                    return Some(short_circuit);
+                }
             }
         }
 
@@ -398,6 +428,9 @@ impl HookRunner {
             for sub in &plugin.manifest().hooks {
                 if cancel.is_some_and(CancellationToken::is_cancelled) {
                     return None;
+                }
+                if !stage.is_none_or(|expected| sub.effective_stage() == expected) {
+                    continue;
                 }
                 if !subscription_matches(sub, input.event, matcher_target(input.as_ref())) {
                     continue;

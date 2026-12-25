@@ -322,6 +322,8 @@ pub struct RunOptions {
     pub cancel: Option<CancellationToken>,
     /// Optional handle for promoting detachable foreground tool calls to the background.
     pub detach: Option<DetachHandle>,
+    /// Origin of the initial prompt starting this run (defaults to [`SteeringOrigin::User`]).
+    pub prompt_origin: SteeringOrigin,
     pub(crate) cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
 }
 
@@ -344,6 +346,13 @@ impl RunOptions {
     #[must_use]
     pub fn with_detach(mut self, detach: DetachHandle) -> Self {
         self.detach = Some(detach);
+        self
+    }
+
+    /// Sets the [`SteeringOrigin`] of the prompt initiating this run.
+    #[must_use]
+    pub const fn with_prompt_origin(mut self, origin: SteeringOrigin) -> Self {
+        self.prompt_origin = origin;
         self
     }
 
@@ -373,6 +382,11 @@ pub trait PermissionHandler: Send + Sync {
     /// prompting while explicit [`PermissionDecision::Ask`] outcomes still require approval.
     fn handles_unspecified(&self) -> bool {
         true
+    }
+
+    /// Looks up a cached session permission decision for `request`, if this handler maintains one.
+    fn lookup_cached(&self, _request: &PermissionRequest<'_>) -> Option<PermissionDecision> {
+        None
     }
 
     /// Decides whether `request` may execute.
@@ -950,6 +964,7 @@ impl Agent {
             mut steering,
             cancel: external_cancel,
             detach,
+            prompt_origin,
             cancelled_messages,
         } = options;
         if let (Some(receiver), Some(parent)) = (steering.as_mut(), external_cancel.as_ref()) {
@@ -985,6 +1000,7 @@ impl Agent {
                 steering,
                 external_cancel,
                 detach,
+                prompt_origin,
                 cancelled_messages,
                 turns: 0,
                 stop_block_count: 0,
@@ -1042,6 +1058,7 @@ struct LoopState {
     steering: Option<SteeringReceiver>,
     external_cancel: Option<CancellationToken>,
     detach: Option<DetachHandle>,
+    prompt_origin: SteeringOrigin,
     cancelled_messages: Option<Arc<Mutex<Option<Vec<Message>>>>>,
     turns: usize,
     stop_block_count: usize,
@@ -1059,9 +1076,13 @@ impl LoopState {
             return;
         }
 
-        let start =
-            run_session_start_hooks(&self.ctx, &mut self.messages, self.external_cancel.as_ref())
-                .await;
+        let start = run_session_start_hooks(
+            &self.ctx,
+            &mut self.messages,
+            self.prompt_origin,
+            self.external_cancel.as_ref(),
+        )
+        .await;
         if !start.proceed {
             if is_cancelled(self.external_cancel.as_ref())
                 && let Some(sink) = &self.cancelled_messages

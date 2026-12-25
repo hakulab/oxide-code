@@ -23,8 +23,8 @@ pub use self::commands::{
     SessionContextSnapshot,
 };
 pub use self::hooks::{
-    HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PluginHookResult,
-    PluginHookSubscription,
+    HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PermissionHookStage,
+    PluginHookResult, PluginHookSubscription,
 };
 pub use self::host::{
     HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,

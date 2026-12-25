@@ -5,15 +5,15 @@ expression: rendered
 Type a prompt below and press Enter to begin (/help for commands).
 
 
-╭ Permission Required (y/a/n/d · Esc cancel) ────────────────────────────────────────────╮
+
+╭ Permission Required (y/n · Esc cancel) ────────────────────────────────────────────────╮
 │ Allow tool bash to run?                                                                │
 │                                                                                        │
 │ confirm shell                                                                          │
+│                                                                                        │
 │ {"command":"echo rewritten-safe"}                                                      │
 │                                                                                        │
-│ Session rule: bash: echo                                                               │
-│                                                                                        │
-│  [y] Allow once    [a] Allow in this session    [n] Deny    [d] Deny in this session   │
+│  [y] Allow once    [n] Deny                                                            │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────── MANUAL
 ❯ Ask anything... (/help)

@@ -1,6 +1,6 @@
 use ox_core::agent::{
     Agent, AgentEvent, CancellationToken, DetachHandle, SteeringMessage, SteeringMode,
-    SteeringReceiver, SteeringSender, steering_channel,
+    SteeringOrigin, SteeringReceiver, SteeringSender, steering_channel,
 };
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
@@ -51,7 +51,15 @@ pub(super) fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
     if let Some(mailbox) = app.mailbox() {
         mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
     }
-    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host, true);
+    start_agent_turn_with_channel(
+        app,
+        messages,
+        tx,
+        rx,
+        active_turn,
+        host,
+        SteeringOrigin::User,
+    );
 }
 
 pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
@@ -65,7 +73,15 @@ pub(in crate::runner) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
         mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
     }
     let messages = app.submit_prebuilt_user_message(PeerMessage::to_user_message(pending));
-    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host, false);
+    start_agent_turn_with_channel(
+        app,
+        messages,
+        tx,
+        rx,
+        active_turn,
+        host,
+        SteeringOrigin::PeerMail,
+    );
 }
 
 fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
@@ -75,9 +91,9 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     rx: SteeringReceiver,
     active_turn: &mut ActiveTurn,
     host: &mut H,
-    allow_auto_title: bool,
+    origin: SteeringOrigin,
 ) {
-    let derived_title = allow_auto_title
+    let derived_title = (origin == SteeringOrigin::User)
         .then(|| {
             messages
                 .last()
@@ -137,7 +153,7 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn.compacted = false;
     active_turn.active_tool_calls.clear();
     active_turn.reset_model_turn();
-    active_turn.stream = Some(host.start_turn(messages, rx, cancel, detach));
+    active_turn.stream = Some(host.start_turn(messages, rx, cancel, detach, origin));
 }
 
 pub(in crate::runner) fn persist_agent_turn_messages(

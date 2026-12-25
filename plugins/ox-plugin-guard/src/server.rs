@@ -1,22 +1,25 @@
 //! NDJSON-RPC 2.0 stdio server loop and `hook/invoke` dispatch for `ox-plugin-guard`.
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_jsonrpc::{
-    DispatchAction, LineReader, Notification, REQUEST_CANCELLED, Response, RpcError,
-    call_peer_cancellable, parse_optional_params, serve_ndjson, write_message,
+    ConcurrentAction, PeerHandle, REQUEST_CANCELLED, Response, RpcError, parse_optional_params,
+    serve_ndjson_bidirectional,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookEvent, HookSpecificOutput,
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostLogLevel, HostLogParams, InitializeParams, PermissionDecision, PluginCapabilities,
-    PluginHookResult, PluginManifest, SessionMode,
+    HostLogLevel, HostLogParams, InitializeParams, PermissionDecision, PermissionHookStage,
+    PluginCapabilities, PluginHookResult, PluginManifest, SessionMode,
 };
+use ox_sys::sync::lock_unpoisoned;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::circuit::{CircuitCheck, CircuitKey, CircuitTrip, RuleCircuitBreaker};
 use crate::config::{
@@ -30,6 +33,7 @@ use crate::verdict::{parse_permission_verdict, parse_verdict};
 const PLUGIN_NAME: &str = "ox-plugin-guard";
 const INVOKE_SUBAGENT_TOOL: &str = "invoke_subagent";
 const HOST_COMPLETE_OUTER_TIMEOUT_GRACE_MS: u64 = 2_000;
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Deserialize)]
 struct HookInvokeMeta {
@@ -39,6 +43,7 @@ struct HookInvokeMeta {
     tool_name: Option<String>,
     tool_input: Option<Value>,
     session_mode: Option<SessionMode>,
+    permission_stage: Option<PermissionHookStage>,
     tool_read_only: Option<bool>,
     wait_kind: Option<String>,
 }
@@ -47,7 +52,7 @@ struct HookInvokeMeta {
 pub async fn serve<R, W>(reader: R, writer: W, initial_config: GuardConfig) -> Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     serve_with_overlays(reader, writer, initial_config, Vec::new()).await
 }
@@ -65,7 +70,7 @@ pub async fn serve_with_overlays<R, W>(
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     serve_with_circuit_breaker(
         reader,
@@ -80,53 +85,60 @@ where
 pub(crate) async fn serve_with_circuit_breaker<R, W>(
     reader: R,
     writer: W,
-    mut base_config: GuardConfig,
+    startup_base: GuardConfig,
     overlay_configs: Vec<GuardConfig>,
-    mut circuit_breaker: RuleCircuitBreaker,
+    circuit_breaker: RuleCircuitBreaker,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
-    let mut active_config = compose_effective(&base_config, &overlay_configs).compile()?;
-    let mut next_callback_id: u64 = 1;
+    let mut active_config = Arc::new(compose_effective(&startup_base, &overlay_configs).compile()?);
+    let circuit_breaker = Arc::new(Mutex::new(circuit_breaker));
 
-    serve_ndjson(reader, writer, async move |lines, writer, req| {
-        let id = req.id.expect("serve_ndjson filters notifications");
-        let params = req.params.unwrap_or(Value::Null);
+    serve_ndjson_bidirectional(
+        reader,
+        writer,
+        SHUTDOWN_DRAIN_TIMEOUT,
+        "guard",
+        move |req, cancel, peer| {
+            let id = req
+                .id
+                .expect("serve_ndjson_bidirectional filters notifications");
+            let params = req.params.unwrap_or(Value::Null);
 
-        match req.method.as_str() {
-            "initialize" => match handle_initialize(
-                params,
-                &mut base_config,
-                &overlay_configs,
-                &mut active_config,
-                &mut circuit_breaker,
-            ) {
-                Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
-                Err(err) => DispatchAction::Reply(Response::err(id, err)),
-            },
+            match req.method.as_str() {
+                "initialize" => match handle_initialize(
+                    params,
+                    &startup_base,
+                    &overlay_configs,
+                    &mut active_config,
+                    &circuit_breaker,
+                ) {
+                    Ok(manifest) => ConcurrentAction::Reply(Response::ok_serialize(id, &manifest)),
+                    Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+                },
 
-            "hook/invoke" => match handle_hook_invoke(
-                &id,
-                params,
-                &active_config,
-                &mut circuit_breaker,
-                lines,
-                writer,
-                &mut next_callback_id,
-            )
-            .await
-            {
-                Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
-                Err(err) => DispatchAction::Reply(Response::err(id, err)),
-            },
+                "hook/invoke" => {
+                    let config = Arc::clone(&active_config);
+                    let cb = Arc::clone(&circuit_breaker);
+                    let peer = peer.clone();
+                    ConcurrentAction::Spawn(Box::pin(async move {
+                        match handle_hook_invoke(params, &config, &cb, &peer, &cancel).await {
+                            Ok(result) => Response::ok_serialize(id, &result),
+                            Err(err) => Response::err(id, err),
+                        }
+                    }))
+                }
 
-            "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
+                "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
 
-            other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
-        }
-    })
+                other => {
+                    ConcurrentAction::Reply(Response::err(id, RpcError::method_not_found(other)))
+                }
+            }
+        },
+    )
     .await
     .context("failed to serve NDJSON-RPC loop")
 }
@@ -141,29 +153,29 @@ fn compose_effective(base: &GuardConfig, overlays: &[GuardConfig]) -> GuardConfi
 
 fn handle_initialize(
     params: Value,
-    base_config: &mut GuardConfig,
+    startup_base: &GuardConfig,
     overlay_configs: &[GuardConfig],
-    active_config: &mut CompiledGuardConfig,
-    circuit_breaker: &mut RuleCircuitBreaker,
+    active_config: &mut Arc<CompiledGuardConfig>,
+    circuit_breaker: &Mutex<RuleCircuitBreaker>,
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams<GuardConfig> = parse_optional_params("initialize", params)?;
 
+    let mut candidate_base = startup_base.clone();
     if !parsed.config.rules.is_empty()
         || parsed.config.file_edits.is_some()
         || parsed.config.auto_classifier.is_some()
     {
-        let mut candidate_base = base_config.clone();
         candidate_base.merge_override(parsed.config);
-        let compiled = compose_effective(&candidate_base, overlay_configs)
-            .compile()
-            .map_err(|err| RpcError::invalid_params(err.to_string()))?;
-        *base_config = candidate_base;
-        *active_config = compiled;
-        circuit_breaker.reset();
     }
+    let compiled = compose_effective(&candidate_base, overlay_configs)
+        .compile()
+        .map_err(|err| RpcError::invalid_params(err.to_string()))?;
+    *active_config = Arc::new(compiled);
+    lock_unpoisoned(circuit_breaker).reset();
 
     Ok(PluginManifest {
         capabilities: PluginCapabilities {
+            cancellation: true,
             permission_classifier: active_config.has_permission_classifier(),
             ..PluginCapabilities::default()
         },
@@ -172,32 +184,26 @@ fn handle_initialize(
     })
 }
 
-async fn handle_hook_invoke<R, W>(
-    hook_request_id: &Value,
+async fn handle_hook_invoke(
     params: Value,
     config: &CompiledGuardConfig,
-    circuit_breaker: &mut RuleCircuitBreaker,
-    lines: &mut LineReader<R>,
-    writer: &mut W,
-    next_callback_id: &mut u64,
-) -> std::result::Result<PluginHookResult, RpcError>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
+    circuit_breaker: &Mutex<RuleCircuitBreaker>,
+    peer: &PeerHandle,
+    cancel: &CancellationToken,
+) -> std::result::Result<PluginHookResult, RpcError> {
+    if cancel.is_cancelled() {
+        return Err(RpcError::request_cancelled("hook invocation cancelled"));
+    }
+
     let meta = HookInvokeMeta::deserialize(&params)
         .map_err(|err| RpcError::invalid_params(format!("invalid hook/invoke params: {err}")))?;
 
-    if meta.event == HookEvent::PermissionRequest
-        && let Some(file_edits) = config.file_edits()
-        && let Some(decision) = file_edits.evaluate(
-            meta.tool_name.as_deref(),
-            meta.session_mode,
-            meta.cwd.as_deref(),
-            meta.tool_input.as_ref(),
-        )
-    {
-        return Ok(decision.into_hook_result());
+    if let Some(result) = evaluate_file_edits(&meta, config) {
+        return Ok(result);
+    }
+
+    if meta.permission_stage == Some(PermissionHookStage::Policy) {
+        return Ok(PluginHookResult::default());
     }
 
     let mut system_messages = Vec::new();
@@ -209,6 +215,9 @@ where
     };
 
     for (idx, compiled) in config.rules().iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(RpcError::request_cancelled("hook invocation cancelled"));
+        }
         if !compiled.matches(
             meta.event,
             matcher_target,
@@ -222,34 +231,26 @@ where
         let label = rule.label(idx);
         let circuit_key = CircuitKey::new(idx, meta.session_id.as_deref());
 
+        let circuit_check = lock_unpoisoned(circuit_breaker).check(&circuit_key, Instant::now());
         if let CircuitCheck::Open {
             remaining,
             failures,
             last_reason,
-        } = circuit_breaker.check(&circuit_key, Instant::now())
+        } = circuit_check
         {
             let remaining_s = remaining.as_millis().div_ceil(1_000).max(1);
             let reason =
                 format_circuit_open_reason(rule, &label, remaining_s, failures, &last_reason);
-            emit_host_log(writer, HostLogLevel::Debug, &reason).await;
+            emit_host_log(peer, HostLogLevel::Debug, &reason);
             if let Some(result) = apply_error_policy(rule.on_error, reason) {
                 return Ok(result);
             }
             continue;
         }
 
-        match evaluate_rule(
-            hook_request_id,
-            rule,
-            &params,
-            lines,
-            writer,
-            next_callback_id,
-        )
-        .await
-        {
+        match evaluate_rule(rule, &params, peer, cancel).await {
             RuleOutcome::Evaluated(result) => {
-                circuit_breaker.record_success(&circuit_key);
+                lock_unpoisoned(circuit_breaker).record_success(&circuit_key);
                 let has_permission_decision = result
                     .hook_specific_output
                     .as_ref()
@@ -275,8 +276,7 @@ where
 
             RuleOutcome::Failed(err) => {
                 if let Some(result) =
-                    handle_rule_failure(rule, &label, &circuit_key, &err, circuit_breaker, writer)
-                        .await
+                    handle_rule_failure(rule, &label, &circuit_key, &err, circuit_breaker, peer)
                 {
                     return Ok(result);
                 }
@@ -293,6 +293,26 @@ where
             ..HookSpecificOutput::default()
         }),
     })
+}
+
+fn evaluate_file_edits(
+    meta: &HookInvokeMeta,
+    config: &CompiledGuardConfig,
+) -> Option<PluginHookResult> {
+    if meta.permission_stage == Some(PermissionHookStage::Classifier)
+        || meta.event != HookEvent::PermissionRequest
+    {
+        return None;
+    }
+    config
+        .file_edits()?
+        .evaluate(
+            meta.tool_name.as_deref(),
+            meta.session_mode,
+            meta.cwd.as_deref(),
+            meta.tool_input.as_ref(),
+        )
+        .map(crate::file_edits::FileEditsDecision::into_hook_result)
 }
 
 fn format_circuit_open_reason(
@@ -344,8 +364,6 @@ struct RawGuardOutput {
 }
 
 struct HostCallRequest<'a> {
-    hook_request_id: &'a Value,
-    callback_wire_id: &'a str,
     rule: &'a GuardRule,
     prompt: String,
     system: String,
@@ -365,18 +383,12 @@ enum HostRpcError {
     Failed(anyhow::Error),
 }
 
-async fn evaluate_rule<R, W>(
-    hook_request_id: &Value,
+async fn evaluate_rule(
     rule: &GuardRule,
     hook_input: &Value,
-    lines: &mut LineReader<R>,
-    writer: &mut W,
-    next_callback_id: &mut u64,
-) -> RuleOutcome
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
+    peer: &PeerHandle,
+    cancel: &CancellationToken,
+) -> RuleOutcome {
     let prompt = render_template(&rule.prompt, hook_input);
     let default_system = if rule.event == HookEvent::PermissionRequest {
         DEFAULT_PERMISSION_SYSTEM_PROMPT
@@ -387,10 +399,6 @@ where
         || default_system.to_owned(),
         |template| render_template(template, hook_input),
     );
-
-    let callback_id = *next_callback_id;
-    *next_callback_id = next_callback_id.saturating_add(1);
-    let callback_wire_id = format!("guard-{callback_id}");
 
     let session_id = hook_input
         .get("session_id")
@@ -406,15 +414,13 @@ where
 
     let raw_result = {
         let request = HostCallRequest {
-            hook_request_id,
-            callback_wire_id: &callback_wire_id,
             rule,
             prompt,
             system,
             session_id,
             timeout_ms: rule_timeout_ms,
         };
-        let call = execute_host_call(request, lines, writer);
+        let call = execute_host_call(request, peer, cancel);
         match outer_timeout_ms {
             Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), call).await {
                 Ok(result) => result,
@@ -429,7 +435,6 @@ where
         HostCallOutcome::Cancelled => return RuleOutcome::Cancelled,
         HostCallOutcome::Failed(err) => return RuleOutcome::Failed(err),
         HostCallOutcome::TimedOut(ms) => {
-            send_cancel_callback(writer, &callback_wire_id).await;
             return RuleOutcome::Failed(anyhow!(
                 "timed out after {ms}ms waiting for host callback"
             ));
@@ -448,15 +453,11 @@ where
     }
 }
 
-async fn execute_host_call<R, W>(
+async fn execute_host_call(
     request: HostCallRequest<'_>,
-    lines: &mut LineReader<R>,
-    writer: &mut W,
-) -> HostCallOutcome
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
+    peer: &PeerHandle,
+    cancel: &CancellationToken,
+) -> HostCallOutcome {
     match request.rule.kind {
         GuardKind::Prompt => {
             let params = HostCompleteParams {
@@ -469,15 +470,8 @@ where
                 session_id: request.session_id,
                 timeout_ms: request.timeout_ms,
             };
-            match request_host::<_, _, _, HostCompleteResult>(
-                lines,
-                writer,
-                request.callback_wire_id,
-                HOST_METHOD_COMPLETE,
-                &params,
-                request.hook_request_id,
-            )
-            .await
+            match request_host::<_, HostCompleteResult>(peer, HOST_METHOD_COMPLETE, &params, cancel)
+                .await
             {
                 Ok(result) => HostCallOutcome::Ok(RawGuardOutput {
                     content: result.content,
@@ -499,13 +493,11 @@ where
                 arguments,
                 session_id: request.session_id,
             };
-            match request_host::<_, _, _, HostInvokeToolResult>(
-                lines,
-                writer,
-                request.callback_wire_id,
+            match request_host::<_, HostInvokeToolResult>(
+                peer,
                 HOST_METHOD_INVOKE_TOOL,
                 &params,
-                request.hook_request_id,
+                cancel,
             )
             .await
             {
@@ -528,38 +520,27 @@ where
     }
 }
 
-async fn request_host<R, W, P, T>(
-    lines: &mut LineReader<R>,
-    writer: &mut W,
-    callback_wire_id: &str,
+async fn request_host<P, T>(
+    peer: &PeerHandle,
     method: &str,
     params: &P,
-    hook_request_id: &Value,
+    cancel: &CancellationToken,
 ) -> std::result::Result<T, HostRpcError>
 where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
     P: serde::Serialize + ?Sized,
     T: serde::de::DeserializeOwned,
 {
-    call_peer_cancellable(
-        lines,
-        writer,
-        callback_wire_id,
-        method,
-        params,
-        hook_request_id,
-    )
-    .await
-    .map_err(|err| {
-        if err.code == REQUEST_CANCELLED {
-            HostRpcError::Cancelled
-        } else {
-            let code = err.code;
-            let redacted = redact_diagnostic_text(&err.message);
-            HostRpcError::Failed(anyhow!("`{method}` RPC error ({code}): {redacted}"))
-        }
-    })
+    peer.call(method, params, Some(cancel))
+        .await
+        .map_err(|err| {
+            if err.code == REQUEST_CANCELLED {
+                HostRpcError::Cancelled
+            } else {
+                let code = err.code;
+                let redacted = redact_diagnostic_text(&err.message);
+                HostRpcError::Failed(anyhow!("`{method}` RPC error ({code}): {redacted}"))
+            }
+        })
 }
 
 fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) -> Result<Value> {
@@ -593,25 +574,14 @@ fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) ->
     Ok(Value::Object(args))
 }
 
-async fn send_cancel_callback<W>(writer: &mut W, callback_wire_id: &str)
-where
-    W: AsyncWrite + Unpin,
-{
-    let notification = Notification::cancel_request(callback_wire_id);
-    _ = write_message(writer, &notification).await;
-}
-
-async fn handle_rule_failure<W>(
+fn handle_rule_failure(
     rule: &GuardRule,
     label: &str,
     circuit_key: &CircuitKey,
     err: &anyhow::Error,
-    circuit_breaker: &mut RuleCircuitBreaker,
-    writer: &mut W,
-) -> Option<PluginHookResult>
-where
-    W: AsyncWrite + Unpin,
-{
+    circuit_breaker: &Mutex<RuleCircuitBreaker>,
+    peer: &PeerHandle,
+) -> Option<PluginHookResult> {
     let raw_detail = format!("{err:#}");
     let redacted_detail = redact_diagnostic_text(&raw_detail);
     let detail = if redacted_detail.is_empty() {
@@ -620,7 +590,11 @@ where
         redacted_detail
     };
 
-    let trip = circuit_breaker.record_failure(circuit_key, detail.clone(), Instant::now());
+    let trip = lock_unpoisoned(circuit_breaker).record_failure(
+        circuit_key,
+        detail.clone(),
+        Instant::now(),
+    );
     let log_message = match trip {
         CircuitTrip::Tripped { failures, cooldown } => {
             let cooldown_s = cooldown.as_secs();
@@ -632,7 +606,7 @@ where
             format!("guard rule `{label}` failed: {detail}")
         }
     };
-    emit_host_log(writer, HostLogLevel::Warn, &log_message).await;
+    emit_host_log(peer, HostLogLevel::Warn, &log_message);
 
     let fallback_reason = format_failure_reason(rule, label, &detail);
     apply_error_policy(rule.on_error, fallback_reason)
@@ -659,18 +633,14 @@ const fn format_error_policy_suffix(policy: GuardErrorPolicy) -> &'static str {
     }
 }
 
-async fn emit_host_log<W>(writer: &mut W, level: HostLogLevel, message: &str)
-where
-    W: AsyncWrite + Unpin,
-{
+fn emit_host_log(peer: &PeerHandle, level: HostLogLevel, message: &str) {
     let params = HostLogParams {
         level,
         message: message.to_owned(),
         target: Some(PLUGIN_NAME.to_owned()),
     };
     if let Ok(params_val) = serde_json::to_value(params) {
-        let notification = Notification::new(HOST_METHOD_LOG, params_val);
-        _ = write_message(writer, &notification).await;
+        _ = peer.send_notification(HOST_METHOD_LOG, Some(params_val));
     }
 }
 

@@ -2,12 +2,12 @@ use std::time::Duration;
 
 use indoc::{formatdoc, indoc};
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, Notification, REQUEST_CANCELLED, Request, Response, RpcError, read_line,
-    write_message,
+    CANCEL_REQUEST_METHOD, INVALID_PARAMS, Notification, REQUEST_CANCELLED, Request, Response,
+    RpcError, read_line, write_message,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
-    PluginHookResult, PluginManifest,
+    PermissionDecision, PermissionHookStage, PluginHookResult, PluginManifest,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
@@ -974,25 +974,31 @@ async fn interleaved_permission_request_during_prompt_wait_receives_response() {
     )
     .await;
 
-    let wait_resp: Response = serde_json::from_value(
-        tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
-            .await
-            .expect("PromptWait response should arrive"),
-    )
-    .expect("PromptWait response");
-    assert_eq!(wait_resp.id, json!(2));
+    let mut wait_resp = None;
+    let mut perm_resp = None;
+    for _ in 0..2 {
+        let resp: Response = serde_json::from_value(
+            tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
+                .await
+                .expect("interleaved response should arrive"),
+        )
+        .expect("parse response");
+        if resp.id == json!(2) {
+            wait_resp = Some(resp);
+        } else if resp.id == json!(3) {
+            perm_resp = Some(resp);
+        } else {
+            panic!("unexpected response id: {}", resp.id);
+        }
+    }
+
+    let wait_resp = wait_resp.expect("PromptWait response");
     let wait_hook: PluginHookResult =
         serde_json::from_value(wait_resp.into_result().expect("PromptWait ok"))
             .expect("PromptWait hook result");
     assert!(!wait_hook.block);
 
-    let perm_resp: Response = serde_json::from_value(
-        tokio::time::timeout(Duration::from_secs(2), read_json(&mut host_in))
-            .await
-            .expect("interleaved PermissionRequest response should arrive"),
-    )
-    .expect("PermissionRequest response");
-    assert_eq!(perm_resp.id, json!(3));
+    let perm_resp = perm_resp.expect("PermissionRequest response");
     let perm_hook: PluginHookResult =
         serde_json::from_value(perm_resp.into_result().expect("PermissionRequest ok"))
             .expect("PermissionRequest hook result");
@@ -1547,6 +1553,220 @@ async fn cancel_request_forwards_cancel_to_host_and_returns_request_cancelled() 
     );
 
     send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn guard_advertises_cancellation_dual_stages_and_runs_concurrently() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = true
+
+        [auto_classifier]
+        enabled = true
+        timeout_ms = 5000
+    "})
+    .expect("valid config");
+
+    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve(plugin_rx, plugin_tx, config));
+
+    let mut host_in = BufReader::new(host_rx);
+    let mut host_out = host_tx;
+
+    send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
+    let init_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("init response");
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp.into_result().expect("init ok")).expect("manifest");
+    assert!(manifest.capabilities.cancellation);
+    assert!(manifest.capabilities.permission_classifier);
+    assert_eq!(manifest.hooks.len(), 2);
+    assert_eq!(manifest.hooks[0].stage, Some(PermissionHookStage::Policy));
+    assert_eq!(manifest.hooks[0].matchers, vec!["edit", "write"]);
+    assert_eq!(
+        manifest.hooks[1].stage,
+        Some(PermissionHookStage::Classifier)
+    );
+    assert_eq!(manifest.hooks[1].matchers, Vec::<String>::new());
+
+    // Fast policy check completes while slow classifier request is awaiting host/complete.
+    send_json(
+        &mut host_out,
+        &Request::new(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "classifier",
+                "cwd": dir.path(),
+                "session_id": "s1",
+                "tool_name": "bash",
+                "tool_input": { "command": "cargo test" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let slow_cb: Request =
+        serde_json::from_value(read_json(&mut host_in).await).expect("slow host/complete");
+    let slow_cb_id = slow_cb.id.expect("slow cb id");
+    assert_eq!(slow_cb.method, HOST_METHOD_COMPLETE);
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            3,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "policy",
+                "cwd": dir.path(),
+                "session_id": "s1",
+                "tool_name": "edit",
+                "tool_input": { "path": "src/lib.rs" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let fast_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("fast policy response");
+    assert_eq!(fast_resp.id, json!(3));
+    let fast_result: PluginHookResult =
+        serde_json::from_value(fast_resp.into_result().expect("fast ok")).expect("hook result");
+    assert_eq!(
+        fast_result
+            .hook_specific_output
+            .and_then(|o| o.permission_decision),
+        Some(PermissionDecision::Allow)
+    );
+
+    send_json(
+        &mut host_out,
+        &Response::ok(
+            slow_cb_id,
+            json!({ "content": r#"{"decision":"allow","reason":"safe test"}"# }),
+        ),
+    )
+    .await;
+    let slow_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("slow classifier response");
+    assert_eq!(slow_resp.id, json!(2));
+
+    send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
+    _ = read_json(&mut host_in).await;
+    server.await.expect("join").expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn guard_reinitializes_idempotently_and_preserves_config_on_error() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let config = GuardConfig::from_toml_str(indoc! {"
+        [file_edits]
+        enabled = true
+    "})
+    .expect("valid config");
+
+    let (host_tx, plugin_rx) = tokio::io::duplex(32 * 1024);
+    let (plugin_tx, host_rx) = tokio::io::duplex(32 * 1024);
+    let server = tokio::spawn(serve_with_circuit_breaker(
+        plugin_rx,
+        plugin_tx,
+        config,
+        Vec::new(),
+        RuleCircuitBreaker::new(2, Duration::from_secs(60)),
+    ));
+
+    let mut host_in = BufReader::new(host_rx);
+    let mut host_out = host_tx;
+
+    let inline_init = json!({
+        "config": {
+            "rules": [{
+                "name": "custom-pre",
+                "event": "PreToolUse",
+                "matchers": ["bash"],
+                "prompt": "Check {{tool_input}}",
+            }]
+        }
+    });
+    send_json(
+        &mut host_out,
+        &Request::new(1, "initialize", inline_init.clone()),
+    )
+    .await;
+    let reload_first: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("first reload response");
+    let m1: PluginManifest =
+        serde_json::from_value(reload_first.into_result().expect("first reload ok"))
+            .expect("manifest1");
+    assert!(m1.hooks.iter().any(|h| h.event == HookEvent::PreToolUse));
+
+    send_json(&mut host_out, &Request::new(2, "initialize", inline_init)).await;
+    let reload_second: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("second reload response");
+    let m2: PluginManifest =
+        serde_json::from_value(reload_second.into_result().expect("second reload ok"))
+            .expect("manifest2");
+    assert_eq!(m1.hooks, m2.hooks);
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            3,
+            "initialize",
+            json!({
+                "config": {
+                    "rules": [{
+                        "name": "bad",
+                        "event": "PreToolUse",
+                        "prompt": "   ",
+                    }]
+                }
+            }),
+        ),
+    )
+    .await;
+    let bad_init: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("bad init response");
+    assert_eq!(
+        bad_init.error.as_ref().map(|e| e.code),
+        Some(INVALID_PARAMS)
+    );
+
+    send_json(
+        &mut host_out,
+        &Request::new(
+            4,
+            "hook/invoke",
+            json!({
+                "event": "PermissionRequest",
+                "permission_stage": "policy",
+                "cwd": dir.path(),
+                "tool_name": "edit",
+                "tool_input": { "path": "src/main.rs" },
+                "session_mode": "auto",
+            }),
+        ),
+    )
+    .await;
+    let after_bad_resp: Response =
+        serde_json::from_value(read_json(&mut host_in).await).expect("after bad init response");
+    let after_bad_res: PluginHookResult =
+        serde_json::from_value(after_bad_resp.into_result().expect("still ok"))
+            .expect("hook result");
+    assert_eq!(
+        after_bad_res
+            .hook_specific_output
+            .and_then(|o| o.permission_decision),
+        Some(PermissionDecision::Allow)
+    );
+
+    send_json(&mut host_out, &Request::new(5, "shutdown", json!({}))).await;
     _ = read_json(&mut host_in).await;
     server.await.expect("join").expect("clean shutdown");
 }

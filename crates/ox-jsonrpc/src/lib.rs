@@ -20,7 +20,8 @@ use tokio::io::{
 
 #[cfg(feature = "tokio")]
 pub use server::{
-    ConcurrentAction, DispatchAction, NotificationSender, serve_ndjson, serve_ndjson_concurrent,
+    ConcurrentAction, DispatchAction, NotificationSender, PeerHandle, serve_ndjson,
+    serve_ndjson_bidirectional, serve_ndjson_concurrent,
 };
 
 /// JSON-RPC protocol version string (`"2.0"`).
