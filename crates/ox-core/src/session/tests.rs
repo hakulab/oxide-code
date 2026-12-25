@@ -3533,18 +3533,6 @@ fn open_readonly_reads_legacy_v1_database_with_compaction_and_blob() {
     assert_eq!(report.pruned_blobs, 2);
 }
 
-fn assert_single_compaction_summary_wrapper(message: &Message, expected_body: &str) {
-    let ContentBlock::Text { text } = &message.content[0] else {
-        panic!("expected text compaction summary, got {message:?}");
-    };
-    assert!(text.contains(expected_body), "missing summary body: {text}");
-    assert_eq!(
-        text.matches("<compaction-summary>").count(),
-        1,
-        "legacy v1 compaction summary must not be double-wrapped: {text}"
-    );
-}
-
 fn seed_legacy_v1_db_with_blob(db_path: &Path) {
     let conn = Connection::open(db_path).expect("create v1 db");
     conn.execute_batch(indoc! {r#"
@@ -3598,6 +3586,18 @@ fn seed_legacy_v1_db_with_blob(db_path: &Path) {
         PRAGMA user_version = 1;
     "#})
     .expect("seed v1 db");
+}
+
+fn assert_single_compaction_summary_wrapper(message: &Message, expected_body: &str) {
+    let ContentBlock::Text { text } = &message.content[0] else {
+        panic!("expected text compaction summary, got {message:?}");
+    };
+    assert!(text.contains(expected_body), "missing summary body: {text}");
+    assert_eq!(
+        text.matches("<compaction-summary>").count(),
+        1,
+        "legacy v1 compaction summary must not be double-wrapped: {text}"
+    );
 }
 
 #[test]
