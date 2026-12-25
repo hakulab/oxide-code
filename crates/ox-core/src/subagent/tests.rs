@@ -4132,3 +4132,84 @@ fn build_cross_model_cost_spawner(
         .with_model_resolver(resolver)
         .with_session_store(store)
 }
+
+#[tokio::test]
+async fn subagent_turn_end_reports_is_subagent_and_does_not_inherit_parent_profile() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("plain child"),
+        text_turn("profiled child"),
+        text_turn("teammate child"),
+    ]));
+
+    let mut parent_cfg = AgentConfig::new(TEST_MODEL);
+    parent_cfg.agent_profile = Some("architect".to_owned());
+    let parent = Agent::new(
+        wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        parent_cfg,
+    );
+
+    let mut profiles = BTreeMap::new();
+    profiles.insert(
+        "reviewer".to_owned(),
+        AgentProfile {
+            model: Some(TEST_MODEL.to_owned()),
+            ..AgentProfile::default()
+        },
+    );
+
+    let plain_turn = dir.path().join("turn-plain");
+    let spawner = AgentSpawner::from_agent(&parent)
+        .with_profiles(Arc::new(profiles.clone()))
+        .with_hooks(HookRunner::new(vec![capture_hook(
+            HookEvent::TurnEnd,
+            &plain_turn,
+        )]));
+    _ = spawner
+        .spawn(SpawnSpec::new("inspect", dir.path()))
+        .await
+        .expect("plain child spawn should succeed");
+    let plain_payload = recorded_hook(&plain_turn);
+    assert_eq!(plain_payload["is_subagent"], json!(true));
+    assert!(
+        plain_payload.get("agent_profile").is_none(),
+        "child without profile under profiled parent must not inherit parent agent_profile"
+    );
+
+    let profiled_turn = dir.path().join("turn-profiled");
+    let spawner = AgentSpawner::from_agent(&parent)
+        .with_profiles(Arc::new(profiles.clone()))
+        .with_hooks(HookRunner::new(vec![capture_hook(
+            HookEvent::TurnEnd,
+            &profiled_turn,
+        )]));
+    let mut profiled_spec = SpawnSpec::new("review", dir.path());
+    profiled_spec.profile = Some("reviewer".to_owned());
+    _ = spawner
+        .spawn(profiled_spec)
+        .await
+        .expect("profiled child spawn should succeed");
+    let profiled_payload = recorded_hook(&profiled_turn);
+    assert_eq!(profiled_payload["is_subagent"], json!(true));
+    assert_eq!(profiled_payload["agent_profile"], json!("reviewer"));
+
+    let teammate_turn = dir.path().join("turn-teammate");
+    let spawner = AgentSpawner::from_agent(&parent)
+        .with_profiles(Arc::new(profiles))
+        .with_hooks(HookRunner::new(vec![capture_hook(
+            HookEvent::TurnEnd,
+            &teammate_turn,
+        )]));
+    let mut teammate_spec = SpawnSpec::new("coordinate", dir.path());
+    teammate_spec.agent_id = Some("teammate:alpha".to_owned());
+    teammate_spec.profile = Some("reviewer".to_owned());
+    _ = spawner
+        .spawn(teammate_spec)
+        .await
+        .expect("teammate spawn should succeed");
+    let teammate_payload = recorded_hook(&teammate_turn);
+    assert_eq!(teammate_payload["is_subagent"], json!(true));
+    assert_eq!(teammate_payload["agent_profile"], json!("reviewer"));
+}

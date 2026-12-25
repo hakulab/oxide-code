@@ -1559,6 +1559,7 @@ mod tests {
                     reasoning_effort: None,
                     catalog_model: None,
                 },
+                active_profile_name: None,
                 active_profile: None,
                 extensions: WorkspaceExtensions::default(),
                 tui: RawTuiConfig::default(),

@@ -85,6 +85,9 @@ pub struct AgentConfig {
     /// Optional provider identifier reported in [`HookEvent::TurnEnd`](crate::hooks::HookEvent::TurnEnd)
     /// telemetry payloads.
     pub provider: Option<String>,
+    /// Optional agent profile name reported in [`HookEvent::TurnEnd`](crate::hooks::HookEvent::TurnEnd)
+    /// telemetry payloads.
+    pub agent_profile: Option<String>,
     /// Optional per-model token pricing rates used to compute estimated turn cost in USD.
     pub pricing: Option<ModelPricing>,
     /// Optional model context window in tokens used to compute the auto-compaction threshold.
@@ -117,6 +120,7 @@ impl AgentConfig {
         Self {
             model: model.into(),
             provider: None,
+            agent_profile: None,
             pricing: None,
             context_window: None,
             max_output_tokens: None,
@@ -1316,6 +1320,8 @@ impl LoopState {
                 duration_ms,
                 ttft_ms,
                 is_error,
+                is_subagent: !self.ctx.runtime.is_root_agent(),
+                agent_profile: self.config.agent_profile.as_deref(),
             },
         )
         .await;

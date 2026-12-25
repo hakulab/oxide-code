@@ -791,6 +791,12 @@ impl AgentSpawner {
         let is_fork = matches!(spec.context, SpawnContext::Fork(_));
         let mut config = AgentConfig::new(target.model.clone());
         config.provider.clone_from(&target.provider);
+        config.agent_profile = spec
+            .profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
         config.pricing = target.pricing;
         config.context_window = target.context_window;
         config.max_output_tokens = target.max_output_tokens;

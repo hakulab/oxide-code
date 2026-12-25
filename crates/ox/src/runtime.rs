@@ -115,6 +115,7 @@ impl SubagentRuntimeConfig {
 #[derive(Debug)]
 pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
+    pub(crate) active_profile_name: Option<String>,
     pub(crate) active_profile: Option<AgentProfile>,
     pub(crate) extensions: WorkspaceExtensions,
     pub(crate) tui: RawTuiConfig,
@@ -132,6 +133,7 @@ impl ResolvedRuntime {
         AgentConfig {
             model: self.model.wire_model.clone(),
             provider: Some(self.model.provider.wire.as_str().to_owned()),
+            agent_profile: self.active_profile_name.clone(),
             pricing: self.model.pricing,
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
@@ -319,7 +321,8 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     let cfg = fallback_loaded.config;
     let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
-    let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
+    let (active_profile_name, active_profile) =
+        resolve_active_profile(lookup.profile_arg, &profiles)?.unzip();
     let model = lookup
         .model_arg
         .or_else(|| active_profile.as_ref().and_then(|p| p.model.as_deref()))
@@ -355,6 +358,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
         },
+        active_profile_name,
         active_profile,
         extensions,
         tui,
@@ -410,7 +414,8 @@ fn resolve_runtime_from_config(
 
     let base_profiles = cfg.profiles;
     let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
-    let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
+    let (active_profile_name, active_profile) =
+        resolve_active_profile(lookup.profile_arg, &profiles)?.unzip();
 
     let model_key = select_model_key(
         cfg.default_model.as_deref(),
@@ -467,6 +472,7 @@ fn resolve_runtime_from_config(
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
         },
+        active_profile_name,
         active_profile,
         extensions,
         tui,
@@ -527,7 +533,7 @@ fn overlay_project_profiles(
 fn resolve_active_profile(
     profile_arg: Option<&str>,
     profiles: &BTreeMap<String, AgentProfile>,
-) -> Result<Option<AgentProfile>> {
+) -> Result<Option<(String, AgentProfile)>> {
     let Some(raw_name) = profile_arg else {
         return Ok(None);
     };
@@ -536,7 +542,7 @@ fn resolve_active_profile(
         bail!("--profile must not be empty");
     }
     if let Some(found) = profiles.get(name) {
-        return Ok(Some(found.clone()));
+        return Ok(Some((name.to_owned(), found.clone())));
     }
     if profiles.is_empty() {
         bail!("profile `{name}` not found (no profiles configured)");
@@ -1922,5 +1928,41 @@ mod tests {
         )
         .expect("write config");
         (cfg_path, project_dir)
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_propagates_active_profile_name_to_agent_config() {
+        let temp = TempDir::new().expect("tempdir");
+        let (cfg_path, project_dir) = write_layered_profile_fixture(temp.path());
+
+        let without_profile = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path.clone()),
+            project_root: Some(&project_dir),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve without profile");
+        assert_eq!(without_profile.active_profile_name, None);
+        assert_eq!(without_profile.agent_config(None, None).agent_profile, None);
+
+        let with_profile = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path),
+            project_root: Some(&project_dir),
+            profile_arg: Some(" reviewer "),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve with profile");
+        assert_eq!(
+            with_profile.active_profile_name.as_deref(),
+            Some("reviewer")
+        );
+        assert_eq!(
+            with_profile
+                .agent_config(None, None)
+                .agent_profile
+                .as_deref(),
+            Some("reviewer")
+        );
     }
 }

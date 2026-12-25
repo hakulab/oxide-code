@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 use super::{
     ContextUsageDelta, DEFAULT_PLUGIN_TIMEOUT_MS, FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION,
     HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
-    HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostCompleteParams,
-    HostCompleteResult, HostInvokeToolParams, HostListPeersParams, HostLogLevel, HostLogParams,
-    HostRequest, HostSendMessageParams, InitializeParams, PROTOCOL_VERSION, PluginCapabilities,
-    PluginConfig, PluginHint, ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot,
-    SessionMode, ToolCallParams, ToolCallResult,
+    HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HookInput, HostAskPermissionParams,
+    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostListPeersParams,
+    HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, InitializeParams,
+    PROTOCOL_VERSION, PluginCapabilities, PluginConfig, PluginHint, ReasoningEffort,
+    ReconciledSessionContext, SessionContextSnapshot, SessionMode, ToolCallParams, ToolCallResult,
 };
 
 #[test]
@@ -706,4 +706,31 @@ fn session_context_reconcile_handles_unknown_window_and_overage() {
     for (label, snapshot, expected) in cases {
         assert_eq!(snapshot.reconcile(), expected, "case `{label}`");
     }
+}
+
+#[test]
+fn hook_input_omits_unset_attribution_fields_and_round_trips_legacy_turn_end() {
+    let bare = HookInput::turn_end("/tmp/workspace", 1);
+    let encoded_bare = serde_json::to_value(&bare).expect("serialize bare HookInput");
+    assert!(encoded_bare.get("is_subagent").is_none());
+    assert!(encoded_bare.get("agent_profile").is_none());
+
+    let legacy_decoded: HookInput = serde_json::from_value(json!({
+        "event": "TurnEnd",
+        "cwd": "/tmp/workspace",
+        "turn": 1,
+    }))
+    .expect("deserialize legacy TurnEnd payload");
+    assert_eq!(legacy_decoded.is_subagent, None);
+    assert_eq!(legacy_decoded.agent_profile, None);
+
+    let attributed = HookInput::turn_end("/tmp/workspace", 2)
+        .with_is_subagent(true)
+        .with_agent_profile(Some("reviewer".to_owned()));
+    let encoded = serde_json::to_value(&attributed).expect("serialize attributed HookInput");
+    assert_eq!(encoded.get("is_subagent"), Some(&json!(true)));
+    assert_eq!(encoded.get("agent_profile"), Some(&json!("reviewer")));
+    let decoded: HookInput =
+        serde_json::from_value(encoded).expect("deserialize attributed HookInput");
+    assert_eq!(decoded, attributed);
 }

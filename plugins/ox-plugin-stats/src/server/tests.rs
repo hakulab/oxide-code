@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
-use super::{ParsedStatsCommand, parse_command_args, serve, serve_with_launcher};
+use super::{
+    ParsedStatsCommand, derive_project_root, parse_command_args, serve, serve_with_launcher,
+};
 use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis};
 use crate::open::ReportLauncher;
 
@@ -160,6 +162,9 @@ fn seed_state_store() -> (TempDir, PathBuf) {
             duration_ms: Some(900),
             ttft_ms: Some(150),
             is_error: false,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
         })
         .expect("recent usage event should record");
 
@@ -178,6 +183,9 @@ fn seed_state_store() -> (TempDir, PathBuf) {
             duration_ms: Some(1_200),
             ttft_ms: Some(250),
             is_error: false,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
         })
         .expect("older usage event should record");
 
@@ -717,4 +725,171 @@ async fn serve_report_command_treats_launcher_failure_as_non_fatal() {
     assert_eq!(launcher.opened_paths().len(), 1);
 
     client.shutdown(3).await;
+}
+
+#[test]
+fn derive_project_root_handles_git_repo_worktree_plain_dir_missing_and_empty() {
+    let dir = TempDir::new().expect("tempdir should be created");
+
+    let repo = dir.path().join("repo");
+    let repo_sub = repo.join("crates").join("ox");
+    fs::create_dir_all(repo.join(".git")).expect("create .git dir");
+    fs::create_dir_all(&repo_sub).expect("create repo subdir");
+    let canonical_repo = fs::canonicalize(&repo).expect("canonical repo");
+    assert_eq!(
+        derive_project_root(&repo_sub).as_deref(),
+        Some(canonical_repo.to_string_lossy().as_ref())
+    );
+
+    let worktree = dir.path().join("worktree");
+    let worktree_sub = worktree.join("src").join("nested");
+    fs::create_dir_all(&worktree_sub).expect("create worktree subdir");
+    fs::write(
+        worktree.join(".git"),
+        "gitdir: /tmp/main/.git/worktrees/wt\n",
+    )
+    .expect("write .git worktree file");
+    let canonical_wt = fs::canonicalize(&worktree).expect("canonical worktree");
+    assert_eq!(
+        derive_project_root(&worktree_sub).as_deref(),
+        Some(canonical_wt.to_string_lossy().as_ref())
+    );
+
+    let plain = dir.path().join("plain").join("child");
+    fs::create_dir_all(&plain).expect("create plain dir");
+    let canonical_plain = fs::canonicalize(&plain).expect("canonical plain");
+    assert_eq!(
+        derive_project_root(&plain).as_deref(),
+        Some(canonical_plain.to_string_lossy().as_ref())
+    );
+
+    let missing = Path::new("/nonexistent/synthetic/project/subdir");
+    assert_eq!(
+        derive_project_root(missing).as_deref(),
+        Some("/nonexistent/synthetic/project/subdir")
+    );
+
+    assert_eq!(derive_project_root(Path::new("")), None);
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AttributionRow {
+    session_id: Option<String>,
+    project_root: Option<String>,
+    is_subagent: i64,
+    agent_profile: Option<String>,
+}
+
+fn read_attribution_rows(db_path: &Path) -> Vec<AttributionRow> {
+    let conn = rusqlite::Connection::open(db_path).expect("open attribution db");
+    conn.prepare(
+        "SELECT session_id, project_root, is_subagent, agent_profile FROM usage_events ORDER BY id ASC",
+    )
+    .expect("prepare select")
+    .query_map([], |row| {
+        Ok(AttributionRow {
+            session_id: row.get(0)?,
+            project_root: row.get(1)?,
+            is_subagent: row.get(2)?,
+            agent_profile: row.get(3)?,
+        })
+    })
+    .expect("query rows")
+    .collect::<Result<_, _>>()
+    .expect("collect rows")
+}
+
+#[tokio::test]
+async fn serve_records_turn_end_attribution_and_legacy_defaults() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("attribution.db");
+    let repo = dir.path().join("repo");
+    let repo_sub = repo.join("packages").join("app");
+    fs::create_dir_all(repo.join(".git")).expect("create .git dir");
+    fs::create_dir_all(&repo_sub).expect("create repo subdir");
+    let canonical_repo = fs::canonicalize(&repo)
+        .expect("canonical repo")
+        .to_string_lossy()
+        .into_owned();
+
+    let mut client = StatsTestClient::spawn();
+    assert!(client.initialize(&db_path).await.error.is_none());
+
+    let legacy_resp = client
+        .rpc(
+            2,
+            "hook/invoke",
+            json!({
+                "event": "TurnEnd",
+                "cwd": "/synthetic/legacy/dir",
+                "session_id": "s-legacy",
+                "model": "test-model",
+                "provider": "test-provider",
+                "turn": 1,
+            }),
+        )
+        .await;
+    assert!(legacy_resp.error.is_none(), "legacy TurnEnd should succeed");
+
+    let attributed = HookInput::turn_end(&repo_sub, 2)
+        .with_session_id(Some("s-subagent".to_owned()))
+        .with_model("test-model")
+        .with_provider(Some("test-provider".to_owned()))
+        .with_is_subagent(true)
+        .with_agent_profile(Some(" reviewer ".to_owned()));
+    let attr_resp = client
+        .rpc(
+            3,
+            "hook/invoke",
+            serde_json::to_value(&attributed).expect("serialize attributed TurnEnd"),
+        )
+        .await;
+    assert!(
+        attr_resp.error.is_none(),
+        "attributed TurnEnd should succeed"
+    );
+
+    let blank_profile = HookInput::turn_end("", 3)
+        .with_session_id(Some("s-blank".to_owned()))
+        .with_model("test-model")
+        .with_provider(Some("test-provider".to_owned()))
+        .with_is_subagent(false)
+        .with_agent_profile(Some("   ".to_owned()));
+    let blank_resp = client
+        .rpc(
+            4,
+            "hook/invoke",
+            serde_json::to_value(&blank_profile).expect("serialize blank-profile TurnEnd"),
+        )
+        .await;
+    assert!(
+        blank_resp.error.is_none(),
+        "blank-profile TurnEnd should succeed"
+    );
+
+    client.shutdown(5).await;
+
+    assert_eq!(
+        read_attribution_rows(&db_path),
+        vec![
+            AttributionRow {
+                session_id: Some("s-legacy".to_owned()),
+                project_root: Some("/synthetic/legacy/dir".to_owned()),
+                is_subagent: 0,
+                agent_profile: None,
+            },
+            AttributionRow {
+                session_id: Some("s-subagent".to_owned()),
+                project_root: Some(canonical_repo),
+                is_subagent: 1,
+                agent_profile: Some("reviewer".to_owned()),
+            },
+            AttributionRow {
+                session_id: Some("s-blank".to_owned()),
+                project_root: None,
+                is_subagent: 0,
+                agent_profile: None,
+            },
+        ]
+    );
 }

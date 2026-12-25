@@ -188,6 +188,13 @@ pub struct HookInput {
     /// Whether the turn ended in an error, when firing [`HookEvent::TurnEnd`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    /// Whether the turn ran inside a spawned subagent or teammate, when firing
+    /// [`HookEvent::TurnEnd`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_subagent: Option<bool>,
+    /// Active agent profile name for the turn, when firing [`HookEvent::TurnEnd`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_profile: Option<String>,
 }
 
 impl HookInput {
@@ -416,6 +423,20 @@ impl HookInput {
         self
     }
 
+    /// Attaches whether the turn ran inside a subagent or teammate to this hook payload.
+    #[must_use]
+    pub const fn with_is_subagent(mut self, is_subagent: bool) -> Self {
+        self.is_subagent = Some(is_subagent);
+        self
+    }
+
+    /// Attaches the active agent profile name to this hook payload.
+    #[must_use]
+    pub fn with_agent_profile(mut self, agent_profile: Option<String>) -> Self {
+        self.agent_profile = agent_profile;
+        self
+    }
+
     fn bare(event: HookEvent, cwd: impl Into<PathBuf>) -> Self {
         Self {
             event,
@@ -443,6 +464,8 @@ impl HookInput {
             duration_ms: None,
             ttft_ms: None,
             is_error: None,
+            is_subagent: None,
+            agent_profile: None,
         }
     }
 }

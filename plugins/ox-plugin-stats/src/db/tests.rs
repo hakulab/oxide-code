@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use indoc::indoc;
 use tempfile::TempDir;
 
 use super::queries::{compute_streaks, format_days_to_ymd, quantize_intensity};
@@ -65,6 +66,136 @@ fn stats_store_rejects_future_schema_version() {
     let empty = query_stats_report(&uninit_path, StatsRange::All, 0)
         .expect("uninitialized db should return default report");
     assert_eq!(empty, StatsReport::default());
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AttributionRow {
+    session_id: Option<String>,
+    project_root: Option<String>,
+    is_subagent: i64,
+    agent_profile: Option<String>,
+}
+
+fn read_attribution_rows(db_path: &Path) -> Vec<AttributionRow> {
+    let conn = rusqlite::Connection::open(db_path).expect("inspect sqlite");
+    conn.prepare(
+        "SELECT session_id, project_root, is_subagent, agent_profile FROM usage_events ORDER BY id ASC",
+    )
+    .expect("prepare select")
+    .query_map([], |row| {
+        Ok(AttributionRow {
+            session_id: row.get(0)?,
+            project_root: row.get(1)?,
+            is_subagent: row.get(2)?,
+            agent_profile: row.get(3)?,
+        })
+    })
+    .expect("query rows")
+    .collect::<Result<_, _>>()
+    .expect("collect rows")
+}
+
+#[test]
+fn stats_store_upgrades_legacy_v1_schema_in_place_without_losing_rows() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("legacy-v1.db");
+    let now_ms = 1_750_000_000_000_i64;
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).expect("open legacy sqlite");
+        conn.execute_batch(indoc! {"
+            CREATE TABLE usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts_ms INTEGER NOT NULL,
+                session_id TEXT,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                cost_micros INTEGER,
+                duration_ms INTEGER,
+                ttft_ms INTEGER,
+                is_error INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE tool_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts_ms INTEGER NOT NULL,
+                session_id TEXT,
+                tool_name TEXT NOT NULL,
+                is_error INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER,
+                output_bytes INTEGER
+            );
+            PRAGMA user_version = 1;
+        "})
+            .expect("seed legacy schema");
+        conn.execute(
+            "INSERT INTO usage_events (ts_ms, session_id, provider, model, input_tokens, output_tokens, is_error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+            rusqlite::params![now_ms - 2_000, "legacy-session", "test-provider", "test-model", 300, 150],
+        )
+        .expect("insert legacy row");
+    }
+
+    let store = StatsStore::open(&db_path).expect("upgrade legacy v1 store");
+    store
+        .record_usage(&UsageEvent {
+            ts_ms: now_ms - 1_000,
+            session_id: Some("new-session".to_owned()),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 700,
+            output_tokens: 350,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: Some(5_000),
+            duration_ms: Some(1_000),
+            ttft_ms: Some(100),
+            is_error: false,
+            project_root: Some("/workspace/app".to_owned()),
+            is_subagent: true,
+            agent_profile: Some("reviewer".to_owned()),
+        })
+        .expect("record usage after upgrade");
+    drop(store);
+
+    assert_eq!(
+        read_attribution_rows(&db_path),
+        vec![
+            AttributionRow {
+                session_id: Some("legacy-session".to_owned()),
+                project_root: None,
+                is_subagent: 0,
+                agent_profile: None,
+            },
+            AttributionRow {
+                session_id: Some("new-session".to_owned()),
+                project_root: Some("/workspace/app".to_owned()),
+                is_subagent: 1,
+                agent_profile: Some("reviewer".to_owned()),
+            },
+        ]
+    );
+    let conn = rusqlite::Connection::open(&db_path).expect("inspect upgraded sqlite");
+    let has_index: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_events_project_root_ts_ms'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("check project_root index");
+    assert_eq!(has_index, 1);
+
+    let report = query_stats_report(&db_path, StatsRange::All, now_ms)
+        .expect("read-only query_stats_report after upgrade");
+    assert_eq!(report.usage.turns, 2);
+    assert_eq!(report.usage.sessions, 2);
+    assert_eq!(report.usage.input_tokens, 1_000);
+    assert_eq!(report.usage.output_tokens, 500);
 }
 
 #[test]
@@ -175,6 +306,9 @@ fn query_stats_report_excludes_rows_without_duration_from_output_tps() {
             duration_ms: Some(2_000),
             ttft_ms: None,
             is_error: false,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
         })
         .expect("timed usage event should record");
 
@@ -193,6 +327,9 @@ fn query_stats_report_excludes_rows_without_duration_from_output_tps() {
             duration_ms: None,
             ttft_ms: None,
             is_error: false,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
         })
         .expect("usage event without duration should record");
 
@@ -230,6 +367,9 @@ fn query_stats_report_distinguishes_mixed_zero_and_all_priced_zero_turns() {
                 duration_ms: Some(1_000),
                 ttft_ms: None,
                 is_error: false,
+                project_root: None,
+                is_subagent: false,
+                agent_profile: None,
             })
             .expect("mixed usage event should record");
     }
@@ -266,6 +406,9 @@ fn query_stats_report_distinguishes_mixed_zero_and_all_priced_zero_turns() {
                 duration_ms: Some(1_000),
                 ttft_ms: None,
                 is_error: false,
+                project_root: None,
+                is_subagent: false,
+                agent_profile: None,
             })
             .expect("zero-cost usage event should record");
     }
@@ -355,6 +498,9 @@ fn zero_token_days_are_excluded_from_streaks() {
             duration_ms: Some(100),
             ttft_ms: None,
             is_error: true,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
         })
         .expect("record zero-token event");
 
@@ -410,6 +556,9 @@ fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
             duration_ms: Some(2_000),
             ttft_ms: Some(200),
             is_error: false,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
         })
         .expect("usage event 1 should record");
 
@@ -428,6 +577,9 @@ fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
             duration_ms: Some(3_000),
             ttft_ms: Some(400),
             is_error: true,
+            project_root: None,
+            is_subagent: false,
+            agent_profile: None,
         })
         .expect("usage event 2 should record");
 

@@ -141,6 +141,8 @@ const SUPPORTED_FIELDS: &[&str] = &[
     "duration_ms",
     "ttft_ms",
     "is_error",
+    "is_subagent",
+    "agent_profile",
 ];
 
 /// Renders `template` by replacing `{{field}}` placeholders with values from `hook_input`.
@@ -339,6 +341,8 @@ mod tests {
             duration_ms: Some(420),
             ttft_ms: Some(120),
             is_error: Some(false),
+            is_subagent: Some(true),
+            agent_profile: Some("reviewer".to_owned()),
         };
 
         let encoded = serde_json::to_value(&full_input).expect("serialize HookInput");
