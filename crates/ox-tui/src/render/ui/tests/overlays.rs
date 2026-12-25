@@ -471,7 +471,7 @@ fn render_completion_popup_scroll_indicator_and_stable_columns() {
             candidate(&text[1..], &text, &format!("Description {idx}"), "[cmd]")
         })
         .collect();
-    let mut trigger = ActiveTrigger {
+    let trigger = ActiveTrigger {
         prefix: '/',
         start_byte: 0,
         end_byte: 1,
@@ -482,7 +482,7 @@ fn render_completion_popup_scroll_indicator_and_stable_columns() {
     };
 
     let mut app = test_app();
-    app.set_active_trigger(Some(trigger.clone()));
+    app.set_active_trigger(Some(trigger));
     let top_buf = render_buffer(&app, 80, 18);
     let top_screen = buffer_text(&top_buf);
     assert!(
@@ -492,8 +492,7 @@ fn render_completion_popup_scroll_indicator_and_stable_columns() {
     let (desc0_x, _) = find_text(&top_buf, "Description 0");
 
     for _ in 0..7 {
-        trigger.select_next();
-        app.set_active_trigger(Some(trigger.clone()));
+        _ = app.handle_key(key(KeyCode::Down));
         _ = render_buffer(&app, 80, 18);
     }
     let mid_buf = render_buffer(&app, 80, 18);
@@ -508,11 +507,9 @@ fn render_completion_popup_scroll_indicator_and_stable_columns() {
         "description column must stay stable across scroll positions"
     );
 
-    trigger.select_next();
-    app.set_active_trigger(Some(trigger.clone()));
+    _ = app.handle_key(key(KeyCode::Down));
     _ = render_buffer(&app, 80, 18);
-    trigger.select_next();
-    app.set_active_trigger(Some(trigger));
+    _ = app.handle_key(key(KeyCode::Down));
     let end_buf = render_buffer(&app, 80, 18);
     let end_screen = buffer_text(&end_buf);
     assert!(
