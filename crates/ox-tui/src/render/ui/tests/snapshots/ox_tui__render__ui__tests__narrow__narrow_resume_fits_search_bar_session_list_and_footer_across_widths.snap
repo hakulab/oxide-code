@@ -3,7 +3,7 @@ source: crates/ox-tui/src/render/ui/tests/narrow.rs
 expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ---
 === width 100 ===
-⌕  Search sessions by title, id, model, or path...  [Current Folder] [Active] (1/1)
+⌕  Search sessions by title, id, model, or path...                    Current Folder   Active  (1/1)
 ─────────────────────────────────────────────┬──────────────────────────────────────────────────────
 ›  Implement narrow-width respons… [current] │ Implement narrow-width responsive TUI chrome fitting
    just now · test-model · 1 msg · …/projec… │ across all surfaces  (session-long-1)
@@ -17,7 +17,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Esc close
 
 === width 80 ===
-⌕  Search...  [Current Folder] [Active] (1/1)
+⌕  Search...                                      Current Folder   Active  (1/1)
 ────────────────────────────────────────────────────────────────────────────────
 ›  Implement narrow-width responsive TUI chrome fitting across all su… [current]
    just now · test-model · 1 msg · …/projects/oxide-code
@@ -31,7 +31,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+E preview · Esc close
 
 === width 60 ===
-⌕  Search...  [Current Folder] [Active] (1/1)
+⌕  Search...                  Current Folder   Active  (1/1)
 ────────────────────────────────────────────────────────────
 ›  Implement narrow-width responsive TUI chrome f… [current]
    just now · test-model · 1 msg · …/projects/oxide-code
@@ -45,7 +45,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ↑/↓ select · ←/→ fold · Tab scope · Enter resume · Esc close
 
 === width 50 ===
-⌕  Search...  [Current Folder] [Active] (1/1)
+⌕  Search...        Current Folder   Active  (1/1)
 ──────────────────────────────────────────────────
 ›  Implement narrow-width responsive TU… [current]
    just now · test-model · 1 msg · …/projects/oxi…
@@ -59,7 +59,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ↑/↓ select · ←/→ fold · Enter resume · Esc close
 
 === width 40 ===
-⌕  Search...  [Current Folder] (1/1)
+⌕  Search...       Current Folder  (1/1)
 ────────────────────────────────────────
 ›  Implement narrow-width res… [current]
    just now · test-model · 1 msg · …/pr…
@@ -73,7 +73,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 ↑/↓ select · Enter resume · Esc close
 
 === width 20 ===
-⌕  Search... (1/1)
+⌕  Search...   (1/1)
 ────────────────────
 ›  Implem… [current]
    just now · test-…

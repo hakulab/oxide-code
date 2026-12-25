@@ -395,7 +395,7 @@ impl App {
         let cwd = self.session.cwd.as_deref();
         let active_id = self.session.session_id.as_deref();
         match with_session_store(store, |s| {
-            s.list_sessions_page(
+            s.list_root_sessions_page(
                 cwd,
                 None,
                 MAX_RECENT_SESSIONS + 1,

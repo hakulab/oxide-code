@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use super::{SessionError, SessionStore, decode_message_display};
@@ -246,11 +246,12 @@ fn load_scoped_sessions(
     archived_only: bool,
 ) -> Result<Vec<PrunedSession>, SessionError> {
     let sql = if archived_only {
-        indoc! {"
-            SELECT s.id, s.title, s.updated_at, s.archived_at,
+        let cte = super::EFFECTIVE_ARCHIVED_CTE;
+        formatdoc! {"
+            {cte}SELECT s.id, s.title, s.updated_at, s.archived_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id)
             FROM sessions s
-            WHERE s.archived_at IS NOT NULL
+            WHERE s.id IN (SELECT id FROM effective_archived)
             ORDER BY s.updated_at DESC, s.id ASC
         "}
     } else {
@@ -260,9 +261,10 @@ fn load_scoped_sessions(
             FROM sessions s
             ORDER BY s.updated_at DESC, s.id ASC
         "}
+        .to_owned()
     };
 
-    let mut stmt = tx.prepare(sql)?;
+    let mut stmt = tx.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
         let count: i64 = row.get(4)?;
         Ok(PrunedSession {

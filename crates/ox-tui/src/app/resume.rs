@@ -9,7 +9,7 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::session::{
     ForkPoint, SessionArchiveFilter, SessionEpoch, SessionStore, SessionSummary, SessionTreeNode,
-    build_session_tree,
+    build_session_tree, effective_archived_flags,
 };
 use ox_core::sqlite::now_millis;
 
@@ -107,12 +107,13 @@ impl ResumeState {
     /// case-insensitive substring search with dimmed ancestors and omits epoch rows.
     #[must_use]
     pub fn visible_rows<'a>(&'a self, cwd: Option<&str>) -> Vec<ResumeRow<'a>> {
+        let effectively_archived = effective_archived_flags(&self.sessions);
         let scoped_indices: Vec<usize> = self
             .sessions
             .iter()
             .enumerate()
-            .filter(|(_, session)| {
-                self.matches_archive_filter(session)
+            .filter(|&(idx, session)| {
+                self.matches_archive_filter(effectively_archived[idx])
                     && (self.all_projects || cwd.is_none_or(|dir| session.working_dir == dir))
             })
             .map(|(idx, _)| idx)
@@ -201,9 +202,9 @@ impl ResumeState {
 
     #[must_use]
     pub fn sessions_matching_archive_filter_count(&self) -> usize {
-        self.sessions
-            .iter()
-            .filter(|session| self.matches_archive_filter(session))
+        effective_archived_flags(&self.sessions)
+            .into_iter()
+            .filter(|&is_archived| self.matches_archive_filter(is_archived))
             .count()
     }
 
@@ -214,10 +215,64 @@ impl ResumeState {
             .any(|session| session.archived_at.is_some())
     }
 
-    const fn matches_archive_filter(&self, session: &SessionSummary) -> bool {
+    #[must_use]
+    pub(crate) fn is_effectively_archived(&self, id: &str) -> bool {
+        let Some(session) = self.sessions.iter().find(|s| s.id == id) else {
+            return false;
+        };
+        session.archived_at.is_some() || self.archived_ancestor_id(id).is_some()
+    }
+
+    fn archived_ancestor_id(&self, id: &str) -> Option<&str> {
+        let mut current = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)?
+            .parent_session_id
+            .as_deref();
+        let mut visited = HashSet::new();
+        _ = visited.insert(id);
+        while let Some(parent_id) = current {
+            if !visited.insert(parent_id) {
+                return None;
+            }
+            let parent = self.sessions.iter().find(|s| s.id == parent_id)?;
+            if parent.archived_at.is_some() {
+                return Some(parent.id.as_str());
+            }
+            current = parent.parent_session_id.as_deref();
+        }
+        None
+    }
+
+    fn is_ancestor_of(&self, ancestor_id: &str, descendant_id: &str) -> bool {
+        let mut current = self
+            .sessions
+            .iter()
+            .find(|s| s.id == descendant_id)
+            .and_then(|s| s.parent_session_id.as_deref());
+        let mut visited = HashSet::new();
+        _ = visited.insert(descendant_id);
+        while let Some(parent_id) = current {
+            if parent_id == ancestor_id {
+                return true;
+            }
+            if !visited.insert(parent_id) {
+                return false;
+            }
+            current = self
+                .sessions
+                .iter()
+                .find(|s| s.id == parent_id)
+                .and_then(|s| s.parent_session_id.as_deref());
+        }
+        false
+    }
+
+    const fn matches_archive_filter(&self, is_archived: bool) -> bool {
         match self.archive_filter {
-            SessionArchiveFilter::Active => session.archived_at.is_none(),
-            SessionArchiveFilter::Archived => session.archived_at.is_some(),
+            SessionArchiveFilter::Active => !is_archived,
+            SessionArchiveFilter::Archived => is_archived,
             SessionArchiveFilter::All => true,
         }
     }
@@ -832,19 +887,34 @@ impl ResumeState {
         active_session_id: Option<&str>,
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) {
-        let Some((id, is_archived)) = self
-            .selected_session(cwd)
-            .map(|session| (session.id.clone(), session.archived_at.is_some()))
-        else {
+        let Some(id) = self.selected_session(cwd).map(|session| session.id.clone()) else {
             return;
         };
+        let is_archived = self.is_effectively_archived(&id);
 
-        if !is_archived && active_session_id == Some(id.as_str()) {
-            self.notice = Some(LocalNotice::new(
-                NoticeSeverity::Warn,
-                "Cannot archive the active session.",
-            ));
-            return;
+        if is_archived {
+            if self.archived_ancestor_id(&id).is_some() {
+                self.notice = Some(LocalNotice::new(
+                    NoticeSeverity::Warn,
+                    "Cannot unarchive while an ancestor session is archived. Unarchive the parent first.",
+                ));
+                return;
+            }
+        } else {
+            if active_session_id == Some(id.as_str()) {
+                self.notice = Some(LocalNotice::new(
+                    NoticeSeverity::Warn,
+                    "Cannot archive the active session.",
+                ));
+                return;
+            }
+            if active_session_id.is_some_and(|active| self.is_ancestor_of(&id, active)) {
+                self.notice = Some(LocalNotice::new(
+                    NoticeSeverity::Warn,
+                    "Cannot archive an ancestor of the active session.",
+                ));
+                return;
+            }
         }
 
         if let Some(store) = store {
@@ -1210,6 +1280,7 @@ impl App {
             ResumeOutcome::Close => {
                 _ = self.take_fullscreen();
                 self.last_click = None;
+                self.refresh_recent_sessions();
                 None
             }
             ResumeOutcome::Action(action) => {

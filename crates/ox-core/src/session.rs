@@ -37,7 +37,7 @@ pub use self::snapshots::{
     FileRestorePlan, FileRestoreReport, FileSnapshotRecord, MAX_SNAPSHOT_BYTES, PlannedFileRestore,
     RestoreConflict, RestoreOp, cleanup_staged_file_snapshots,
 };
-pub use self::tree::{SessionTreeNode, build_session_tree};
+pub use self::tree::{SessionTreeNode, build_session_tree, effective_archived_flags};
 pub use crate::sqlite::SqliteInspection;
 
 /// Default fallback title for sessions without derived prompt text.
@@ -74,6 +74,17 @@ pub enum SessionError {
     NotFound {
         /// Identifier of the missing session.
         id: String,
+    },
+    /// Requested session cannot be unarchived while an ancestor session remains archived.
+    #[error(
+        "cannot unarchive session {id}: ancestor session {ancestor_id} is archived \
+         (unarchive the ancestor first)"
+    )]
+    ArchivedAncestor {
+        /// Identifier of the session that could not be unarchived.
+        id: String,
+        /// Identifier of the archived ancestor blocking unarchiving.
+        ancestor_id: String,
     },
     /// Requested message does not exist in the target session.
     #[error("message {message_id} not found in session {session_id}")]
@@ -161,25 +172,42 @@ pub struct SessionRecord {
     pub cost_micros: Option<i64>,
 }
 
+pub(super) const EFFECTIVE_ARCHIVED_CTE: &str = indoc! {"
+    WITH RECURSIVE effective_archived(id) AS (
+        SELECT id FROM sessions WHERE archived_at IS NOT NULL
+        UNION
+        SELECT c.id FROM sessions c JOIN effective_archived a ON c.parent_session_id = a.id
+    )
+"};
+
 /// Filter controlling whether active, archived, or all sessions are returned by list queries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SessionArchiveFilter {
-    /// Only non-archived (active) sessions (`archived_at IS NULL`).
+    /// Only effectively active sessions (neither directly archived nor descended from an archived
+    /// ancestor).
     #[default]
     Active,
-    /// Only archived sessions (`archived_at IS NOT NULL`).
+    /// Only effectively archived sessions (directly archived or descended from an archived
+    /// ancestor).
     Archived,
     /// Both active and archived sessions.
     All,
 }
 
 impl SessionArchiveFilter {
+    pub(super) const fn sql_cte(self) -> &'static str {
+        match self {
+            Self::Active | Self::Archived => EFFECTIVE_ARCHIVED_CTE,
+            Self::All => "",
+        }
+    }
+
     const fn sql_predicate(self, qualified: bool) -> &'static str {
         match (self, qualified) {
-            (Self::Active, false) => "archived_at IS NULL",
-            (Self::Archived, false) => "archived_at IS NOT NULL",
-            (Self::Active, true) => "s.archived_at IS NULL",
-            (Self::Archived, true) => "s.archived_at IS NOT NULL",
+            (Self::Active, false) => "id NOT IN (SELECT id FROM effective_archived)",
+            (Self::Archived, false) => "id IN (SELECT id FROM effective_archived)",
+            (Self::Active, true) => "s.id NOT IN (SELECT id FROM effective_archived)",
+            (Self::Archived, true) => "s.id IN (SELECT id FROM effective_archived)",
             (Self::All, _) => "1 = 1",
         }
     }
@@ -535,10 +563,11 @@ impl SessionStore {
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionRecord>, SessionError> {
+        let cte = filter.sql_cte();
         let predicate = filter.sql_predicate(false);
         let cost_expr = self.cost_column_expr();
         let sql = formatdoc! {"
-            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+            {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
                    created_at, updated_at, archived_at, {cost_expr}
             FROM sessions
             WHERE {predicate}
@@ -561,6 +590,30 @@ impl SessionStore {
         limit: usize,
         filter: SessionArchiveFilter,
     ) -> Result<SessionPage, SessionError> {
+        self.list_sessions_page_inner(cwd, cursor, limit, filter, false)
+    }
+
+    /// Lists a page of root sessions (`parent_session_id IS NULL`) matching `filter`, ordered by
+    /// `updated_at` descending and breaking ties by `id` ascending, optionally filtered to a
+    /// `working_dir` match and resuming after `cursor`.
+    pub fn list_root_sessions_page(
+        &self,
+        cwd: Option<&str>,
+        cursor: Option<&SessionListCursor>,
+        limit: usize,
+        filter: SessionArchiveFilter,
+    ) -> Result<SessionPage, SessionError> {
+        self.list_sessions_page_inner(cwd, cursor, limit, filter, true)
+    }
+
+    fn list_sessions_page_inner(
+        &self,
+        cwd: Option<&str>,
+        cursor: Option<&SessionListCursor>,
+        limit: usize,
+        filter: SessionArchiveFilter,
+        roots_only: bool,
+    ) -> Result<SessionPage, SessionError> {
         if limit == 0 {
             return Ok(SessionPage {
                 sessions: Vec::new(),
@@ -573,15 +626,22 @@ impl SessionStore {
         let fetch_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
         let cursor_ts = cursor.map(|c| c.updated_at);
         let cursor_id = cursor.map(|c| c.id.as_str());
+        let cte = filter.sql_cte();
         let predicate = filter.sql_predicate(false);
+        let root_predicate = if roots_only {
+            "AND parent_session_id IS NULL"
+        } else {
+            ""
+        };
         let cost_expr = self.cost_column_expr();
         let sql = formatdoc! {"
-            SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
+            {cte}SELECT id, title, model, working_dir, parent_session_id, forked_from_seq,
                    created_at, updated_at, archived_at, {cost_expr}
             FROM sessions
             WHERE {predicate}
               AND (?1 IS NULL OR working_dir = ?1 OR (?2 IS NOT NULL AND working_dir = ?2))
               AND (?3 IS NULL OR updated_at < ?3 OR (updated_at = ?3 AND id > ?4))
+              {root_predicate}
             ORDER BY updated_at DESC, id ASC
             LIMIT ?5
         "};
@@ -620,9 +680,10 @@ impl SessionStore {
         &self,
         filter: SessionArchiveFilter,
     ) -> Result<Vec<SessionSummary>, SessionError> {
+        let cte = filter.sql_cte();
         let predicate = filter.sql_predicate(true);
         let sql = formatdoc! {"
-            SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
+            {cte}SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
                    s.created_at, s.updated_at, s.archived_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
                    (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
@@ -678,17 +739,49 @@ impl SessionStore {
         Ok(())
     }
 
+    /// Returns the identifier of an archived ancestor of `id`, or `None` if no ancestor is
+    /// archived.
+    pub fn archived_ancestor_id(&self, id: &str) -> Result<Option<String>, SessionError> {
+        archived_ancestor_id_conn(&self.conn, id)
+    }
+
+    /// Returns `true` when session `id` is directly archived or descends from an archived
+    /// ancestor, or `false` when active or absent.
+    pub fn is_effectively_archived(&self, id: &str) -> Result<bool, SessionError> {
+        let Some(session) = self.get_session(id)? else {
+            return Ok(false);
+        };
+        if session.archived_at.is_some() {
+            return Ok(true);
+        }
+        Ok(self.archived_ancestor_id(id)?.is_some())
+    }
+
     /// Clears a session's `archived_at` timestamp, restoring it to active listings.
     ///
+    /// Returns [`SessionError::ArchivedAncestor`] when any ancestor session is still archived.
     /// Unarchiving an already-active session is idempotent.
     pub fn unarchive_session(&self, id: &str) -> Result<(), SessionError> {
-        let affected = self.conn.execute(
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row("SELECT 1 FROM sessions WHERE id = ?1", params![id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if exists.is_none() {
+            return Err(SessionError::NotFound { id: id.to_owned() });
+        }
+        if let Some(ancestor_id) = archived_ancestor_id_conn(&tx, id)? {
+            return Err(SessionError::ArchivedAncestor {
+                id: id.to_owned(),
+                ancestor_id,
+            });
+        }
+        tx.execute(
             "UPDATE sessions SET archived_at = NULL WHERE id = ?1",
             params![id],
         )?;
-        if affected == 0 {
-            return Err(SessionError::NotFound { id: id.to_owned() });
-        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1320,6 +1413,32 @@ pub(super) fn decode_message_display(
             None
         }
     }
+}
+
+fn archived_ancestor_id_conn(conn: &Connection, id: &str) -> Result<Option<String>, SessionError> {
+    conn.query_row(
+        indoc! {"
+            WITH RECURSIVE ancestors(id) AS (
+                SELECT parent_session_id
+                FROM sessions
+                WHERE id = ?1 AND parent_session_id IS NOT NULL
+                UNION
+                SELECT s.parent_session_id
+                FROM sessions s
+                JOIN ancestors a ON s.id = a.id
+                WHERE s.parent_session_id IS NOT NULL
+            )
+            SELECT s.id
+            FROM ancestors a
+            JOIN sessions s ON s.id = a.id
+            WHERE s.archived_at IS NOT NULL AND s.id != ?1
+            LIMIT 1
+        "},
+        params![id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(SessionError::from)
 }
 
 fn load_active_history_conn(

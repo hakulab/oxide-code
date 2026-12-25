@@ -13,7 +13,8 @@ use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{
     ForkPoint, PrunePolicy, SessionArchiveFilter, SessionError, SessionLeaseDir, SessionRecord,
-    SessionStore, build_session_tree, derive_session_title, generate_session_id,
+    SessionStore, build_session_tree, derive_session_title, effective_archived_flags,
+    generate_session_id,
 };
 
 use crate::{SessionPruneArgs, SessionShowArgs};
@@ -223,6 +224,7 @@ pub(crate) fn run_sessions_list(
     }
 
     let tree = build_session_tree(&sessions);
+    let effectively_archived = effective_archived_flags(&sessions);
     let id_width = sessions
         .iter()
         .map(|session| session.id.chars().count())
@@ -258,7 +260,7 @@ pub(crate) fn run_sessions_list(
         if session.compaction_count > 0 {
             write!(stdout, " [{} compacted]", session.compaction_count)?;
         }
-        if session.archived_at.is_some() {
+        if effectively_archived[node.summary_index] {
             write!(stdout, " [archived]")?;
         }
         writeln!(stdout)?;
@@ -619,7 +621,7 @@ fn run_sessions_prune_with_policy(
             )?;
             for session in &report.pruned_sessions {
                 let updated = format_timestamp_millis(session.updated_at);
-                let archived_tag = if session.archived_at.is_some() {
+                let archived_tag = if policy.archived_only || session.archived_at.is_some() {
                     " [archived]"
                 } else {
                     ""
