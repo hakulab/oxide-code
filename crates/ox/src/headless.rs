@@ -27,12 +27,28 @@ use crate::workspace::{
     discover_skills, shutdown_plugins, start_peer_session_handle,
 };
 
-pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
+pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result<()> {
+    if args.daemon {
+        crate::daemon::validate_daemon_client_overrides(
+            &args.workspace,
+            &args.session.storage,
+            config_from_cli,
+            crate::daemon::DaemonOverrideMode::Run,
+        )?;
+    }
     let (daemon_cfg, attachment_max_bytes) = crate::daemon::load_daemon_and_attachment_config(
         args.workspace.provider.config.as_deref(),
     )?;
     let use_daemon = args.daemon || (daemon_cfg.enabled && !args.no_daemon);
     if use_daemon {
+        if !args.daemon {
+            crate::daemon::validate_daemon_client_overrides(
+                &args.workspace,
+                &args.session.storage,
+                config_from_cli,
+                crate::daemon::DaemonOverrideMode::Run,
+            )?;
+        }
         let socket_path = ox_daemon::resolve_socket_path(
             args.socket.as_deref(),
             daemon_cfg.socket_path.as_deref(),
@@ -84,6 +100,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
             attachments,
             session,
             requested_mode: args.workspace.mode,
+            enable_peer_ipc: true,
         },
         std::io::stdout(),
         std::io::stderr(),
@@ -118,6 +135,7 @@ struct HeadlessRunInput<'a> {
     attachments: Vec<ContentBlock>,
     session: SessionArg<'a>,
     requested_mode: Option<ox_core::permissions::SessionMode>,
+    enable_peer_ipc: bool,
 }
 
 async fn run_agent_with_io(
@@ -133,6 +151,7 @@ async fn run_agent_with_io(
         attachments,
         session,
         requested_mode,
+        enable_peer_ipc,
     } = input;
     let model_name = agent_cfg.model.clone();
     let session_ctx = SessionContext {
@@ -190,16 +209,20 @@ async fn run_agent_with_io(
     if let (Some((store, _)), Some(id)) = (session, &prepared.session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
-    let peer_session_id = prepared
-        .session_id
-        .clone()
-        .unwrap_or_else(generate_session_id);
-    let peer_handle = start_peer_session_handle(
-        mailbox,
-        peer_session_id,
-        ws.workdir.clone(),
-        prepared.session_title.take(),
-    );
+    let peer_handle = enable_peer_ipc
+        .then(|| {
+            let peer_session_id = prepared
+                .session_id
+                .clone()
+                .unwrap_or_else(generate_session_id);
+            start_peer_session_handle(
+                mailbox,
+                peer_session_id,
+                ws.workdir.clone(),
+                prepared.session_title.take(),
+            )
+        })
+        .flatten();
     let cancel = CancellationToken::new();
     let stream = agent.run(
         std::mem::take(&mut prepared.messages),
@@ -703,6 +726,7 @@ mod tests {
                 attachments: Vec::new(),
                 session: Some((&store, &SessionMode::New)),
                 requested_mode: None,
+                enable_peer_ipc: false,
             },
             &mut stdout,
             &mut stderr,
@@ -758,6 +782,7 @@ mod tests {
                 attachments: Vec::new(),
                 session: Some((&store, &resume_mode)),
                 requested_mode: None,
+                enable_peer_ipc: false,
             },
             &mut stdout,
             &mut stderr,
@@ -827,6 +852,7 @@ mod tests {
                     attachments: Vec::new(),
                     session: Some((&store, &mode)),
                     requested_mode: None,
+                    enable_peer_ipc: false,
                 },
                 &mut stdout,
                 &mut stderr,
@@ -1470,6 +1496,7 @@ mod tests {
                 attachments,
                 session,
                 requested_mode: None,
+                enable_peer_ipc: false,
             },
             &mut stdout,
             &mut stderr,
@@ -1499,6 +1526,7 @@ mod tests {
                 attachments: Vec::new(),
                 session: None,
                 requested_mode: Some(ox_core::permissions::SessionMode::Auto),
+                enable_peer_ipc: false,
             },
             &mut stdout,
             &mut stderr,

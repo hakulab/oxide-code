@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -59,8 +60,17 @@ impl TerminalExitStatus {
 #[derive(Debug, Clone)]
 struct ProxiedTerminalEntry {
     owner_client: ClientId,
+    client_terminal_id: String,
     description: Option<String>,
     finished: Option<TerminalExitStatus>,
+}
+
+enum ResolvedTerminalTarget {
+    Owned {
+        entry: ProxiedTerminalEntry,
+        rpc: ClientRpcHandle,
+    },
+    Fallback(Arc<dyn Tool>),
 }
 
 /// Per-session registry of ACP client terminals created by `bash`, enabling `bash_output`,
@@ -68,6 +78,7 @@ struct ProxiedTerminalEntry {
 /// teardown on session close.
 pub(crate) struct ProxiedTerminalRegistry {
     router: Arc<CapabilityRouter>,
+    next_task_id: AtomicU64,
     terminals: Mutex<HashMap<String, ProxiedTerminalEntry>>,
     invalidated_ids: Mutex<HashSet<String>>,
 }
@@ -77,6 +88,7 @@ impl ProxiedTerminalRegistry {
     pub(crate) fn new(router: Arc<CapabilityRouter>) -> Self {
         Self {
             router,
+            next_task_id: AtomicU64::new(1),
             terminals: Mutex::new(HashMap::new()),
             invalidated_ids: Mutex::new(HashSet::new()),
         }
@@ -86,34 +98,71 @@ impl ProxiedTerminalRegistry {
         &self.router
     }
 
-    fn insert(&self, terminal_id: String, owner_client: ClientId, description: Option<String>) {
-        lock_unpoisoned(&self.invalidated_ids).remove(&terminal_id);
+    fn insert(
+        &self,
+        owner_client: ClientId,
+        client_terminal_id: String,
+        description: Option<String>,
+    ) -> String {
+        let seq = self.next_task_id.fetch_add(1, Ordering::Relaxed);
+        let task_id = format!("acp-term-{seq}");
+        lock_unpoisoned(&self.invalidated_ids).remove(&task_id);
         lock_unpoisoned(&self.terminals).insert(
-            terminal_id,
+            task_id.clone(),
             ProxiedTerminalEntry {
                 owner_client,
+                client_terminal_id,
                 description,
                 finished: None,
             },
         );
+        task_id
     }
 
-    fn get(&self, terminal_id: &str) -> Option<ProxiedTerminalEntry> {
-        lock_unpoisoned(&self.terminals).get(terminal_id).cloned()
+    fn get(&self, task_id: &str) -> Option<ProxiedTerminalEntry> {
+        lock_unpoisoned(&self.terminals).get(task_id).cloned()
     }
 
-    fn is_invalidated(&self, terminal_id: &str) -> bool {
-        lock_unpoisoned(&self.invalidated_ids).contains(terminal_id)
+    fn is_invalidated(&self, task_id: &str) -> bool {
+        lock_unpoisoned(&self.invalidated_ids).contains(task_id)
     }
 
-    fn mark_finished(&self, terminal_id: &str, status: TerminalExitStatus) {
-        if let Some(entry) = lock_unpoisoned(&self.terminals).get_mut(terminal_id) {
+    fn resolve_owned_or_fallback(
+        &self,
+        task_id: &str,
+        fallback_tool_name: &str,
+    ) -> Result<ResolvedTerminalTarget, ToolError> {
+        let Some(entry) = self.get(task_id) else {
+            if self.is_invalidated(task_id) {
+                return Err(ToolError::PreconditionFailed(format!(
+                    "background terminal `{task_id}` is no longer available: owning client disconnected"
+                )));
+            }
+            if let Some(fallback) = self.router.fallback_tool(fallback_tool_name) {
+                return Ok(ResolvedTerminalTarget::Fallback(fallback));
+            }
+            return Err(ToolError::PreconditionFailed(format!(
+                "unknown background task: {task_id}"
+            )));
+        };
+
+        let Some(rpc) = self.router.rpc_for_client(entry.owner_client) else {
+            return Err(ToolError::PreconditionFailed(format!(
+                "background terminal `{task_id}` is no longer available: owning client disconnected"
+            )));
+        };
+
+        Ok(ResolvedTerminalTarget::Owned { entry, rpc })
+    }
+
+    fn mark_finished(&self, task_id: &str, status: TerminalExitStatus) {
+        if let Some(entry) = lock_unpoisoned(&self.terminals).get_mut(task_id) {
             entry.finished = Some(status);
         }
     }
 
-    fn remove(&self, terminal_id: &str) -> Option<ProxiedTerminalEntry> {
-        lock_unpoisoned(&self.terminals).remove(terminal_id)
+    fn remove(&self, task_id: &str) -> Option<ProxiedTerminalEntry> {
+        lock_unpoisoned(&self.terminals).remove(task_id)
     }
 
     /// Invalidates all client-owned terminals belonging to `client_id` when that client
@@ -134,13 +183,13 @@ impl ProxiedTerminalRegistry {
         }
     }
 
-    async fn kill_best_effort(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
+    async fn kill_best_effort(&self, rpc: &ClientRpcHandle, client_terminal_id: &str) {
         _ = rpc
             .call(
                 "terminal/kill",
                 json!({
                     "sessionId": rpc.session_id(),
-                    "terminalId": terminal_id,
+                    "terminalId": client_terminal_id,
                 }),
                 &CancellationToken::new(),
                 Some(CLEANUP_RPC_TIMEOUT),
@@ -148,13 +197,13 @@ impl ProxiedTerminalRegistry {
             .await;
     }
 
-    async fn release_best_effort(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
+    async fn release_best_effort(&self, rpc: &ClientRpcHandle, client_terminal_id: &str) {
         _ = rpc
             .call(
                 "terminal/release",
                 json!({
                     "sessionId": rpc.session_id(),
-                    "terminalId": terminal_id,
+                    "terminalId": client_terminal_id,
                 }),
                 &CancellationToken::new(),
                 Some(CLEANUP_RPC_TIMEOUT),
@@ -162,32 +211,43 @@ impl ProxiedTerminalRegistry {
             .await;
     }
 
-    async fn kill_and_release(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
-        self.remove(terminal_id);
-        self.kill_best_effort(rpc, terminal_id).await;
-        self.release_best_effort(rpc, terminal_id).await;
+    async fn kill_and_release(
+        &self,
+        rpc: &ClientRpcHandle,
+        task_id: &str,
+        client_terminal_id: &str,
+    ) {
+        self.remove(task_id);
+        self.kill_best_effort(rpc, client_terminal_id).await;
+        self.release_best_effort(rpc, client_terminal_id).await;
     }
 
-    async fn release_tracked(&self, rpc: &ClientRpcHandle, terminal_id: &str) {
-        self.remove(terminal_id);
-        self.release_best_effort(rpc, terminal_id).await;
+    async fn release_tracked(
+        &self,
+        rpc: &ClientRpcHandle,
+        task_id: &str,
+        client_terminal_id: &str,
+    ) {
+        self.remove(task_id);
+        self.release_best_effort(rpc, client_terminal_id).await;
     }
 
     /// Best-effort kills any still-running tracked terminals and releases all of them on their
     /// owning ACP clients.
     pub(crate) async fn release_all(&self) {
-        let entries: Vec<(String, ProxiedTerminalEntry)> = {
+        let entries: Vec<ProxiedTerminalEntry> = {
             let mut guard = lock_unpoisoned(&self.terminals);
-            guard.drain().collect()
+            guard.drain().map(|(_, entry)| entry).collect()
         };
-        for (terminal_id, entry) in entries {
+        for entry in entries {
             let Some(rpc) = self.router.rpc_for_client(entry.owner_client) else {
                 continue;
             };
             if entry.finished.is_none() {
-                self.kill_best_effort(&rpc, &terminal_id).await;
+                self.kill_best_effort(&rpc, &entry.client_terminal_id).await;
             }
-            self.release_best_effort(&rpc, &terminal_id).await;
+            self.release_best_effort(&rpc, &entry.client_terminal_id)
+                .await;
         }
     }
 }
@@ -306,7 +366,7 @@ impl Tool for AcpBashTool {
             .await
             .map_err(map_terminal_rpc_error)?;
 
-        let Some(terminal_id) = created
+        let Some(client_terminal_id) = created
             .get("terminalId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
@@ -317,18 +377,22 @@ impl Tool for AcpBashTool {
             ));
         };
 
-        self.registry
-            .insert(terminal_id.clone(), client_id, args.description.clone());
+        let task_id = self.registry.insert(
+            client_id,
+            client_terminal_id.clone(),
+            args.description.clone(),
+        );
 
         if args.run_in_background {
             return Ok(format_background_started(
-                &terminal_id,
+                &task_id,
                 &args.command,
                 "Started background command.",
             ));
         }
 
-        self.await_foreground(ctx, &rpc, &terminal_id, &args).await
+        self.await_foreground(ctx, &rpc, &task_id, &client_terminal_id, &args)
+            .await
     }
 }
 
@@ -342,12 +406,13 @@ impl AcpBashTool {
         &self,
         ctx: &ToolContext,
         rpc: &ClientRpcHandle,
-        terminal_id: &str,
+        task_id: &str,
+        client_terminal_id: &str,
         args: &BashArgs,
     ) -> Result<ToolOutput, ToolError> {
         let wait_params = json!({
             "sessionId": rpc.session_id(),
-            "terminalId": terminal_id,
+            "terminalId": client_terminal_id,
         });
         let timeout_duration = args
             .timeout_secs
@@ -373,24 +438,28 @@ impl AcpBashTool {
 
         match outcome {
             WaitOutcome::Detached => Ok(format_background_started(
-                terminal_id,
+                task_id,
                 &args.command,
                 "Command moved to background.",
             )),
 
             WaitOutcome::Exited(Err(ClientRpcError::Cancelled)) => {
-                self.registry.kill_and_release(rpc, terminal_id).await;
+                self.registry
+                    .kill_and_release(rpc, task_id, client_terminal_id)
+                    .await;
                 Ok(format_cancelled_terminal(&args.command))
             }
 
             WaitOutcome::Exited(Err(ClientRpcError::Timeout(_))) => {
                 if let Some(explicit_secs) = args.timeout_secs {
-                    self.registry.kill_and_release(rpc, terminal_id).await;
+                    self.registry
+                        .kill_and_release(rpc, task_id, client_terminal_id)
+                        .await;
                     Err(ToolError::Timeout(explicit_secs))
                 } else {
                     let secs = timeout_duration.as_secs().max(1);
                     Ok(format_background_started(
-                        terminal_id,
+                        task_id,
                         &args.command,
                         &format!("Command still running after {secs}s; moved to background."),
                     ))
@@ -398,7 +467,9 @@ impl AcpBashTool {
             }
 
             WaitOutcome::Exited(Err(err)) => {
-                self.registry.kill_and_release(rpc, terminal_id).await;
+                self.registry
+                    .kill_and_release(rpc, task_id, client_terminal_id)
+                    .await;
                 Err(map_terminal_rpc_error(err))
             }
 
@@ -409,13 +480,15 @@ impl AcpBashTool {
                         "terminal/output",
                         json!({
                             "sessionId": rpc.session_id(),
-                            "terminalId": terminal_id,
+                            "terminalId": client_terminal_id,
                         }),
                         &CancellationToken::new(),
                         Some(DEFAULT_CLIENT_RPC_TIMEOUT),
                     )
                     .await;
-                self.registry.release_tracked(rpc, terminal_id).await;
+                self.registry
+                    .release_tracked(rpc, task_id, client_terminal_id)
+                    .await;
 
                 let output_val = output_val.map_err(map_terminal_rpc_error)?;
                 Ok(format_completed_terminal(
@@ -506,24 +579,14 @@ impl Tool for AcpBashOutputTool {
             )));
         }
 
-        let Some(entry) = self.registry.get(task_id) else {
-            if self.registry.is_invalidated(task_id) {
-                return Err(ToolError::PreconditionFailed(format!(
-                    "background terminal `{task_id}` is no longer available: owning client disconnected"
-                )));
-            }
-            if let Some(fallback) = self.registry.router().fallback_tool("bash_output") {
+        let (entry, rpc) = match self
+            .registry
+            .resolve_owned_or_fallback(task_id, "bash_output")?
+        {
+            ResolvedTerminalTarget::Owned { entry, rpc } => (entry, rpc),
+            ResolvedTerminalTarget::Fallback(fallback) => {
                 return fallback.execute(ctx, raw_args).await;
             }
-            return Err(ToolError::PreconditionFailed(format!(
-                "unknown background task: {task_id}"
-            )));
-        };
-
-        let Some(rpc) = self.registry.router().rpc_for_client(entry.owner_client) else {
-            return Err(ToolError::PreconditionFailed(format!(
-                "background terminal `{task_id}` is no longer available: owning client disconnected"
-            )));
         };
         let mut waited_status = None;
         if let Some(wait_secs) = args.wait_secs
@@ -535,7 +598,7 @@ impl Tool for AcpBashOutputTool {
                     "terminal/wait_for_exit",
                     json!({
                         "sessionId": rpc.session_id(),
-                        "terminalId": task_id,
+                        "terminalId": entry.client_terminal_id,
                     }),
                     &ctx.cancel,
                     Some(Duration::from_secs(wait_secs)),
@@ -554,7 +617,7 @@ impl Tool for AcpBashOutputTool {
                 "terminal/output",
                 json!({
                     "sessionId": rpc.session_id(),
-                    "terminalId": task_id,
+                    "terminalId": entry.client_terminal_id,
                 }),
                 &ctx.cancel,
                 Some(DEFAULT_CLIENT_RPC_TIMEOUT),
@@ -635,24 +698,14 @@ impl Tool for AcpBashStopTool {
             ));
         }
 
-        let Some(entry) = self.registry.get(task_id) else {
-            if self.registry.is_invalidated(task_id) {
-                return Err(ToolError::PreconditionFailed(format!(
-                    "background terminal `{task_id}` is no longer available: owning client disconnected"
-                )));
-            }
-            if let Some(fallback) = self.registry.router().fallback_tool("bash_stop") {
+        let (entry, rpc) = match self
+            .registry
+            .resolve_owned_or_fallback(task_id, "bash_stop")?
+        {
+            ResolvedTerminalTarget::Owned { entry, rpc } => (entry, rpc),
+            ResolvedTerminalTarget::Fallback(fallback) => {
                 return fallback.execute(ctx, raw_args).await;
             }
-            return Err(ToolError::PreconditionFailed(format!(
-                "unknown background task: {task_id}"
-            )));
-        };
-
-        let Some(rpc) = self.registry.router().rpc_for_client(entry.owner_client) else {
-            return Err(ToolError::PreconditionFailed(format!(
-                "background terminal `{task_id}` is no longer available: owning client disconnected"
-            )));
         };
         let mut kill_err = None;
         if entry.finished.is_none() {
@@ -661,7 +714,7 @@ impl Tool for AcpBashStopTool {
                     "terminal/kill",
                     json!({
                         "sessionId": rpc.session_id(),
-                        "terminalId": task_id,
+                        "terminalId": entry.client_terminal_id,
                     }),
                     &ctx.cancel,
                     Some(DEFAULT_CLIENT_RPC_TIMEOUT),
@@ -678,7 +731,9 @@ impl Tool for AcpBashStopTool {
             }
         }
 
-        self.registry.release_tracked(&rpc, task_id).await;
+        self.registry
+            .release_tracked(&rpc, task_id, &entry.client_terminal_id)
+            .await;
         if let Some(err) = kill_err {
             return Err(map_terminal_rpc_error(err));
         }
@@ -1001,7 +1056,7 @@ mod tests {
             serde_json::from_str::<Value>(&out_rx.recv().await.expect("dc")).expect("json");
         assert_eq!(detach_cancel["method"], ACP_CANCEL_REQUEST_METHOD);
         let detached = detach_task.await.expect("join").expect("detach ok");
-        assert!(detached.content.contains("term-detach"));
+        assert!(detached.content.contains("task_id: acp-term-1"));
 
         // release_all kills and releases the detached terminal.
         let release_all_task = tokio::spawn({
@@ -1084,16 +1139,22 @@ mod tests {
 
         let promoted = bg_task.await.expect("join").expect("auto-background ok");
         assert!(!promoted.is_error);
-        assert!(promoted.content.contains("term-bg"));
+        let promoted_task_id = promoted
+            .content
+            .lines()
+            .find_map(|line| line.strip_prefix("task_id: "))
+            .expect("promoted task_id")
+            .to_owned();
 
         // bash_output with wait_secs uses waited_status even when terminal/output omits exitStatus.
         let out_task = tokio::spawn({
             let ctx = ctx.clone();
+            let promoted_task_id = promoted_task_id.clone();
             async move {
                 bash_output
                     .execute(
                         &ctx,
-                        json!({ "task_id": "term-bg", "tail_lines": 1, "wait_secs": 2 }),
+                        json!({ "task_id": promoted_task_id, "tail_lines": 1, "wait_secs": 2 }),
                     )
                     .await
             }
@@ -1101,6 +1162,7 @@ mod tests {
         let out_wait =
             serde_json::from_str::<Value>(&out_rx.recv().await.expect("out_wait")).expect("json");
         assert_eq!(out_wait["method"], "terminal/wait_for_exit");
+        assert_eq!(out_wait["params"]["terminalId"], "term-bg");
         assert!(rpc_registry.resolve(RpcResponse::ok(
             out_wait["id"].clone(),
             json!({ "exitCode": 0 }),
@@ -1108,6 +1170,7 @@ mod tests {
         let out_req =
             serde_json::from_str::<Value>(&out_rx.recv().await.expect("out_req")).expect("json");
         assert_eq!(out_req["method"], "terminal/output");
+        assert_eq!(out_req["params"]["terminalId"], "term-bg");
         assert!(rpc_registry.resolve(RpcResponse::ok(
             out_req["id"].clone(),
             json!({ "output": "line1\nline2\n", "truncated": false }),
@@ -1122,15 +1185,19 @@ mod tests {
         assert!(!output_reply.content.contains("line1"));
 
         // Register another running terminal and verify bash_stop still releases on kill RPC error.
-        term_registry.insert("term-err".to_owned(), 1, None);
-        let stop_task = tokio::spawn(async move {
-            bash_stop
-                .execute(&ctx, json!({ "task_id": "term-err" }))
-                .await
+        let err_task_id = term_registry.insert(1, "term-err".to_owned(), None);
+        let stop_task = tokio::spawn({
+            let err_task_id = err_task_id.clone();
+            async move {
+                bash_stop
+                    .execute(&ctx, json!({ "task_id": err_task_id }))
+                    .await
+            }
         });
         let kill_req =
             serde_json::from_str::<Value>(&out_rx.recv().await.expect("kill")).expect("json");
         assert_eq!(kill_req["method"], "terminal/kill");
+        assert_eq!(kill_req["params"]["terminalId"], "term-err");
         assert!(rpc_registry.resolve(RpcResponse::err(
             kill_req["id"].clone(),
             RpcError::internal_error("process already gone"),
@@ -1138,6 +1205,7 @@ mod tests {
         let rel_req =
             serde_json::from_str::<Value>(&out_rx.recv().await.expect("rel")).expect("json");
         assert_eq!(rel_req["method"], "terminal/release");
+        assert_eq!(rel_req["params"]["terminalId"], "term-err");
         assert!(rpc_registry.resolve(RpcResponse::ok(rel_req["id"].clone(), json!({}))));
 
         let stop_err = stop_task
@@ -1147,7 +1215,7 @@ mod tests {
         assert!(
             matches!(stop_err, ToolError::PreconditionFailed(msg) if msg.contains("process already gone"))
         );
-        assert!(term_registry.get("term-err").is_none());
+        assert!(term_registry.get(&err_task_id).is_none());
     }
 
     #[tokio::test]
@@ -1194,14 +1262,18 @@ mod tests {
             rpc,
         );
 
-        term_registry.insert("term-owned-by-42".to_owned(), 42, Some("bg".to_owned()));
-        term_registry.insert("term-owned-by-99".to_owned(), 99, None);
-        assert!(term_registry.get("term-owned-by-42").is_some());
+        let task_42 = term_registry.insert(42, "term-1".to_owned(), Some("bg".to_owned()));
+        let task_99 = term_registry.insert(99, "term-1".to_owned(), None);
+        assert_ne!(
+            task_42, task_99,
+            "identical client-local terminalIds from different clients must not collide"
+        );
+        assert!(term_registry.get(&task_42).is_some());
 
         // Detaching client 42 invalidates only client 42's terminals.
         router.detach_client(42);
-        assert!(term_registry.get("term-owned-by-42").is_none());
-        assert!(term_registry.get("term-owned-by-99").is_some());
+        assert!(term_registry.get(&task_42).is_none());
+        assert!(term_registry.get(&task_99).is_some());
 
         // `bash_output` and `bash_stop` fail cleanly for the invalidated terminal ID.
         let ctx = ToolContext::new(PathBuf::from("/tmp"));
@@ -1209,13 +1281,13 @@ mod tests {
         let bash_stop = AcpBashStopTool::new(Arc::clone(&term_registry));
         assert!(
             bash_output
-                .execute(&ctx, json!({ "task_id": "term-owned-by-42" }))
+                .execute(&ctx, json!({ "task_id": task_42 }))
                 .await
                 .is_err()
         );
         assert!(
             bash_stop
-                .execute(&ctx, json!({ "task_id": "term-owned-by-42" }))
+                .execute(&ctx, json!({ "task_id": task_42 }))
                 .await
                 .is_err()
         );
@@ -1227,5 +1299,111 @@ mod tests {
             .await
             .expect("fallback bash succeeds");
         assert_eq!(out.content, "ran-via-workspace-fallback");
+    }
+
+    #[tokio::test]
+    async fn multi_client_colliding_terminal_ids_route_independently() {
+        let router = Arc::new(CapabilityRouter::new("s-multi".to_owned(), true));
+        let (_tools, term_registry) = router.build_dynamic_tools(DynamicToolsMask::TERMINAL);
+        let term_registry = term_registry.expect("terminal registry");
+        let bash = AcpBashTool::new(Arc::clone(&term_registry));
+        let bash_stop = AcpBashStopTool::new(Arc::clone(&term_registry));
+        let ctx = ToolContext::new(PathBuf::from("/workspace"));
+
+        let term_caps = AcpClientCapabilities {
+            terminal: true,
+            ..Default::default()
+        };
+
+        // Client 1 spawns a background terminal returning client-local `terminalId: "1"`.
+        let (w1, mut rx1, _c1) = OutboundWriter::channel();
+        let first_rpc = Arc::new(PendingClientRpcRegistry::new());
+        router.attach_client(
+            1,
+            term_caps,
+            ClientRpcHandle::new("s-multi".to_owned(), w1, Arc::clone(&first_rpc)),
+        );
+        let t1 = tokio::spawn({
+            let ctx = ctx.clone();
+            let reg = Arc::clone(&term_registry);
+            async move {
+                AcpBashTool::new(reg)
+                    .execute(
+                        &ctx,
+                        json!({ "command": "sleep 60", "run_in_background": true }),
+                    )
+                    .await
+            }
+        });
+        let first_create =
+            serde_json::from_str::<Value>(&rx1.recv().await.expect("c1 create")).expect("json");
+        assert!(first_rpc.resolve(RpcResponse::ok(
+            first_create["id"].clone(),
+            json!({ "terminalId": "1" }),
+        )));
+        let out1 = t1.await.expect("join t1").expect("t1 ok");
+        let task1 = out1
+            .content
+            .lines()
+            .find_map(|line| line.strip_prefix("task_id: "))
+            .expect("task1")
+            .to_owned();
+
+        // Client 2 attaches and spawns a background terminal ALSO returning `terminalId: "1"`.
+        let (w2, mut rx2, _c2) = OutboundWriter::channel();
+        let second_rpc = Arc::new(PendingClientRpcRegistry::new());
+        router.attach_client(
+            2,
+            term_caps,
+            ClientRpcHandle::new("s-multi".to_owned(), w2, Arc::clone(&second_rpc)),
+        );
+        let t2 = tokio::spawn({
+            let ctx = ctx.clone();
+            async move {
+                bash.execute(
+                    &ctx,
+                    json!({ "command": "sleep 60", "run_in_background": true }),
+                )
+                .await
+            }
+        });
+        let second_create =
+            serde_json::from_str::<Value>(&rx2.recv().await.expect("c2 create")).expect("json");
+        assert!(second_rpc.resolve(RpcResponse::ok(
+            second_create["id"].clone(),
+            json!({ "terminalId": "1" }),
+        )));
+        let out2 = t2.await.expect("join t2").expect("t2 ok");
+        let task2 = out2
+            .content
+            .lines()
+            .find_map(|line| line.strip_prefix("task_id: "))
+            .expect("task2")
+            .to_owned();
+
+        assert_ne!(task1, task2, "host-scoped task IDs must not collide");
+
+        // Stopping `task1` must send `terminal/kill` + `terminal/release` for `"1"` ONLY to
+        // Client 1, leaving Client 2's terminal untouched.
+        let stop1 = tokio::spawn({
+            let ctx = ctx.clone();
+            let task1 = task1.clone();
+            async move { bash_stop.execute(&ctx, json!({ "task_id": task1 })).await }
+        });
+        let first_kill =
+            serde_json::from_str::<Value>(&rx1.recv().await.expect("c1 kill")).expect("json");
+        assert_eq!(first_kill["method"], "terminal/kill");
+        assert_eq!(first_kill["params"]["terminalId"], "1");
+        assert!(rx2.try_recv().is_err(), "client 2 must not be killed");
+        assert!(first_rpc.resolve(RpcResponse::ok(first_kill["id"].clone(), json!({}))));
+        let first_release =
+            serde_json::from_str::<Value>(&rx1.recv().await.expect("c1 rel")).expect("json");
+        assert_eq!(first_release["method"], "terminal/release");
+        assert_eq!(first_release["params"]["terminalId"], "1");
+        assert!(first_rpc.resolve(RpcResponse::ok(first_release["id"].clone(), json!({}))));
+        stop1.await.expect("join stop1").expect("stop1 ok");
+
+        assert!(term_registry.get(&task1).is_none());
+        assert!(term_registry.get(&task2).is_some());
     }
 }

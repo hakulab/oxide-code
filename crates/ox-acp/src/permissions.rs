@@ -1,6 +1,6 @@
 //! Bidirectional ACP permission bridge and tool presentation metadata.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use async_trait::async_trait;
 use ox_core::agent::{PermissionHandler, PermissionRequest};
@@ -11,6 +11,8 @@ use ox_core::permissions::{
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+
+use crate::capability_router::CapabilityRouter;
 
 /// Pending permission request awaiting an ACP `session/request_permission` response.
 #[derive(Debug)]
@@ -63,6 +65,7 @@ impl PendingAcpPermission {
 pub(crate) struct AcpPermissionHandler {
     tx: mpsc::UnboundedSender<PendingAcpPermission>,
     cache: Arc<SessionPermissionCache>,
+    capability_router: Weak<CapabilityRouter>,
     is_root: bool,
 }
 
@@ -71,8 +74,17 @@ impl AcpPermissionHandler {
         Arc::new(Self {
             tx: self.tx.clone(),
             cache: Arc::clone(&self.cache),
+            capability_router: self.capability_router.clone(),
             is_root: false,
         })
+    }
+
+    fn is_client_terminal_bash(&self, request: &PermissionRequest<'_>) -> bool {
+        request.tool_name == "bash"
+            && self
+                .capability_router
+                .upgrade()
+                .is_some_and(|router| router.has_terminal_client())
     }
 }
 
@@ -83,16 +95,22 @@ impl PermissionHandler for AcpPermissionHandler {
     }
 
     fn lookup_cached(&self, request: &PermissionRequest<'_>) -> Option<PermissionDecision> {
+        if self.is_client_terminal_bash(request) {
+            return None;
+        }
         self.cache.lookup(request)
     }
 
     async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
-        if !request.bypass_session_cache
-            && let Some(decision) = self.cache.lookup(request)
-        {
+        let bypass_cache = request.bypass_session_cache || self.is_client_terminal_bash(request);
+        if !bypass_cache && let Some(decision) = self.cache.lookup(request) {
             return decision;
         }
-        let cache_target = classify_permission_target(request);
+        let cache_target = if bypass_cache {
+            PermissionCacheTarget::Uncacheable
+        } else {
+            classify_permission_target(request)
+        };
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingAcpPermission {
             is_root: self.is_root,
@@ -114,7 +132,23 @@ impl PermissionHandler for AcpPermissionHandler {
 }
 
 /// Creates a paired [`AcpPermissionHandler`] and receiver for an ACP session.
+#[cfg(test)]
 pub(crate) fn permission_channel() -> (
+    Arc<AcpPermissionHandler>,
+    mpsc::UnboundedReceiver<PendingAcpPermission>,
+) {
+    permission_channel_with_router(Weak::new())
+}
+
+/// Creates a paired [`AcpPermissionHandler`] and receiver wired to `capability_router` so
+/// `bash` calls routed to an unsandboxed client terminal never reuse host-sandboxed approvals.
+///
+/// Holds a [`Weak`] reference to `capability_router` so long-lived subagent spawners or handlers
+/// never keep session [`OutboundWriter`](crate::writer::OutboundWriter) handles alive past
+/// session teardown.
+pub(crate) fn permission_channel_with_router(
+    capability_router: Weak<CapabilityRouter>,
+) -> (
     Arc<AcpPermissionHandler>,
     mpsc::UnboundedReceiver<PendingAcpPermission>,
 ) {
@@ -124,6 +158,7 @@ pub(crate) fn permission_channel() -> (
         Arc::new(AcpPermissionHandler {
             tx,
             cache,
+            capability_router,
             is_root: true,
         }),
         rx,
@@ -155,11 +190,19 @@ pub(crate) fn format_tool_title(name: &str, summary: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use ox_core::agent::{PermissionHandler as _, PermissionRequest};
     use ox_core::hooks::PermissionDecision;
     use serde_json::json;
 
-    use super::{classify_tool_kind, format_tool_title, permission_channel};
+    use super::{
+        classify_tool_kind, format_tool_title, permission_channel, permission_channel_with_router,
+    };
+    use crate::capability_router::CapabilityRouter;
+    use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
+    use crate::server::protocol::AcpClientCapabilities;
+    use crate::writer::OutboundWriter;
 
     #[test]
     fn classify_tool_kind_maps_known_tools_and_fallbacks() {
@@ -246,5 +289,62 @@ mod tests {
         );
         pending.respond(PermissionDecision::Deny);
         assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn bash_bypasses_cached_host_approval_when_client_terminal_is_active() {
+        let router = Arc::new(CapabilityRouter::new("session-1".to_owned(), true));
+        let (handler, mut rx) = permission_channel_with_router(Arc::downgrade(&router));
+        let subagent_handler = handler.for_subagent();
+
+        let args = json!({ "command": "cargo test" });
+        let req = PermissionRequest::new("bash", &args);
+
+        // With no client terminal attached, host-sandboxed bash approvals cache normally.
+        assert!(handler.cache.record(&req, PermissionDecision::Allow));
+        assert_eq!(handler.lookup_cached(&req), Some(PermissionDecision::Allow));
+        assert_eq!(handler.check(&req).await, PermissionDecision::Allow);
+
+        // Attach a client advertising `terminal`: bash now routes to the unsandboxed client
+        // terminal, so cached host-sandboxed approvals must be bypassed for root and subagents.
+        let (writer, _out_rx, _closed) = OutboundWriter::channel();
+        let rpc = ClientRpcHandle::new(
+            "session-1".to_owned(),
+            writer,
+            Arc::new(PendingClientRpcRegistry::new()),
+        );
+        router.attach_client(
+            1,
+            AcpClientCapabilities {
+                terminal: true,
+                ..AcpClientCapabilities::default()
+            },
+            rpc,
+        );
+        assert_eq!(handler.lookup_cached(&req), None);
+        assert_eq!(subagent_handler.lookup_cached(&req), None);
+
+        let check_task = tokio::spawn({
+            let handler = Arc::clone(&handler);
+            async move {
+                let args = json!({ "command": "cargo test" });
+                handler.check(&PermissionRequest::new("bash", &args)).await
+            }
+        });
+        let pending = rx
+            .recv()
+            .await
+            .expect("client-terminal bash must prompt instead of reusing host cache");
+        assert!(
+            !pending.cache_target.is_cacheable(),
+            "client-terminal bash approval must not be offered as session-cacheable"
+        );
+        pending.respond(PermissionDecision::Deny);
+        assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
+
+        // Once the terminal-capable client detaches, host-sandboxed bash cache applies again.
+        router.detach_client(1);
+        assert_eq!(handler.lookup_cached(&req), Some(PermissionDecision::Allow));
+        assert_eq!(handler.check(&req).await, PermissionDecision::Allow);
     }
 }

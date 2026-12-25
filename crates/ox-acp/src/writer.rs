@@ -180,27 +180,57 @@ pub async fn parse_required_params<T: DeserializeOwned>(
 /// Drains serialized JSON lines from `rx` into `writer`, flushing after every frame.
 ///
 /// Treats [`io::ErrorKind::BrokenPipe`] and [`io::ErrorKind::ConnectionReset`] as a clean shutdown,
-/// cancelling `output_closed` and dropping `rx` so callers stop promptly.
-pub async fn run_writer_loop<W: AsyncWrite + Unpin>(
+/// cancelling `output_closed` and dropping `rx` so callers stop promptly. Once `close_after_drain`
+/// is cancelled, flushes any frames already queued in `rx`, marks `output_closed`, and exits even
+/// if background workers still hold cloned [`OutboundWriter`] handles.
+pub(crate) async fn run_writer_loop_until<W: AsyncWrite + Unpin>(
     mut writer: W,
     mut rx: mpsc::Receiver<String>,
     output_closed: CancellationToken,
+    close_after_drain: CancellationToken,
 ) -> Result<()> {
-    while let Some(mut line) = rx.recv().await {
-        line.push('\n');
-        if let Err(err) = write_and_flush(&mut writer, line.as_bytes()).await {
-            output_closed.cancel();
-            drop(rx);
-            if matches!(
-                err.kind(),
-                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-            ) {
+    loop {
+        let next = tokio::select! {
+            biased;
+            line = rx.recv() => line,
+            () = close_after_drain.cancelled() => {
+                while let Ok(line) = rx.try_recv() {
+                    if let Err(err) = write_frame(&mut writer, line).await {
+                        output_closed.cancel();
+                        drop(rx);
+                        return classify_writer_error(err);
+                    }
+                }
+                output_closed.cancel();
+                drop(rx);
                 return Ok(());
             }
-            return Err(err.into());
+        };
+
+        let Some(line) = next else {
+            return Ok(());
+        };
+        if let Err(err) = write_frame(&mut writer, line).await {
+            output_closed.cancel();
+            drop(rx);
+            return classify_writer_error(err);
         }
     }
-    Ok(())
+}
+
+async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, mut line: String) -> io::Result<()> {
+    line.push('\n');
+    write_and_flush(writer, line.as_bytes()).await
+}
+
+fn classify_writer_error(err: io::Error) -> Result<()> {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+    ) {
+        return Ok(());
+    }
+    Err(err.into())
 }
 
 async fn write_and_flush<W: AsyncWrite + Unpin>(writer: &mut W, bytes: &[u8]) -> io::Result<()> {
@@ -214,10 +244,11 @@ mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
+    use ox_core::agent::CancellationToken;
     use serde_json::{Value, json};
     use tokio::io::AsyncWrite;
 
-    use super::{OutboundWriter, WriteStatus, run_writer_loop};
+    use super::{OutboundWriter, WriteStatus, run_writer_loop_until};
 
     struct BrokenPipeWriter;
 
@@ -251,7 +282,7 @@ mod tests {
         assert_eq!(status, WriteStatus::Written);
         drop(outbound);
 
-        run_writer_loop(&mut buf, rx, closed)
+        run_writer_loop_until(&mut buf, rx, closed, CancellationToken::new())
             .await
             .expect("writer exits cleanly");
         let lines: Vec<Value> = String::from_utf8(buf)
@@ -267,7 +298,12 @@ mod tests {
     #[tokio::test]
     async fn writer_loop_marks_output_closed_on_broken_pipe() {
         let (outbound, rx, closed) = OutboundWriter::channel();
-        let writer_task = tokio::spawn(run_writer_loop(BrokenPipeWriter, rx, closed.clone()));
+        let writer_task = tokio::spawn(run_writer_loop_until(
+            BrokenPipeWriter,
+            rx,
+            closed.clone(),
+            CancellationToken::new(),
+        ));
 
         _ = outbound.send_result(json!(1), json!({})).await;
         writer_task.await.expect("join").expect("clean broken pipe");
@@ -280,5 +316,31 @@ mod tests {
                 .expect("closed status"),
             WriteStatus::Closed
         );
+    }
+
+    #[tokio::test]
+    async fn writer_loop_drains_and_exits_on_close_token_with_live_clones() {
+        let (outbound, rx, closed) = OutboundWriter::channel();
+        let leaked_clone = outbound.clone();
+        let close_after_drain = CancellationToken::new();
+        let mut buf = Vec::new();
+
+        _ = outbound
+            .send_result(json!(1), json!({ "ok": true }))
+            .await
+            .expect("send result");
+        close_after_drain.cancel();
+
+        run_writer_loop_until(&mut buf, rx, closed, close_after_drain)
+            .await
+            .expect("writer exits cleanly");
+        assert!(leaked_clone.is_closed());
+        let lines: Vec<Value> = String::from_utf8(buf)
+            .expect("utf-8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["result"], json!({ "ok": true }));
     }
 }

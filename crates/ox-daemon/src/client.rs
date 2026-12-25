@@ -3,10 +3,8 @@
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-// ast-grep-ignore: ox-no-std-command
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -19,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::process::Command;
 
 use crate::protocol::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
@@ -30,7 +29,7 @@ use crate::socket::default_log_path;
 
 const AUTOSTART_INITIAL_BACKOFF: Duration = Duration::from_millis(10);
 const AUTOSTART_MAX_BACKOFF: Duration = Duration::from_millis(200);
-const AUTOSTART_TIMEOUT: Duration = Duration::from_secs(3);
+const AUTOSTART_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A decoded JSON-RPC 2.0 frame received from the daemon.
 #[derive(Debug, Clone)]
@@ -106,7 +105,7 @@ impl DaemonClient {
     /// process if the socket is missing or refuses connections.
     ///
     /// Concurrent auto-start races resolve cleanly via the server's exclusive `.sock.lock` file
-    /// and exponential backoff connect loop (10ms -> 200ms, 3s cap).
+    /// and exponential backoff connect loop (10ms -> 200ms, 10s cap).
     pub async fn connect_or_autostart(
         socket_path: &Path,
         ox_bin: Option<&Path>,
@@ -285,12 +284,17 @@ impl DaemonClient {
 /// Spawns `ox daemon start --foreground [--auto-started] --socket <socket_path>` in a detached
 /// process group with stdin and stdout redirected to `/dev/null` and stderr redirected to
 /// `$XDG_STATE_HOME/ox/daemon.log` (or `/dev/null` if unavailable).
+///
+/// Requires an active Tokio runtime so a background task can reap the child handle if it exits
+/// while the caller remains alive.
 pub fn spawn_detached_daemon(
     socket_path: &Path,
     ox_bin: Option<&Path>,
     auto_started: bool,
     extra_args: &[String],
 ) -> Result<()> {
+    let handle = tokio::runtime::Handle::try_current()
+        .context("spawn_detached_daemon requires an active Tokio runtime")?;
     let binary = match ox_bin {
         Some(path) => path.to_path_buf(),
         None => std::env::current_exe().context("failed to resolve current ox executable")?,
@@ -311,11 +315,15 @@ pub fn spawn_detached_daemon(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(stderr_stdio)
-        .process_group(0);
+        .process_group(0)
+        .kill_on_drop(false);
 
-    _ = cmd
+    let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to spawn detached daemon `{}`", binary.display()))?;
+    handle.spawn(async move {
+        _ = child.wait().await;
+    });
     Ok(())
 }
 

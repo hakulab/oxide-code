@@ -18,6 +18,7 @@ pub(crate) use self::lifecycle::{
 pub(super) use self::prompts::collect_plugin_prompt_sections;
 pub(crate) use self::prompts::{
     collect_plugin_prompt_sections_by_plugin, flatten_plugin_prompt_sections,
+    update_plugin_prompt_section_cache,
 };
 pub(crate) use self::registry::{
     SessionToolOverlay, SubagentWiring, build_attachment_resolver, build_tool_registry_with_overlay,

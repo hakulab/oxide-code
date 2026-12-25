@@ -77,13 +77,20 @@ pub(super) fn check_skills(
     loaded_config: Option<&LoadedConfig>,
     workdir: &Path,
     trust: TrustDecision,
+    include_global_roots: bool,
 ) -> DiagnosticCheck {
     let user_skills_dir = loaded_config.and_then(|loaded| loaded.skills_dir.as_deref());
     let package_skill_dirs = loaded_config
         .map(LoadedConfig::package_skill_dirs)
         .unwrap_or_default();
 
-    let roots = collect_skill_roots(workdir, trust, user_skills_dir, &package_skill_dirs);
+    let roots = collect_skill_roots(
+        workdir,
+        trust,
+        user_skills_dir,
+        &package_skill_dirs,
+        include_global_roots,
+    );
     let discovery = SkillRegistry::discover_with_diagnostics(&roots);
     let details: Vec<String> = discovery
         .diagnostics

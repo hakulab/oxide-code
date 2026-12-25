@@ -41,6 +41,7 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) hooks: Vec<HookConfig>,
     pub(crate) max_stop_blocks: Option<usize>,
     pub(crate) session_mode: Option<SessionMode>,
+    pub(crate) configured_plugins: Vec<PluginConfig>,
     pub(crate) plugins: Vec<PluginConfig>,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
@@ -71,6 +72,7 @@ impl WorkspaceExtensions {
             hooks: std::mem::take(&mut cfg.hooks),
             max_stop_blocks: cfg.max_stop_blocks,
             session_mode: cfg.session_mode,
+            configured_plugins: plugins.clone(),
             plugins,
             attachments: std::mem::take(&mut cfg.attachments),
             compaction: std::mem::take(&mut cfg.compaction),
@@ -279,17 +281,20 @@ pub(crate) struct ProviderLookup<'a> {
 }
 
 pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
-    let workdir = match cwd {
-        Some(dir) => dir,
+    let raw = match cwd {
+        Some(dir) if dir.is_absolute() => dir,
+        Some(dir) => std::env::current_dir()
+            .context("failed to determine current directory")?
+            .join(dir),
         None => std::env::current_dir().context("failed to determine current directory")?,
     };
-    if !workdir.is_dir() {
+    if !raw.is_dir() {
         bail!(
             "working directory does not exist or is not a directory: {}",
-            workdir.display()
+            raw.display()
         );
     }
-    Ok(workdir)
+    Ok(ox_sys::fs::normalize_lexical_path(&raw))
 }
 
 pub(crate) fn load_session_model_catalog(
@@ -729,14 +734,25 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, apply_provider_overrides, load_session_model_catalog,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, load_model_catalog,
         resolve_provider, resolve_reasoning_effort, resolve_workdir,
     };
 
     #[test]
-    fn resolve_workdir_validates_directory() {
+    fn resolve_workdir_validates_directory_and_normalizes_relative_paths() {
         let dir = resolve_workdir(None).expect("default cwd should resolve");
         assert!(dir.is_dir());
+        assert!(dir.is_absolute());
+
+        let dot = resolve_workdir(Some(PathBuf::from("."))).expect("`.` should resolve");
+        assert!(dot.is_absolute());
+        assert_eq!(dot, dir);
+
+        let self_via_parent =
+            PathBuf::from("..").join(dir.file_name().expect("cwd has directory name"));
+        let normalized = resolve_workdir(Some(self_via_parent)).expect("`../<cwd>` should resolve");
+        assert!(normalized.is_absolute());
+        assert_eq!(normalized, dir);
 
         let err = resolve_workdir(Some(PathBuf::from("/nonexistent/ox-workdir")))
             .expect_err("nonexistent directory must fail");
@@ -762,8 +778,11 @@ mod tests {
         )
         .expect("write project models.toml");
 
-        let catalog = load_session_model_catalog(Some(project_dir.path()), &BTreeMap::new())
-            .expect("load project catalog");
+        let catalog =
+            load_model_catalog(None, Some(project_dir.path())).expect("load project catalog");
+        catalog
+            .validate_model_configs(&BTreeMap::new())
+            .expect("validate empty model configs");
         assert_eq!(
             resolve_reasoning_effort(&catalog, "bounded-model", None, None),
             None
@@ -875,7 +894,7 @@ mod tests {
             model_arg: Some(&google_model),
             base_url: Some("https://example.invalid".into()),
             api_key: Some("key".into()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve without config");
@@ -893,7 +912,7 @@ mod tests {
         assert_eq!(runtime.extensions.plugins, []);
         assert_eq!(runtime.tui.theme, None);
 
-        let err = resolve_provider(ProviderLookup::default())
+        let err = resolve_provider(isolated_lookup())
             .await
             .expect_err("missing model without config must fail");
         let msg = err.to_string();
@@ -937,7 +956,7 @@ mod tests {
 
         let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(default_file.path().to_path_buf()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("auto-discover default config");
@@ -951,7 +970,7 @@ mod tests {
         let runtime = resolve_provider(ProviderLookup {
             config_path: Some(explicit_file.path().to_path_buf()),
             default_config_path: Some(default_file.path().to_path_buf()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("explicit config overrides default");
@@ -965,7 +984,7 @@ mod tests {
         let err = resolve_provider(ProviderLookup {
             config_path: Some(PathBuf::from("/nonexistent/explicit-ox.toml")),
             default_config_path: Some(default_file.path().to_path_buf()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect_err("missing explicit config must fail");
@@ -975,7 +994,7 @@ mod tests {
             default_config_path: Some(PathBuf::from("/nonexistent/default-ox.toml")),
             model_arg: Some(TEST_MODEL),
             api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("missing default config falls back to built-in defaults");
@@ -1018,7 +1037,7 @@ mod tests {
 
         let runtime = resolve_provider(ProviderLookup {
             config_path: Some(root.join("config.toml")),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve runtime with discovered tui preset");
@@ -1167,7 +1186,7 @@ mod tests {
 
         let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(root.join("config.toml")),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("load directory-only default config root");
@@ -1563,7 +1582,7 @@ mod tests {
 
         let err = resolve_provider(ProviderLookup {
             config_path: Some(PathBuf::from("/nonexistent/ox-config.toml")),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect_err("missing config file must fail");
@@ -1593,7 +1612,7 @@ mod tests {
             model_arg: Some(TEST_MODEL),
             profile_arg: Some("reviewer"),
             api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("no-config fallback loads trusted project profile");
@@ -1616,7 +1635,7 @@ mod tests {
             model_arg: Some(TEST_MODEL),
             profile_arg: Some("reviewer"),
             api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect_err("untrusted no-config fallback must not load .ox/profiles/");
@@ -1776,7 +1795,7 @@ mod tests {
         let untrusted = resolve_provider(ProviderLookup {
             config_path: Some(cfg_path.clone()),
             profile_arg: Some("reviewer"),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve untrusted runtime");
@@ -1798,7 +1817,7 @@ mod tests {
             config_path: Some(cfg_path),
             project_root: Some(project_dir.as_path()),
             profile_arg: Some("reviewer"),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve trusted runtime");
@@ -1844,7 +1863,7 @@ mod tests {
         let without_profile = resolve_provider(ProviderLookup {
             config_path: Some(cfg_path.clone()),
             project_root: Some(&project_dir),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve without profile");
@@ -1855,7 +1874,7 @@ mod tests {
             config_path: Some(cfg_path),
             project_root: Some(&project_dir),
             profile_arg: Some(" reviewer "),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve with profile");
@@ -1872,7 +1891,7 @@ mod tests {
             project_root: Some(&project_dir),
             model_arg: Some(TEST_MODEL),
             api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve fallback without profile");
@@ -1889,7 +1908,7 @@ mod tests {
             model_arg: Some(TEST_MODEL),
             profile_arg: Some(" reviewer "),
             api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
+            ..isolated_lookup()
         })
         .await
         .expect("resolve fallback with profile");
@@ -1940,6 +1959,9 @@ mod tests {
             .await
             .expect("write config");
         lookup.config_path = Some(file.path().to_path_buf());
+        if lookup.bundled_package_dirs.is_none() {
+            lookup.bundled_package_dirs = Some(Vec::new());
+        }
         resolve_provider(lookup).await
     }
 
@@ -1958,7 +1980,7 @@ mod tests {
                 project_root: Some(project_dir),
                 model_arg,
                 reasoning_effort_arg: effort_arg,
-                ..ProviderLookup::default()
+                ..isolated_lookup()
             })
             .await
             .expect("catalog clamp");
@@ -1966,6 +1988,13 @@ mod tests {
                 runtime.model.reasoning_effort, expected,
                 "{model_arg:?} / {effort_arg:?}"
             );
+        }
+    }
+
+    fn isolated_lookup<'a>() -> ProviderLookup<'a> {
+        ProviderLookup {
+            bundled_package_dirs: Some(Vec::new()),
+            ..ProviderLookup::default()
         }
     }
 

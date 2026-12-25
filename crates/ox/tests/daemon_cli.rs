@@ -11,6 +11,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use indoc::formatdoc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
@@ -40,9 +41,9 @@ impl Drop for DaemonCleanupGuard {
 }
 
 #[test]
-fn acp_bridge_rejects_mode_overrides_before_connecting() {
+fn acp_bridge_and_run_reject_conflicting_daemon_client_overrides_before_connecting() {
     let dir = TempDir::new().expect("tempdir");
-    let config = write_mock_config(
+    _ = write_xdg_mock_config(
         dir.path(),
         "anthropic",
         "http://localhost",
@@ -51,8 +52,7 @@ fn acp_bridge_rejects_mode_overrides_before_connecting() {
 
     for flags in [&["--daemon"][..], &[]] {
         let output = isolated_ox_cmd(dir.path())
-            .args(["acp", "--mode", "plan", "--config"])
-            .arg(&config)
+            .args(["acp", "--mode", "plan"])
             .args(flags)
             .output()
             .expect("run ox acp");
@@ -62,6 +62,36 @@ fn acp_bridge_rejects_mode_overrides_before_connecting() {
             stderr.contains("--mode") && stderr.contains("--no-daemon"),
             "{stderr}"
         );
+    }
+
+    // `--trust`, `--config`, `--session-db`, and `--no-session` are rejected in both
+    // `ox run --daemon` and `ox acp --daemon` so per-invocation overrides cannot diverge from or
+    // widen the shared daemon.
+    for (subcommand, base_args) in [
+        ("run", &["run", "--daemon", "-p", "hi"][..]),
+        ("acp", &["acp", "--daemon"][..]),
+    ] {
+        for (flag, extra) in [
+            ("--trust", &["--trust"][..]),
+            ("--no-session", &["--no-session"][..]),
+            ("--session-db", &["--session-db", "/tmp/other.db"][..]),
+            ("--config", &["--config", "/tmp/other.toml"][..]),
+        ] {
+            let out = isolated_ox_cmd(dir.path())
+                .args(base_args)
+                .args(extra)
+                .output()
+                .expect("run daemon client command");
+            assert!(
+                !out.status.success(),
+                "{subcommand} {flag} must be rejected"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(flag) && stderr.contains("--no-daemon"),
+                "subcommand={subcommand} flag={flag} stderr={stderr}"
+            );
+        }
     }
 }
 
@@ -114,7 +144,7 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
         String::from_utf8_lossy(&out.stdout)
     );
 
-    exercise_run_and_attach(dir.path(), &socket_path, &config_path, &session_db).await;
+    exercise_run_and_attach(dir.path(), &socket_path).await;
 
     let running_json = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(running_json["running"], json!(true));
@@ -126,7 +156,7 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
         "text={text_running}"
     );
 
-    exercise_acp_daemon_bridge(dir.path(), &socket_path, &config_path).await;
+    exercise_acp_daemon_bridge(dir.path(), &socket_path).await;
 
     let after_acp = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(
@@ -166,9 +196,10 @@ async fn daemon_start_status_run_acp_and_stop_roundtrip() {
 async fn ox_run_daemon_transparently_autostarts_daemon() {
     let dir = TempDir::new().expect("tempdir");
     let server = MockServer::start().await;
-    let config_path = write_mock_config(dir.path(), "anthropic", &server.uri(), "");
+    _ = write_xdg_mock_config(dir.path(), "anthropic", &server.uri(), "");
     let socket_path = dir.path().join("autostart.sock");
-    let session_db = dir.path().join("sessions.db");
+    let workdir = dir.path().join("project");
+    std::fs::create_dir_all(&workdir).expect("create project dir");
     let _cleanup = DaemonCleanupGuard {
         workdir: dir.path().to_path_buf(),
         socket_path: socket_path.clone(),
@@ -180,18 +211,16 @@ async fn ox_run_daemon_transparently_autostarts_daemon() {
         .mount(&server)
         .await;
 
+    // Pass relative `-C .` from `workdir` to verify `ox run --daemon` resolves it to an absolute
+    // path before sending `cwd` to the daemon.
     let mut run_cmd = isolated_ox_cmd(dir.path());
-    run_cmd.args([
+    run_cmd.current_dir(&workdir).args([
         "run",
         "--daemon",
         "--socket",
         &socket_path.display().to_string(),
-        "--config",
-        &config_path.display().to_string(),
-        "--session-db",
-        &session_db.display().to_string(),
         "-C",
-        &dir.path().display().to_string(),
+        ".",
         "-p",
         "trigger autostart",
     ]);
@@ -210,6 +239,88 @@ async fn ox_run_daemon_transparently_autostarts_daemon() {
     let status = fetch_daemon_status(dir.path(), &socket_path).await;
     assert_eq!(status["running"], json!(true));
     assert_eq!(status["status"]["autoStarted"], json!(true));
+    let canonical_workdir = std::fs::canonicalize(&workdir).expect("canonical workdir");
+    assert_eq!(
+        status["sessions"][0]["cwd"],
+        json!(canonical_workdir.display().to_string()),
+        "relative `-C .` must resolve to the caller's absolute workdir: {status}"
+    );
+}
+
+#[tokio::test]
+async fn ox_run_daemon_honors_ox_config_env_var_while_rejecting_cli_config_flag() {
+    let dir = TempDir::new().expect("tempdir");
+    let server = MockServer::start().await;
+    let socket_path = dir.path().join("env-config.sock");
+    let socket_display = socket_path.display();
+    let env_config = write_mock_config(
+        dir.path(),
+        "anthropic",
+        &server.uri(),
+        &formatdoc! {r#"
+            [daemon]
+            enabled = true
+            socket_path = "{socket_display}"
+        "#},
+    );
+    let _cleanup = DaemonCleanupGuard {
+        workdir: dir.path().to_path_buf(),
+        socket_path: socket_path.clone(),
+    };
+
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(sse_response(anthropic_text_sse("from ox_config")))
+        .mount(&server)
+        .await;
+
+    // `OX_CONFIG` is allowed in daemon client mode, loads `[daemon]`, and is inherited by the
+    // auto-started daemon.
+    let mut env_run = isolated_ox_cmd(dir.path());
+    env_run
+        .env("OX_CONFIG", &env_config)
+        .args(["run", "--daemon", "-p", "via env config"]);
+    let out = run_blocking_output(env_run, "ox run --daemon with OX_CONFIG").await;
+    assert!(
+        out.status.success(),
+        "OX_CONFIG daemon run failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("from ox_config"),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    // Passing `--config` explicitly on the CLI is still rejected even when `OX_CONFIG` is set.
+    let mut cli_run = isolated_ox_cmd(dir.path());
+    cli_run.env("OX_CONFIG", &env_config).args([
+        "run",
+        "--daemon",
+        "--config",
+        &env_config.display().to_string(),
+        "-p",
+        "via cli config",
+    ]);
+    let cli_out = run_blocking_output(cli_run, "ox run --daemon with CLI --config").await;
+    assert!(
+        !cli_out.status.success(),
+        "CLI --config must still be rejected"
+    );
+    let stderr = String::from_utf8_lossy(&cli_out.stderr);
+    assert!(
+        stderr.contains("--config") && stderr.contains("--no-daemon"),
+        "stderr={stderr}"
+    );
+}
+
+fn write_xdg_mock_config(root: &Path, wire: &str, base_url: &str, extra_toml: &str) -> PathBuf {
+    let ox_config_dir = root.join("xdg_config").join("ox");
+    std::fs::create_dir_all(&ox_config_dir).expect("create xdg_config/ox");
+    let tmp_cfg = write_mock_config(root, wire, base_url, extra_toml);
+    let target = ox_config_dir.join("config.toml");
+    std::fs::rename(&tmp_cfg, &target).expect("move mock config into xdg_config/ox/config.toml");
+    target
 }
 
 async fn fetch_daemon_status(workdir: &Path, socket_path: &Path) -> Value {
@@ -281,22 +392,13 @@ async fn exercise_daemon_restart(
     assert_eq!(after_restart["status"]["liveSessions"], json!(0));
 }
 
-async fn exercise_run_and_attach(
-    workdir: &Path,
-    socket_path: &Path,
-    config_path: &Path,
-    session_db: &Path,
-) {
+async fn exercise_run_and_attach(workdir: &Path, socket_path: &Path) {
     let mut run_cmd = isolated_ox_cmd(workdir);
     run_cmd.args([
         "run",
         "--daemon",
         "--socket",
         &socket_path.display().to_string(),
-        "--config",
-        &config_path.display().to_string(),
-        "--session-db",
-        &session_db.display().to_string(),
         "-C",
         &workdir.display().to_string(),
         "-p",
@@ -321,10 +423,6 @@ async fn exercise_run_and_attach(
         "--detach",
         "--socket",
         &socket_path.display().to_string(),
-        "--config",
-        &config_path.display().to_string(),
-        "--session-db",
-        &session_db.display().to_string(),
         "-C",
         &workdir.display().to_string(),
         "-p",
@@ -377,7 +475,7 @@ async fn exercise_run_and_attach(
     .expect("attach task ok");
 }
 
-async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path, config_path: &Path) {
+async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path) {
     let mut acp_cmd = isolated_ox_cmd(workdir);
     acp_cmd
         .args([
@@ -385,8 +483,6 @@ async fn exercise_acp_daemon_bridge(workdir: &Path, socket_path: &Path, config_p
             "--daemon",
             "--socket",
             &socket_path.display().to_string(),
-            "--config",
-            &config_path.display().to_string(),
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

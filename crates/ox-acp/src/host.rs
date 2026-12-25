@@ -26,7 +26,7 @@ use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
@@ -38,7 +38,7 @@ use crate::client_rpc::{CLIENT_RPC_ID_PREFIX, ClientRpcHandle, PendingClientRpcR
 use crate::commands::{AvailableCommand, build_session_commands};
 use crate::config::{build_config_options, build_mode_state};
 use crate::event_bus::{ClientId, ReplayMode, ReplayStrategy, SessionEventBus};
-use crate::permissions::{PendingAcpPermission, permission_channel};
+use crate::permissions::{PendingAcpPermission, permission_channel_with_router};
 use crate::server::protocol::{
     AcpClientCapabilities, InitializeParams, SessionCancelParams, SessionInfo, SessionListParams,
     SessionListResult, SessionLoadParams, SessionNewParams, SessionPromptParams,
@@ -49,7 +49,7 @@ use crate::session_worker::{
     QueuedPrompt, SessionCommand, SessionHandle, SessionRuntimeMeta, SessionWorkerInit,
     spawn_session_worker,
 };
-use crate::writer::{OutboundWriter, WriteStatus, parse_required_params, run_writer_loop};
+use crate::writer::{OutboundWriter, WriteStatus, parse_required_params, run_writer_loop_until};
 use crate::{ACP_CANCEL_REQUEST_METHOD, AcpMcpServer, AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
@@ -255,6 +255,7 @@ pub struct SessionHost {
     config: SessionHostConfig,
     factory: Arc<dyn SessionFactory>,
     state: Mutex<HostState>,
+    activation_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     next_client_id: AtomicU64,
     perm_id_counter: Arc<AtomicU64>,
     elicit_id_counter: Arc<AtomicU64>,
@@ -274,6 +275,7 @@ impl SessionHost {
                 client_attachments: HashMap::new(),
                 lifecycle_monitor: None,
             }),
+            activation_locks: Mutex::new(HashMap::new()),
             next_client_id: AtomicU64::new(1),
             perm_id_counter: Arc::new(AtomicU64::new(1)),
             elicit_id_counter: Arc::new(AtomicU64::new(1)),
@@ -286,8 +288,14 @@ impl SessionHost {
                     let Some(host) = weak.upgrade() else {
                         break;
                     };
-                    if matches!(event, PluginLifecycleEvent::Restarted { .. }) {
-                        host.refresh_all_commands();
+                    match event {
+                        PluginLifecycleEvent::Restarted { plugin } => {
+                            host.notify_plugin_restarted(&plugin);
+                        }
+                        PluginLifecycleEvent::Unavailable { plugin, reason } => {
+                            host.notify_plugin_unavailable(&plugin, &reason);
+                        }
+                        _ => {}
                     }
                 }
             });
@@ -355,6 +363,46 @@ impl SessionHost {
         for hosted in guard.sessions.values() {
             _ = hosted.handle.cmd_tx.send(SessionCommand::RefreshCommands);
         }
+    }
+
+    fn notify_plugin_restarted(&self, plugin_name: &str) {
+        let guard = lock_unpoisoned(&self.state);
+        for hosted in guard.sessions.values() {
+            _ = hosted
+                .handle
+                .cmd_tx
+                .send(SessionCommand::RefreshPluginManifest {
+                    plugin_name: plugin_name.to_owned(),
+                    refreshed_prompt_sections: None,
+                });
+        }
+    }
+
+    fn notify_plugin_unavailable(&self, plugin_name: &str, reason: &str) {
+        let guard = lock_unpoisoned(&self.state);
+        for hosted in guard.sessions.values() {
+            _ = hosted
+                .handle
+                .cmd_tx
+                .send(SessionCommand::PluginUnavailable {
+                    plugin_name: plugin_name.to_owned(),
+                    reason: reason.to_owned(),
+                });
+        }
+    }
+
+    fn session_activation_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut locks = lock_unpoisoned(&self.activation_locks);
+        Arc::clone(
+            locks
+                .entry(session_id.to_owned())
+                .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+        )
+    }
+
+    fn prune_unused_activation_locks(&self) {
+        let mut locks = lock_unpoisoned(&self.activation_locks);
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
     }
 
     /// Gracefully shuts down all live sessions and awaits their completion.
@@ -663,6 +711,7 @@ impl SessionHost {
             .insert(client_id, HashMap::new());
 
         let (outbound, out_rx, output_closed) = OutboundWriter::channel();
+        let close_after_drain = CancellationToken::new();
         let conn = ClientConnection {
             client_id,
             host: Arc::clone(self),
@@ -674,8 +723,14 @@ impl SessionHost {
             extra_handler,
         };
 
-        let (conn_res, writer_res) =
-            tokio::join!(conn.run(), run_writer_loop(writer, out_rx, output_closed));
+        let conn_fut = async {
+            let res = conn.run().await;
+            close_after_drain.cancel();
+            res
+        };
+        let writer_fut =
+            run_writer_loop_until(writer, out_rx, output_closed, close_after_drain.clone());
+        let (conn_res, writer_res) = tokio::join!(conn_fut, writer_fut);
         conn_res?;
         writer_res
     }
@@ -1049,6 +1104,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 needs_title_update: true,
                 title: None,
                 session_lease,
+                initial_cost_micros: None,
             },
             true,
         )
@@ -1239,6 +1295,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             .agent_mut()
             .set_session(Arc::clone(&store), &forked.id);
         let needs_title_update = forked.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
+        let initial_cost_micros = forked.cost_micros;
         let title = (!forked.title.is_empty()).then_some(forked.title);
         self.finalize_and_register_session(
             id,
@@ -1252,6 +1309,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 needs_title_update,
                 title,
                 session_lease,
+                initial_cost_micros,
             },
             true,
         )
@@ -1567,34 +1625,67 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
         };
 
+        // Serialize persisted-session activation per session_id so two concurrent clients loading
+        // or resuming the same offline session attach to the same live worker instead of tearing
+        // each other down.
+        let activation_lock = self.host.session_activation_lock(&parsed.session_id);
+        let activation_guard = activation_lock.lock().await;
+        let open = PersistedSessionOpen {
+            session_id: parsed.session_id,
+            cwd: parsed.cwd,
+            mcp_servers,
+            id,
+            replay_history,
+        };
+        let result = self
+            .open_persisted_session_locked(&store, open, activation_guard)
+            .await;
+        drop(activation_lock);
+        self.host.prune_unused_activation_locks();
+        result
+    }
+
+    async fn open_persisted_session_locked(
+        &mut self,
+        store: &Arc<Mutex<SessionStore>>,
+        open: PersistedSessionOpen,
+        activation_guard: tokio::sync::MutexGuard<'_, ()>,
+    ) -> Result<()> {
+        let PersistedSessionOpen {
+            session_id,
+            cwd: cwd_param,
+            mcp_servers,
+            id,
+            replay_history,
+        } = open;
+
         // In multi-client daemon mode, if the session is already live, attach to it instead of
         // tearing down the running worker.
         if !self.host.config.single_connection_mode
             && lock_unpoisoned(&self.host.state)
                 .sessions
-                .contains_key(&parsed.session_id)
+                .contains_key(&session_id)
         {
+            drop(activation_guard);
             return self
-                .attach_existing_live_session(&parsed.session_id, id, replay_history)
+                .attach_existing_live_session(&session_id, id, replay_history)
                 .await;
         }
 
-        self.client_rpc.close_session(&parsed.session_id);
-        self.host
-            .shutdown_and_await_session(&parsed.session_id)
-            .await;
+        self.client_rpc.close_session(&session_id);
+        self.host.shutdown_and_await_session(&session_id).await;
 
-        let (record, messages) = match load_persisted_session(&store, &parsed.session_id) {
+        let (record, messages) = match load_persisted_session(store, &session_id) {
             Ok(loaded) => loaded,
             Err(err) => return self.writer.send_error(id, err).await.map(|_| ()),
         };
 
-        let cwd = parsed.cwd.or_else(|| {
+        let cwd = cwd_param.or_else(|| {
             let persisted = PathBuf::from(&record.working_dir);
             persisted.is_dir().then_some(persisted)
         });
         let built = self
-            .build_session_request(parsed.session_id.clone(), cwd, mcp_servers)
+            .build_session_request(session_id.clone(), cwd, mcp_servers)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1606,26 +1697,20 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         attach_terminal_shutdown(&mut session, Arc::clone(&built.capability_router));
 
         let Some(session_lease) = self
-            .acquire_session_lease(&store, &parsed.session_id, id.clone(), false)
+            .acquire_session_lease(store, &session_id, id.clone(), false)
             .await?
         else {
             return Ok(());
         };
         session
             .agent_mut()
-            .set_session(Arc::clone(&store), &parsed.session_id);
+            .set_session(Arc::clone(store), &session_id);
 
         if replay_history {
             let tools = Arc::clone(session.agent().tools());
             let workdir = session.agent().workdir().to_path_buf();
-            if replay_session_history(
-                &self.writer,
-                &parsed.session_id,
-                &tools,
-                &workdir,
-                &messages,
-            )
-            .await?
+            if replay_session_history(&self.writer, &session_id, &tools, &workdir, &messages)
+                .await?
                 == WriteStatus::Closed
             {
                 return Ok(());
@@ -1633,11 +1718,12 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         }
 
         let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
+        let initial_cost_micros = record.cost_micros;
         let title = (!record.title.is_empty()).then_some(record.title);
         self.finalize_and_register_session(
             id,
             SessionRegistration {
-                session_id: parsed.session_id,
+                session_id,
                 session,
                 messages,
                 permission_rx: built.permission_rx,
@@ -1646,6 +1732,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 needs_title_update,
                 title,
                 session_lease,
+                initial_cost_micros,
             },
             false,
         )
@@ -1780,6 +1867,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             needs_title_update,
             title,
             session_lease,
+            initial_cost_micros,
         } = reg;
 
         let event_bus = Arc::new(SessionEventBus::new(
@@ -1837,6 +1925,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             client_rpc,
             session_store: self.host.config.session_store.clone(),
             session_lease,
+            initial_cost_micros,
             client_session_caps: self.client_caps.session,
             on_exit: Some(on_exit),
         });
@@ -1874,8 +1963,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         mcp_servers: Vec<AcpMcpServer>,
     ) -> BuiltSessionRequest {
         self.client_rpc.reopen_session(&session_id);
-        let (permission_handler, permission_rx) = permission_channel();
-        let subagent_permission_handler = permission_handler.for_subagent();
 
         let client_router = Arc::new(
             AttachedClientRouter::new(
@@ -1905,6 +1992,10 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             Arc::clone(&self.client_rpc),
         );
         capability_router.attach_client(self.client_id, self.client_caps, rpc);
+
+        let (permission_handler, permission_rx) =
+            permission_channel_with_router(Arc::downgrade(&capability_router));
+        let subagent_permission_handler = permission_handler.for_subagent();
 
         let effective = self
             .client_caps
@@ -2027,6 +2118,14 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
     }
 }
 
+struct PersistedSessionOpen {
+    session_id: String,
+    cwd: Option<PathBuf>,
+    mcp_servers: Vec<AcpMcpServer>,
+    id: Option<Value>,
+    replay_history: bool,
+}
+
 struct BuiltSessionRequest {
     req: AcpSessionRequest,
     permission_rx: mpsc::UnboundedReceiver<PendingAcpPermission>,
@@ -2044,6 +2143,7 @@ struct SessionRegistration {
     needs_title_update: bool,
     title: Option<String>,
     session_lease: Option<SessionLease>,
+    initial_cost_micros: Option<i64>,
 }
 
 fn check_session_mutation_access(
@@ -2075,13 +2175,19 @@ fn attach_terminal_shutdown(session: &mut AcpSession, capability_router: Arc<Cap
 }
 
 fn validate_cwd_param(cwd: Option<&Path>) -> std::result::Result<(), RpcError> {
-    if let Some(dir) = cwd
-        && !dir.is_dir()
-    {
-        return Err(RpcError::invalid_params(format!(
-            "working directory does not exist or is not a directory: {}",
-            dir.display()
-        )));
+    if let Some(dir) = cwd {
+        if !dir.is_absolute() {
+            return Err(RpcError::invalid_params(format!(
+                "working directory must be an absolute path: {}",
+                dir.display()
+            )));
+        }
+        if !dir.is_dir() {
+            return Err(RpcError::invalid_params(format!(
+                "working directory does not exist or is not a directory: {}",
+                dir.display()
+            )));
+        }
     }
     Ok(())
 }
@@ -2205,17 +2311,36 @@ fn update_forked_working_dir(store: &Mutex<SessionStore>, forked: &SessionRecord
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use anyhow::Result;
     use async_trait::async_trait;
+    use ox_core::agent::AgentConfig;
+    use ox_core::catalog::ModelPricing;
+    use ox_core::client::{ResponseEvent, StopReason, Usage, Wire};
+    use ox_core::hooks::HookRunner;
+    use ox_core::mailbox::AgentMailbox;
+    use ox_core::permissions::SessionMode;
+    use ox_core::plugin::{
+        NoopHostCallback, PluginClient, PluginConfig, PluginLifecycleEvent, PluginManager,
+        PluginManifest,
+    };
     use ox_core::session::SessionStore;
-    use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
+    use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
+    use ox_core::test_support::{
+        AgentTestBuilder, ScriptedWire, TEST_MODEL, events_turn, text_turn,
+    };
+    use ox_core::tools::ToolRegistry;
     use ox_jsonrpc::INVALID_REQUEST;
+    use ox_sys::sync::lock_unpoisoned;
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::sync::{Notify, mpsc};
 
     use super::{
         AttachMode, ConnectionContext, ExtraMethodHandler, ExtraMethodOutcome, ReplayMode,
@@ -2255,87 +2380,95 @@ mod tests {
             }),
         );
 
-        let (client_in, server_in) = tokio::io::duplex(64 * 1024);
-        let (server_out, client_out) = tokio::io::duplex(64 * 1024);
-        let host_task = tokio::spawn({
-            let host = Arc::clone(&host);
-            async move { host.serve_connection(server_in, server_out, None).await }
-        });
+        let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
 
-        let mut writer = client_in;
-        let mut reader = BufReader::new(client_out);
-
-        let mut send_and_read = async |req: Value| -> Value {
-            let mut line = serde_json::to_string(&req).expect("json");
-            line.push('\n');
-            writer.write_all(line.as_bytes()).await.expect("write");
-            writer.flush().await.expect("flush");
-            let mut resp = String::new();
-            loop {
-                resp.clear();
-                let n = reader.read_line(&mut resp).await.expect("read");
-                assert!(n > 0, "unexpected EOF");
-                let v: Value = serde_json::from_str(&resp).expect("parse");
-                if v.get("id").is_some() {
-                    return v;
-                }
-            }
-        };
-
-        let init = send_and_read(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "protocolVersion": 1 }
-        }))
+        let init = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": 1 }
+            }),
+        )
         .await;
         assert!(init.get("result").is_some());
 
         let missing_cwd = dir.path().join("does-not-exist");
-        let bad = send_and_read(json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/new",
-            "params": { "cwd": missing_cwd.display().to_string() }
-        }))
+        let bad = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": { "cwd": missing_cwd.display().to_string() }
+            }),
+        )
         .await;
         assert!(bad.get("error").is_some(), "expected error for missing cwd");
 
-        // Seed a persisted session, resume it, close it, and immediately resume again.
+        let relative_cwd = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "session/new",
+                "params": { "cwd": "." }
+            }),
+        )
+        .await;
+        assert!(
+            relative_cwd["error"]["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("absolute")),
+            "expected absolute-path error for relative cwd: {relative_cwd}"
+        );
+
+        let cwd_str = dir.path().display().to_string();
         store
             .lock()
             .expect("lock")
-            .create_session(
-                "persisted-1",
-                "test",
-                TEST_MODEL,
-                &dir.path().display().to_string(),
-            )
+            .create_session("persisted-1", "test", TEST_MODEL, &cwd_str)
             .expect("create");
-        let r1 = send_and_read(json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "session/resume",
-            "params": { "sessionId": "persisted-1", "cwd": dir.path().display().to_string() }
-        }))
+        let r1 = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/resume",
+                "params": { "sessionId": "persisted-1", "cwd": cwd_str }
+            }),
+        )
         .await;
         assert!(r1.get("result").is_some(), "first resume failed: {r1}");
 
-        let closed = send_and_read(json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "session/close",
-            "params": { "sessionId": "persisted-1" }
-        }))
+        let closed = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "session/close",
+                "params": { "sessionId": "persisted-1" }
+            }),
+        )
         .await;
         assert!(closed.get("result").is_some(), "close failed: {closed}");
 
-        let r2 = send_and_read(json!({
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "session/resume",
-            "params": { "sessionId": "persisted-1", "cwd": dir.path().display().to_string() }
-        }))
+        let r2 = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "session/resume",
+                "params": { "sessionId": "persisted-1", "cwd": cwd_str }
+            }),
+        )
         .await;
         assert!(r2.get("result").is_some(), "second resume failed: {r2}");
 
@@ -2470,6 +2603,521 @@ mod tests {
         host.shutdown_all().await;
     }
 
+    struct BarrierFactory {
+        workdir: PathBuf,
+        calls: Arc<AtomicUsize>,
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for BarrierFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            if self.calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("shared-worker")]));
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_session_resume_and_load_single_flight_share_live_worker() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session(
+                "offline-1",
+                "test",
+                TEST_MODEL,
+                &dir.path().display().to_string(),
+            )
+            .expect("seed persisted session");
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(&store));
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(BarrierFactory {
+                workdir: dir.path().to_path_buf(),
+                calls: Arc::clone(&calls),
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            }),
+        );
+
+        let (mut w1, mut r1, t1) = spawn_test_connection(&host, None);
+        let (mut w2, mut r2, t2) = spawn_test_connection(&host, None);
+        let cwd_str = dir.path().display().to_string();
+
+        let c1_req = tokio::spawn({
+            let cwd_str = cwd_str.clone();
+            async move {
+                let resp = send_test_rpc(
+                    &mut w1,
+                    &mut r1,
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "session/resume",
+                        "params": { "sessionId": "offline-1", "cwd": cwd_str }
+                    }),
+                )
+                .await;
+                (w1, r1, resp)
+            }
+        });
+        entered.notified().await;
+
+        let c2_req = tokio::spawn(async move {
+            let resp = send_test_rpc(
+                &mut w2,
+                &mut r2,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "session/load",
+                    "params": { "sessionId": "offline-1", "cwd": cwd_str }
+                }),
+            )
+            .await;
+            (w2, r2, resp)
+        });
+
+        // Wait until Client 2 is genuinely queued on the per-session activation lock
+        // (map entry + Client 1 + Client 2 => strong_count >= 3).
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let queued = lock_unpoisoned(&host.activation_locks)
+                    .get("offline-1")
+                    .is_some_and(|lock| Arc::strong_count(lock) >= 3);
+                if queued {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("client 2 should queue behind activation lock");
+        release.notify_one();
+
+        let (w1, _r1, resp1) = c1_req.await.expect("join c1");
+        let (w2, _r2, resp2) = c2_req.await.expect("join c2");
+        assert!(resp1.get("result").is_some(), "c1 resume failed: {resp1}");
+        assert!(resp2.get("result").is_some(), "c2 load failed: {resp2}");
+        assert_eq!(
+            calls.load(Ordering::Acquire),
+            1,
+            "single-flight activation must construct the session worker exactly once"
+        );
+        assert_eq!(host.live_session_count(), 1);
+        assert_eq!(host.list_live_sessions(None)[0].attached_clients, 2);
+        assert!(
+            lock_unpoisoned(&host.activation_locks).is_empty(),
+            "unused activation locks must be pruned after callers finish"
+        );
+
+        drop(w1);
+        drop(w2);
+        _ = t1.await;
+        _ = t2.await;
+        host.shutdown_all().await;
+    }
+
+    struct CostFactory {
+        workdir: PathBuf,
+        team_tx: Arc<Mutex<Option<mpsc::UnboundedSender<TeamEvent>>>>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for CostFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+            let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([events_turn([
+                ResponseEvent::Usage(Usage {
+                    input_tokens: 1_000_000,
+                    output_tokens: 0,
+                    reasoning_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                }),
+                ResponseEvent::TextDelta("priced".to_owned()),
+                ResponseEvent::Done(StopReason::EndTurn),
+            ])]));
+            let mut cfg = AgentConfig::new(TEST_MODEL);
+            cfg.pricing = Some(ModelPricing {
+                input: 0.01,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+            });
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(Arc::clone(&wire))
+                .config(cfg)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            let (team_tx, team_rx) = mpsc::unbounded_channel();
+            *self.team_tx.lock().expect("lock team_tx") = Some(team_tx.clone());
+            let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+            let team = Arc::new(
+                TeamHandle::with_mailbox(spawner, Arc::new(AgentMailbox::new()))
+                    .with_event_sender(team_tx),
+            );
+            Ok(AcpSession::new(agent).with_team(team, team_rx))
+        }
+    }
+
+    #[tokio::test]
+    async fn session_cost_seeded_from_store_and_accumulates_team_turn_cost() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session(
+                    "cost-session",
+                    "cost",
+                    TEST_MODEL,
+                    &dir.path().display().to_string(),
+                )
+                .expect("create session");
+            guard
+                .add_session_cost_micros("cost-session", 25_000)
+                .expect("seed cost");
+        }
+
+        let team_tx_slot = Arc::new(Mutex::new(None));
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.session_store = Some(Arc::clone(&store));
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(CostFactory {
+                workdir: dir.path().to_path_buf(),
+                team_tx: Arc::clone(&team_tx_slot),
+            }),
+        );
+
+        let (mut w, mut r, conn_task) = spawn_test_connection(&host, None);
+        let resumed = send_test_rpc(
+            &mut w,
+            &mut r,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/resume",
+                "params": { "sessionId": "cost-session", "cwd": dir.path().display().to_string() }
+            }),
+        )
+        .await;
+        assert!(resumed.get("result").is_some());
+
+        // Emit a subagent TeamEvent::TurnCost (+15_000 micros -> 40_000 micros = $0.04).
+        let team_tx = team_tx_slot.lock().expect("lock").clone().expect("team tx");
+        team_tx
+            .send(TeamEvent::TurnCost {
+                name: "sub-1".to_owned(),
+                cost_micros: 15_000,
+            })
+            .expect("send team cost");
+
+        let team_cost = loop {
+            let v = read_test_frame(&mut r).await;
+            if v["params"]["update"]["sessionUpdate"] == "usage_update" {
+                break v["params"]["update"]["cost"]["amount"]
+                    .as_f64()
+                    .expect("amount");
+            }
+        };
+        assert!((team_cost - 0.04).abs() < 1e-9, "got {team_cost}");
+
+        // Now run a root prompt (+10_000 micros -> 50_000 micros = $0.05).
+        write_test_rpc(
+            &mut w,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": { "sessionId": "cost-session", "prompt": [{ "type": "text", "text": "hi" }] }
+            }),
+        )
+        .await;
+
+        let mut last_cost = None;
+        loop {
+            let v = read_test_frame(&mut r).await;
+            if v["params"]["update"]["sessionUpdate"] == "usage_update" {
+                last_cost = v["params"]["update"]["cost"]["amount"].as_f64();
+            }
+            if v.get("id") == Some(&json!(2)) {
+                break;
+            }
+        }
+        let final_cost = last_cost.expect("root usage_update cost");
+        assert!((final_cost - 0.05).abs() < 1e-9, "got {final_cost}");
+
+        drop(w);
+        _ = conn_task.await;
+        host.shutdown_all().await;
+    }
+
+    struct LifecycleFactory {
+        workdir_with_guard: PathBuf,
+        guard_plugin: Arc<PluginClient>,
+        refreshed_with_guard: Arc<AtomicUsize>,
+        refreshed_without_guard: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for LifecycleFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            let cwd = req.cwd.unwrap_or_else(|| self.workdir_with_guard.clone());
+            let attach_guard = cwd == self.workdir_with_guard;
+            let mut cfg = AgentConfig::new(TEST_MODEL);
+            if attach_guard {
+                cfg.session_mode = SessionMode::Auto;
+            }
+            let mut agent = AgentTestBuilder::new(cwd)
+                .wire(Arc::new(ScriptedWire::from_turns([])))
+                .config(cfg)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            let counter = if attach_guard {
+                let plugin = Arc::clone(&self.guard_plugin);
+                agent = agent.with_hooks(
+                    HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&plugin)]),
+                );
+                agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![plugin]))));
+                Arc::clone(&self.refreshed_with_guard)
+            } else {
+                Arc::clone(&self.refreshed_without_guard)
+            };
+            Ok(AcpSession::new(agent).with_on_plugin_manifest_refresh(
+                move |_agent, plugin_name, _| {
+                    if plugin_name == "guard" {
+                        counter.fetch_add(1, Ordering::AcqRel);
+                    }
+                },
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_lifecycle_unavailable_downgrades_auto_mode_and_restarted_refreshes_manifest() {
+        let dir = TempDir::new().expect("tempdir");
+        let work_a = dir.path().join("with-guard");
+        let work_b = dir.path().join("without-guard");
+        std::fs::create_dir_all(&work_a).expect("create work_a");
+        std::fs::create_dir_all(&work_b).expect("create work_b");
+
+        let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
+        let fail_marker = dir.path().join("fail-guard");
+        let guard_plugin = spawn_mock_guard_plugin(dir.path(), &fail_marker, lifecycle_tx).await;
+
+        let refreshed_a = Arc::new(AtomicUsize::new(0));
+        let refreshed_b = Arc::new(AtomicUsize::new(0));
+        let mut cfg = SessionHostConfig::daemon(1024 * 1024);
+        cfg.plugin_lifecycle_rx = Some(lifecycle_rx);
+        let host = SessionHost::new(
+            cfg,
+            Arc::new(LifecycleFactory {
+                workdir_with_guard: work_a.clone(),
+                guard_plugin: Arc::clone(&guard_plugin),
+                refreshed_with_guard: Arc::clone(&refreshed_a),
+                refreshed_without_guard: Arc::clone(&refreshed_b),
+            }),
+        );
+
+        let (mut wa, mut ra, task_a) = spawn_test_connection(&host, None);
+        let (mut wb, mut rb, task_b) = spawn_test_connection(&host, None);
+        let init_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": { "session": { "notices": true } }
+            }
+        });
+        _ = send_test_rpc(&mut wa, &mut ra, init_req.clone()).await;
+        _ = send_test_rpc(&mut wb, &mut rb, init_req).await;
+
+        let created_a = send_test_rpc(
+            &mut wa,
+            &mut ra,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": { "cwd": work_a.display().to_string() }
+            }),
+        )
+        .await;
+        assert_eq!(created_a["result"]["modes"]["currentModeId"], "auto");
+        let sid_b = send_test_rpc(
+            &mut wb,
+            &mut rb,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": { "cwd": work_b.display().to_string() }
+            }),
+        )
+        .await["result"]["sessionId"]
+            .as_str()
+            .expect("sid_b")
+            .to_owned();
+        _ = read_test_frame(&mut ra).await;
+        _ = read_test_frame(&mut rb).await;
+
+        // 1. Force genuine `Unavailable` via `PluginClient::reload()` while session A is in `auto`.
+        std::fs::write(&fail_marker, "fail").expect("write fail marker");
+        assert!(guard_plugin.reload().await.is_err());
+        assert!(guard_plugin.is_unavailable());
+
+        let (saw_mode, saw_cfg, notice_msg) = collect_unavailable_updates(&mut ra).await;
+        assert!(saw_mode && saw_cfg, "expected mode and config updates");
+        assert!(
+            notice_msg.contains("Plugin `guard` is unavailable")
+                && notice_msg.contains("Session mode downgraded from auto to manual."),
+            "unexpected notice: {notice_msg}"
+        );
+        assert_eq!(host.list_live_sessions(Some(&work_a))[0].mode, "manual");
+
+        // 2. Recover via `PluginClient::reload()` -> `Restarted` refreshes session A only.
+        std::fs::remove_file(&fail_marker).expect("remove fail marker");
+        guard_plugin.reload().await.expect("reload guard plugin");
+        while read_test_frame(&mut ra).await["params"]["update"]["sessionUpdate"]
+            != "available_commands_update"
+        {}
+        assert_eq!(refreshed_a.load(Ordering::Acquire), 1);
+
+        // Fence session B via a round-trip RPC to ensure no spurious notice or refresh arrived.
+        assert!(
+            !saw_spurious_lifecycle_updates(&mut wb, &mut rb, &sid_b).await,
+            "unrelated session B must not receive guard updates"
+        );
+        assert_eq!(refreshed_b.load(Ordering::Acquire), 0);
+
+        _ = guard_plugin.shutdown().await;
+        drop(wa);
+        drop(wb);
+        _ = task_a.await;
+        _ = task_b.await;
+        host.shutdown_all().await;
+    }
+
+    async fn spawn_mock_guard_plugin(
+        dir: &Path,
+        fail_marker: &Path,
+        lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
+    ) -> Arc<PluginClient> {
+        let manifest_path = dir.join("guard-manifest.json");
+        let mut manifest = PluginManifest::new("guard", "0.1.0");
+        manifest.capabilities.permission_classifier = true;
+        std::fs::write(
+            &manifest_path,
+            serde_json::to_string(&manifest).expect("serialize manifest"),
+        )
+        .expect("write manifest");
+
+        Arc::new(
+            PluginClient::spawn(
+                &PluginConfig {
+                    name: "guard".to_owned(),
+                    command: vec![
+                        "sh".to_owned(),
+                        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_guard.sh")
+                            .to_owned(),
+                        fail_marker.display().to_string(),
+                        manifest_path.display().to_string(),
+                    ],
+                    enabled: Some(true),
+                    timeout_ms: Some(5_000),
+                    startup_timeout_ms: Some(5_000),
+                    env: BTreeMap::new(),
+                    config: Value::Null,
+                },
+                Arc::new(NoopHostCallback),
+            )
+            .await
+            .expect("spawn mock guard plugin")
+            .with_lifecycle_sender(lifecycle_tx),
+        )
+    }
+
+    async fn collect_unavailable_updates(
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+    ) -> (bool, bool, String) {
+        let mut saw_mode = false;
+        let mut saw_cfg = false;
+        let mut notice = None;
+        while !(saw_mode && saw_cfg && notice.is_some()) {
+            let frame = read_test_frame(reader).await;
+            match frame["params"]["update"]["sessionUpdate"].as_str() {
+                Some("current_mode_update")
+                    if frame["params"]["update"]["currentModeId"] == "manual" =>
+                {
+                    saw_mode = true;
+                }
+                Some("config_option_update") => saw_cfg = true,
+                Some("notice") => {
+                    notice = frame["params"]["update"]["message"]
+                        .as_str()
+                        .map(str::to_owned);
+                }
+                _ => {}
+            }
+        }
+        (saw_mode, saw_cfg, notice.expect("notice"))
+    }
+
+    async fn saw_spurious_lifecycle_updates(
+        writer: &mut tokio::io::DuplexStream,
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+        session_id: &str,
+    ) -> bool {
+        let mut saw_update = false;
+        write_test_rpc(
+            writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/set_mode",
+                "params": { "sessionId": session_id, "modeId": "manual" }
+            }),
+        )
+        .await;
+        loop {
+            let frame = read_test_frame(reader).await;
+            if frame.get("id") == Some(&json!(3)) {
+                return saw_update;
+            }
+            if matches!(
+                frame["params"]["update"]["sessionUpdate"].as_str(),
+                Some("notice" | "available_commands_update")
+            ) {
+                saw_update = true;
+            }
+        }
+    }
+
     fn spawn_test_connection(
         host: &Arc<SessionHost>,
         extra: Option<Arc<dyn ExtraMethodHandler>>,
@@ -2521,19 +3169,26 @@ mod tests {
         reader: &mut BufReader<tokio::io::DuplexStream>,
         req: Value,
     ) -> Value {
-        let mut line = serde_json::to_string(&req).expect("json");
-        line.push('\n');
-        writer.write_all(line.as_bytes()).await.expect("write");
-        writer.flush().await.expect("flush");
-        let mut buf = String::new();
+        write_test_rpc(writer, &req).await;
         loop {
-            buf.clear();
-            let n = reader.read_line(&mut buf).await.expect("read");
-            assert!(n > 0, "unexpected EOF");
-            let v: Value = serde_json::from_str(&buf).expect("parse");
+            let v = read_test_frame(reader).await;
             if v.get("id").is_some() {
                 return v;
             }
         }
+    }
+
+    async fn write_test_rpc(writer: &mut tokio::io::DuplexStream, req: &Value) {
+        let mut line = serde_json::to_string(req).expect("json");
+        line.push('\n');
+        writer.write_all(line.as_bytes()).await.expect("write");
+        writer.flush().await.expect("flush");
+    }
+
+    async fn read_test_frame(reader: &mut BufReader<tokio::io::DuplexStream>) -> Value {
+        let mut buf = String::new();
+        let n = reader.read_line(&mut buf).await.expect("read");
+        assert!(n > 0, "unexpected EOF");
+        serde_json::from_str(&buf).expect("parse")
     }
 }

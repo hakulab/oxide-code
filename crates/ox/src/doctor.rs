@@ -8,14 +8,17 @@ mod storage;
 mod workspace;
 
 use std::env;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::Args;
-use ox_core::config::{Config, default_bundled_package_dirs};
+use ox_core::config::{Config, LoadedConfig, default_bundled_package_dirs};
 use ox_core::hooks::HookConfig;
+use ox_core::plugin::PluginConfig;
 use ox_core::trust::TrustDecision;
+use ox_sys::xdg;
 use serde::Serialize;
 
 use self::config::{check_config_with_bundled, check_models_catalog, check_packages};
@@ -27,7 +30,8 @@ use self::workspace::{check_instructions, check_plugins, check_prompts, check_sk
 use crate::logging;
 use crate::runtime::{resolve_default_config_path, resolve_workdir};
 use crate::workspace::{
-    merge_inline_plugin_tables, resolve_effective_plugins, resolve_workspace_trust,
+    PluginDiscoveryContext, merge_inline_plugin_tables, resolve_effective_plugins_with_ctx,
+    resolve_workspace_trust,
 };
 
 /// CLI flags for `ox doctor`.
@@ -109,10 +113,61 @@ pub(crate) struct DoctorReport {
     summary: DoctorSummary,
 }
 
+/// Process environment inputs injected into [`collect_report_with_env`] for hermetic testing.
+pub(super) struct DoctorEnv {
+    pub(super) default_config_path: Option<PathBuf>,
+    pub(super) bundled_packages: Vec<PathBuf>,
+    pub(super) xdg_config_home: Option<PathBuf>,
+    pub(super) path_env: Option<OsString>,
+    pub(super) exe_dir: Option<PathBuf>,
+    pub(super) stats_db_env: Option<OsString>,
+    pub(super) include_global_skill_roots: bool,
+    pub(super) lookup_env_vars: bool,
+}
+
+impl DoctorEnv {
+    fn from_process() -> Self {
+        Self {
+            default_config_path: resolve_default_config_path(),
+            bundled_packages: default_bundled_package_dirs(),
+            xdg_config_home: xdg::config_home(),
+            path_env: env::var_os("PATH"),
+            exe_dir: env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(Path::to_path_buf)),
+            stats_db_env: env::var_os("OX_STATS_DB"),
+            include_global_skill_roots: true,
+            lookup_env_vars: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn isolated() -> Self {
+        Self {
+            default_config_path: None,
+            bundled_packages: Vec::new(),
+            xdg_config_home: None,
+            path_env: None,
+            exe_dir: None,
+            stats_db_env: None,
+            include_global_skill_roots: false,
+            lookup_env_vars: false,
+        }
+    }
+}
+
 /// Runs all offline read-only diagnostic checks, writes the report to `stdout`, and returns an
 /// error when one or more checks failed.
-pub(crate) async fn run_doctor(args: DoctorArgs, mut stdout: impl Write) -> Result<()> {
-    let report = collect_report(&args).await?;
+pub(crate) async fn run_doctor(args: DoctorArgs, stdout: impl Write) -> Result<()> {
+    run_doctor_with_env(args, &DoctorEnv::from_process(), stdout).await
+}
+
+pub(super) async fn run_doctor_with_env(
+    args: DoctorArgs,
+    doctor_env: &DoctorEnv,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let report = collect_report_with_env(&args, doctor_env).await?;
     write_report(&report, args.json, &mut stdout)?;
     if report.summary.fail > 0 {
         bail!("doctor found {} failure(s)", report.summary.fail);
@@ -122,10 +177,17 @@ pub(crate) async fn run_doctor(args: DoctorArgs, mut stdout: impl Write) -> Resu
 
 /// Collects all diagnostic checks without writing to stdout.
 pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
+    collect_report_with_env(args, &DoctorEnv::from_process()).await
+}
+
+pub(super) async fn collect_report_with_env(
+    args: &DoctorArgs,
+    doctor_env: &DoctorEnv,
+) -> Result<DoctorReport> {
     let workdir = resolve_workdir(args.cwd.clone())?;
     let trust = resolve_workspace_trust(&workdir, args.trust, false);
     let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
-    let default_config_path = resolve_default_config_path();
+    let default_config_path = doctor_env.default_config_path.clone();
     let default_config_dir = default_config_path
         .as_deref()
         .and_then(Path::parent)
@@ -134,19 +196,23 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     let mut checks = Vec::new();
     checks.push(check_environment(&workdir, trust));
 
-    let bundled_packages = default_bundled_package_dirs();
     let (config_check, user_loaded_config) = check_config_with_bundled(
         args.config.clone(),
         default_config_path.clone(),
-        &bundled_packages,
-        |var| env::var(var).ok(),
+        &doctor_env.bundled_packages,
+        |var| {
+            doctor_env
+                .lookup_env_vars
+                .then(|| env::var(var).ok())
+                .flatten()
+        },
     );
     checks.push(config_check);
 
     let (bundled_loaded, bundled_err) = if user_loaded_config.is_some() {
         (None, None)
     } else {
-        match Config::load_bundled_only(&bundled_packages) {
+        match Config::load_bundled_only(&doctor_env.bundled_packages) {
             Ok(loaded) => (Some(loaded), None),
             Err(err) => (None, Some(err)),
         }
@@ -171,7 +237,12 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         trust,
     ));
 
-    checks.push(check_skills(effective_config, &workdir, trust));
+    checks.push(check_skills(
+        effective_config,
+        &workdir,
+        trust,
+        doctor_env.include_global_skill_roots,
+    ));
 
     checks.push(check_prompts(
         effective_config,
@@ -183,6 +254,36 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         trust,
     ));
 
+    let configured_plugins = collect_plugin_and_policy_checks(
+        &mut checks,
+        effective_config,
+        &workdir,
+        trust,
+        doctor_env,
+    )
+    .await;
+
+    checks.push(check_session_storage(args.session_db.clone()));
+    checks.push(check_stats_storage(
+        args.stats_db.clone(),
+        &configured_plugins,
+        doctor_env.stats_db_env.as_deref(),
+    ));
+
+    checks.push(check_tls_proxy(effective_config));
+    checks.push(check_sandbox(effective_config, &workdir));
+
+    let summary = summarize_checks(&checks);
+    Ok(DoctorReport { checks, summary })
+}
+
+async fn collect_plugin_and_policy_checks(
+    checks: &mut Vec<DiagnosticCheck>,
+    effective_config: Option<&LoadedConfig>,
+    workdir: &Path,
+    trust: TrustDecision,
+    doctor_env: &DoctorEnv,
+) -> Vec<PluginConfig> {
     let configured_plugins = match effective_config {
         Some(loaded) => match merge_inline_plugin_tables(
             &loaded.config.plugins,
@@ -202,36 +303,32 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         },
         None => Vec::new(),
     };
-    let effective_plugins = resolve_effective_plugins(&configured_plugins, &workdir, trust);
+    let discovery_ctx = PluginDiscoveryContext {
+        workdir,
+        trust,
+        exe_dir: doctor_env.exe_dir.as_deref(),
+        path_env: doctor_env.path_env.as_deref(),
+        xdg_config_home: doctor_env.xdg_config_home.as_deref(),
+    };
+    let effective_plugins = resolve_effective_plugins_with_ctx(&configured_plugins, &discovery_ctx);
     let (plugin_checks, plugin_probes) = check_plugins(&effective_plugins).await;
     checks.extend(plugin_checks);
 
     let configured_hooks: &[HookConfig] =
         effective_config.map_or(&[], |loaded| loaded.config.hooks.as_slice());
-    let path_env = env::var_os("PATH");
     checks.push(check_hooks(
         configured_hooks,
         &plugin_probes,
-        &workdir,
-        path_env.as_deref(),
+        workdir,
+        doctor_env.path_env.as_deref(),
     ));
     checks.push(check_guard_policy(
         &effective_plugins,
         &plugin_probes,
-        &workdir,
+        workdir,
     ));
 
-    checks.push(check_session_storage(args.session_db.clone()));
-    checks.push(check_stats_storage(
-        args.stats_db.clone(),
-        &configured_plugins,
-    ));
-
-    checks.push(check_tls_proxy(effective_config));
-    checks.push(check_sandbox(effective_config, &workdir));
-
-    let summary = summarize_checks(&checks);
-    Ok(DoctorReport { checks, summary })
+    configured_plugins
 }
 
 fn summarize_checks(checks: &[DiagnosticCheck]) -> DoctorSummary {

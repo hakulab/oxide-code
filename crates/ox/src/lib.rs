@@ -17,7 +17,8 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::parser::ValueSource;
+use clap::{ArgMatches, Args, CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 use ox_core::client::{ReasoningEffort, Request, build_wire};
 use ox_core::message::Message;
 use ox_core::session::SessionArchiveFilter;
@@ -481,7 +482,9 @@ enum PluginCommand {
 
 /// Parses CLI arguments from the process environment and dispatches the selected command.
 pub async fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let matches = Cli::command().get_matches();
+    let config_from_cli = config_passed_on_cli(&matches);
+    let cli = Cli::from_arg_matches(&matches)?;
     let log_mode = match cli.command {
         None | Some(Command::Chat(_)) => logging::LogMode::Tui,
         Some(
@@ -498,12 +501,19 @@ pub async fn run() -> Result<()> {
     };
     logging::init(log_mode);
     logging::install_panic_hook();
-    Box::pin(dispatch(cli)).await
+    Box::pin(dispatch(cli, config_from_cli)).await
 }
 
-async fn dispatch(cli: Cli) -> Result<()> {
+fn config_passed_on_cli(matches: &ArgMatches) -> bool {
+    matches
+        .subcommand()
+        .filter(|(name, _)| matches!(*name, "run" | "acp"))
+        .is_some_and(|(_, sub)| sub.value_source("config") == Some(ValueSource::CommandLine))
+}
+
+async fn dispatch(cli: Cli, config_from_cli: bool) -> Result<()> {
     match cli.command {
-        Some(Command::Acp(acp)) => Box::pin(run_acp(acp)).await,
+        Some(Command::Acp(acp)) => Box::pin(run_acp(acp, config_from_cli)).await,
         Some(Command::Attach(attach)) => {
             run_attach(attach, std::io::stdout(), std::io::stderr()).await
         }
@@ -519,7 +529,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Plugin { action }) => match action {
             PluginCommand::Test(args) => run_plugin_test(args, std::io::stdout()).await,
         },
-        Some(Command::Run(args)) => run_headless(args).await,
+        Some(Command::Run(args)) => run_headless(args, config_from_cli).await,
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout()).await
         }

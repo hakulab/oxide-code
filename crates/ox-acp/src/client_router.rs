@@ -241,26 +241,33 @@ impl AttachedClientRouter {
     ///
     /// When `mode == AttachMode::Interactive`, any currently parked or pending permission and
     /// elicitation prompts are immediately sent to the newly attached client and parked timeout
-    /// timers are cancelled.
+    /// timers are cancelled. When downgrading an existing interactive client to
+    /// [`AttachMode::Observer`] (or dropping an elicitation capability), pending prompts already
+    /// delivered to `client_id` are cancelled on that client and detached-client policies run if
+    /// no interactive or capable client remains.
     pub async fn attach(
-        &self,
+        self: &Arc<Self>,
         client_id: ClientId,
         mode: AttachMode,
         writer: OutboundWriter,
         caps: AcpClientCapabilities,
     ) {
-        let pending_to_send: Vec<RpcRequest> = {
+        let (pending_to_send, cancel_on_client, denied_perms, cancelled_elicits) = {
             let mut guard = lock_unpoisoned(&self.state);
-            guard.clients.insert(
-                client_id,
-                AttachedClient {
-                    mode,
-                    writer: writer.clone(),
-                    caps,
-                },
-            );
+            let previous_writer = guard
+                .clients
+                .insert(
+                    client_id,
+                    AttachedClient {
+                        mode,
+                        writer: writer.clone(),
+                        caps,
+                    },
+                )
+                .map(|old| old.writer);
 
             let mut to_send = Vec::new();
+            let mut cancel_ids = Vec::new();
             if mode == AttachMode::Interactive {
                 for entry in guard.pending_permissions.values_mut() {
                     entry.cancel_timeout();
@@ -268,7 +275,7 @@ impl AttachedClientRouter {
                         to_send.push(entry.request.clone());
                     }
                 }
-                for entry in guard.pending_elicitations.values_mut() {
+                for (req_id, entry) in &mut guard.pending_elicitations {
                     let capable = match entry.mode {
                         ElicitationKind::Form => caps.elicitation.form,
                         ElicitationKind::Url => caps.elicitation.url,
@@ -278,12 +285,47 @@ impl AttachedClientRouter {
                         if entry.delivered_to.insert(client_id) {
                             to_send.push(entry.request.clone());
                         }
+                    } else if entry.delivered_to.remove(&client_id) {
+                        cancel_ids.push(req_id.clone());
+                    }
+                }
+            } else {
+                for (req_id, entry) in &mut guard.pending_permissions {
+                    if entry.delivered_to.remove(&client_id) {
+                        cancel_ids.push(req_id.clone());
+                    }
+                }
+                for (req_id, entry) in &mut guard.pending_elicitations {
+                    if entry.delivered_to.remove(&client_id) {
+                        cancel_ids.push(req_id.clone());
                     }
                 }
             }
-            to_send
+
+            let (denied_perms, cancelled_elicits) = if cancel_ids.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                self.apply_detached_policy_transitions(&mut guard)
+            };
+            let cancel_writer = previous_writer.unwrap_or_else(|| writer.clone());
+            (
+                to_send,
+                (cancel_ids, cancel_writer),
+                denied_perms,
+                cancelled_elicits,
+            )
         };
 
+        let (cancel_ids, cancel_writer) = cancel_on_client;
+        for req_id in cancel_ids {
+            send_cancel_notifications(&req_id, std::slice::from_ref(&cancel_writer)).await;
+        }
+        for pending in denied_perms {
+            pending.respond(PermissionDecision::Deny);
+        }
+        for tx in cancelled_elicits {
+            _ = tx.send(Err(ElicitationError::Cancelled));
+        }
         for req in pending_to_send {
             _ = writer.send_request(&req).await;
         }
@@ -299,19 +341,6 @@ impl AttachedClientRouter {
             let mut guard = lock_unpoisoned(&self.state);
             guard.clients.remove(&client_id);
 
-            let has_interactive = guard
-                .clients
-                .values()
-                .any(|c| c.mode == AttachMode::Interactive && !c.writer.is_closed());
-            let has_form_client = guard.clients.values().any(|c| {
-                c.mode == AttachMode::Interactive
-                    && !c.writer.is_closed()
-                    && c.caps.elicitation.form
-            });
-            let has_url_client = guard.clients.values().any(|c| {
-                c.mode == AttachMode::Interactive && !c.writer.is_closed() && c.caps.elicitation.url
-            });
-
             for entry in guard.pending_permissions.values_mut() {
                 entry.delivered_to.remove(&client_id);
             }
@@ -319,49 +348,51 @@ impl AttachedClientRouter {
                 entry.delivered_to.remove(&client_id);
             }
 
-            let mut denied_perms = Vec::new();
-            let mut cancelled_elicits = Vec::new();
+            self.apply_detached_policy_transitions(&mut guard)
+        };
 
-            if !has_interactive {
-                match self.detached_policy {
-                    DetachedPermissionPolicy::Deny => {
-                        for (_, mut entry) in guard.pending_permissions.drain() {
-                            entry.cancel_timeout();
-                            denied_perms.push(entry.pending);
-                        }
-                    }
-                    DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
-                        if let Some(dur) = timeout.filter(|d| !d.is_zero()) {
-                            for (req_id, entry) in &mut guard.pending_permissions {
-                                if entry.timeout_task.is_none() {
-                                    entry.timeout_task = Some(spawn_permission_timeout(
-                                        Arc::clone(self),
-                                        req_id.clone(),
-                                        dur,
-                                    ));
-                                }
-                            }
-                        }
+        for pending in denied_perms {
+            pending.respond(PermissionDecision::Deny);
+        }
+        for tx in cancelled_elicits {
+            _ = tx.send(Err(ElicitationError::Cancelled));
+        }
+    }
+
+    fn apply_detached_policy_transitions(
+        self: &Arc<Self>,
+        guard: &mut RouterState,
+    ) -> (
+        Vec<PendingAcpPermission>,
+        Vec<oneshot::Sender<Result<ElicitationOutcome, ElicitationError>>>,
+    ) {
+        let has_interactive = guard
+            .clients
+            .values()
+            .any(|c| c.mode == AttachMode::Interactive && !c.writer.is_closed());
+        let has_form_client = guard.clients.values().any(|c| {
+            c.mode == AttachMode::Interactive && !c.writer.is_closed() && c.caps.elicitation.form
+        });
+        let has_url_client = guard.clients.values().any(|c| {
+            c.mode == AttachMode::Interactive && !c.writer.is_closed() && c.caps.elicitation.url
+        });
+
+        let mut denied_perms = Vec::new();
+        let mut cancelled_elicits = Vec::new();
+
+        if !has_interactive {
+            match self.detached_policy {
+                DetachedPermissionPolicy::Deny => {
+                    for (_, mut entry) in guard.pending_permissions.drain() {
+                        entry.cancel_timeout();
+                        denied_perms.push(entry.pending);
                     }
                 }
-            }
-
-            let mut elicit_ids_to_cancel = Vec::new();
-            for (req_id, entry) in &mut guard.pending_elicitations {
-                let has_capable = match entry.mode {
-                    ElicitationKind::Form => has_form_client,
-                    ElicitationKind::Url => has_url_client,
-                };
-                if !has_capable {
-                    match self.detached_policy {
-                        DetachedPermissionPolicy::Deny => {
-                            elicit_ids_to_cancel.push(req_id.clone());
-                        }
-                        DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
-                            if let Some(dur) = timeout.filter(|d| !d.is_zero())
-                                && entry.timeout_task.is_none()
-                            {
-                                entry.timeout_task = Some(spawn_elicitation_timeout(
+                DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
+                    if let Some(dur) = timeout.filter(|d| !d.is_zero()) {
+                        for (req_id, entry) in &mut guard.pending_permissions {
+                            if entry.timeout_task.is_none() {
+                                entry.timeout_task = Some(spawn_permission_timeout(
                                     Arc::clone(self),
                                     req_id.clone(),
                                     dur,
@@ -371,22 +402,41 @@ impl AttachedClientRouter {
                     }
                 }
             }
-            for req_id in elicit_ids_to_cancel {
-                if let Some(mut entry) = guard.pending_elicitations.remove(&req_id) {
-                    entry.cancel_timeout();
-                    cancelled_elicits.push(entry.reply_tx);
+        }
+
+        let mut elicit_ids_to_cancel = Vec::new();
+        for (req_id, entry) in &mut guard.pending_elicitations {
+            let has_capable = match entry.mode {
+                ElicitationKind::Form => has_form_client,
+                ElicitationKind::Url => has_url_client,
+            };
+            if !has_capable {
+                match self.detached_policy {
+                    DetachedPermissionPolicy::Deny => {
+                        elicit_ids_to_cancel.push(req_id.clone());
+                    }
+                    DetachedPermissionPolicy::ParkWithTimeout(timeout) => {
+                        if let Some(dur) = timeout.filter(|d| !d.is_zero())
+                            && entry.timeout_task.is_none()
+                        {
+                            entry.timeout_task = Some(spawn_elicitation_timeout(
+                                Arc::clone(self),
+                                req_id.clone(),
+                                dur,
+                            ));
+                        }
+                    }
                 }
             }
-
-            (denied_perms, cancelled_elicits)
-        };
-
-        for pending in denied_perms {
-            pending.respond(PermissionDecision::Deny);
         }
-        for tx in cancelled_elicits {
-            _ = tx.send(Err(ElicitationError::Cancelled));
+        for req_id in elicit_ids_to_cancel {
+            if let Some(mut entry) = guard.pending_elicitations.remove(&req_id) {
+                entry.cancel_timeout();
+                cancelled_elicits.push(entry.reply_tx);
+            }
         }
+
+        (denied_perms, cancelled_elicits)
     }
 
     /// Broadcasts a tool permission request to all attached interactive clients, or parks/denies
@@ -616,39 +666,22 @@ impl AttachedClientRouter {
 
     /// Denies all pending permissions registered on this session.
     pub async fn deny_all_permissions(&self) {
-        let to_deny: Vec<(String, PendingPermissionEntry, Vec<OutboundWriter>)> = {
-            let mut guard = lock_unpoisoned(&self.state);
-            let ids: Vec<String> = guard.pending_permissions.keys().cloned().collect();
-            let mut out = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(mut entry) = guard.pending_permissions.remove(&id) {
-                    entry.cancel_timeout();
-                    let cancel_targets = if self.emit_cancel_on_deny {
-                        collect_delivered_writers(&guard, &entry.delivered_to)
-                    } else {
-                        Vec::new()
-                    };
-                    out.push((id, entry, cancel_targets));
-                }
-            }
-            out
-        };
-        for (id, entry, cancel_targets) in to_deny {
-            entry.pending.respond(PermissionDecision::Deny);
-            if !cancel_targets.is_empty() {
-                send_cancel_notifications(&id, &cancel_targets).await;
-            }
-        }
+        self.deny_matching_permissions(|_| true).await;
     }
 
     /// Denies only session-scoped pending permissions (used by `session/cancel` and cleanup).
     pub async fn deny_session_scoped_permissions(&self) {
+        self.deny_matching_permissions(|entry| entry.session_scoped)
+            .await;
+    }
+
+    async fn deny_matching_permissions(&self, predicate: impl Fn(&PendingPermissionEntry) -> bool) {
         let to_deny: Vec<(String, PendingPermissionEntry, Vec<OutboundWriter>)> = {
             let mut guard = lock_unpoisoned(&self.state);
             let ids: Vec<String> = guard
                 .pending_permissions
                 .iter()
-                .filter(|(_, entry)| entry.session_scoped)
+                .filter(|(_, entry)| predicate(entry))
                 .map(|(id, _)| id.clone())
                 .collect();
             let mut out = Vec::with_capacity(ids.len());
@@ -881,11 +914,7 @@ impl AttachedClientRouter {
                 return;
             };
             entry.cancel_timeout();
-            let cancel_targets: Vec<OutboundWriter> = entry
-                .delivered_to
-                .iter()
-                .filter_map(|cid| guard.clients.get(cid).map(|c| c.writer.clone()))
-                .collect();
+            let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
             (entry, cancel_targets)
         };
         _ = entry.reply_tx.send(Err(ElicitationError::Cancelled));
@@ -901,11 +930,7 @@ impl AttachedClientRouter {
             for id in ids {
                 if let Some(mut entry) = guard.pending_elicitations.remove(&id) {
                     entry.cancel_timeout();
-                    let cancel_targets = entry
-                        .delivered_to
-                        .iter()
-                        .filter_map(|cid| guard.clients.get(cid).map(|c| c.writer.clone()))
-                        .collect();
+                    let cancel_targets = collect_delivered_writers(&guard, &entry.delivered_to);
                     out.push((id, entry, cancel_targets));
                 }
             }
@@ -1704,6 +1729,203 @@ mod tests {
         assert_eq!(
             elicit_task.await.expect("join elicit_task"),
             Ok(ElicitationOutcome::Accept { content: None })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn interactive_to_observer_downgrade_cancels_prompts_and_runs_detached_policy() {
+        // 1. Under Deny policy, downgrading the sole interactive client to Observer cancels the
+        //    pending permission on that client and immediately resolves it to Deny.
+        let deny_router = new_router(DetachedPermissionPolicy::Deny);
+        let (w1, mut rx1, _c1) = OutboundWriter::channel();
+        let form_caps = AcpClientCapabilities {
+            elicitation: ClientElicitationCapabilities {
+                form: true,
+                url: false,
+            },
+            ..AcpClientCapabilities::default()
+        };
+        deny_router
+            .attach(1, AttachMode::Interactive, w1.clone(), form_caps)
+            .await;
+
+        let (handler, mut perm_rx) = permission_channel();
+        let check_task = tokio::spawn(async move {
+            let args = json!({ "command": "echo hi" });
+            handler.check(&PermissionRequest::new("bash", &args)).await
+        });
+        let pending = perm_rx.recv().await.expect("pending perm");
+        let perm_id = deny_router
+            .request_permission(pending, Path::new("/tmp"), false)
+            .await
+            .expect("ok")
+            .expect("perm_id");
+        _ = rx1.recv().await.expect("initial perm request");
+
+        deny_router
+            .attach(1, AttachMode::Observer, w1, form_caps)
+            .await;
+        let cancel: Value =
+            serde_json::from_str(&rx1.recv().await.expect("cancel on downgrade")).expect("json");
+        assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
+        assert_eq!(cancel["params"]["requestId"], perm_id);
+        assert_eq!(check_task.await.expect("join"), PermissionDecision::Deny);
+        assert_eq!(deny_router.waiting_state(), None);
+
+        // 2. Under ParkWithTimeout policy, downgrading to Observer cancels on the client and arms
+        //    the park timeout timer instead of deadlocking forever.
+        let park_router = new_router(DetachedPermissionPolicy::ParkWithTimeout(Some(
+            Duration::from_secs(10),
+        )));
+        let (w2, mut rx2, _c2) = OutboundWriter::channel();
+        park_router
+            .attach(1, AttachMode::Interactive, w2.clone(), form_caps)
+            .await;
+
+        let (handler2, mut perm_rx2) = permission_channel();
+        let check_task2 = tokio::spawn(async move {
+            let args = json!({ "command": "echo park" });
+            handler2.check(&PermissionRequest::new("bash", &args)).await
+        });
+        let pending2 = perm_rx2.recv().await.expect("pending perm 2");
+        let perm_id2 = park_router
+            .request_permission(pending2, Path::new("/tmp"), false)
+            .await
+            .expect("ok")
+            .expect("perm_id2");
+        _ = rx2.recv().await.expect("initial perm 2");
+
+        let elicit_router = Arc::clone(&park_router);
+        let elicit_task = tokio::spawn(async move {
+            elicit_router
+                .request_elicitation(
+                    ElicitationRequest {
+                        message: "Confirm?".to_owned(),
+                        mode: ElicitationMode::Form {
+                            requested_schema: json!({
+                                "type": "object",
+                                "properties": { "ok": { "type": "boolean" } },
+                            }),
+                        },
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let elicit_frame: Value =
+            serde_json::from_str(&rx2.recv().await.expect("initial elicit")).expect("json");
+        let elicit_id = elicit_frame["id"].as_str().expect("elicit id").to_owned();
+
+        // Downgrade client 1 to Observer -> both pending prompts cancel on client 1 and arm timers.
+        park_router
+            .attach(1, AttachMode::Observer, w2, form_caps)
+            .await;
+        let mut cancelled_ids = std::collections::HashSet::new();
+        for _ in 0..2 {
+            let msg: Value =
+                serde_json::from_str(&rx2.recv().await.expect("downgrade cancel")).expect("json");
+            assert_eq!(msg["method"], ACP_CANCEL_REQUEST_METHOD);
+            cancelled_ids.insert(msg["params"]["requestId"].as_str().expect("id").to_owned());
+        }
+        assert!(cancelled_ids.contains(&perm_id2));
+        assert!(cancelled_ids.contains(&elicit_id));
+
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert_eq!(check_task2.await.expect("join2"), PermissionDecision::Deny);
+        assert_eq!(
+            elicit_task.await.expect("join elicit"),
+            Err(ElicitationError::Cancelled)
+        );
+        assert_eq!(park_router.waiting_state(), None);
+    }
+
+    #[tokio::test]
+    async fn interactive_elicitation_capability_drop_cancels_elicitation_and_keeps_permission() {
+        let router = new_router(DetachedPermissionPolicy::Deny);
+        let (w1, mut rx1, _c1) = OutboundWriter::channel();
+        let form_caps = AcpClientCapabilities {
+            elicitation: ClientElicitationCapabilities {
+                form: true,
+                url: false,
+            },
+            ..AcpClientCapabilities::default()
+        };
+        router
+            .attach(1, AttachMode::Interactive, w1.clone(), form_caps)
+            .await;
+
+        let (handler, mut perm_rx) = permission_channel();
+        let perm_task = tokio::spawn(async move {
+            let args = json!({ "command": "echo keep" });
+            handler.check(&PermissionRequest::new("bash", &args)).await
+        });
+        let pending = perm_rx.recv().await.expect("pending perm");
+        let perm_id = router
+            .request_permission(pending, Path::new("/tmp"), false)
+            .await
+            .expect("ok")
+            .expect("perm_id");
+        _ = rx1.recv().await.expect("initial perm");
+
+        let elicit_router = Arc::clone(&router);
+        let elicit_task = tokio::spawn(async move {
+            elicit_router
+                .request_elicitation(
+                    ElicitationRequest {
+                        message: "Provide token?".to_owned(),
+                        mode: ElicitationMode::Form {
+                            requested_schema: json!({
+                                "type": "object",
+                                "properties": { "token": { "type": "string" } },
+                            }),
+                        },
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+        });
+        let elicit_frame: Value =
+            serde_json::from_str(&rx1.recv().await.expect("initial elicit")).expect("json");
+        let elicit_id = elicit_frame["id"].as_str().expect("elicit id").to_owned();
+
+        // Re-attach client 1 as Interactive without form elicitation capability: elicitation
+        // cancels and runs the detached Deny policy, while the pending permission remains active.
+        router
+            .attach(
+                1,
+                AttachMode::Interactive,
+                w1,
+                AcpClientCapabilities::default(),
+            )
+            .await;
+        let cancel: Value =
+            serde_json::from_str(&rx1.recv().await.expect("elicit cancel")).expect("json");
+        assert_eq!(cancel["method"], ACP_CANCEL_REQUEST_METHOD);
+        assert_eq!(cancel["params"]["requestId"], elicit_id);
+        assert_eq!(
+            elicit_task.await.expect("join elicit"),
+            Err(ElicitationError::Cancelled)
+        );
+        assert!(!perm_task.is_finished(), "permission must remain pending");
+        assert_eq!(
+            router.waiting_state(),
+            Some(SessionActivityState::WaitingPermission)
+        );
+
+        assert!(
+            router
+                .resolve_permission_response(
+                    1,
+                    &RpcResponse::ok(
+                        json!(perm_id),
+                        json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } }),
+                    ),
+                )
+                .await
+        );
+        assert_eq!(
+            perm_task.await.expect("join perm"),
+            PermissionDecision::Allow
         );
     }
 }

@@ -69,7 +69,7 @@ Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 o
 | `--no-daemon`     | Run a standalone in-process ACP server even when `[daemon].enabled = true`           |
 | `--socket <path>` | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`) |
 
-The daemon bridge forwards ACP requests unchanged. To set an initial mode, use `ox acp --no-daemon --mode <mode>` or let the ACP client send `session/set_mode` after it opens a daemon session.
+The daemon bridge forwards ACP requests unchanged. In daemon client mode (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), `ox acp` rejects all standalone [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] CLI flags. `OX_CONFIG` loads `[daemon]` settings and is inherited when auto-starting the daemon. To set an initial mode, use `ox acp --no-daemon --mode <mode>` or let the ACP client send `session/set_mode` after it opens a daemon session.
 
 ### `ox attach`
 
@@ -103,6 +103,8 @@ Runs the multi-turn agent loop non-interactively and streams output to stdout. A
 | `--no-daemon`           | Run standalone without connecting to `ox daemon` even when `[daemon].enabled = true`                                                      |
 | `--detach`              | Submit the prompt to the daemon and exit immediately while the turn runs in background (requires `--daemon` or `[daemon].enabled = true`) |
 | `--socket <path>`       | Override the `ox daemon` Unix domain socket path (also read from `OX_DAEMON_SOCKET`)                                                      |
+
+In daemon client mode (`--daemon` or `[daemon].enabled = true` without `--no-daemon`), `ox run` rejects `--trust`, CLI `--config`, `--session-db`, `--no-session`, `--profile`, `--base-url`, `--api-key`, `--system`, and `--max-turns`. Configure daemon-wide defaults on `ox daemon start` / `ox daemon restart`, or pass `--no-daemon` to run standalone. `OX_CONFIG` loads `[daemon]` and `[attachments]` settings and is inherited when auto-starting the daemon.
 
 ### `ox complete`
 
@@ -190,7 +192,7 @@ By default, `ox acp`, `ox chat`, `ox daemon`, `ox doctor`, `ox run`, and `ox ses
 When `OX_LOG` and `RUST_LOG` are unset, the default filter directive is:
 
 ```text
-warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
+warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_daemon=info
 ```
 
 [ACP]: ../extensions/acp.md

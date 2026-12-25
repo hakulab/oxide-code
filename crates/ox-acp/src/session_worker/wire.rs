@@ -104,6 +104,15 @@ impl SessionWorker {
     }
 
     pub(super) async fn write_team_event(&mut self, event: &TeamEvent) -> WriteStatus {
+        if let TeamEvent::TurnCost { cost_micros, .. } = event {
+            self.add_cost_micros(*cost_micros);
+            let update = build_usage_update(
+                self.latest_context_tokens,
+                self.session.agent().config().context_window,
+                self.cumulative_cost_micros,
+            );
+            return self.send_session_update(update).await;
+        }
         let Some(update) = build_team_update(event, self.client_session_caps.team) else {
             return self.write_status();
         };
@@ -118,14 +127,21 @@ impl SessionWorker {
     ) -> WriteStatus {
         self.cumulative_usage += usage;
         self.latest_context_tokens = usage.context_fill();
-        if let Some(turn_cost) = pricing.and_then(|rates| rates.estimate_cost_usd(&usage)) {
-            let total = ((self.cumulative_cost_usd.unwrap_or(0.0) + turn_cost) * 1_000_000.0)
-                .round()
-                / 1_000_000.0;
-            self.cumulative_cost_usd = Some(total);
+        if let Some(turn_cost_micros) = pricing.and_then(|rates| rates.estimate_cost_micros(&usage))
+        {
+            self.add_cost_micros(turn_cost_micros);
         }
-        let update = build_usage_update(usage, context_window, self.cumulative_cost_usd);
+        let update = build_usage_update(
+            self.latest_context_tokens,
+            context_window,
+            self.cumulative_cost_micros,
+        );
         self.send_session_update(update).await
+    }
+
+    pub(super) fn add_cost_micros(&mut self, delta: i64) {
+        let current = self.cumulative_cost_micros.unwrap_or(0);
+        self.cumulative_cost_micros = Some(current.saturating_add(delta));
     }
 
     pub(super) async fn write_agent_update(
@@ -310,7 +326,7 @@ impl SessionWorker {
         .await
     }
 
-    async fn write_warning_notice(
+    pub(super) async fn write_warning_notice(
         &mut self,
         notice_message: &str,
         fallback_text: &str,

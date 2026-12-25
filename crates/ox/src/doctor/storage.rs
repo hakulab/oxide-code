@@ -1,6 +1,5 @@
 //! SQLite session and stats storage diagnostics.
 
-use std::env;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
@@ -40,10 +39,9 @@ pub(super) fn check_session_storage(override_path: Option<PathBuf>) -> Diagnosti
 pub(super) fn check_stats_storage(
     override_path: Option<PathBuf>,
     configured_plugins: &[PluginConfig],
+    env_path: Option<&OsStr>,
 ) -> DiagnosticCheck {
-    let env_path = env::var_os("OX_STATS_DB");
-    let Some(path) = resolve_stats_db_path(override_path, configured_plugins, env_path.as_deref())
-    else {
+    let Some(path) = resolve_stats_db_path(override_path, configured_plugins, env_path) else {
         return DiagnosticCheck {
             name: "storage:stats.db".to_owned(),
             status: CheckStatus::Warn,

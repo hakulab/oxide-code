@@ -215,9 +215,9 @@ struct WriteArgs {
     content: String,
 }
 
-/// Proxied `write` tool forwarding file writes to the active ACP client via
-/// `fs/write_text_file`, falling back to the underlying workspace tool when no capable client is
-/// attached.
+/// Proxied `write` tool forwarding file checks and writes to the active ACP client via
+/// `fs/read_text_file` and `fs/write_text_file`, falling back to the underlying workspace tool
+/// when no capable client is attached.
 pub(crate) struct AcpWriteTool {
     router: Arc<CapabilityRouter>,
     tracker: Arc<ProxiedFileTracker>,
@@ -263,11 +263,12 @@ impl Tool for AcpWriteTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let Some((client_id, rpc)) = self.router.rpc_for_write() else {
+        let Some((_client_id, rpc)) = self.router.rpc_for_read_write() else {
             return match self.router.fallback_tool("write") {
                 Some(fallback) => fallback.execute(ctx, args).await,
                 None => Err(ToolError::PreconditionFailed(
-                    "no attached client advertises fs.writeTextFile capability".to_owned(),
+                    "no attached client advertises fs.readTextFile and fs.writeTextFile capabilities"
+                        .to_owned(),
                 )),
             };
         };
@@ -277,24 +278,19 @@ impl Tool for AcpWriteTool {
         let resolved = resolve_normalized_path(ctx, &args.path)?;
 
         let _mutation = self.tracker.lock_mutations().await;
-        let can_read = self.router.write_client_can_read(client_id);
-        let prior_text = if can_read {
-            match read_text_file(&rpc, &resolved, None, None, &ctx.cancel).await {
-                Ok(value) => {
-                    let prior = extract_read_content(&value)?.to_owned();
-                    self.tracker
-                        .check_unchanged(&resolved, &prior, &args.path)?;
-                    Some(prior)
-                }
-                Err(ClientRpcError::Rpc(ref rpc))
-                    if !self.tracker.is_tracked(&resolved) && is_not_found_rpc_error(rpc) =>
-                {
-                    None
-                }
-                Err(err) => return Err(map_fs_rpc_error(&args.path, err)),
+        let prior_text = match read_text_file(&rpc, &resolved, None, None, &ctx.cancel).await {
+            Ok(value) => {
+                let prior = extract_read_content(&value)?.to_owned();
+                self.tracker
+                    .check_unchanged(&resolved, &prior, &args.path)?;
+                Some(prior)
             }
-        } else {
-            None
+            Err(ClientRpcError::Rpc(ref rpc))
+                if !self.tracker.is_tracked(&resolved) && is_not_found_rpc_error(rpc) =>
+            {
+                None
+            }
+            Err(err) => return Err(map_fs_rpc_error(&args.path, err)),
         };
 
         write_text_file(&rpc, &resolved, &args.content, &ctx.cancel)
@@ -736,7 +732,7 @@ mod tests {
         AcpEditTool, AcpReadTool, AcpWriteTool, EditOp, ProxiedFileTracker, apply_atomic_edits,
         validate_edits,
     };
-    use crate::capability_router::CapabilityRouter;
+    use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
     use crate::client_rpc::{ClientRpcHandle, PendingClientRpcRegistry};
     use crate::server::protocol::{AcpClientCapabilities, ClientFsCapabilities};
     use crate::writer::OutboundWriter;
@@ -1039,17 +1035,27 @@ mod tests {
                 .is_err()
         );
 
-        // When can_read == false, write skips fs/read_text_file and writes directly.
-        let direct_task = tokio::spawn(async move {
-            write_only
-                .execute(&ctx, json!({ "path": "direct.txt", "content": "ok\n" }))
-                .await
-        });
-        let w_req =
-            serde_json::from_str::<Value>(&out_rx.recv().await.expect("w_req")).expect("json");
-        assert_eq!(w_req["method"], "fs/write_text_file");
-        assert!(registry.resolve(RpcResponse::ok(w_req["id"].clone(), json!({}))));
-        let direct_out = direct_task.await.expect("join").expect("direct write ok");
-        assert!(direct_out.content.contains("Wrote 3 bytes to direct.txt"));
+        // When can_read == false, write refuses to bypass overwrite protection and never calls
+        // `fs/write_text_file` directly without read support.
+        let write_only_err = write_only
+            .execute(&ctx, json!({ "path": "direct.txt", "content": "ok\n" }))
+            .await
+            .expect_err("write-only client must not bypass overwrite protection");
+        assert!(matches!(write_only_err, ToolError::PreconditionFailed(_)));
+        assert!(
+            out_rx.try_recv().is_err(),
+            "write-only client must not receive fs/write_text_file"
+        );
+        assert!(
+            !DynamicToolsMask::from_capabilities(AcpClientCapabilities {
+                fs: ClientFsCapabilities {
+                    read_text_file: false,
+                    write_text_file: true,
+                },
+                ..AcpClientCapabilities::default()
+            })
+            .contains(DynamicToolsMask::WRITE),
+            "DynamicToolsMask::WRITE must require both read_text_file and write_text_file"
+        );
     }
 }

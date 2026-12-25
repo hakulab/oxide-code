@@ -27,6 +27,7 @@ pub(crate) fn collect_skill_roots(
     trust: TrustDecision,
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
+    include_global_roots: bool,
 ) -> Vec<PathBuf> {
     assemble_skill_roots(
         workdir,
@@ -34,6 +35,7 @@ pub(crate) fn collect_skill_roots(
         SkillRegistry::default_roots(workdir),
         user_skills_dir,
         package_skill_dirs,
+        include_global_roots,
     )
 }
 
@@ -43,7 +45,7 @@ pub(crate) fn discover_skills(
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
 ) -> Arc<SkillRegistry> {
-    let roots = collect_skill_roots(workdir, trust, user_skills_dir, package_skill_dirs);
+    let roots = collect_skill_roots(workdir, trust, user_skills_dir, package_skill_dirs, true);
     Arc::new(SkillRegistry::discover(&roots))
 }
 
@@ -53,6 +55,7 @@ fn assemble_skill_roots(
     default_roots: Vec<PathBuf>,
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
+    include_global_roots: bool,
 ) -> Vec<PathBuf> {
     let (project_roots, global_roots): (Vec<PathBuf>, Vec<PathBuf>) = default_roots
         .into_iter()
@@ -65,7 +68,9 @@ fn assemble_skill_roots(
     if let Some(dir) = user_skills_dir {
         roots.push(dir.to_path_buf());
     }
-    roots.extend(global_roots);
+    if include_global_roots {
+        roots.extend(global_roots);
+    }
     roots.extend(package_skill_dirs.iter().rev().cloned());
     roots
 }
@@ -174,7 +179,7 @@ fn build_system_prompt_with_breakdown(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use indoc::{formatdoc, indoc};
@@ -185,7 +190,7 @@ mod tests {
 
     use super::{
         SystemPromptInputs, assemble_skill_roots, build_system_prompt_and_refresher,
-        build_system_prompt_with_breakdown, discover_skills,
+        build_system_prompt_with_breakdown, collect_skill_roots,
     };
 
     #[test]
@@ -215,7 +220,7 @@ mod tests {
 
         let pkg_skill_dirs = vec![pkg_a, pkg_b];
 
-        let trusted = discover_skills(
+        let trusted = discover_isolated_skills(
             &workdir,
             TrustDecision::Allowed,
             Some(&user_skills),
@@ -239,7 +244,7 @@ mod tests {
         );
         assert!(trusted.get("project-only").is_some());
 
-        let untrusted = discover_skills(
+        let untrusted = discover_isolated_skills(
             &workdir,
             TrustDecision::Untrusted,
             Some(&user_skills),
@@ -281,6 +286,7 @@ mod tests {
             default_roots,
             Some(&custom_skills),
             &[pkg_skills],
+            true,
         );
         let registry = SkillRegistry::discover(&roots);
 
@@ -320,7 +326,8 @@ mod tests {
         )
         .expect("write prompt override");
 
-        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
+        let trusted_skills =
+            discover_isolated_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         assert!(trusted_skills.get("demo").is_some());
         let (trusted_prompt, trusted_breakdown, refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
@@ -358,7 +365,8 @@ mod tests {
         assert!(!trusted_prompt.contains("Base instructions"));
         assert!(trusted_prompt.contains("- demo: Demo skill"));
 
-        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
+        let untrusted_skills =
+            discover_isolated_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         assert!(untrusted_skills.get("demo").is_none());
         let untrusted_prompt = build_system_prompt_with_breakdown(
             &SystemPromptInputs {
@@ -622,10 +630,20 @@ mod tests {
         .expect("write instructions.md");
     }
 
+    fn discover_isolated_skills(
+        workdir: &Path,
+        trust: TrustDecision,
+        user_skills_dir: Option<&Path>,
+        package_skill_dirs: &[PathBuf],
+    ) -> Arc<SkillRegistry> {
+        let roots = collect_skill_roots(workdir, trust, user_skills_dir, package_skill_dirs, false);
+        Arc::new(SkillRegistry::discover(&roots))
+    }
+
     fn test_prompt_inputs(
-        workdir: &std::path::Path,
-        prompt_dirs: Vec<std::path::PathBuf>,
-        instruction_files: Vec<std::path::PathBuf>,
+        workdir: &Path,
+        prompt_dirs: Vec<PathBuf>,
+        instruction_files: Vec<PathBuf>,
         trust: TrustDecision,
     ) -> SystemPromptInputs {
         SystemPromptInputs {

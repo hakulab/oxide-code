@@ -14,10 +14,10 @@ use ox_acp::{
     SessionHostConfig,
 };
 use ox_core::message::ToolSpec;
-use ox_core::plugin::PluginLifecycleEvent;
+use ox_core::plugin::{PluginLifecycleEvent, PluginManager, PluginManifest};
 use ox_core::session::SessionStore;
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn,
 };
 use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 use ox_daemon::{DaemonAttachMode, DaemonClient, DaemonFrame, DaemonServer, DaemonServerConfig};
@@ -505,7 +505,7 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
         None,
         DetachedPermissionPolicy::Deny,
         true,
-        Some(Duration::from_millis(80)),
+        Some(Duration::from_secs(30)),
         |req, workdir| {
             let wire = Arc::new(ScriptedWire::from_turns([]));
             let agent = AgentTestBuilder::new(&workdir)
@@ -522,20 +522,33 @@ async fn stale_socket_recovery_and_auto_start_idle_shutdown_predicate() {
     let status = client.status().await.expect("status");
     assert!(status.auto_started);
     assert_eq!(status.active_standing_hooks, 1);
+    let disconnected = activity_notify.notified();
+    tokio::pin!(disconnected);
+    disconnected.as_mut().enable();
     client.close_connection().await.expect("close");
     drop(client);
+    tokio::time::timeout(Duration::from_secs(2), disconnected)
+        .await
+        .expect("server should observe client disconnect before pausing time");
 
-    tokio::time::sleep(Duration::from_millis(140)).await;
+    // Switch to virtual time once the server has observed disconnect so the idle timer check is
+    // deterministic and free of wall-clock sleeps.
+    tokio::time::pause();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::task::yield_now().await;
     assert!(
         !server_task.is_finished(),
         "daemon must not idle-exit while active_standing_hooks > 0"
     );
 
-    // Release the standing hook and notify -> daemon exits after idle_timeout (80ms).
+    // Release the standing hook and notify -> daemon exits after idle_timeout (30s).
     standing_hooks.store(0, Ordering::Release);
     activity_notify.notify_waiters();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(31)).await;
 
-    tokio::time::timeout(Duration::from_secs(2), server_task)
+    tokio::time::timeout(Duration::from_secs(5), server_task)
         .await
         .expect("auto-started daemon must idle-exit once all counters are zero")
         .expect("join")
@@ -611,7 +624,15 @@ async fn cross_client_cancel_request_isolation_and_ahead_seq_snapshot_fallback()
     c2.send_notification("$/cancel_request", json!({ "requestId": p1_id }))
         .await
         .expect("send foreign cancel");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Fence through `SessionWorker`'s FIFO `cmd_tx` so the queued `CancelRequest` is guaranteed
+    // to be processed before releasing the gated tool.
+    _ = c2
+        .call(
+            "session/set_mode",
+            json!({ "sessionId": session_id, "modeId": "manual" }),
+        )
+        .await
+        .expect("fence through worker cmd_tx after foreign cancel");
     release.notify_one();
 
     // Client 1's turn completes normally with `end_turn` (not `cancelled`).
@@ -643,16 +664,26 @@ async fn plugin_lifecycle_restart_refreshes_session_commands() {
     let socket_path = dir.path().join("lifecycle.sock");
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
 
+    let mock_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest::new("mock-plugin", "0.1.0"))
+            .connect()
+            .await
+            .expect("connect mock plugin"),
+    );
+    let plugin_for_factory = Arc::clone(&mock_plugin);
     let mut host_cfg = SessionHostConfig::daemon(1024 * 1024);
     host_cfg.plugin_lifecycle_rx = Some(lifecycle_rx);
     let factory = Arc::new(TestSessionFactory {
         workdir: dir.path().to_path_buf(),
-        builder: Arc::new(|req, cwd| {
+        builder: Arc::new(move |req, cwd| {
             let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
-            let agent = AgentTestBuilder::new(cwd)
+            let mut agent = AgentTestBuilder::new(cwd)
                 .wire(wire)
                 .build()
                 .with_permission_handler(req.permission_handler);
+            agent.set_plugins(Some(Arc::new(PluginManager::from_clients(vec![
+                Arc::clone(&plugin_for_factory),
+            ]))));
             Ok(AcpSession::new(agent))
         }),
     });
@@ -697,6 +728,102 @@ async fn plugin_lifecycle_restart_refreshes_session_commands() {
 
     shutdown.cancel();
     join.await.expect("join server").expect("server ok");
+    _ = mock_plugin.shutdown().await;
+}
+
+#[tokio::test]
+async fn list_sessions_filters_by_cwd_and_force_shutdown_aborts_blocked_turn() {
+    let dir = TempDir::new().expect("tempdir");
+    let work_a = dir.path().join("project-a");
+    let work_b = dir.path().join("project-b");
+    std::fs::create_dir_all(&work_a).expect("create work_a");
+    std::fs::create_dir_all(&work_b).expect("create work_b");
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let started_clone = Arc::clone(&started);
+    let release_clone = Arc::clone(&release);
+
+    let (socket_path, _shutdown, _, _, server_task) = spawn_test_daemon(
+        &dir,
+        None,
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, default_dir| {
+            let cwd = req.cwd.unwrap_or(default_dir);
+            let wire = Arc::new(ScriptedWire::from_turns([
+                tool_call_turn("call_block", "wait_tool", json!({})),
+                text_turn("unreachable"),
+            ]));
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(GatedTool {
+                started: Arc::clone(&started_clone),
+                release: Arc::clone(&release_clone),
+                name: "wait_tool",
+                read_only: true,
+            }));
+            let agent = AgentTestBuilder::new(cwd).wire(wire).tools(tools).build();
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut client = connect_ready(&socket_path).await;
+    _ = client.initialize(None).await.expect("init");
+
+    let sa = client
+        .call(
+            "session/new",
+            json!({ "cwd": work_a.display().to_string() }),
+        )
+        .await
+        .expect("session a");
+    let sid_a = sa["sessionId"].as_str().expect("sid_a").to_owned();
+    let sb = client
+        .call(
+            "session/new",
+            json!({ "cwd": work_b.display().to_string() }),
+        )
+        .await
+        .expect("session b");
+    let sid_b = sb["sessionId"].as_str().expect("sid_b").to_owned();
+
+    let all = client.list_sessions(None).await.expect("list all");
+    assert_eq!(all.sessions.len(), 2);
+
+    let only_a = client
+        .list_sessions(Some(work_a.clone()))
+        .await
+        .expect("list work_a");
+    assert_eq!(only_a.sessions.len(), 1);
+    assert_eq!(only_a.sessions[0].session_id, sid_a);
+
+    let only_b = client
+        .list_sessions(Some(work_b.clone()))
+        .await
+        .expect("list work_b");
+    assert_eq!(only_b.sessions.len(), 1);
+    assert_eq!(only_b.sessions[0].session_id, sid_b);
+
+    // Block a turn inside GatedTool (never released) and verify `daemon/shutdown { force: true }`
+    // terminates the server promptly without hanging on the active turn.
+    _ = client
+        .send_request(
+            "session/prompt",
+            json!({ "sessionId": sid_a, "prompt": [{ "type": "text", "text": "block" }] }),
+        )
+        .await
+        .expect("send prompt");
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("tool should start");
+
+    client.shutdown(true).await.expect("force shutdown");
+    tokio::time::timeout(Duration::from_secs(3), server_task)
+        .await
+        .expect("force shutdown must exit promptly")
+        .expect("join")
+        .expect("server ok");
 }
 
 async fn assert_monotonic_turn_completion(client: &mut DaemonClient, expected_text: &str) {

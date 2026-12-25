@@ -105,8 +105,12 @@ impl DaemonConfig {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    #[cfg(feature = "server")]
+    use std::time::Duration;
 
     use indoc::indoc;
+    #[cfg(feature = "server")]
+    use ox_acp::DetachedPermissionPolicy;
 
     use super::{
         DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig,
@@ -149,5 +153,37 @@ mod tests {
 
         let bad: toml::Table = toml::from_str("unknown_key = 1\n").expect("parse");
         assert!(DaemonConfig::from_table(&bad).is_err());
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn to_acp_detached_policy_maps_park_timeout_zero_and_deny() {
+        let default_cfg = DaemonConfig::default();
+        assert_eq!(
+            default_cfg.to_acp_detached_policy(),
+            DetachedPermissionPolicy::ParkWithTimeout(Some(Duration::from_secs(
+                DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS
+            )))
+        );
+
+        let indefinite_park = DaemonConfig {
+            detached_permission_policy: DetachedPermissionPolicyConfig::Park,
+            detached_permission_timeout_secs: 0,
+            ..DaemonConfig::default()
+        };
+        assert_eq!(
+            indefinite_park.to_acp_detached_policy(),
+            DetachedPermissionPolicy::ParkWithTimeout(None)
+        );
+
+        let deny = DaemonConfig {
+            detached_permission_policy: DetachedPermissionPolicyConfig::Deny,
+            detached_permission_timeout_secs: 45,
+            ..DaemonConfig::default()
+        };
+        assert_eq!(
+            deny.to_acp_detached_policy(),
+            DetachedPermissionPolicy::Deny
+        );
     }
 }

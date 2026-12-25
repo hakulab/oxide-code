@@ -2,6 +2,7 @@
 
 mod callback;
 mod plugins;
+mod pooled_plugins;
 mod prompt;
 
 use std::collections::BTreeMap;
@@ -38,11 +39,13 @@ pub(crate) use self::plugins::{
     fold_configured_plugins, is_daemon_global_plugin, merge_inline_plugin_tables,
     resolve_effective_plugins, resolve_effective_plugins_with_ctx, resolve_official_plugin_binary,
     shutdown_plugins, spawn_plugins_and_hooks, spawn_single_plugin,
+    update_plugin_prompt_section_cache,
 };
 use self::plugins::{
     attach_optional_plugins, build_tool_registry, collect_plugin_prompt_sections,
     find_plugin_config, inject_tools_sandbox_config, spawn_plugins_best_effort,
 };
+pub(crate) use self::pooled_plugins::{PooledWorkspacePlugins, SessionPluginLease};
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
@@ -54,8 +57,6 @@ pub(crate) struct WorkspacePlugins {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
     pub(crate) hook_runner: HookRunner,
     pub(crate) clients: Vec<Arc<PluginClient>>,
-    pub(crate) prompt_sections: Vec<PromptSection>,
-    pub(crate) attachment_resolver: Option<Arc<AttachmentResolver>>,
 }
 
 pub(crate) struct AssembledAgent {
@@ -91,6 +92,7 @@ pub(crate) struct BuildAgentInputs<'a> {
     pub(crate) skills: Arc<SkillRegistry>,
     pub(crate) plugins: &'a WorkspacePlugins,
     pub(crate) prompt_sections: Vec<PromptSection>,
+    pub(crate) attachment_resolver: Option<Arc<AttachmentResolver>>,
 }
 
 pub(crate) struct PreparedWorkspacePlugins {
@@ -155,16 +157,16 @@ pub(crate) struct AcpSessionPluginRefresherInputs {
     pub(crate) workdir: PathBuf,
     pub(crate) trust: TrustDecision,
     pub(crate) skills: Arc<SkillRegistry>,
-    pub(crate) profiles: Arc<std::collections::BTreeMap<String, ox_core::config::AgentProfile>>,
-    pub(crate) session_mode: Arc<std::sync::RwLock<ox_core::permissions::SessionMode>>,
+    pub(crate) profiles: Arc<BTreeMap<String, ox_core::config::AgentProfile>>,
+    pub(crate) session_mode: Arc<std::sync::RwLock<SessionMode>>,
     pub(crate) permission_handler: Arc<dyn PermissionHandler>,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) team: Option<Arc<TeamHandle>>,
-    pub(crate) session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
+    pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) host_callbacks: SessionCallbackSet,
     pub(crate) clients: Vec<Arc<PluginClient>>,
-    pub(crate) cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
+    pub(crate) cached_sections: BTreeMap<String, Vec<PromptSection>>,
     pub(crate) session_overlay: SessionToolOverlay,
     pub(crate) explicit_system: Option<String>,
 }
@@ -174,16 +176,16 @@ pub(crate) struct AcpSessionPluginRefresher {
     workdir: PathBuf,
     trust: TrustDecision,
     skills: Arc<SkillRegistry>,
-    profiles: Arc<std::collections::BTreeMap<String, ox_core::config::AgentProfile>>,
-    session_mode: Arc<std::sync::RwLock<ox_core::permissions::SessionMode>>,
+    profiles: Arc<BTreeMap<String, ox_core::config::AgentProfile>>,
+    session_mode: Arc<std::sync::RwLock<SessionMode>>,
     permission_handler: Arc<dyn PermissionHandler>,
     model_resolver: Arc<dyn ModelResolver>,
     mailbox: Option<Arc<AgentMailbox>>,
     team: Option<Arc<TeamHandle>>,
-    session_store: Option<Arc<std::sync::Mutex<ox_core::session::SessionStore>>>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
     host_callbacks: SessionCallbackSet,
     clients: Vec<Arc<PluginClient>>,
-    cached_sections: std::collections::HashMap<String, Vec<PromptSection>>,
+    cached_sections: BTreeMap<String, Vec<PromptSection>>,
     session_overlay: SessionToolOverlay,
     extension_hooks: Vec<ox_core::hooks::HookConfig>,
     instruction_files: Vec<PathBuf>,
@@ -200,93 +202,140 @@ impl AcpSessionPluginRefresher {
         plugin_name: &str,
         refreshed_prompt_sections: Option<Vec<PromptSection>>,
     ) {
-        if let Some(sections) = refreshed_prompt_sections {
-            self.cached_sections
-                .insert(plugin_name.to_owned(), sections);
-        } else if let Some(client) = self
-            .clients
-            .iter()
-            .find(|client| client.manifest().name == plugin_name)
-            && !client
-                .negotiated_protocol()
-                .capabilities
-                .dynamic_prompt_sections
-        {
-            self.cached_sections.insert(
-                plugin_name.to_owned(),
-                client.manifest().prompt_sections.clone(),
-            );
-        }
-
-        let prompt_sections: Vec<PromptSection> = self
-            .clients
-            .iter()
-            .flat_map(|client| {
-                self.cached_sections
-                    .get(&client.manifest().name)
-                    .cloned()
-                    .unwrap_or_else(|| client.manifest().prompt_sections.clone())
-            })
-            .collect();
-
-        let hook_runner =
-            HookRunner::new(self.extension_hooks.clone()).with_plugins(self.clients.clone());
-        let live_wire = Arc::clone(agent.wire());
-        let (tools, spawner) = build_tool_registry_with_overlay(
+        let prompt_sections = update_plugin_prompt_section_cache(
+            &mut self.cached_sections,
             &self.clients,
-            &self.skills,
-            self.active_profile.as_ref(),
-            Some(&self.session_overlay),
-            SubagentWiring {
-                wire: &live_wire,
-                wire_model: &agent.config().model,
-                max_turns: agent.config().max_turns,
-                max_stop_blocks: agent.config().max_stop_blocks,
-                trusted: Some(self.trust == TrustDecision::Allowed),
-                hooks: &hook_runner,
-                model_resolver: Arc::clone(&self.model_resolver),
-                profiles: Arc::clone(&self.profiles),
-                permission_handler: Some(Arc::clone(&self.permission_handler)),
-                session_mode: Some(Arc::clone(&self.session_mode)),
-                mailbox: self.mailbox.clone(),
-                session_store: self.session_store.clone(),
-                team: self.team.clone(),
-            },
+            plugin_name,
+            refreshed_prompt_sections,
         );
-        self.host_callbacks
-            .set_tools_for_session(&self.session_id, &hook_runner, &tools, &spawner);
-
-        let (system, system_breakdown, system_refresher) =
-            build_system_prompt_and_refresher(SystemPromptInputs {
-                workdir: self.workdir.clone(),
-                trust: self.trust,
-                model: Some(agent.config().model.clone()),
-                instruction_files: self.instruction_files.clone(),
-                explicit_system: self.explicit_system.clone().or_else(|| {
-                    self.active_profile
-                        .as_ref()
-                        .and_then(|profile| profile.system_prompt.clone())
-                }),
-                skills: Arc::clone(&self.skills),
-                plugin_sections: prompt_sections,
-                prompt_dirs: self.prompt_dirs.clone(),
-            });
-
+        let session_id = self.session_id.clone();
+        let host_callbacks = self.host_callbacks.clone();
         let catalog_model = agent
             .attachment_resolver()
             .map(|resolver| resolver.model().clone());
-        let attachment_resolver =
-            build_attachment_resolver(self.attachments.clone(), catalog_model, &self.clients);
-
-        agent.set_tools(tools);
-        agent.set_hooks(hook_runner);
-        agent.set_plugins(
-            (!self.clients.is_empty())
-                .then(|| Arc::new(PluginManager::from_clients(self.clients.clone()))),
+        rewire_agent_plugins(
+            agent,
+            RewireAgentPluginsInputs {
+                workdir: self.workdir.clone(),
+                trust: self.trust,
+                command_hooks: self.extension_hooks.clone(),
+                clients: &self.clients,
+                skills: &self.skills,
+                profiles: Arc::clone(&self.profiles),
+                active_profile: self.active_profile.as_ref(),
+                session_overlay: Some(&self.session_overlay),
+                model_resolver: Arc::clone(&self.model_resolver),
+                permission_handler: Some(Arc::clone(&self.permission_handler)),
+                session_mode: Arc::clone(&self.session_mode),
+                mailbox: self.mailbox.clone(),
+                session_store: self.session_store.clone(),
+                team: self.team.clone(),
+                prompt_sections,
+                instruction_files: self.instruction_files.clone(),
+                explicit_system: self.explicit_system.clone(),
+                prompt_dirs: self.prompt_dirs.clone(),
+                attachments: self.attachments.clone(),
+                catalog_model,
+            },
+            |hook_runner, tools, spawner, _live_wire, _model_resolver| {
+                host_callbacks.set_tools_for_session(&session_id, hook_runner, tools, spawner);
+            },
         );
-        agent.set_attachment_resolver(attachment_resolver);
-        agent.set_system_prompt(system, system_breakdown, Some(system_refresher));
     }
+}
+
+struct RewireAgentPluginsInputs<'a> {
+    workdir: PathBuf,
+    trust: TrustDecision,
+    command_hooks: Vec<ox_core::hooks::HookConfig>,
+    clients: &'a [Arc<PluginClient>],
+    skills: &'a Arc<SkillRegistry>,
+    profiles: Arc<BTreeMap<String, ox_core::config::AgentProfile>>,
+    active_profile: Option<&'a ox_core::config::AgentProfile>,
+    session_overlay: Option<&'a SessionToolOverlay>,
+    model_resolver: Arc<dyn ModelResolver>,
+    permission_handler: Option<Arc<dyn PermissionHandler>>,
+    session_mode: Arc<std::sync::RwLock<SessionMode>>,
+    mailbox: Option<Arc<AgentMailbox>>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
+    team: Option<Arc<TeamHandle>>,
+    prompt_sections: Vec<PromptSection>,
+    instruction_files: Vec<PathBuf>,
+    explicit_system: Option<String>,
+    prompt_dirs: Vec<PathBuf>,
+    attachments: ox_core::config::AttachmentsConfig,
+    catalog_model: Option<ox_core::catalog::CatalogModel>,
+}
+
+fn rewire_agent_plugins(
+    agent: &mut Agent,
+    inputs: RewireAgentPluginsInputs<'_>,
+    update_callbacks: impl FnOnce(
+        &HookRunner,
+        &Arc<ToolRegistry>,
+        &AgentSpawner,
+        Arc<dyn Wire>,
+        Arc<dyn ModelResolver>,
+    ),
+) {
+    let hook_runner = HookRunner::new(inputs.command_hooks).with_plugins(inputs.clients.to_vec());
+    let live_wire = Arc::clone(agent.wire());
+    let (tools, spawner) = build_tool_registry_with_overlay(
+        inputs.clients,
+        inputs.skills,
+        inputs.active_profile,
+        inputs.session_overlay,
+        SubagentWiring {
+            wire: &live_wire,
+            wire_model: &agent.config().model,
+            max_turns: agent.config().max_turns,
+            max_stop_blocks: agent.config().max_stop_blocks,
+            trusted: Some(inputs.trust == TrustDecision::Allowed),
+            hooks: &hook_runner,
+            model_resolver: Arc::clone(&inputs.model_resolver),
+            profiles: inputs.profiles,
+            permission_handler: inputs.permission_handler,
+            session_mode: Some(inputs.session_mode),
+            mailbox: inputs.mailbox,
+            session_store: inputs.session_store,
+            team: inputs.team,
+        },
+    );
+    update_callbacks(
+        &hook_runner,
+        &tools,
+        &spawner,
+        live_wire,
+        inputs.model_resolver,
+    );
+
+    let (system, system_breakdown, system_refresher) =
+        build_system_prompt_and_refresher(SystemPromptInputs {
+            workdir: inputs.workdir,
+            trust: inputs.trust,
+            model: Some(agent.config().model.clone()),
+            instruction_files: inputs.instruction_files,
+            explicit_system: inputs.explicit_system.or_else(|| {
+                inputs
+                    .active_profile
+                    .and_then(|profile| profile.system_prompt.clone())
+            }),
+            skills: Arc::clone(inputs.skills),
+            plugin_sections: inputs.prompt_sections,
+            prompt_dirs: inputs.prompt_dirs,
+        });
+
+    let attachment_resolver =
+        build_attachment_resolver(inputs.attachments, inputs.catalog_model, inputs.clients);
+
+    agent.set_tools(tools);
+    agent.set_hooks(hook_runner);
+    agent.set_plugins(
+        (!inputs.clients.is_empty())
+            .then(|| Arc::new(PluginManager::from_clients(inputs.clients.to_vec()))),
+    );
+    agent.set_attachment_resolver(attachment_resolver);
+    agent.set_system_prompt(system, system_breakdown, Some(system_refresher));
 }
 
 pub(crate) struct PluginApplyInputs<'a> {
@@ -300,10 +349,11 @@ pub(crate) struct PluginApplyInputs<'a> {
     pub(crate) team: Option<Arc<TeamHandle>>,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct ResolveWorkspaceOptions {
     pub(crate) interactive: bool,
     pub(crate) clear_reasoning_effort: bool,
+    pub(crate) bundled_package_dirs: Option<Vec<PathBuf>>,
 }
 
 pub(crate) struct WorkspaceRuntime {
@@ -314,10 +364,20 @@ pub(crate) struct WorkspaceRuntime {
 }
 
 impl WorkspaceExtensions {
-    fn resolve_plugins(&mut self, workdir: &Path, trust: TrustDecision) -> Result<()> {
-        self.plugins = resolve_effective_plugins(&self.plugins, workdir, trust);
+    pub(crate) fn resolve_plugins_for_workdir(
+        &self,
+        workdir: &Path,
+        trust: TrustDecision,
+    ) -> Result<Vec<PluginConfig>> {
+        let mut resolved = resolve_effective_plugins(&self.configured_plugins, workdir, trust);
         let ox_bin = std::env::current_exe().ok();
-        inject_tools_sandbox_config(&mut self.plugins, &self.sandbox, workdir, ox_bin.as_deref())
+        inject_tools_sandbox_config(&mut resolved, &self.sandbox, workdir, ox_bin.as_deref())?;
+        Ok(resolved)
+    }
+
+    fn resolve_plugins(&mut self, workdir: &Path, trust: TrustDecision) -> Result<()> {
+        self.plugins = self.resolve_plugins_for_workdir(workdir, trust)?;
+        Ok(())
     }
 }
 
@@ -335,6 +395,7 @@ impl WorkspaceRuntime {
             lookup.reasoning_effort_arg = None;
         }
         lookup.default_config_path = default_config_path;
+        lookup.bundled_package_dirs = options.bundled_package_dirs;
         let mut runtime = resolve_provider(lookup).await?;
         runtime.extensions.resolve_plugins(&workdir, trust)?;
         let wire = build_wire(runtime.model.provider.clone())?;
@@ -368,19 +429,10 @@ impl WorkspaceRuntime {
         })
         .await?;
         host_callback.set_trusted(Some(self.trust == TrustDecision::Allowed));
-        let prompt_sections =
-            collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
-        let attachment_resolver = build_attachment_resolver(
-            self.runtime.extensions.attachments.clone(),
-            self.runtime.model.catalog_model.clone(),
-            &clients,
-        );
         Ok(WorkspacePlugins {
             host_callback,
             hook_runner,
             clients,
-            prompt_sections,
-            attachment_resolver,
         })
     }
 
@@ -406,17 +458,10 @@ impl WorkspaceRuntime {
         host_callback.set_trusted(Some(self.trust == TrustDecision::Allowed));
         let hook_runner = HookRunner::new(self.runtime.extensions.hooks.clone());
         host_callback.set_hooks(hook_runner.clone());
-        let attachment_resolver = build_attachment_resolver(
-            self.runtime.extensions.attachments.clone(),
-            self.runtime.model.catalog_model.clone(),
-            &[],
-        );
         WorkspacePlugins {
             host_callback,
             hook_runner,
             clients: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_resolver,
         }
     }
 
@@ -459,7 +504,14 @@ impl WorkspaceRuntime {
                 return Err(err);
             }
         };
-        Ok(self.assemble_agent_with_plugins(inputs, plugins, resolved.noninteractive_mode()))
+        let prompt_sections =
+            collect_plugin_prompt_sections(&plugins.clients, &self.workdir, self.trust).await;
+        Ok(self.assemble_agent_with_plugins(
+            inputs,
+            plugins,
+            prompt_sections,
+            resolved.noninteractive_mode(),
+        ))
     }
 
     pub(crate) fn assemble_agent_without_plugins(
@@ -469,13 +521,14 @@ impl WorkspaceRuntime {
     ) -> AssembledAgent {
         let channels = std::mem::take(&mut inputs.channels);
         let plugins = self.empty_plugins(channels, inputs.model_resolver.clone());
-        self.assemble_agent_with_plugins(inputs, plugins, mode)
+        self.assemble_agent_with_plugins(inputs, plugins, Vec::new(), mode)
     }
 
     fn assemble_agent_with_plugins(
         &self,
         mut inputs: AssembleAgentInputs,
         plugins: WorkspacePlugins,
+        prompt_sections: Vec<PromptSection>,
         mode: SessionMode,
     ) -> AssembledAgent {
         inputs.agent_cfg.session_mode = mode;
@@ -530,6 +583,11 @@ impl WorkspaceRuntime {
         plugins.host_callback.set_base_spawner(spawner);
         plugins.host_callback.set_team(team.clone());
 
+        let attachment_resolver = build_attachment_resolver(
+            self.runtime.extensions.attachments.clone(),
+            self.runtime.model.catalog_model.clone(),
+            &plugins.clients,
+        );
         let mut agent = self.build_agent(BuildAgentInputs {
             workdir: self.workdir.clone(),
             trust: self.trust,
@@ -537,7 +595,8 @@ impl WorkspaceRuntime {
             tools,
             skills: inputs.skills,
             plugins: &plugins,
-            prompt_sections: plugins.prompt_sections.clone(),
+            prompt_sections,
+            attachment_resolver,
         });
         agent = agent
             .with_shared_session_id(plugins.host_callback.session_id_handle())
@@ -639,16 +698,7 @@ impl WorkspaceRuntime {
             reloaded_hooks,
             ..
         } = prepared;
-        let prompt_sections = clients
-            .iter()
-            .flat_map(|client| {
-                plugin_prompt_sections
-                    .get(&client.manifest().name)
-                    .into_iter()
-                    .flatten()
-                    .cloned()
-            })
-            .collect();
+        let prompt_sections = flatten_plugin_prompt_sections(&clients, &plugin_prompt_sections);
         if let Some(hooks) = reloaded_hooks {
             agent.set_hooks(HookRunner::new(hooks));
         }
@@ -663,67 +713,10 @@ impl WorkspaceRuntime {
         prompt_sections: Vec<PromptSection>,
         inputs: PluginApplyInputs<'_>,
     ) {
-        let hook_runner =
-            HookRunner::new(agent.hooks().command_hooks().to_vec()).with_plugins(clients.to_vec());
-
-        let live_wire = Arc::clone(agent.wire());
-        let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = inputs.model_resolver.unwrap_or_else(|| {
             self.runtime
                 .build_model_resolver_for_agent(agent, &self.wire)
         });
-        let (tools, spawner) = build_tool_registry(
-            clients,
-            inputs.skills,
-            self.runtime.active_profile(),
-            SubagentWiring {
-                wire: &live_wire,
-                wire_model: &agent.config().model,
-                max_turns: agent.config().max_turns,
-                max_stop_blocks: agent.config().max_stop_blocks,
-                trusted: Some(self.trust == TrustDecision::Allowed),
-                hooks: &hook_runner,
-                model_resolver: Arc::clone(&model_resolver),
-                profiles,
-                permission_handler: inputs.permission_handler,
-                session_mode: Some(inputs.host_callback.session_mode_handle()),
-                mailbox: inputs.mailbox,
-                session_store: inputs.session_store,
-                team: inputs.team.clone(),
-            },
-        );
-        inputs
-            .host_callback
-            .update_reloaded_runtime(ReloadedRuntimeUpdate {
-                hooks: hook_runner.clone(),
-                tools: Arc::clone(&tools),
-                base_spawner: spawner,
-                team: inputs.team,
-                trusted: Some(self.trust == TrustDecision::Allowed),
-                wire: live_wire,
-                model: agent.config().model.clone(),
-                model_resolver: Some(model_resolver),
-            });
-
-        let (system, system_breakdown, system_refresher) =
-            build_system_prompt_and_refresher(SystemPromptInputs {
-                workdir: self.workdir.clone(),
-                trust: self.trust,
-                model: Some(agent.config().model.clone()),
-                instruction_files: self.runtime.extensions.instruction_files.clone(),
-                explicit_system: inputs
-                    .explicit_system
-                    .or_else(|| {
-                        self.runtime
-                            .active_profile()
-                            .and_then(|profile| profile.system_prompt.as_deref())
-                    })
-                    .map(str::to_owned),
-                skills: Arc::clone(inputs.skills),
-                plugin_sections: prompt_sections,
-                prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
-            });
-
         let catalog_model = agent
             .attachment_resolver()
             .map(|resolver| resolver.model().clone())
@@ -734,19 +727,47 @@ impl WorkspaceRuntime {
                     .get(&agent.config().model)
                     .cloned()
             });
-        let attachment_resolver = build_attachment_resolver(
-            self.runtime.extensions.attachments.clone(),
-            catalog_model,
-            clients,
+        let host_callback = inputs.host_callback;
+        let team_for_cb = inputs.team.clone();
+        let trusted = Some(self.trust == TrustDecision::Allowed);
+        let model_name = agent.config().model.clone();
+        rewire_agent_plugins(
+            agent,
+            RewireAgentPluginsInputs {
+                workdir: self.workdir.clone(),
+                trust: self.trust,
+                command_hooks: agent.hooks().command_hooks().to_vec(),
+                clients,
+                skills: inputs.skills,
+                profiles: Arc::new(self.runtime.subagent.profiles.clone()),
+                active_profile: self.runtime.active_profile(),
+                session_overlay: None,
+                model_resolver,
+                permission_handler: inputs.permission_handler,
+                session_mode: host_callback.session_mode_handle(),
+                mailbox: inputs.mailbox,
+                session_store: inputs.session_store,
+                team: inputs.team,
+                prompt_sections,
+                instruction_files: self.runtime.extensions.instruction_files.clone(),
+                explicit_system: inputs.explicit_system.map(str::to_owned),
+                prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
+                attachments: self.runtime.extensions.attachments.clone(),
+                catalog_model,
+            },
+            |hook_runner, tools, spawner, live_wire, model_resolver| {
+                host_callback.update_reloaded_runtime(ReloadedRuntimeUpdate {
+                    hooks: hook_runner.clone(),
+                    tools: Arc::clone(tools),
+                    base_spawner: spawner.clone(),
+                    team: team_for_cb,
+                    trusted,
+                    wire: live_wire,
+                    model: model_name,
+                    model_resolver: Some(model_resolver),
+                });
+            },
         );
-
-        agent.set_tools(tools);
-        agent.set_hooks(hook_runner);
-        agent.set_plugins(
-            (!clients.is_empty()).then(|| Arc::new(PluginManager::from_clients(clients.to_vec()))),
-        );
-        agent.set_attachment_resolver(attachment_resolver);
-        agent.set_system_prompt(system, system_breakdown, Some(system_refresher));
     }
 
     /// Creates a self-contained refresher that rebuilds tools, hooks, prompt sections, and
@@ -789,6 +810,7 @@ impl WorkspaceRuntime {
             skills,
             plugins,
             prompt_sections,
+            attachment_resolver,
         } = inputs;
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
@@ -816,7 +838,7 @@ impl WorkspaceRuntime {
             .with_system_refresher(system_refresher),
             &plugins.clients,
         );
-        if let Some(resolver) = plugins.attachment_resolver.clone() {
+        if let Some(resolver) = attachment_resolver {
             agent = agent.with_attachment_resolver(resolver);
         }
         agent
@@ -908,7 +930,7 @@ fn resolve_workspace_trust_in_store(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, HashMap};
+    use std::collections::BTreeMap;
     use std::sync::{Arc, RwLock};
 
     use async_trait::async_trait;
@@ -1195,7 +1217,7 @@ mod tests {
             .expect("lock session id") = Some("s-active".to_owned());
 
         let (dyn_client, static_client) = connect_refresher_test_plugins(dir).await;
-        let cached_sections = HashMap::from([
+        let cached_sections = BTreeMap::from([
             (
                 "dyn".to_owned(),
                 vec![PromptSection::new("dyn", "cached dynamic v1")],

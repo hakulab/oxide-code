@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
-use indoc::formatdoc;
+use indoc::{formatdoc, indoc};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -618,6 +618,87 @@ async fn acp_dynamic_prompt_sections_and_session_lifecycle_hooks() {
             .iter()
             .any(|e| e["event"] == "SessionEnd" && e["session_id"] == session_id),
         "expected SessionEnd with session_id={session_id}: {entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn acp_standalone_computes_per_cwd_sandbox_for_session_new() {
+    ensure_tools_plugin_built();
+    let server = MockServer::start().await;
+    let tmp = TempDir::new().expect("create temp dir");
+    let startup_dir = tmp.path().join("startup");
+    let session_dir = tmp.path().join("other-session");
+    let session_hooks_dir = session_dir.join(".git").join("hooks");
+    std::fs::create_dir_all(&startup_dir).expect("create startup dir");
+    std::fs::create_dir_all(&session_hooks_dir).expect("create session .git/hooks dir");
+    let canonical_session_dir =
+        std::fs::canonicalize(&session_dir).expect("canonicalize session dir");
+    let target_file = canonical_session_dir.join("created.txt");
+    let protected_hook_file = canonical_session_dir
+        .join(".git")
+        .join("hooks")
+        .join("pre-commit");
+
+    let extra_toml = indoc! {"
+        [sandbox]
+        enabled = true
+        enforce_file_tools = true
+    "};
+    let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), extra_toml);
+
+    let turn = Arc::new(AtomicUsize::new(0));
+    let turn_clone = Arc::clone(&turn);
+    let target_str = target_file.display().to_string();
+    let hook_str = protected_hook_file.display().to_string();
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            move |_req: &Request| match turn_clone.fetch_add(1, Ordering::SeqCst) {
+                0 => sse_response(anthropic_tool_call_sse(
+                    "call_write_session",
+                    "write",
+                    &json!({ "path": target_str, "content": "in-session" }),
+                    10,
+                )),
+                1 => sse_response(anthropic_tool_call_sse(
+                    "call_write_protected",
+                    "write",
+                    &json!({ "path": hook_str, "content": "escape" }),
+                    10,
+                )),
+                _ => sse_response(anthropic_text_sse("done")),
+            },
+        )
+        .mount(&server)
+        .await;
+
+    let extra_args = [OsString::from("--mode"), OsString::from("yolo")];
+    let mut child =
+        spawn_acp_child_with_args(&config, &startup_dir, tmp.path(), false, &extra_args);
+    let mut stdin = child.stdin.take().expect("child stdin");
+    let stdout = child.stdout.take().expect("child stdout");
+    let mut lines = BufReader::new(stdout).lines();
+
+    let session_id = init_acp_session(&mut stdin, &mut lines, &canonical_session_dir, None).await;
+    send_acp_prompt(&mut stdin, 3, &session_id, "write files").await;
+
+    let prompt_resp = loop {
+        let msg = read_json(&mut lines).await;
+        if msg.get("id") == Some(&json!(3)) {
+            break msg;
+        }
+    };
+    assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
+
+    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+
+    assert_eq!(
+        std::fs::read_to_string(&target_file).expect("session cwd write must succeed"),
+        "in-session"
+    );
+    assert!(
+        !protected_hook_file.exists(),
+        "writing to session_dir/.git/hooks must be blocked by per-cwd sandbox"
     );
 }
 
