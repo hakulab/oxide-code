@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar;
 use crate::app::{FullscreenNotice, TopScrollState};
@@ -64,23 +64,24 @@ fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -
 
     let mut col = 0usize;
     let mut start_col = None;
-    let mut visible_width = 0usize;
     let mut visible = String::new();
-    for ch in value.chars() {
-        let ch_width = ch.width().unwrap_or(0);
+    for grapheme in Span::raw(value).styled_graphemes(Style::default()) {
+        let sym = grapheme.symbol;
+        let sym_width = sym.width();
         if start_col.is_none() {
             if col < scroll_x {
-                col += ch_width;
+                col += sym_width;
                 continue;
             }
             start_col = Some(col);
         }
-        if visible_width + ch_width > max_width {
+        let prev_len = visible.len();
+        visible.push_str(sym);
+        if visible.width() > max_width {
+            visible.truncate(prev_len);
             break;
         }
-        visible.push(ch);
-        visible_width += ch_width;
-        col += ch_width;
+        col += sym_width;
     }
 
     let rel_cursor = start_col.map_or(0, |origin| cursor_col.saturating_sub(origin));

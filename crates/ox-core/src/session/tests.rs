@@ -3239,3 +3239,206 @@ fn add_session_cost_micros_accumulates_and_errors_for_missing_session() {
         .expect_err("reject missing session");
     assert!(matches!(err, SessionError::NotFound { id } if id == "s-missing"));
 }
+
+#[test]
+fn archive_state_inherits_to_descendants_and_blocks_child_unarchive() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("root", "Root", TEST_MODEL, "/work")
+        .expect("create root");
+    store
+        .create_child_session("child", "Child", TEST_MODEL, "/work", "root")
+        .expect("create child");
+    store
+        .create_child_session("grandchild", "Grandchild", TEST_MODEL, "/work", "child")
+        .expect("create grandchild");
+    store
+        .create_session("other", "Other", TEST_MODEL, "/work")
+        .expect("create other");
+
+    store.archive_session("root").expect("archive root");
+
+    let active_ids: Vec<String> = store
+        .list_sessions(SessionArchiveFilter::Active)
+        .expect("list active")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(active_ids, vec!["other"]);
+
+    let mut archived_ids: Vec<String> = store
+        .list_session_summaries(SessionArchiveFilter::Archived)
+        .expect("list archived summaries")
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    archived_ids.sort();
+    assert_eq!(archived_ids, vec!["child", "grandchild", "root"]);
+
+    let page = store
+        .list_sessions_page(Some("/work"), None, 10, SessionArchiveFilter::Active)
+        .expect("list active page");
+    assert_eq!(
+        page.sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["other"]
+    );
+
+    assert_eq!(store.archived_ancestor_id("root").unwrap(), None);
+    assert_eq!(
+        store.archived_ancestor_id("child").unwrap().as_deref(),
+        Some("root")
+    );
+    assert_eq!(
+        store.archived_ancestor_id("grandchild").unwrap().as_deref(),
+        Some("root")
+    );
+    assert_eq!(store.archived_ancestor_id("other").unwrap(), None);
+    assert_eq!(store.archived_ancestor_id("missing").unwrap(), None);
+
+    let err = store
+        .unarchive_session("grandchild")
+        .expect_err("cannot unarchive descendant while ancestor is archived");
+    assert!(matches!(
+        err,
+        SessionError::ArchivedAncestor { ref id, ref ancestor_id }
+            if id == "grandchild" && ancestor_id == "root"
+    ));
+
+    let prune = store
+        .prune_sessions_at(
+            &PrunePolicy {
+                archived_only: true,
+                dry_run: true,
+                ..PrunePolicy::default()
+            },
+            i64::MAX,
+        )
+        .expect("dry-run archived prune");
+    assert!(prune.pruned_sessions.iter().all(|s| s.effectively_archived));
+    let mut pruned_ids: Vec<String> = prune.pruned_sessions.into_iter().map(|s| s.id).collect();
+    pruned_ids.sort();
+    assert_eq!(pruned_ids, vec!["child", "grandchild", "root"]);
+
+    store.unarchive_session("root").expect("unarchive root");
+    assert_eq!(store.archived_ancestor_id("grandchild").unwrap(), None);
+    assert_eq!(
+        store
+            .list_sessions(SessionArchiveFilter::Active)
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+#[test]
+fn append_message_and_turn_preserve_archived_state_under_archived_ancestor() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("root", "Root", TEST_MODEL, "/work")
+        .expect("create root");
+    store
+        .create_child_session("child", "Child", TEST_MODEL, "/work", "root")
+        .expect("create child");
+    store.archive_session("child").expect("archive child");
+    store.archive_session("root").expect("archive root");
+
+    store
+        .append_message("child", &Message::user("first"))
+        .expect("append message under archived ancestor");
+    assert!(
+        store
+            .get_session("child")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some(),
+        "append_message must not clear child archived_at while ancestor is archived"
+    );
+    assert!(
+        store
+            .get_session("root")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some(),
+        "append_message on child must not unarchive ancestor"
+    );
+
+    let turn = vec![Message::user("first"), Message::assistant("reply")];
+    store
+        .append_turn_messages("child", &turn, 1, false)
+        .expect("append turn under archived ancestor");
+    assert!(
+        store
+            .get_session("child")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_some(),
+        "append_turn_messages must not clear child archived_at while ancestor is archived"
+    );
+
+    // Once the ancestor is unarchived, appending to a directly archived child unarchives it.
+    store.unarchive_session("root").expect("unarchive root");
+    store
+        .append_message("child", &Message::user("after root unarchived"))
+        .expect("append message after root unarchived");
+    assert_eq!(
+        store.get_session("child").unwrap().unwrap().archived_at,
+        None
+    );
+}
+
+#[test]
+fn list_root_sessions_page_filters_before_limit_and_paginates_roots_only() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    for (ts, id) in [(1_000, "root-1"), (2_000, "root-2"), (3_000, "root-3")] {
+        store
+            .create_session(id, id, TEST_MODEL, "/work")
+            .expect("create root");
+        store.set_updated_at(id, ts).expect("set root timestamp");
+    }
+    for idx in 1..=5 {
+        let child_id = format!("child-{idx}");
+        store
+            .create_child_session(&child_id, &child_id, TEST_MODEL, "/work", "root-1")
+            .expect("create child");
+        store
+            .set_updated_at(&child_id, 10_000 + idx * 100)
+            .expect("set child timestamp");
+    }
+
+    let page1 = store
+        .list_root_sessions_page(Some("/work"), None, 2, SessionArchiveFilter::Active)
+        .expect("first root page");
+    assert_eq!(
+        page1
+            .sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["root-3", "root-2"]
+    );
+    let cursor = page1.next_cursor.expect("expected next cursor");
+
+    let page2 = store
+        .list_root_sessions_page(
+            Some("/work"),
+            Some(&cursor),
+            2,
+            SessionArchiveFilter::Active,
+        )
+        .expect("second root page");
+    assert_eq!(
+        page2
+            .sessions
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["root-1"]
+    );
+    assert_eq!(page2.next_cursor, None);
+}

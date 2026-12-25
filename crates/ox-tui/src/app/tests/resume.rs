@@ -730,3 +730,137 @@ fn resume_picker_archives_unarchives_and_cycles_archive_filter() {
     assert!(!is_archived("s-old"));
     assert_eq!(visible_ids(&app), Vec::<String>::new());
 }
+
+#[test]
+fn resume_picker_enforces_inherited_archive_guards_and_refreshes_recent_on_close() {
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-parent")
+            .title("Parent Session")
+            .working_dir("/repo/ox"),
+        SessionSeed::new("s-other")
+            .title("Other Root")
+            .working_dir("/repo/ox"),
+    ]);
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_child_session(
+                "s-child",
+                "Child Session",
+                TEST_MODEL,
+                "/repo/ox",
+                "s-parent",
+            )
+            .unwrap();
+        guard.set_updated_at("s-parent", 1_000).unwrap();
+        guard.set_updated_at("s-child", 2_000).unwrap();
+        guard.set_updated_at("s-other", 3_000).unwrap();
+    }
+    app = app.with_cwd("/repo/ox").with_session_id("s-child");
+
+    // Archiving an ancestor of the active session is blocked.
+    open_resume_picker(&mut app);
+    type_text(&mut app, "s-parent");
+    app.handle_key(ctrl('a'));
+    assert_eq!(
+        resume_state(&app).notice,
+        Some(crate::app::LocalNotice::new(
+            crate::notices::NoticeSeverity::Warn,
+            "Cannot archive an ancestor of the active session.",
+        ))
+    );
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .get_session("s-parent")
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none()
+    );
+
+    // Switch active session to s-other so s-parent can be archived.
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Esc));
+    app = app.with_session_id("s-other");
+
+    open_resume_picker(&mut app);
+    type_text(&mut app, "s-parent");
+    app.handle_key(ctrl('a'));
+
+    // Clear query and switch to Archived filter: both parent and child are archived, and
+    // unarchiving the child while its parent is archived warns without mutating state.
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::BackTab));
+    type_text(&mut app, "s-child");
+    let archived_rows = resume_state(&app).visible_rows(app.cwd());
+    assert!(archived_rows.iter().all(|row| matches!(
+        row,
+        ResumeRow::Session {
+            is_archived: true,
+            ..
+        }
+    )));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(ctrl('a'));
+    assert_eq!(
+        resume_state(&app).notice,
+        Some(crate::app::LocalNotice::new(
+            crate::notices::NoticeSeverity::Warn,
+            crate::app::ARCHIVED_ANCESTOR_UNARCHIVE_WARN,
+        ))
+    );
+
+    // Closing /resume refreshes recent_sessions so archived s-parent is removed.
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.recent_sessions(), []);
+
+    // /unarchive on a session whose ancestor is archived emits a warning notice.
+    app = app.with_session_id("s-child");
+    type_text(&mut app, "/unarchive");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let notice = app
+        .notices()
+        .primary()
+        .expect("expected archived-ancestor warning");
+    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert_eq!(notice.message, crate::app::ARCHIVED_ANCESTOR_UNARCHIVE_WARN);
+}
+
+#[test]
+fn recent_sessions_excludes_child_and_fork_sessions_so_roots_are_not_crowded_out() {
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("root-1")
+            .title("Root 1")
+            .working_dir("/repo/ox"),
+        SessionSeed::new("root-2")
+            .title("Root 2")
+            .working_dir("/repo/ox"),
+        SessionSeed::new("root-3")
+            .title("Root 3")
+            .working_dir("/repo/ox"),
+    ]);
+    {
+        let guard = store.lock().unwrap();
+        guard.set_updated_at("root-1", 1_000).unwrap();
+        guard.set_updated_at("root-2", 2_000).unwrap();
+        guard.set_updated_at("root-3", 3_000).unwrap();
+        for idx in 1..=5 {
+            let child_id = format!("child-{idx}");
+            guard
+                .create_child_session(&child_id, &child_id, TEST_MODEL, "/repo/ox", "root-1")
+                .unwrap();
+            guard.set_updated_at(&child_id, 10_000 + idx * 100).unwrap();
+        }
+    }
+    app = app.with_cwd("/repo/ox");
+
+    let recent_ids: Vec<&str> = app
+        .recent_sessions()
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(recent_ids, vec!["root-3", "root-2", "root-1"]);
+}

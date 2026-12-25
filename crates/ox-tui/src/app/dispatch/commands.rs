@@ -10,9 +10,9 @@ use ox_core::permissions::SessionMode;
 use ox_core::session::SessionError;
 
 use crate::app::{
-    App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface, EFFORT_SWITCH_NOTICE_KEY,
-    MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, OverlayKind, SESSION_ARCHIVE_NOTICE_KEY,
-    with_session_store,
+    ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, CodeBlockSurface,
+    EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY, OverlayKind,
+    SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::input::command::{
     CommandContext, CommandEffect, DiffPaneCmd, HistoryCmd, MouseCaptureCmd, PluginCmd, SideChatCmd,
@@ -163,6 +163,13 @@ impl App {
     }
 
     fn unarchive_current_session(&mut self) {
+        enum UnarchiveOutcome {
+            Unarchived,
+            AlreadyActive,
+            Missing,
+            BlockedByAncestor,
+        }
+
         if self.is_busy() {
             self.push_notice(
                 BUSY_COMMAND_NOTICE_KEY,
@@ -185,30 +192,44 @@ impl App {
 
         let result = with_session_store(&store, |s| {
             let Some(record) = s.get_session(&session_id)? else {
-                return Ok::<_, SessionError>(None);
+                return Ok::<_, SessionError>(UnarchiveOutcome::Missing);
             };
             if record.archived_at.is_none() {
-                return Ok(Some(false));
+                return if s.archived_ancestor_id(&session_id)?.is_some() {
+                    Ok(UnarchiveOutcome::BlockedByAncestor)
+                } else {
+                    Ok(UnarchiveOutcome::AlreadyActive)
+                };
             }
-            s.unarchive_session(&session_id)?;
-            Ok(Some(true))
+            match s.unarchive_session(&session_id) {
+                Ok(()) => Ok(UnarchiveOutcome::Unarchived),
+                Err(SessionError::ArchivedAncestor { .. }) => {
+                    Ok(UnarchiveOutcome::BlockedByAncestor)
+                }
+                Err(err) => Err(err),
+            }
         });
 
         match result {
-            Ok(Some(true)) => self.push_notice(
+            Ok(UnarchiveOutcome::Unarchived) => self.push_notice(
                 SESSION_ARCHIVE_NOTICE_KEY,
                 NoticeSeverity::Info,
                 "Unarchived current session.",
             ),
-            Ok(Some(false)) => self.push_notice(
+            Ok(UnarchiveOutcome::AlreadyActive) => self.push_notice(
                 SESSION_ARCHIVE_NOTICE_KEY,
                 NoticeSeverity::Info,
                 "Current session is already active.",
             ),
-            Ok(None) => self.push_notice(
+            Ok(UnarchiveOutcome::Missing) => self.push_notice(
                 SESSION_ARCHIVE_NOTICE_KEY,
                 NoticeSeverity::Warn,
                 "No persisted session to unarchive.",
+            ),
+            Ok(UnarchiveOutcome::BlockedByAncestor) => self.push_notice(
+                SESSION_ARCHIVE_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                ARCHIVED_ANCESTOR_UNARCHIVE_WARN,
             ),
             Err(err) => self.push_notice(
                 SESSION_ARCHIVE_NOTICE_KEY,

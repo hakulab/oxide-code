@@ -13,18 +13,18 @@ When opening the session database, `ox` enables `PRAGMA journal_mode = WAL`, `PR
 
 ### `sessions`
 
-| Column              | Type      | Description                                                           |
-| ------------------- | --------- | --------------------------------------------------------------------- |
-| `id`                | `TEXT PK` | Unique session identifier                                             |
-| `title`             | `TEXT`    | Human-readable session title                                          |
-| `model`             | `TEXT`    | Model alias or identifier                                             |
-| `working_dir`       | `TEXT`    | Working directory where the session was opened                        |
-| `parent_session_id` | `TEXT`    | Parent session identifier when forked (`ON DELETE SET NULL`)          |
-| `forked_from_seq`   | `INTEGER` | Inclusive sequence number in the parent session at the fork point     |
-| `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                         |
-| `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                           |
-| `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` when active)    |
-| `cost_micros`       | `INTEGER` | Cumulative estimated session cost in microdollars (`NULL` when unset) |
+| Column              | Type      | Description                                                                                                                                        |
+| ------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | `TEXT PK` | Unique session identifier                                                                                                                          |
+| `title`             | `TEXT`    | Human-readable session title                                                                                                                       |
+| `model`             | `TEXT`    | Model alias or identifier                                                                                                                          |
+| `working_dir`       | `TEXT`    | Working directory where the session was opened                                                                                                     |
+| `parent_session_id` | `TEXT`    | Parent session identifier when forked (`ON DELETE SET NULL`)                                                                                       |
+| `forked_from_seq`   | `INTEGER` | Inclusive sequence number in the parent session at the fork point                                                                                  |
+| `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                                                                                                      |
+| `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                                                                                                        |
+| `archived_at`       | `INTEGER` | Archival timestamp in Unix epoch milliseconds (`NULL` unless directly archived, and descendants inherit archived state from any archived ancestor) |
+| `cost_micros`       | `INTEGER` | Cumulative estimated session cost in microdollars (`NULL` when unset)                                                                              |
 
 Indexes on `sessions` back recency-ordered session listing, active / archived filtering, and child-session lookups. New interactive sessions opened at startup, via `/clear`, or via `/archive` defer inserting a `sessions` row until the first turn is submitted, so exiting or switching via `/resume` before submitting leaves no empty session row behind. When a user prompt is submitted, `ox` derives the session title as a whitespace-collapsed single-line summary of up to 60 characters from the first text prompt, matching `ox run` and `ox acp`. In interactive sessions, follow-up text prompts replace blank, `"Untitled"`, or `"Interactive session"` placeholder titles while preserving custom titles and manual `/resume` renames.
 
@@ -94,7 +94,7 @@ Mutating `edit` and `write` calls record pre-edit bytes (up to 10 MiB) into `blo
 
 ## Sequence Ordering Invariants
 
-- Every appended message runs in a single atomic SQLite transaction that updates `sessions.updated_at`, clears `sessions.archived_at` if the session was archived, assigns the next sequential `seq` starting from `0`, and inserts the row.
+- Every appended message runs in a single atomic SQLite transaction that updates `sessions.updated_at`, clears `sessions.archived_at` when the session was directly archived with no archived ancestor, assigns the next sequential `seq` starting from `0`, and inserts the row.
 - Appending a turn's messages verifies the expected active prefix inside an immediate SQLite transaction and returns a conflict error if another process concurrently modified the session.
 - Loading messages returns rows ordered by `seq ASC`.
 - After a rewind deletes rows with `seq > target_seq`, the next appended message receives `target_seq + 1`, keeping `seq` contiguous from `0` for the surviving branch.
@@ -172,7 +172,7 @@ flowchart TD
 
 - Inspecting an epoch loads raw messages in the inclusive sequence range `start_seq..=end_seq` ordered by `seq ASC`, as used by `ox sessions show <id> --full`.
 
-- Session summaries track each session's persisted compaction count. Both TUI `/resume` and CLI `ox sessions list` arrange sessions into a pre-order parent-child forest sorted by subtree recency with ties broken by `id`, promoting orphans and guarding against cycles.
+- Session summaries track each session's persisted compaction count. Both TUI `/resume` and CLI `ox sessions list` arrange sessions into a pre-order parent-child forest sorted by subtree recency with ties broken by `id`, promoting orphans and guarding against cycles. Archived state propagates from any archived ancestor to all of its descendants across listings, paging, and `/resume`, and unarchiving a descendant requires unarchiving its archived ancestor first.
 
 - When compaction persists a summary for a session, `ox` appends an `<archived-transcript>` pointer inside `<compaction-summary>`:
 
@@ -184,7 +184,7 @@ flowchart TD
 
 Session retention, orphan blob cleanup, and database compaction preserve referential integrity inside SQLite (see [`ox sessions`][cli-sessions] for CLI flags and live-session exclusion):
 
-- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination so live CLI, TUI, and ACP sessions are excluded and stale lock files from crashed processes are cleaned up. Deleting a pruned session cascades to its `messages`, `compactions`, and `file_snapshots` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs open existing databases read-only without modifying session data and report zero matches without creating a missing database.
+- **Transactional pruning**: Pruning evaluates filters inside a single SQLite transaction while holding exclusive lease coordination so live CLI, TUI, and ACP sessions are excluded and stale lock files from crashed processes are cleaned up. When `--archived-only` is set, effectively archived sessions (directly archived or descended from an archived ancestor) are eligible. Deleting a pruned session cascades to its `messages`, `compactions`, and `file_snapshots` rows and sets `parent_session_id = NULL` on any surviving child forks. Dry runs open existing databases read-only without modifying session data and report zero matches without creating a missing database.
 - **Orphan blob garbage collection**: In the same transaction, `ox` scans surviving `messages` for `blob_ref` attachments and surviving `file_snapshots` for `pre_blob_sha256` references, then deletes unreferenced rows from `blobs`.
 - **SQLite compaction**: `ox sessions vacuum` runs `VACUUM` followed by `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim freed pages and truncate the `-wal` sidecar. `ox doctor` reports database and WAL sizes and warns only when a `-wal` sidecar exceeds 64 MiB.
 

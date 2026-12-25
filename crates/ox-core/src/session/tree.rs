@@ -122,6 +122,68 @@ pub fn build_session_tree(sessions: &[SessionSummary]) -> Vec<SessionTreeNode> {
     out
 }
 
+/// Computes whether each session in `sessions` is effectively archived, returning a `Vec<bool>`
+/// aligned by index with `sessions`.
+///
+/// A session is effectively archived when its own `archived_at` is `Some` or any ancestor present
+/// in `sessions` is effectively archived. Missing parents and parent cycles are handled safely
+/// without panicking or looping.
+#[must_use]
+pub fn effective_archived_flags(sessions: &[SessionSummary]) -> Vec<bool> {
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+
+    let mut id_to_index = HashMap::with_capacity(sessions.len());
+    for (idx, session) in sessions.iter().enumerate() {
+        id_to_index.entry(session.id.as_str()).or_insert(idx);
+    }
+
+    // 0 = unvisited, 1 = visiting, 2 = resolved.
+    let mut state = vec![0u8; sessions.len()];
+    let mut effective = vec![false; sessions.len()];
+    let mut path = Vec::new();
+
+    for start in 0..sessions.len() {
+        if state[start] == 2 {
+            continue;
+        }
+        path.clear();
+        let mut curr = start;
+        let mut inherited = false;
+
+        loop {
+            if state[curr] == 2 {
+                inherited = effective[curr];
+                break;
+            }
+            if state[curr] == 1 {
+                break;
+            }
+            state[curr] = 1;
+            path.push(curr);
+            if sessions[curr].archived_at.is_some() {
+                inherited = true;
+                break;
+            }
+            let Some(parent_id) = sessions[curr].parent_session_id.as_deref() else {
+                break;
+            };
+            let Some(&parent_idx) = id_to_index.get(parent_id) else {
+                break;
+            };
+            curr = parent_idx;
+        }
+
+        for &idx in path.iter().rev() {
+            effective[idx] = inherited;
+            state[idx] = 2;
+        }
+    }
+
+    effective
+}
+
 struct PreorderCtx<'a> {
     forest_children: &'a [Vec<usize>],
     subtree_updated_at: &'a [i64],
@@ -247,7 +309,7 @@ fn emit_preorder(
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionTreeNode, build_session_tree};
+    use super::{SessionTreeNode, build_session_tree, effective_archived_flags};
     use crate::session::SessionSummary;
     use crate::test_support::TEST_MODEL;
 
@@ -358,6 +420,52 @@ mod tests {
     #[test]
     fn empty_input_returns_empty_tree() {
         assert_eq!(build_session_tree(&[]), Vec::<SessionTreeNode>::new());
+    }
+
+    #[test]
+    fn effective_archived_flags_propagates_through_ancestors_orphans_and_cycles() {
+        assert_eq!(effective_archived_flags(&[]), Vec::<bool>::new());
+
+        let mut root_archived = make_summary("root-arch", None, 100);
+        root_archived.archived_at = Some(500);
+        let child_inherited = make_summary("child", Some("root-arch"), 200);
+        let grandchild_inherited = make_summary("grandchild", Some("child"), 300);
+        let child_after_archived_parent = make_summary("child-after-arch", Some("root-arch"), 250);
+        let active_root = make_summary("root-active", None, 400);
+        let child_after_active_parent =
+            make_summary("child-after-active", Some("root-active"), 450);
+        let orphan_active = make_summary("orphan-active", Some("missing-parent"), 500);
+        let mut orphan_archived = make_summary("orphan-arch", Some("missing-parent"), 600);
+        orphan_archived.archived_at = Some(700);
+        let self_loop = make_summary("self-loop", Some("self-loop"), 800);
+        let cycle_active_a = make_summary("cyc-a", Some("cyc-b"), 900);
+        let cycle_active_b = make_summary("cyc-b", Some("cyc-a"), 900);
+        let cycle_arch_a = make_summary("cyc-arch-a", Some("cyc-arch-b"), 900);
+        let mut cycle_arch_b = make_summary("cyc-arch-b", Some("cyc-arch-a"), 900);
+        cycle_arch_b.archived_at = Some(950);
+
+        let sessions = vec![
+            grandchild_inherited,
+            child_inherited,
+            root_archived,
+            child_after_archived_parent,
+            active_root,
+            child_after_active_parent,
+            orphan_active,
+            orphan_archived,
+            self_loop,
+            cycle_active_a,
+            cycle_active_b,
+            cycle_arch_a,
+            cycle_arch_b,
+        ];
+
+        assert_eq!(
+            effective_archived_flags(&sessions),
+            vec![
+                true, true, true, true, false, false, false, true, false, false, false, true, true
+            ]
+        );
     }
 
     fn make_summary(id: &str, parent: Option<&str>, updated_at: i64) -> SessionSummary {

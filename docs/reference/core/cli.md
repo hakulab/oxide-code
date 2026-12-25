@@ -139,9 +139,9 @@ Manages persisted SQLite conversation sessions (see [Sessions] for schema, [comp
   - `--epoch <n>`: Print raw messages for a 1-based compaction epoch.
   - `--grep <pattern>`: Filter displayed messages with a case-insensitive substring match.
 
-- `ox sessions archive <id>`: Archive a persisted session to hide it from default listings without deleting its history.
+- `ox sessions archive <id>`: Archive a persisted session to hide it and its descendants from default listings without deleting history.
 
-- `ox sessions unarchive <id>`: Restore a previously archived session to active listings.
+- `ox sessions unarchive <id>`: Restore a previously archived session to active listings (fails while an ancestor session remains archived).
 
 - `ox sessions delete <id>`: Delete a persisted session and its messages.
 
@@ -149,7 +149,7 @@ Manages persisted SQLite conversation sessions (see [Sessions] for schema, [comp
 
   - `--older-than <duration>`: Prune sessions not updated within `<duration>` (units: `s`, `m`, `h`, `d`, `w`, for example `30d` or `12h`).
   - `--keep-latest <n>`: Retain at least the `N` most recently updated sessions within the candidate scope.
-  - `--archived-only`: Restrict pruning to archived sessions only.
+  - `--archived-only`: Restrict pruning to effectively archived sessions (directly archived or descended from an archived ancestor).
   - `--dry-run`: Print matching sessions and orphaned blobs read-only without creating a missing database or modifying session data.
 
 - `ox sessions vacuum`: Compact `sessions.db`, truncate its `-wal` sidecar, and print before / after sizes and reclaimed bytes.

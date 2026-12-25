@@ -2,10 +2,13 @@
 
 use std::collections::HashSet;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
-use super::{SessionError, SessionStore, decode_message_display};
+use super::{
+    EFFECTIVE_ARCHIVED_CTE, SessionArchiveFilter, SessionError, SessionStore,
+    decode_message_display,
+};
 use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite::{now_millis, sqlite_file_sizes};
 
@@ -16,7 +19,8 @@ pub struct PrunePolicy {
     pub older_than_ms: Option<i64>,
     /// Retain at least the `N` most recently updated sessions within the candidate scope.
     pub keep_latest: Option<usize>,
-    /// When `true`, only archived sessions (`archived_at IS NOT NULL`) are eligible for pruning.
+    /// When `true`, only effectively archived sessions (directly archived or descended from an
+    /// archived ancestor) are eligible for pruning.
     pub archived_only: bool,
     /// When `true`, compute the prune report without modifying the database.
     pub dry_run: bool,
@@ -33,8 +37,10 @@ pub struct PrunedSession {
     pub title: String,
     /// Last modification timestamp in Unix epoch milliseconds.
     pub updated_at: i64,
-    /// Archival timestamp in Unix epoch milliseconds, or `None` when active.
+    /// Archival timestamp in Unix epoch milliseconds, or `None` when not directly archived.
     pub archived_at: Option<i64>,
+    /// Whether this session is effectively archived (directly or via an archived ancestor).
+    pub effectively_archived: bool,
     /// Number of persisted messages belonging to this session.
     pub message_count: usize,
 }
@@ -245,31 +251,31 @@ fn load_scoped_sessions(
     tx: &Transaction<'_>,
     archived_only: bool,
 ) -> Result<Vec<PrunedSession>, SessionError> {
-    let sql = if archived_only {
-        indoc! {"
-            SELECT s.id, s.title, s.updated_at, s.archived_at,
-                   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id)
-            FROM sessions s
-            WHERE s.archived_at IS NOT NULL
-            ORDER BY s.updated_at DESC, s.id ASC
-        "}
+    let cte = EFFECTIVE_ARCHIVED_CTE;
+    let predicate = if archived_only {
+        SessionArchiveFilter::Archived.sql_predicate(true)
     } else {
-        indoc! {"
-            SELECT s.id, s.title, s.updated_at, s.archived_at,
-                   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id)
-            FROM sessions s
-            ORDER BY s.updated_at DESC, s.id ASC
-        "}
+        SessionArchiveFilter::All.sql_predicate(true)
     };
+    let sql = formatdoc! {"
+        {cte}SELECT s.id, s.title, s.updated_at, s.archived_at,
+               (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
+               s.id IN (SELECT id FROM effective_archived)
+        FROM sessions s
+        WHERE {predicate}
+        ORDER BY s.updated_at DESC, s.id ASC
+    "};
 
-    let mut stmt = tx.prepare(sql)?;
+    let mut stmt = tx.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
         let count: i64 = row.get(4)?;
+        let effectively_archived: bool = row.get(5)?;
         Ok(PrunedSession {
             id: row.get(0)?,
             title: row.get(1)?,
             updated_at: row.get(2)?,
             archived_at: row.get(3)?,
+            effectively_archived,
             message_count: usize::try_from(count).unwrap_or(0),
         })
     })?;
