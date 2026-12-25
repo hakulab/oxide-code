@@ -99,7 +99,7 @@ Optional and event-specific fields are omitted when absent:
 - **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted, see [Project Trust]).
 - **`session_id`**: Active session identifier when available. Ephemeral subagents use a distinct ID for `TurnEnd` so their token usage stays separate. Tool hooks and `SubagentStop` retain the parent session ID.
 - **`session_mode`**: Active session permission posture (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`) when set.
-- **`prompt`**: User prompt text on `UserPromptSubmit`.
+- **`prompt`**: User prompt text on `UserPromptSubmit`, and the latest user-authored prompt text on `PermissionRequest` (capped at 2 KiB with a `[truncated]` suffix, captured before `UserPromptSubmit` hook injection, and omitted when unavailable such as peer-mail runs).
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
 - **`tool_read_only`**: Whether the invoked tool is declared read-only (`true` or `false`) on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.

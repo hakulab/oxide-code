@@ -7,7 +7,7 @@ use ox_sys::sync::lock_unpoisoned;
 use tokio_util::sync::CancellationToken;
 
 use super::hooks::{UserPromptHookOutcome, run_user_prompt_submit_hook};
-use super::{AgentEvent, LoopState};
+use super::{AgentEvent, LoopState, extract_user_prompt};
 use crate::message::{ContentBlock, Message, MessageDisplay};
 
 /// Delivery mode for a mid-stream steering message.
@@ -310,6 +310,7 @@ impl LoopState {
             let origin = steering_msg.origin;
             let mut message = steering_msg.into_message();
             if origin == SteeringOrigin::User {
+                let steered_prompt = extract_user_prompt(&message);
                 let outcome = tokio::select! {
                     biased;
                     () = crate::cancelled_or_pending(self.external_cancel.as_ref()) => return Err(()),
@@ -328,6 +329,9 @@ impl LoopState {
                         return Err(());
                     }
                     continue;
+                }
+                if let Some(prompt) = steered_prompt {
+                    self.latest_user_prompt = Some(prompt);
                 }
             }
             if self.ctx.runtime.persist_steering_messages

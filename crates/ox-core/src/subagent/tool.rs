@@ -221,9 +221,10 @@ impl InvokeSubagentTool {
             description.push_str("\n\n");
             description.push_str(indoc! {"
                 Background execution:
-                - Runs in the foreground by default and returns the final response directly.
-                - Pass `background: true` for long-running or parallel work to return immediately with the assigned agent name and receive a completion notification by default (`notify_on_complete: true`).
-                - Pass `persistent: true` (implies `background: true`) to keep a teammate alive for follow-up turns. Persistent teammates retain `send_message` and `list_peers` even with a restricted profile."
+                - Explicitly set `background` on every call.
+                - Prefer `background: true` for non-blocking delegation, research, or parallel work to return immediately with the assigned agent name and receive a completion notification by default (`notify_on_complete: true`).
+                - Reserve `background: false` for strictly blocking steps that must finish and return their final response before you can continue.
+                - Pass `persistent: true` (requires `background: true`) to keep a teammate alive for follow-up turns. Persistent teammates retain `send_message` and `list_peers` even with a restricted profile."
             });
         } else {
             description.push_str(
@@ -284,6 +285,11 @@ struct InvokeSubagentArgs {
 impl Tool for InvokeSubagentTool {
     fn spec(&self) -> ToolSpec {
         let description = self.build_description();
+        let required: &[&str] = if self.team.is_some() {
+            &["prompt", "background"]
+        } else {
+            &["prompt"]
+        };
 
         ToolSpec {
             name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
@@ -328,7 +334,7 @@ impl Tool for InvokeSubagentTool {
                     },
                     "background": {
                         "type": "boolean",
-                        "description": "When true, run asynchronously in the background and return immediately with the assigned agent name."
+                        "description": "Whether to run asynchronously in the background. Prefer true for non-blocking delegation, research, or parallel work so the caller returns immediately with the assigned agent name. Reserve false for strictly blocking steps whose output is needed before continuing."
                     },
                     "persistent": {
                         "type": "boolean",
@@ -343,7 +349,7 @@ impl Tool for InvokeSubagentTool {
                         "description": "Whether to send a mailbox notification to the caller when a one-shot background subagent completes (default true)."
                     }
                 },
-                "required": ["prompt"],
+                "required": required,
                 "additionalProperties": false
             }),
             deferred: false,
@@ -754,20 +760,27 @@ mod tests {
         let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
         let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
 
-        let fg_desc = InvokeSubagentTool::new(spawner.clone()).spec().description;
-        assert!(fg_desc.contains("foreground only"));
-        assert!(!fg_desc.contains("`notify_on_complete: true`"));
+        let fg_spec = InvokeSubagentTool::new(spawner.clone()).spec();
+        assert!(fg_spec.description.contains("foreground only"));
+        assert!(!fg_spec.description.contains("`notify_on_complete: true`"));
+        assert_eq!(
+            fg_spec.input_schema["required"],
+            serde_json::json!(["prompt"])
+        );
 
         let team = Arc::new(TeamHandle::new(spawner.clone()));
-        let team_desc = InvokeSubagentTool::with_team(spawner, team)
-            .spec()
-            .description;
-        assert!(!team_desc.contains("foreground only"));
-        assert!(team_desc.contains("`background: true`"));
-        assert!(team_desc.contains("`notify_on_complete: true`"));
-        assert!(team_desc.contains("`persistent: true`"));
-        assert!(team_desc.contains("`send_message`"));
-        assert!(team_desc.contains("`list_peers`"));
+        let team_spec = InvokeSubagentTool::with_team(spawner, team).spec();
+        assert!(!team_spec.description.contains("foreground only"));
+        assert!(team_spec.description.contains("`background: true`"));
+        assert!(team_spec.description.contains("`background: false`"));
+        assert!(team_spec.description.contains("`notify_on_complete: true`"));
+        assert!(team_spec.description.contains("`persistent: true`"));
+        assert!(team_spec.description.contains("`send_message`"));
+        assert!(team_spec.description.contains("`list_peers`"));
+        assert_eq!(
+            team_spec.input_schema["required"],
+            serde_json::json!(["prompt", "background"])
+        );
     }
 
     #[test]

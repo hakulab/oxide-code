@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio_util::sync::CancellationToken;
 
+use super::tool_output::cap_tool_output;
 use super::{AgentEvent, CachedPinnedSkills, DetachHandle, RunContext, append_system_context};
 use crate::hooks::{HookEvent, HookInput, HookOutcome, PermissionDecision};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
@@ -86,6 +87,7 @@ struct ToolBatchState<'a> {
     loaded_skills: &'a mut HashSet<String>,
     batch_loaded_skills: Vec<String>,
     last_assistant_message: Option<&'a str>,
+    user_prompt: Option<&'a str>,
     model: Option<&'a str>,
     provider: Option<&'a str>,
     cancel: Option<&'a CancellationToken>,
@@ -105,6 +107,7 @@ pub(super) struct ToolBatchParams<'a> {
     pub(super) loaded_skills: &'a mut HashSet<String>,
     pub(super) tool_calls: Vec<(String, String, Value)>,
     pub(super) last_assistant_message: Option<&'a str>,
+    pub(super) user_prompt: Option<&'a str>,
     pub(super) model: Option<&'a str>,
     pub(super) provider: Option<&'a str>,
     pub(super) cancel: Option<&'a CancellationToken>,
@@ -119,6 +122,7 @@ pub(super) async fn execute_tools(
         loaded_skills,
         tool_calls,
         last_assistant_message,
+        user_prompt,
         model,
         provider,
         cancel,
@@ -128,6 +132,7 @@ pub(super) async fn execute_tools(
         loaded_skills,
         batch_loaded_skills: Vec::new(),
         last_assistant_message,
+        user_prompt,
         model,
         provider,
         cancel,
@@ -373,6 +378,7 @@ async fn run_single_tool(
         ingest_and_cleanup_file_snapshots(ctx, tool_call_id, &mut out).await;
         out
     };
+    cap_tool_output(ctx, name, tool_call_id, &mut out).await;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let post_context = run_post_tool_hooks(
         ctx,
@@ -515,6 +521,7 @@ fn build_permission_gate_context<'a>(
         session_mode: ctx.session_mode(),
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
+        user_prompt: state.user_prompt,
         model: state.model,
         provider: state.provider,
         cancel: state.cancel,

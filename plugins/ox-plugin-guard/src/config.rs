@@ -13,7 +13,10 @@ use ox_protocol::plugin::{
 use serde::{Deserialize, Serialize};
 
 use crate::file_edits::{CompiledFileEdits, is_glob_pattern};
-use crate::render::DEFAULT_AUTO_CLASSIFIER_PROMPT;
+use crate::render::{
+    DEFAULT_AUTO_CLASSIFIER_ALLOW, DEFAULT_AUTO_CLASSIFIER_PROMPT,
+    DEFAULT_AUTO_CLASSIFIER_SOFT_DENY, compose_auto_classifier_system,
+};
 
 /// Default turn cap for [`GuardKind::Agent`] rules when `max_turns` is omitted.
 pub const DEFAULT_AGENT_MAX_TURNS: usize = 5;
@@ -326,21 +329,43 @@ pub struct AutoClassifierConfig {
     pub enabled: bool,
     /// Optional named model profile resolved from host `[profiles]` (mutually exclusive with
     /// `model`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Optional model key or wire model identifier override (mutually exclusive with `profile`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Optional reasoning effort override. Defaults to [`ReasoningEffort::Low`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional maximum output token limit. Defaults to [`DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     /// Optional timeout in milliseconds. Defaults to [`DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Failure handling policy. Defaults to [`GuardErrorPolicy::Ask`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<GuardErrorPolicy>,
-    /// Optional system prompt override supporting `{{field}}` placeholders.
+    /// Optional system prompt override supporting `{{field}}` placeholders (mutually exclusive
+    /// with `environment`, `allow`, and `soft_deny`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// Optional user prompt template override supporting `{{field}}` placeholders.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Declarative environment context bullets injected into the composed classifier system prompt
+    /// (mutually exclusive with `system`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment: Vec<String>,
+    /// Declarative allow-rule bullets for the composed classifier system prompt (`"$defaults"`
+    /// expands in place to the built-in allow defaults, mutually exclusive with `system`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Vec<String>>,
+    /// Declarative soft-deny (`ask`) rule bullets for the composed classifier system prompt
+    /// (`"$defaults"` expands in place to the built-in soft-deny defaults, mutually exclusive
+    /// with `system`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soft_deny: Option<Vec<String>>,
 }
 
 impl AutoClassifierConfig {
@@ -360,6 +385,20 @@ impl AutoClassifierConfig {
         {
             bail!("[auto_classifier] prompt must not be empty");
         }
+        if self.system.is_some()
+            && (!self.environment.is_empty() || self.allow.is_some() || self.soft_deny.is_some())
+        {
+            bail!(
+                "[auto_classifier] cannot combine raw `system` with `environment`, `allow`, or `soft_deny`"
+            );
+        }
+        validate_policy_entries("environment", &self.environment)?;
+        if let Some(allow) = &self.allow {
+            validate_policy_entries("allow", allow)?;
+        }
+        if let Some(soft_deny) = &self.soft_deny {
+            validate_policy_entries("soft_deny", soft_deny)?;
+        }
         Ok(())
     }
 
@@ -369,6 +408,21 @@ impl AutoClassifierConfig {
         if !self.enabled {
             return None;
         }
+        let system = self.system.clone().or_else(|| {
+            let allow = expand_policy_entries(self.allow.as_deref(), DEFAULT_AUTO_CLASSIFIER_ALLOW);
+            let soft_deny =
+                expand_policy_entries(self.soft_deny.as_deref(), DEFAULT_AUTO_CLASSIFIER_SOFT_DENY);
+            let environment: Vec<String> = self
+                .environment
+                .iter()
+                .map(|entry| entry.trim().to_owned())
+                .collect();
+            Some(compose_auto_classifier_system(
+                &environment,
+                &allow,
+                &soft_deny,
+            ))
+        });
         Some(GuardRule {
             name: Some(AUTO_CLASSIFIER_RULE_NAME.to_owned()),
             event: HookEvent::PermissionRequest,
@@ -381,7 +435,7 @@ impl AutoClassifierConfig {
                 .prompt
                 .clone()
                 .unwrap_or_else(|| DEFAULT_AUTO_CLASSIFIER_PROMPT.to_owned()),
-            system: self.system.clone(),
+            system,
             profile: self.profile.clone(),
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.or(Some(ReasoningEffort::Low)),
@@ -391,6 +445,31 @@ impl AutoClassifierConfig {
             timeout_ms: self.timeout_ms.or(Some(DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS)),
         })
     }
+}
+
+fn validate_policy_entries(field: &str, entries: &[String]) -> Result<()> {
+    for entry in entries {
+        if entry.trim().is_empty() {
+            bail!("[auto_classifier] `{field}` entries must not be empty");
+        }
+    }
+    Ok(())
+}
+
+fn expand_policy_entries(configured: Option<&[String]>, defaults: &[&str]) -> Vec<String> {
+    let Some(entries) = configured else {
+        return defaults.iter().map(|entry| (*entry).to_owned()).collect();
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed == "$defaults" {
+            out.extend(defaults.iter().map(|default| (*default).to_owned()));
+        } else {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
 }
 
 /// Execution mode for a guard hook rule.
@@ -618,7 +697,8 @@ impl GuardConfig {
     }
 
     /// Layers a project (Layer 2) overlay onto this base configuration without weakening
-    /// `enabled`, `session_modes`, `ask_paths`, `deny_paths`, or an enabled `[auto_classifier]`.
+    /// `enabled`, `session_modes`, `ask_paths`, or `deny_paths`, and always ignoring project
+    /// `[auto_classifier]` definitions so global config remains authoritative.
     pub fn merge_overlay(&mut self, overlay: Self) {
         self.rules.extend(overlay.rules);
         match (&mut self.file_edits, overlay.file_edits) {
@@ -630,14 +710,8 @@ impl GuardConfig {
             }
             _ => {}
         }
-        if let Some(auto_classifier) = overlay.auto_classifier
-            && !self
-                .auto_classifier
-                .as_ref()
-                .is_some_and(|base| base.enabled)
-        {
-            self.auto_classifier = Some(auto_classifier);
-        }
+        // Project overlays ignore `[auto_classifier]` so global config remains authoritative.
+        _ = overlay.auto_classifier;
     }
 
     /// Parses and validates guard rules from a TOML string.

@@ -110,6 +110,7 @@ impl SseParser for GoogleSseParser {
 
     fn on_event(
         &mut self,
+        _event_name: Option<&str>,
         chunk: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {

@@ -1500,10 +1500,10 @@ fn check_guard_policy_enforces_non_weakening_overlays_opt_in_and_cli_flag_forms(
         .iter()
         .find(|e| e.kind == GuardRuleKind::AutoClassifier)
         .expect("auto-classifier");
-    assert_eq!(auto.status, PolicyEntryStatus::Active);
     assert_eq!(
-        auto.effective_decision, "llm-classifier (on_error: block)",
-        "later overlay must not disable or weaken auto_classifier on_error"
+        auto.status,
+        PolicyEntryStatus::Disabled,
+        "project overlays must not enable or override global auto_classifier"
     );
 }
 
@@ -1638,6 +1638,9 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
             on_error: Some(GuardErrorPolicy::Ask),
             system: Some("Classify.".to_owned()),
             prompt: Some("Allow or ask?".to_owned()),
+            environment: vec!["Local dev workstation.".to_owned()],
+            allow: Some(vec!["$defaults".to_owned()]),
+            soft_deny: Some(vec!["$defaults".to_owned()]),
         }),
     };
     let serialized = toml::to_string(&full_config).expect("serialize full GuardConfig");

@@ -9,8 +9,8 @@ use tempfile::tempdir;
 use tokio::sync::Notify;
 
 use super::super::{
-    AgentConfig, AgentEvent, AgentStopReason, RunOptions, SessionMode, SteeringMode,
-    steering_channel,
+    AgentConfig, AgentEvent, AgentStopReason, RunOptions, SessionMode, SteeringMessage,
+    SteeringMode, SteeringOrigin, SteeringSender, steering_channel,
 };
 use super::stub_file_tools_registry;
 use crate::attachments::{AttachmentResolver, attachment_from_bytes};
@@ -19,8 +19,9 @@ use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, StopReason, Usage, Wire,
 };
 use crate::config::{AttachmentPolicy, AttachmentsConfig};
-use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
-use crate::plugin::{PluginManager, PluginManifest};
+use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionHookStage};
+use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role, ToolSpec};
+use crate::plugin::{PluginCapabilities, PluginHookSubscription, PluginManager, PluginManifest};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
     events_turn, stream_events_turn, test_manifest, text_turn, tool_call_turn,
@@ -1719,4 +1720,346 @@ fn detach_handle_disarms_immediately_on_request_detach_while_guard_alive() {
 
     drop(guard);
     assert!(!detach.can_detach());
+}
+
+#[tokio::test]
+async fn agent_caps_oversized_tool_output_and_preserves_display_and_spill_file() {
+    struct OversizedTool;
+
+    #[async_trait]
+    impl Tool for OversizedTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: "oversized".to_owned(),
+                description: "Returns oversized output.".to_owned(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: true,
+                backgroundable: false,
+                subagent_only: false,
+                display_arg: None,
+            }
+        }
+
+        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+            let body = format!(
+                "START_PAYLOAD\n{}\nEND_PAYLOAD",
+                "a".repeat(crate::agent::tool_output::TOOL_OUTPUT_MAX_BYTES + 2_048)
+            );
+            Ok(ToolOutput::ok(body).with_display(json!({ "kind": "kept" })))
+        }
+    }
+
+    let dir = tempdir().expect("create tempdir");
+    let spill_root = dir.path().join("spills");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_big", "oversized", json!({})),
+        text_turn("done"),
+    ]));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(OversizedTool));
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .build()
+        .with_tool_output_spill_root(spill_root.clone());
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("run oversized")], RunOptions::default())
+        .collect()
+        .await;
+
+    let (result_content, result_display) = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::ToolResult {
+                call_id,
+                content,
+                display,
+                ..
+            } if call_id == "call_big" => Some((content.clone(), display.clone())),
+            _ => None,
+        })
+        .expect("ToolResult event");
+
+    assert_eq!(result_display, Some(json!({ "kind": "kept" })));
+    assert!(result_content.starts_with("START_PAYLOAD\n"));
+    assert!(result_content.ends_with("\nEND_PAYLOAD"));
+    assert!(result_content.contains("[tool output truncated:"));
+
+    let saved_path = result_content
+        .split("Full output saved to ")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("spill path in truncated tool output");
+    assert!(std::path::Path::new(saved_path).starts_with(&spill_root));
+    let spilled = std::fs::read_to_string(saved_path).expect("read spilled output");
+    assert!(spilled.starts_with("START_PAYLOAD\n"));
+    assert!(spilled.ends_with("\nEND_PAYLOAD"));
+    assert!(spilled.len() > crate::agent::tool_output::TOOL_OUTPUT_MAX_BYTES);
+
+    let second_req = &wire.recorded_requests()[1];
+    let sent_tool_result = second_req
+        .messages
+        .iter()
+        .flat_map(|msg| &msg.content)
+        .find_map(|block| match block {
+            ContentBlock::ToolResult {
+                call_id, content, ..
+            } if call_id == "call_big" => Some(content.as_str()),
+            _ => None,
+        })
+        .expect("tool result sent to model");
+    assert_eq!(sent_tool_result, result_content);
+}
+
+#[tokio::test]
+async fn agent_forwards_user_intent_to_permission_hooks_without_hook_or_peer_pollution() {
+    let dir = tempdir().expect("create tempdir");
+    let (plugin, captured) = connect_intent_capture_plugin().await;
+
+    let (steer_tx, steer_rx) = steering_channel();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "mutate", json!({})),
+        tool_call_turn("c2", "mutate", json!({})),
+        tool_call_turn("c3", "mutate", json!({})),
+        text_turn("done"),
+    ]));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(SteeringMutatingTool {
+        calls: AtomicUsize::new(0),
+        peer_tx: steer_tx.clone(),
+        user_tx: steer_tx,
+    }));
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(tools)
+        .build();
+    agent.set_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
+    agent.set_session_mode(SessionMode::Auto);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("Deploy local preview")],
+            RunOptions::default().with_steering(steer_rx),
+        )
+        .collect()
+        .await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Done { .. })));
+
+    let perm_prompts: Vec<String> = captured
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|params| params["event"] == json!("PermissionRequest"))
+        .map(|params| {
+            params["prompt"]
+                .as_str()
+                .expect("permission prompt")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(perm_prompts.len(), 3);
+    // Initial prompt is captured before UserPromptSubmit hook injection.
+    assert_eq!(perm_prompts[0], "Deploy local preview");
+    // PeerMail steering must leave the previous user intent intact.
+    assert_eq!(perm_prompts[1], "Deploy local preview");
+    // User steering replaces user intent before UserPromptSubmit hook injection.
+    assert_eq!(perm_prompts[2], "Updated user goal");
+
+    _ = plugin.shutdown().await;
+}
+
+#[tokio::test]
+async fn agent_caps_oversized_user_intent_and_skips_background_notifications() {
+    let dir = tempdir().expect("create tempdir");
+    let (plugin, captured) = connect_intent_capture_plugin().await;
+    let oversized_prompt = format!(
+        "USER_INTENT_HEAD {}",
+        "z".repeat(crate::agent::MAX_PERMISSION_USER_PROMPT_BYTES + 256)
+    );
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "mutate", json!({})),
+        text_turn("done"),
+    ]));
+    let (steer_tx, _steer_rx) = steering_channel();
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(SteeringMutatingTool {
+        calls: AtomicUsize::new(2),
+        peer_tx: steer_tx.clone(),
+        user_tx: steer_tx,
+    }));
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(tools)
+        .build();
+    agent.set_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
+    agent.set_session_mode(SessionMode::Auto);
+
+    let mut bg_msg = Message::user("Background notice must be ignored");
+    bg_msg.display = Some(Box::new(MessageDisplay::BackgroundNotifications {
+        notifications: Vec::new(),
+    }));
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user(oversized_prompt), bg_msg],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Done { .. })));
+
+    let perm_prompt = captured
+        .lock()
+        .expect("lock")
+        .iter()
+        .find(|params| params["event"] == json!("PermissionRequest"))
+        .and_then(|params| params["prompt"].as_str())
+        .expect("permission prompt")
+        .to_owned();
+    assert!(perm_prompt.starts_with("USER_INTENT_HEAD "));
+    assert!(perm_prompt.ends_with(" [truncated]"));
+    assert!(perm_prompt.len() <= crate::agent::MAX_PERMISSION_USER_PROMPT_BYTES);
+
+    _ = plugin.shutdown().await;
+}
+
+#[tokio::test]
+async fn agent_omits_user_prompt_on_permission_hooks_for_peer_mail_origin() {
+    let dir = tempdir().expect("create tempdir");
+    let (plugin, captured) = connect_intent_capture_plugin().await;
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "mutate", json!({})),
+        text_turn("done"),
+    ]));
+    let (steer_tx, _steer_rx) = steering_channel();
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(SteeringMutatingTool {
+        calls: AtomicUsize::new(2),
+        peer_tx: steer_tx.clone(),
+        user_tx: steer_tx,
+    }));
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(tools)
+        .build();
+    agent.set_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
+    agent.set_session_mode(SessionMode::Auto);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("Peer mail waking teammate")],
+            RunOptions::default().with_prompt_origin(SteeringOrigin::PeerMail),
+        )
+        .collect()
+        .await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Done { .. })));
+
+    let perm_req = captured
+        .lock()
+        .expect("lock")
+        .iter()
+        .find(|params| params["event"] == json!("PermissionRequest"))
+        .cloned()
+        .expect("PermissionRequest hook call");
+    assert!(
+        perm_req.get("prompt").is_none(),
+        "PeerMail origin must not forward prompt to PermissionRequest: {perm_req}"
+    );
+
+    _ = plugin.shutdown().await;
+}
+
+async fn connect_intent_capture_plugin()
+-> (Arc<crate::plugin::PluginClient>, Arc<Mutex<Vec<Value>>>) {
+    let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured_ref = Arc::clone(&captured);
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            capabilities: PluginCapabilities {
+                permission_classifier: true,
+                ..PluginCapabilities::default()
+            },
+            hooks: vec![
+                PluginHookSubscription {
+                    event: HookEvent::UserPromptSubmit,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                    stage: None,
+                },
+                PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                    stage: Some(PermissionHookStage::Classifier),
+                },
+            ],
+            ..PluginManifest::new("intent-guard", "0.1.0")
+        })
+        .on_request("hook/invoke", move |params| {
+            let event = params["event"].as_str().unwrap_or_default().to_owned();
+            captured_ref.lock().expect("lock").push(params);
+            if event == "UserPromptSubmit" {
+                ScriptedReply::Result(json!({
+                    "systemMessage": "HOOK_INJECTED_CONTEXT_MUST_NOT_APPEAR",
+                }))
+            } else {
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "permissionDecision": "allow",
+                        "permissionDecisionReason": "ok",
+                    }
+                }))
+            }
+        })
+        .connect()
+        .await
+        .expect("connect intent-guard plugin"),
+    );
+    (plugin, captured)
+}
+
+struct SteeringMutatingTool {
+    calls: AtomicUsize,
+    peer_tx: SteeringSender,
+    user_tx: SteeringSender,
+}
+
+#[async_trait]
+impl Tool for SteeringMutatingTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "mutate".to_owned(),
+            description: "Mutating tool.".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: false,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        let idx = self.calls.fetch_add(1, Ordering::SeqCst);
+        if idx == 0 {
+            self.peer_tx
+                .send(
+                    SteeringMessage::peer_mail("PEER_MAIL_MUST_NOT_REPLACE"),
+                    SteeringMode::Queue,
+                )
+                .expect("queue peer mail");
+        } else if idx == 1 {
+            self.user_tx
+                .send(
+                    SteeringMessage::text("Updated user goal"),
+                    SteeringMode::Queue,
+                )
+                .expect("queue user steering");
+        }
+        Ok(ToolOutput::ok("ok"))
+    }
 }

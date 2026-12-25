@@ -28,7 +28,16 @@ async fn main() -> Result<()> {
     let overlays = cli
         .overlay
         .iter()
-        .map(|path| GuardConfig::from_file(path))
+        .map(|path| {
+            let cfg = GuardConfig::from_file(path)?;
+            if cfg.auto_classifier.is_some() {
+                eprintln!(
+                    "ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `{}` because global config is authoritative",
+                    path.display()
+                );
+            }
+            Ok(cfg)
+        })
         .collect::<Result<Vec<_>>>()?;
 
     serve_with_overlays(tokio::io::stdin(), tokio::io::stdout(), base, overlays).await

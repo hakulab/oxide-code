@@ -73,6 +73,7 @@ impl SseParser for RecordingParser {
 
     fn on_data(
         &mut self,
+        _event_name: Option<&str>,
         payload: &str,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
@@ -82,6 +83,7 @@ impl SseParser for RecordingParser {
 
     fn on_event(
         &mut self,
+        _event_name: Option<&str>,
         _event: Self::Event,
         _pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {

@@ -38,6 +38,8 @@ pub struct PermissionGateContext<'a> {
     pub hooks: &'a HookRunner,
     /// Optional interactive or programmatic fallback permission handler.
     pub handler: Option<&'a dyn PermissionHandler>,
+    /// Latest user-authored prompt text forwarded to `PermissionRequest` hooks, if any.
+    pub user_prompt: Option<&'a str>,
     /// Active model identifier forwarded to `PermissionRequest` hooks, if any.
     pub model: Option<&'a str>,
     /// Active provider name forwarded to `PermissionRequest` hooks, if any.
@@ -385,6 +387,7 @@ fn build_permission_hook_input(
     .with_trusted(ctx.trusted)
     .with_session_id(ctx.session_id.map(str::to_owned))
     .with_session_mode(ctx.session_mode)
+    .with_prompt(ctx.user_prompt.map(str::to_owned))
     .with_permission_stage(stage)
     .with_tool_read_only(request.read_only);
     if let Some(model) = ctx.model {
@@ -902,6 +905,56 @@ mod tests {
         _ = classifier_plugin.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn forwards_user_prompt_into_permission_request_hooks() {
+        let dir = TempDir::new().expect("create temp dir");
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let captured_ref = std::sync::Arc::clone(&captured);
+        let plugin = std::sync::Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                capabilities: PluginCapabilities {
+                    permission_classifier: true,
+                    ..PluginCapabilities::default()
+                },
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                    stage: Some(PermissionHookStage::Classifier),
+                }],
+                ..PluginManifest::new("perm-capture", "0.1.0")
+            })
+            .on_request("hook/invoke", move |params| {
+                captured_ref.lock().expect("lock").push(params);
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "permissionDecision": "allow",
+                        "permissionDecisionReason": "matches user intent",
+                    }
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect perm-capture plugin"),
+        );
+        let hooks = HookRunner::default().with_plugins(vec![std::sync::Arc::clone(&plugin)]);
+        let args = json!({ "command": "cargo test" });
+        let req = PermissionRequest::new("bash", &args);
+        let mut ctx = gate_ctx(dir.path(), SessionMode::Auto, &hooks, None);
+        ctx.user_prompt = Some("Run the test suite");
+
+        let outcome = evaluate_tool_permission(&ctx, &req).await;
+        assert_eq!(outcome.decision, PermissionDecision::Allow);
+
+        {
+            let recorded = captured.lock().expect("lock");
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0]["prompt"], json!("Run the test suite"));
+        }
+
+        _ = plugin.shutdown().await;
+    }
+
     async fn connect_two_stage_plugins() -> (
         std::sync::Arc<crate::plugin::PluginClient>,
         std::sync::Arc<crate::plugin::PluginClient>,
@@ -1015,6 +1068,7 @@ mod tests {
             session_mode,
             hooks,
             handler,
+            user_prompt: None,
             model: None,
             provider: None,
             cancel: None,
