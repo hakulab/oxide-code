@@ -40,8 +40,7 @@ pub enum WireAttachmentSource {
     },
 }
 
-/// A single structured content block exchanged over the plugin wire (`compaction/compact` and
-/// `attachment/convert`).
+/// A single structured content block exchanged over the plugin wire.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]

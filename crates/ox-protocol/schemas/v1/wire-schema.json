@@ -224,7 +224,7 @@
         ]
       },
       "WireContentBlock": {
-        "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+        "description": "A single structured content block exchanged over the plugin wire.",
         "oneOf": [
           {
             "description": "Plain text content.",
@@ -771,7 +771,7 @@
         ]
       },
       "WireContentBlock": {
-        "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+        "description": "A single structured content block exchanged over the plugin wire.",
         "oneOf": [
           {
             "description": "Plain text content.",
@@ -2479,6 +2479,23 @@
       }
     ],
     "title": "PermissionDecision"
+  },
+  "PermissionHookStage": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Evaluation stage for [`HookEvent::PermissionRequest`] plugin subscriptions.",
+    "oneOf": [
+      {
+        "const": "policy",
+        "description": "Deterministic policy hooks evaluated before the session permission cache (default).",
+        "type": "string"
+      },
+      {
+        "const": "classifier",
+        "description": "Classifier hooks evaluated after a session permission cache miss.",
+        "type": "string"
+      }
+    ],
+    "title": "PermissionHookStage"
   },
   "PluginCapabilities": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7023,7 +7040,7 @@
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+    "description": "A single structured content block exchanged over the plugin wire.",
     "oneOf": [
       {
         "description": "Plain text content.",
@@ -7218,7 +7235,7 @@
         ]
       },
       "WireContentBlock": {
-        "description": "A single structured content block exchanged over the plugin wire (`compaction/compact` and\n`attachment/convert`).",
+        "description": "A single structured content block exchanged over the plugin wire.",
         "oneOf": [
           {
             "description": "Plain text content.",

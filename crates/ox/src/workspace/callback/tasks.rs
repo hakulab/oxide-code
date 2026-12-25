@@ -184,7 +184,11 @@ impl WorkspaceHostCallback {
             .write_state()
             .active_tasks
             .remove(&(plugin_name.to_owned(), params.task_id.clone()));
-        let mailbox = self.resolve_mailbox(task.as_ref().and_then(|t| t.session_id.as_deref()));
+        let mailbox = self.resolve_mailbox(
+            task.as_ref()
+                .and_then(|t| t.session_id.as_deref())
+                .or(params.session_id.as_deref()),
+        );
         if let Some(mailbox) = &mailbox {
             deliver_task_completion(mailbox, plugin_name, task.as_ref(), &params);
         }

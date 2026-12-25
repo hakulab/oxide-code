@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ox_sys::sync::lock_unpoisoned;
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as TokioMutex, mpsc};
@@ -26,7 +25,7 @@ use self::lifecycle::{
 };
 use self::transport::{PluginTransport, RpcCall, RpcDetach};
 use crate::hooks::HookInput;
-use crate::message::ContentBlock;
+use crate::message::{AttachmentSource, ContentBlock};
 use crate::prompt::PromptSection;
 use crate::tools::ToolOutput;
 
@@ -35,23 +34,24 @@ pub use ox_jsonrpc::{
 };
 pub use ox_protocol::plugin::{
     AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
-    CommandInvokeParams, CommandListResult, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
-    FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
-    HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
-    HostCompleteResult, HostEmitHintResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostRequest,
-    HostSendMessageParams, HostSendMessageResult, InitializeParams, METHOD_SERVICE_RESTART,
-    METHOD_TASK_CANCEL, METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
-    METHOD_TASK_STARTED, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities,
-    PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
-    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
-    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
-    ServiceRestartResult, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
-    TaskDetachParams, TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
-    WireAttachmentSource, WireContentBlock, WireMessage, WireRole, negotiate_protocol,
+    CommandInvokeParams, CommandListResult, CompactionRpcParams, CompactionRpcResult,
+    DEFAULT_PLUGIN_TIMEOUT_MS, FileChangeSnapshot, HOST_METHOD_ASK_PERMISSION,
+    HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
+    HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostAskPermissionResult,
+    HostCapabilities, HostCompleteParams, HostCompleteResult, HostEmitHintResult,
+    HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams, HostListPeersResult,
+    HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
+    InitializeParams, METHOD_SERVICE_RESTART, METHOD_TASK_CANCEL, METHOD_TASK_DETACH,
+    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol,
+    PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
+    PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
+    ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource, WireContentBlock,
+    WireMessage, WireRole, negotiate_protocol,
 };
 
 pub use self::lifecycle::{
@@ -61,7 +61,7 @@ pub use self::manager::{
     PluginManager, PluginTool, is_executable_file, register_plugin_tools, resolve_plugin_binary,
     resolve_plugin_binary_in,
 };
-pub use self::protocol::{CompactionRpcParams, PluginError};
+pub use self::protocol::PluginError;
 
 /// Host-side handler for bidirectional JSON-RPC requests initiated by a plugin.
 #[async_trait]
@@ -504,14 +504,18 @@ impl PluginClient {
         let result = self
             .request("attachment/convert", raw_params, CrashReplay::Allow)
             .await?;
-        let parsed: AttachmentConvertResult<ContentBlock> = serde_json::from_value(result)?;
-        Ok(parsed.blocks)
+        let parsed: AttachmentConvertResult<WireContentBlock> = serde_json::from_value(result)?;
+        parsed
+            .blocks
+            .into_iter()
+            .map(wire_block_to_content_block)
+            .collect()
     }
 
     /// Requests a custom conversation compaction summary via `compaction/compact`.
-    pub async fn compact<M: Serialize>(
+    pub async fn compact(
         &self,
-        params: &ox_protocol::plugin::CompactionRpcParams<M>,
+        params: &CompactionRpcParams,
     ) -> Result<CompactionRpcResult, PluginError> {
         let raw_params = serde_json::to_value(params)?;
         let result = self
@@ -765,6 +769,70 @@ impl PluginClient {
 
     fn manifest_name(&self) -> String {
         lock_unpoisoned(&self.state).manifest.name.clone()
+    }
+}
+
+fn wire_block_to_content_block(block: WireContentBlock) -> Result<ContentBlock, PluginError> {
+    match block {
+        WireContentBlock::Text { text } => Ok(ContentBlock::Text { text }),
+
+        WireContentBlock::Attachment {
+            media_type,
+            filename,
+            source,
+        } => {
+            let source = match source {
+                Some(WireAttachmentSource::Base64 { data }) => AttachmentSource::Base64 { data },
+                Some(WireAttachmentSource::BlobRef { sha256, size_bytes }) => {
+                    AttachmentSource::BlobRef { sha256, size_bytes }
+                }
+                Some(WireAttachmentSource::Omitted { .. }) => {
+                    return Err(PluginError::Protocol(
+                        "attachment/convert returned attachment with omitted source".to_owned(),
+                    ));
+                }
+                None => {
+                    return Err(PluginError::Protocol(
+                        "attachment/convert returned attachment missing source".to_owned(),
+                    ));
+                }
+            };
+            Ok(ContentBlock::Attachment {
+                media_type,
+                filename,
+                source,
+            })
+        }
+
+        WireContentBlock::Reasoning { text, signature } => {
+            Ok(ContentBlock::Reasoning { text, signature })
+        }
+
+        WireContentBlock::RedactedReasoning { data } => {
+            Ok(ContentBlock::RedactedReasoning { data })
+        }
+
+        WireContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+        } => Ok(ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+        }),
+
+        WireContentBlock::ToolResult {
+            call_id,
+            content,
+            is_error,
+        } => Ok(ContentBlock::ToolResult {
+            call_id,
+            content,
+            is_error,
+        }),
     }
 }
 

@@ -258,6 +258,7 @@ pub fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
                 LIGHT_CONTRAST_FG
             }
         }
+        Color::Ansi256(Ansi256Color(idx)) => contrast_fg_for(ansi256_to_base_color(idx), preferred),
         Color::Ansi(
             AnsiColor::Black
             | AnsiColor::Blue
@@ -265,7 +266,42 @@ pub fn contrast_fg_for(bg: Color, preferred: Option<Color>) -> Color {
             | AnsiColor::Magenta
             | AnsiColor::BrightBlack,
         ) => Color::Ansi(AnsiColor::BrightWhite),
-        _ => Color::Ansi(AnsiColor::Black),
+        Color::Ansi(_) => Color::Ansi(AnsiColor::Black),
+    }
+}
+
+const fn ansi256_to_base_color(idx: u8) -> Color {
+    match idx {
+        0 => Color::Ansi(AnsiColor::Black),
+        1 => Color::Ansi(AnsiColor::Red),
+        2 => Color::Ansi(AnsiColor::Green),
+        3 => Color::Ansi(AnsiColor::Yellow),
+        4 => Color::Ansi(AnsiColor::Blue),
+        5 => Color::Ansi(AnsiColor::Magenta),
+        6 => Color::Ansi(AnsiColor::Cyan),
+        7 => Color::Ansi(AnsiColor::White),
+        8 => Color::Ansi(AnsiColor::BrightBlack),
+        9 => Color::Ansi(AnsiColor::BrightRed),
+        10 => Color::Ansi(AnsiColor::BrightGreen),
+        11 => Color::Ansi(AnsiColor::BrightYellow),
+        12 => Color::Ansi(AnsiColor::BrightBlue),
+        13 => Color::Ansi(AnsiColor::BrightMagenta),
+        14 => Color::Ansi(AnsiColor::BrightCyan),
+        15 => Color::Ansi(AnsiColor::BrightWhite),
+        16..=231 => {
+            const fn cube_channel(step: u8) -> u8 {
+                if step == 0 { 0 } else { 55 + step * 40 }
+            }
+            let offset = idx - 16;
+            let r = cube_channel(offset / 36);
+            let g = cube_channel((offset / 6) % 6);
+            let b = cube_channel(offset % 6);
+            rgb(r, g, b)
+        }
+        232..=255 => {
+            let level = 8 + (idx - 232) * 10;
+            rgb(level, level, level)
+        }
     }
 }
 
@@ -343,6 +379,23 @@ mod tests {
             ..ThemeStyle::default()
         });
         assert_eq!(patched.patch(reset_fg).fg, None);
+
+        let theme_style = resolve_theme_style(&ThemeStyle {
+            fg: Some("#89b4fa".into()),
+            bg: Some("#45475a".into()),
+            ..ThemeStyle::default()
+        });
+        let combined_reset = theme_style.patch(override_style);
+        let two_stage = base.patch(combined_reset);
+        assert_eq!(two_stage.fg, Some(Color::Ansi256(Ansi256Color(208))));
+        assert_eq!(two_stage.bg, None);
+
+        let recolor = resolve_theme_style(&ThemeStyle {
+            bg: Some("blue".into()),
+            ..ThemeStyle::default()
+        });
+        let recolored = base.patch(override_style.patch(recolor));
+        assert_eq!(recolored.bg, Some(Color::Ansi(AnsiColor::Blue)));
     }
 
     #[test]
@@ -382,6 +435,36 @@ mod tests {
                 Color::Ansi(AnsiColor::Yellow),
                 None,
                 Color::Ansi(AnsiColor::Black),
+            ),
+            (
+                "ansi256_black_0",
+                Color::Ansi256(Ansi256Color(0)),
+                None,
+                Color::Ansi(AnsiColor::BrightWhite),
+            ),
+            (
+                "ansi256_cube_black_16",
+                Color::Ansi256(Ansi256Color(16)),
+                None,
+                LIGHT_CONTRAST_FG,
+            ),
+            (
+                "ansi256_dark_gray_235",
+                Color::Ansi256(Ansi256Color(235)),
+                None,
+                LIGHT_CONTRAST_FG,
+            ),
+            (
+                "ansi256_cube_white_231",
+                Color::Ansi256(Ansi256Color(231)),
+                None,
+                DARK_CONTRAST_FG,
+            ),
+            (
+                "ansi256_light_gray_255",
+                Color::Ansi256(Ansi256Color(255)),
+                None,
+                DARK_CONTRAST_FG,
             ),
         ];
 

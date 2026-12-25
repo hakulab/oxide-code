@@ -13,5 +13,3 @@ pub(crate) struct CompactionPluginConfig {
 }
 
 pub(crate) type InitializeParams = ox_protocol::plugin::InitializeParams<CompactionPluginConfig>;
-
-pub(crate) type CompactionParams = CompactionRpcParams;

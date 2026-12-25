@@ -160,7 +160,7 @@ Response:
     "services": [
       {
         "name": "remote",
-        "state": "ready", // "ready", "auth_required", "degraded", or "failed"
+        "state": "ready", // "ready", "auth_required", "degraded", "failed", or "unknown"
         // Optional
         "summary": "3 tools"
       },
@@ -188,7 +188,7 @@ Each entry in `tools` accepts these optional fields:
 Each entry in `services` (omitted when empty) reports the health of a sub-service managed by the plugin:
 
 - `name` (`string`): Stable sub-service identifier within the plugin.
-- `state` (`"ready" | "auth_required" | "degraded" | "failed"`): Current sub-service health state.
+- `state` (`"ready" | "auth_required" | "degraded" | "failed" | "unknown"`): Current sub-service health state. Hosts deserialize unrecognized future state values as `"unknown"`.
 - `summary` (`string`, optional): Concise readiness detail.
 - `error` (`string`, optional): Actionable detail when `state` is `"auth_required"`, `"degraded"`, or `"failed"`.
 
@@ -311,6 +311,7 @@ Plugins should abort any in-flight work associated with `id` when practical. A p
 Within protocol v1, wire messages follow strict additive-evolution rules:
 
 - **Unknown fields**: Ignored during deserialization.
+- **Forward-compatible variants**: Unrecognized `services[].state` values deserialize as `"unknown"`, and unrecognized tagged elements inside `ToolDisplay.blocks`, `StatusLineOutput.regions`, and `WireMessage.content` are skipped so older v1 hosts and plugins degrade cleanly while non-array values still fail deserialization.
 - **Additive changes**: Permitted within v1, including new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable.
 - **Breaking changes**: Rejected by the protocol v1 [schema compatibility gate][Testing], including removing a message type, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`.
 

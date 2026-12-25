@@ -262,7 +262,7 @@ async fn workspace_host_callback_fails_orphaned_tasks_on_disconnect_and_reload()
 #[tokio::test]
 async fn per_session_mailbox_isolates_send_message_list_peers_and_task_completions() {
     let dir = TempDir::new().expect("tempdir");
-    let (task_tx, _task_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
     let (callback, default_mailbox) = test_task_callback(dir.path(), task_tx);
     let session_mailbox = register_mailbox_session(&callback, "session-a", dir.path());
 
@@ -346,6 +346,50 @@ async fn per_session_mailbox_isolates_send_message_list_peers_and_task_completio
     assert_eq!(orphan_inbox.len(), 1);
     assert!(orphan_inbox[0].body.contains("bg-orphan"));
     assert!(orphan_inbox[0].body.contains("plugin crashed"));
+    assert_eq!(default_mailbox.drain_inbox(ROOT_PEER_ID), []);
+
+    _ = task_rx.try_recv().expect("bg-session started");
+    _ = task_rx.try_recv().expect("bg-session finished");
+    _ = task_rx.try_recv().expect("bg-orphan started");
+    let orphan_event = task_rx.try_recv().expect("bg-orphan finished");
+    assert!(matches!(
+        orphan_event,
+        PluginTaskEvent::Finished {
+            params: TaskFinishedParams {
+                task_id,
+                session_id: Some(session_id),
+                ..
+            },
+            ..
+        } if task_id == "bg-orphan" && session_id == "session-a"
+    ));
+}
+
+#[tokio::test]
+async fn handle_task_finished_falls_back_to_params_session_id_for_untracked_task() {
+    let dir = TempDir::new().expect("tempdir");
+    let (task_tx, _task_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (callback, default_mailbox) = test_task_callback(dir.path(), task_tx);
+    let session_mailbox = register_mailbox_session(&callback, "session-a", dir.path());
+
+    let scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
+    scoped
+        .handle_notification(
+            METHOD_TASK_FINISHED,
+            serde_json::to_value(TaskFinishedParams {
+                task_id: "bg-untracked".into(),
+                state: TaskFinalState::Completed,
+                exit_code: Some(0),
+                summary: None,
+                session_id: Some("session-a".into()),
+            })
+            .expect("serialize untracked finished"),
+        )
+        .await;
+
+    let untracked_inbox = session_mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(untracked_inbox.len(), 1);
+    assert!(untracked_inbox[0].body.contains("bg-untracked"));
     assert_eq!(default_mailbox.drain_inbox(ROOT_PEER_ID), []);
 }
 

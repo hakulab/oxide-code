@@ -11,8 +11,7 @@ use serde_json::Value;
 /// Maximum number of blocks retained in a [`ToolDisplay`] after clamping.
 pub const MAX_DISPLAY_BLOCKS: usize = 64;
 
-/// Maximum number of key-value entries retained in a [`DisplayBlock::Fields`] block after
-/// clamping.
+/// Maximum key-value entries retained in a [`DisplayBlock::Fields`] block after clamping.
 pub const MAX_DISPLAY_FIELDS: usize = 64;
 
 /// Maximum number of lines retained in a single [`DisplayBlock`] after clamping.
@@ -1285,10 +1284,11 @@ mod tests {
             });
         }
         let clamped_blocks = display.clamp();
+        let last_block_idx = MAX_DISPLAY_BLOCKS - 1;
         assert_eq!(clamped_blocks.blocks.len(), MAX_DISPLAY_BLOCKS);
         assert!(matches!(
-            &clamped_blocks.blocks[MAX_DISPLAY_BLOCKS - 1],
-            DisplayBlock::Text { content, .. } if content == &format!("block {}", MAX_DISPLAY_BLOCKS - 1)
+            &clamped_blocks.blocks[last_block_idx],
+            DisplayBlock::Text { content, .. } if content == &format!("block {last_block_idx}")
         ));
 
         let fields = (0..MAX_DISPLAY_FIELDS + 10)
@@ -1303,13 +1303,11 @@ mod tests {
                 fields,
             })
             .clamp();
+        let last_field_idx = MAX_DISPLAY_FIELDS - 1;
         match &clamped_fields.blocks[0] {
             DisplayBlock::Fields { fields, .. } => {
                 assert_eq!(fields.len(), MAX_DISPLAY_FIELDS);
-                assert_eq!(
-                    fields[MAX_DISPLAY_FIELDS - 1].key,
-                    format!("k{}", MAX_DISPLAY_FIELDS - 1)
-                );
+                assert_eq!(fields[last_field_idx].key, format!("k{last_field_idx}"));
             }
             other => panic!("expected Fields block, got {other:?}"),
         }

@@ -1,12 +1,7 @@
-//! Host-side [`PluginError`] and [`CompactionRpcParams`] specialization.
+//! Host-side [`PluginError`].
 
 use ox_protocol::plugin::ProtocolVersionMismatch;
 use thiserror::Error;
-
-use crate::message::Message;
-
-/// Parameters sent to a compaction plugin via `compaction/compact`.
-pub type CompactionRpcParams = ox_protocol::plugin::CompactionRpcParams<Message>;
 
 /// Errors produced while spawning or communicating with a plugin process.
 #[derive(Debug, Error)]

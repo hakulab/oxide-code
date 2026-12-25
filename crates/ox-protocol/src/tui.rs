@@ -56,44 +56,38 @@ pub enum WireColor {
 }
 
 impl WireColor {
-    /// Formats this color as an ANSI SGR parameter sequence (without leading `\x1b[` or trailing
-    /// `m`).
+    /// Formats this color as an ANSI SGR parameter sequence without `\x1b[` or `m`.
     #[must_use]
     pub fn to_sgr(self, is_bg: bool) -> String {
-        match self {
+        let base: u8 = match self {
             Self::Rgb(r, g, b) => {
                 let prefix = if is_bg { 48 } else { 38 };
-                format!("{prefix};2;{r};{g};{b}")
+                return format!("{prefix};2;{r};{g};{b}");
             }
             Self::Indexed(idx) => {
                 let prefix = if is_bg { 48 } else { 38 };
-                format!("{prefix};5;{idx}")
+                return format!("{prefix};5;{idx}");
             }
-            other => {
-                let base: u8 = match other {
-                    Self::Black => 30,
-                    Self::Red => 31,
-                    Self::Green => 32,
-                    Self::Yellow => 33,
-                    Self::Blue => 34,
-                    Self::Magenta => 35,
-                    Self::Cyan => 36,
-                    Self::Gray => 37,
-                    Self::Reset => 39,
-                    Self::DarkGray => 90,
-                    Self::LightRed => 91,
-                    Self::LightGreen => 92,
-                    Self::LightYellow => 93,
-                    Self::LightBlue => 94,
-                    Self::LightMagenta => 95,
-                    Self::LightCyan => 96,
-                    Self::White => 97,
-                    Self::Indexed(_) | Self::Rgb(_, _, _) => unreachable!(),
-                };
-                let code = base + if is_bg { 10 } else { 0 };
-                code.to_string()
-            }
-        }
+            Self::Black => 30,
+            Self::Red => 31,
+            Self::Green => 32,
+            Self::Yellow => 33,
+            Self::Blue => 34,
+            Self::Magenta => 35,
+            Self::Cyan => 36,
+            Self::Gray => 37,
+            Self::Reset => 39,
+            Self::DarkGray => 90,
+            Self::LightRed => 91,
+            Self::LightGreen => 92,
+            Self::LightYellow => 93,
+            Self::LightBlue => 94,
+            Self::LightMagenta => 95,
+            Self::LightCyan => 96,
+            Self::White => 97,
+        };
+        let code = base + if is_bg { 10 } else { 0 };
+        code.to_string()
     }
 }
 
@@ -110,7 +104,7 @@ pub fn parse_wire_color(raw: &str) -> Option<WireColor> {
     }
 
     if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.len() != 6 || !hex.is_ascii() {
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -191,10 +185,20 @@ impl ThemeStyle {
         if self.underlined == Some(true) {
             codes.push("4".to_owned());
         }
-        if let Some(fg) = self.fg.as_deref().and_then(|c| color_to_sgr(c, false)) {
+        if let Some(fg) = self
+            .fg
+            .as_deref()
+            .and_then(parse_wire_color)
+            .map(|color| color.to_sgr(false))
+        {
             codes.push(fg);
         }
-        if let Some(bg) = self.bg.as_deref().and_then(|c| color_to_sgr(c, true)) {
+        if let Some(bg) = self
+            .bg
+            .as_deref()
+            .and_then(parse_wire_color)
+            .map(|color| color.to_sgr(true))
+        {
             codes.push(bg);
         }
         if codes.is_empty() {
@@ -646,10 +650,6 @@ const fn default_region_height() -> u16 {
     1
 }
 
-fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
-    parse_wire_color(color).map(|parsed| parsed.to_sgr(is_bg))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -685,6 +685,7 @@ mod tests {
             ("", None),
             ("   ", None),
             ("#12345", None),
+            ("#+a+b+c", None),
             ("#a\u{00e9}a\u{00e9}", None),
             ("chartreuse", None),
         ];

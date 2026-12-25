@@ -337,6 +337,8 @@ mod tests {
         assert_eq!(rendered.matches("\n[truncated]\n").count(), 2);
         assert!(rendered.contains("[Attachment: shot.png (image/png)]"));
         assert!(rendered.contains("[Attachment: unnamed (application/pdf)]"));
+        assert!(!rendered.contains("internal reasoning"));
+        assert!(!rendered.contains("opaque"));
         assert!(rendered.chars().count() < MAX_COMPACTION_TOOL_PAYLOAD_CHARS + 512);
     }
 

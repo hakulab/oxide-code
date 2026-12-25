@@ -16,7 +16,7 @@ use ox_core::message::Message;
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     CompactionRpcParams, HOST_METHOD_COMPLETE, HostCallback, HostCompleteResult, PluginClient,
-    RPC_INVALID_PARAMS,
+    RPC_INVALID_PARAMS, WireContentBlock, WireMessage, WireRole,
 };
 use ox_core::subagent::{
     AgentSpawner, ConfigModelResolver, InvokeSubagentTool, ModelResolver, ResolvedModelTarget,
@@ -361,8 +361,18 @@ async fn workspace_host_callback_drives_ox_plugin_compaction_end_to_end() {
     let compacted = client
         .compact(&CompactionRpcParams {
             messages: vec![
-                Message::user("Please fix the runtime bug"),
-                Message::assistant("Working on it now."),
+                WireMessage {
+                    role: WireRole::User,
+                    content: vec![WireContentBlock::Text {
+                        text: "Please fix the runtime bug".into(),
+                    }],
+                },
+                WireMessage {
+                    role: WireRole::Assistant,
+                    content: vec![WireContentBlock::Text {
+                        text: "Working on it now.".into(),
+                    }],
+                },
             ],
             previous_summary: None,
             previous_modified_files: Vec::new(),

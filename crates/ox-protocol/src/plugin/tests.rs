@@ -160,6 +160,36 @@ fn host_complete_result_round_trips_optional_stop_reason_and_legacy_json() {
 }
 
 #[test]
+fn host_emit_hint_result_round_trips_and_omits_unset_reason() {
+    let accepted = HostEmitHintResult {
+        accepted: true,
+        reason: None,
+    };
+    let encoded_accepted = serde_json::to_value(&accepted).expect("serialize accepted hint result");
+    assert_eq!(encoded_accepted, json!({ "accepted": true }));
+    assert_eq!(
+        serde_json::from_value::<HostEmitHintResult>(encoded_accepted)
+            .expect("deserialize accepted hint result"),
+        accepted
+    );
+
+    let rejected = HostEmitHintResult {
+        accepted: false,
+        reason: Some("invalid hint".into()),
+    };
+    let encoded_rejected = serde_json::to_value(&rejected).expect("serialize rejected hint result");
+    assert_eq!(
+        encoded_rejected,
+        json!({ "accepted": false, "reason": "invalid hint" })
+    );
+    assert_eq!(
+        serde_json::from_value::<HostEmitHintResult>(encoded_rejected)
+            .expect("deserialize rejected hint result"),
+        rejected
+    );
+}
+
+#[test]
 fn initialize_params_deserializes_typed_config_and_defaults_when_omitted() {
     #[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
     struct CustomConfig {
@@ -216,6 +246,13 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
     ] {
         assert!(!caps.is_empty(), "{caps:?} should not be empty");
     }
+}
+
+#[test]
+fn plugin_service_state_deserializes_unrecognized_variants_as_unknown() {
+    let parsed: PluginServiceState =
+        serde_json::from_value(json!("warming_up")).expect("deserialize unknown state");
+    assert_eq!(parsed, PluginServiceState::Unknown);
 }
 
 #[test]
@@ -739,36 +776,6 @@ fn hook_input_omits_unset_attribution_fields_and_round_trips_legacy_turn_end() {
 }
 
 #[test]
-fn host_emit_hint_result_round_trips_and_omits_unset_reason() {
-    let accepted = HostEmitHintResult {
-        accepted: true,
-        reason: None,
-    };
-    let encoded_accepted = serde_json::to_value(&accepted).expect("serialize accepted hint result");
-    assert_eq!(encoded_accepted, json!({ "accepted": true }));
-    assert_eq!(
-        serde_json::from_value::<HostEmitHintResult>(encoded_accepted)
-            .expect("deserialize accepted hint result"),
-        accepted
-    );
-
-    let rejected = HostEmitHintResult {
-        accepted: false,
-        reason: Some("invalid hint".into()),
-    };
-    let encoded_rejected = serde_json::to_value(&rejected).expect("serialize rejected hint result");
-    assert_eq!(
-        encoded_rejected,
-        json!({ "accepted": false, "reason": "invalid hint" })
-    );
-    assert_eq!(
-        serde_json::from_value::<HostEmitHintResult>(encoded_rejected)
-            .expect("deserialize rejected hint result"),
-        rejected
-    );
-}
-
-#[test]
 fn task_rpc_params_round_trip_optional_session_id() {
     let output_legacy: TaskOutputParams = serde_json::from_value(json!({
         "task_id": "t1",
@@ -777,6 +784,7 @@ fn task_rpc_params_round_trip_optional_session_id() {
     }))
     .expect("deserialize legacy TaskOutputParams");
     assert_eq!(output_legacy.session_id, None);
+    assert_eq!(output_legacy.stream, TaskOutputStream::Stdout);
     assert!(
         serde_json::to_value(&output_legacy)
             .expect("serialize TaskOutputParams")
@@ -842,18 +850,10 @@ fn task_rpc_params_round_trip_optional_session_id() {
         .expect("roundtrip scoped TaskCancelParams"),
         cancel_scoped
     );
-    assert_eq!(output_scoped.stream, TaskOutputStream::Stdout);
 }
 
 #[test]
-fn plugin_service_state_deserializes_unrecognized_variants_as_unknown() {
-    let parsed: PluginServiceState =
-        serde_json::from_value(json!("warming_up")).expect("deserialize unknown state");
-    assert_eq!(parsed, PluginServiceState::Unknown);
-}
-
-#[test]
-fn wire_message_round_trips_all_blocks_and_skips_unknown_block_variants() {
+fn wire_message_round_trips_all_blocks_and_defaults() {
     let message = WireMessage {
         role: WireRole::Assistant,
         content: vec![
@@ -880,21 +880,61 @@ fn wire_message_round_trips_all_blocks_and_skips_unknown_block_variants() {
             },
             WireContentBlock::Attachment {
                 media_type: "image/png".into(),
+                filename: Some("inline.png".into()),
+                source: Some(WireAttachmentSource::Base64 {
+                    data: "aGVsbG8=".into(),
+                }),
+            },
+            WireContentBlock::Attachment {
+                media_type: "application/pdf".into(),
+                filename: Some("report.pdf".into()),
+                source: Some(WireAttachmentSource::BlobRef {
+                    sha256: "deadbeef".into(),
+                    size_bytes: 512,
+                }),
+            },
+            WireContentBlock::Attachment {
+                media_type: "image/png".into(),
                 filename: Some("shot.png".into()),
                 source: Some(WireAttachmentSource::Omitted {
                     size_bytes: Some(4096),
                 }),
+            },
+            WireContentBlock::Attachment {
+                media_type: "application/octet-stream".into(),
+                filename: None,
+                source: Some(WireAttachmentSource::Omitted { size_bytes: None }),
             },
         ],
     };
 
     let encoded = serde_json::to_value(&message).expect("serialize WireMessage");
     assert_eq!(encoded["role"], json!("assistant"));
-    assert_eq!(encoded["content"][5]["source"]["kind"], json!("omitted"));
-    assert_eq!(encoded["content"][5]["source"]["size_bytes"], json!(4096));
+    assert!(encoded["content"][4].get("is_error").is_none());
+    assert_eq!(encoded["content"][5]["source"]["kind"], json!("base64"));
+    assert_eq!(encoded["content"][6]["source"]["kind"], json!("blob_ref"));
+    assert_eq!(encoded["content"][7]["source"]["kind"], json!("omitted"));
+    assert_eq!(encoded["content"][7]["source"]["size_bytes"], json!(4096));
+    assert_eq!(
+        encoded["content"][8]["source"],
+        json!({ "kind": "omitted" })
+    );
     let decoded: WireMessage = serde_json::from_value(encoded).expect("deserialize WireMessage");
     assert_eq!(decoded, message);
 
+    let omitted_content: WireMessage =
+        serde_json::from_value(json!({ "role": "user" })).expect("deserialize omitted content");
+    assert_eq!(
+        omitted_content,
+        WireMessage {
+            role: WireRole::User,
+            content: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn wire_message_skips_unknown_block_variants_and_rejects_non_array_content() {
     let tolerant: WireMessage = serde_json::from_value(json!({
         "role": "user",
         "content": [

@@ -472,9 +472,9 @@ pub struct PluginHint {
 /// Parameters sent to a compaction plugin via `compaction/compact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct CompactionRpcParams<M = WireMessage> {
+pub struct CompactionRpcParams {
     /// Older conversation messages selected for summarization.
-    pub messages: Vec<M>,
+    pub messages: Vec<WireMessage>,
     /// Unwrapped prior compaction summary prose when performing an incremental compaction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_summary: Option<String>,

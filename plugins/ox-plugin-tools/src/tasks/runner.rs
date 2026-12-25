@@ -29,6 +29,7 @@ const OUTPUT_THROTTLE_BYTES: usize = 4 * 1024;
 pub(super) struct BackgroundTaskRun {
     pub(super) store: Arc<BackgroundTaskStore>,
     pub(super) task_id: String,
+    pub(super) session_id: Option<String>,
     pub(super) entry: Arc<TaskEntry>,
     pub(super) child: ProcessGroupChild,
     pub(super) stdout: Option<ChildStdout>,
@@ -44,6 +45,7 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
     let BackgroundTaskRun {
         store,
         task_id,
+        session_id,
         entry,
         mut child,
         stdout,
@@ -55,27 +57,15 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
         done_tx,
     } = run;
 
-    let mut readers = JoinSet::new();
-    if let Some(stdout) = stdout {
-        readers.spawn(read_background_stream(
-            stdout,
-            TaskOutputStream::Stdout,
-            task_id.clone(),
-            Arc::clone(&entry),
-            Arc::clone(&log_writer),
-            notifications.clone(),
-        ));
-    }
-    if let Some(stderr) = stderr {
-        readers.spawn(read_background_stream(
-            stderr,
-            TaskOutputStream::Stderr,
-            task_id.clone(),
-            Arc::clone(&entry),
-            Arc::clone(&log_writer),
-            notifications.clone(),
-        ));
-    }
+    let mut readers = spawn_stream_readers(
+        stdout,
+        stderr,
+        &task_id,
+        session_id.as_deref(),
+        &entry,
+        &log_writer,
+        notifications.as_ref(),
+    );
 
     let termination = tokio::select! {
         biased;
@@ -136,7 +126,7 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
         state: final_state,
         exit_code,
         summary: Some(notification_summary),
-        session_id: None,
+        session_id,
     };
     emit_notification(
         notifications.as_ref(),
@@ -147,10 +137,46 @@ pub(super) async fn run_background_task(run: BackgroundTaskRun) {
     _ = done_tx.send(true);
 }
 
+fn spawn_stream_readers(
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
+    task_id: &str,
+    session_id: Option<&str>,
+    entry: &Arc<TaskEntry>,
+    log_writer: &Arc<AsyncMutex<BoundedLogWriter>>,
+    notifications: Option<&NotificationSender>,
+) -> JoinSet<()> {
+    let mut readers = JoinSet::new();
+    if let Some(stdout) = stdout {
+        readers.spawn(read_background_stream(
+            stdout,
+            TaskOutputStream::Stdout,
+            task_id.to_owned(),
+            session_id.map(ToOwned::to_owned),
+            Arc::clone(entry),
+            Arc::clone(log_writer),
+            notifications.cloned(),
+        ));
+    }
+    if let Some(stderr) = stderr {
+        readers.spawn(read_background_stream(
+            stderr,
+            TaskOutputStream::Stderr,
+            task_id.to_owned(),
+            session_id.map(ToOwned::to_owned),
+            Arc::clone(entry),
+            Arc::clone(log_writer),
+            notifications.cloned(),
+        ));
+    }
+    readers
+}
+
 async fn read_background_stream<R: AsyncRead + Unpin>(
     mut reader: R,
     stream: TaskOutputStream,
     task_id: String,
+    session_id: Option<String>,
     entry: Arc<TaskEntry>,
     log_writer: Arc<AsyncMutex<BoundedLogWriter>>,
     notifications: Option<NotificationSender>,
@@ -165,7 +191,13 @@ async fn read_background_stream<R: AsyncRead + Unpin>(
                 match read_res {
                     Ok(0) | Err(_) => {
                         if let Some(text) = drain_pending_utf8(&mut pending, true) {
-                            emit_task_output(notifications.as_ref(), &task_id, stream, text);
+                            emit_task_output(
+                                notifications.as_ref(),
+                                &task_id,
+                                session_id.as_deref(),
+                                stream,
+                                text,
+                            );
                         }
                         log_writer.lock().await.flush().await;
                         break;
@@ -187,7 +219,13 @@ async fn read_background_stream<R: AsyncRead + Unpin>(
                         pending.extend_from_slice(slice);
                         if pending.len() >= OUTPUT_THROTTLE_BYTES {
                             if let Some(text) = drain_pending_utf8(&mut pending, false) {
-                                emit_task_output(notifications.as_ref(), &task_id, stream, text);
+                                emit_task_output(
+                                    notifications.as_ref(),
+                                    &task_id,
+                                    session_id.as_deref(),
+                                    stream,
+                                    text,
+                                );
                             }
                             log_writer.lock().await.flush().await;
                             flush_deadline = if pending.is_empty() {
@@ -207,7 +245,13 @@ async fn read_background_stream<R: AsyncRead + Unpin>(
                 }
             }, if flush_deadline.is_some() => {
                 if let Some(text) = drain_pending_utf8(&mut pending, false) {
-                    emit_task_output(notifications.as_ref(), &task_id, stream, text);
+                    emit_task_output(
+                        notifications.as_ref(),
+                        &task_id,
+                        session_id.as_deref(),
+                        stream,
+                        text,
+                    );
                 }
                 log_writer.lock().await.flush().await;
                 flush_deadline = None;
@@ -304,6 +348,7 @@ pub(super) fn drain_pending_utf8(pending: &mut Vec<u8>, flush_all: bool) -> Opti
 pub(super) fn emit_task_output(
     notifications: Option<&NotificationSender>,
     task_id: &str,
+    session_id: Option<&str>,
     stream: TaskOutputStream,
     chunk: String,
 ) {
@@ -314,7 +359,7 @@ pub(super) fn emit_task_output(
         task_id: task_id.to_owned(),
         stream,
         chunk,
-        session_id: None,
+        session_id: session_id.map(ToOwned::to_owned),
     };
     emit_notification(notifications, METHOD_TASK_OUTPUT, &params);
 }

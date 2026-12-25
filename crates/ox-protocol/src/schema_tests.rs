@@ -15,15 +15,15 @@ use crate::plugin::{
     HostEmitHintResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
     HostListPeersResult, HostLogLevel, HostLogParams, HostSendMessageParams, HostSendMessageResult,
     InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
-    PermissionDecision, PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext,
-    PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
-    PluginHookSubscription, PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection,
-    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
-    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, SessionMode, TaskCancelParams, TaskCancelResult, TaskDetachParams,
-    TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource,
-    WireContentBlock, WireMessage, WireRole, negotiate_protocol,
+    PermissionDecision, PermissionHookStage, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PluginServiceState,
+    PluginServiceStatus, PromptSection, PromptSectionsParams, PromptSectionsResult, PromptWaitKind,
+    ProtocolVersionMismatch, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
+    ServiceRestartResult, SessionContextSnapshot, SessionMode, TaskCancelParams, TaskCancelResult,
+    TaskDetachParams, TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
+    WireAttachmentSource, WireContentBlock, WireMessage, WireRole, negotiate_protocol,
 };
 use crate::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use crate::tui::{
@@ -420,6 +420,7 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<InputModality>(&mut schemas, "InputModality");
     insert_schema::<PeerSessionInfo>(&mut schemas, "PeerSessionInfo");
     insert_schema::<PermissionDecision>(&mut schemas, "PermissionDecision");
+    insert_schema::<PermissionHookStage>(&mut schemas, "PermissionHookStage");
     insert_schema::<PluginCapabilities>(&mut schemas, "PluginCapabilities");
     insert_schema::<PluginCommand>(&mut schemas, "PluginCommand");
     insert_schema::<PluginCommandArg>(&mut schemas, "PluginCommandArg");

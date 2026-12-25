@@ -325,7 +325,7 @@ Request:
 }
 ```
 
-The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files.
+The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files. Response `blocks` follow the [`WireContentBlock`][wire-messages] schema, where returned `attachment` blocks must include a concrete `base64` or `blob_ref` `source`.
 
 Response:
 
@@ -401,6 +401,8 @@ Response:
 ```
 
 The host owns the `<compaction-summary>` XML envelope and renders `<modified-files>`, `<read-files>`, `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks one-way from structured compaction metadata.
+
+Request `messages` follow the [`WireMessage`][wire-messages] schema. Before serializing `compaction/compact`, the host replaces inline `base64` attachment sources with metadata-only `{ "kind": "omitted", "size_bytes": ... }` placeholders so large binary attachments do not bloat or exceed the JSON-RPC frame cap.
 
 Plugins receive plain prior summary prose in `previous_summary` together with structured `previous_modified_files` and `previous_read_files` arrays (omitting the leading prior summary message from `messages`), and return plain Markdown prose in `summary` with structured `modified_files` and `read_files` arrays.
 
@@ -490,7 +492,7 @@ Response:
   "result": {
     "service": {
       "name": "github",
-      "state": "ready", // "ready", "auth_required", "degraded", or "failed"
+      "state": "ready", // "ready", "auth_required", "degraded", "failed", or "unknown"
       "summary": "4 tools"
     },
     // Optional refreshed manifest when restarting the service changes
@@ -535,3 +537,4 @@ Response:
 [task-cancel]: #taskcancel
 [task-detach]: #taskdetach
 [tool-call]: #toolcall
+[wire-messages]: ../../../crates/ox-protocol/src/plugin/messages.rs

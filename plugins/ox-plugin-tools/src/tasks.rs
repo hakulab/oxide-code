@@ -334,12 +334,13 @@ impl BackgroundTaskStore {
             description,
             output_path: Some(output_path.clone()),
             agent_id,
-            session_id,
+            session_id: session_id.clone(),
         };
 
         let run = BackgroundTaskRun {
             store: Arc::clone(self),
             task_id: task_id.clone(),
+            session_id: session_id.clone(),
             entry: Arc::clone(&entry),
             child,
             stdout,
@@ -359,6 +360,7 @@ impl BackgroundTaskStore {
                 emit_task_output(
                     notifications.as_ref(),
                     &task_id,
+                    session_id.as_deref(),
                     TaskOutputStream::Stdout,
                     initial_stdout,
                 );
@@ -367,6 +369,7 @@ impl BackgroundTaskStore {
                 emit_task_output(
                     notifications.as_ref(),
                     &task_id,
+                    session_id.as_deref(),
                     TaskOutputStream::Stderr,
                     initial_stderr,
                 );

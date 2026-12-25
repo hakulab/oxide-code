@@ -187,12 +187,14 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 105,
   "result": {
-    "accepted": true
+    "accepted": true,
+    // Optional (present when `accepted` is false, omitted when unset)
+    "reason": "tui hint channel unavailable"
   }
 }
 ```
