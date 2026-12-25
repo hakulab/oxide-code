@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 function collectPageErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -166,7 +167,7 @@ test.describe('oxide-code docs smoke tests', () => {
     expect(errors).toEqual([]);
   });
 
-  test('official plugins page links directly to all six workspace plugin GitHub READMEs', async ({
+  test('official plugins page links directly to every workspace plugin GitHub README', async ({
     page,
   }) => {
     const errors = collectPageErrors(page);
@@ -208,7 +209,10 @@ test.describe('oxide-code docs smoke tests', () => {
         };
       });
 
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({
+      width: 1440,
+      height: 900,
+    });
     for (const path of ['/reference/core/performance/', '/guides/migrating/']) {
       await page.goto(path);
       const layout = await inspectTables();
@@ -217,7 +221,10 @@ test.describe('oxide-code docs smoke tests', () => {
       expect(layout.hasScrollableWrapper).toBe(false);
     }
 
-    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.setViewportSize({
+      width: 1200,
+      height: 800,
+    });
     for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
       await page.goto(path);
       const layout = await inspectTables();
@@ -225,7 +232,10 @@ test.describe('oxide-code docs smoke tests', () => {
       expect(layout.wrapperCount).toBe(layout.tableCount);
     }
 
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({
+      width: 390,
+      height: 844,
+    });
     for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
       await page.goto(path);
       const layout = await inspectTables();

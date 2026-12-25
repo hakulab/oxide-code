@@ -44,10 +44,8 @@ insta
 isom
 kbytes
 labelledby
-libiconv
 libwebp
 ltrace
-magick
 mawk
 Menlo
 MFILE
@@ -77,7 +75,6 @@ pkexec
 pkgs
 pname
 ppid
-rasterizes
 RDONLY
 rects
 resvg
@@ -104,7 +101,6 @@ SIGSEGV
 SIGTSTP
 smawk
 SRCH
-ssize
 stdenv
 substituters
 Swatinem

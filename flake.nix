@@ -57,10 +57,11 @@
           rustc = rustToolchain;
         };
 
+        dk = devkit.lib.mkLib pkgs;
+
         # ------------------------------------------------------------------------------------------
         # Pre-commit Hooks
         # ------------------------------------------------------------------------------------------
-        dk = devkit.lib.mkLib pkgs;
         preCommit = dk.preCommit {
           src = ./.;
           hooks = {
@@ -77,6 +78,7 @@
               files = "(\\.rs$|^(sgconfig\\.yml|\\.ast-grep/))";
               pass_filenames = false;
             };
+
             ast-grep-tests = {
               enable = true;
               package = pkgs.ast-grep;
@@ -85,6 +87,7 @@
               files = "^(sgconfig\\.yml|\\.ast-grep/)";
               pass_filenames = false;
             };
+
             clippy = {
               enable = true;
               packageOverrides = {
@@ -93,7 +96,9 @@
               };
               settings.extraArgs = "--locked --all-targets";
             };
+
             rust-conventions.enable = true;
+
             rustfmt = {
               enable = true;
               packageOverrides = {
@@ -112,7 +117,6 @@
             shfmt.enable = true;
           };
         };
-
       in
       {
         # ------------------------------------------------------------------------------------------

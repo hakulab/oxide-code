@@ -16,7 +16,14 @@ interface VFileLike {
   history?: string[];
 }
 
-export function remarkRepoLinks({ docsDir, repoDir, repoUrl, repoRef }: RemarkRepoLinksOptions) {
+type UrlNode = Link | Definition | Image;
+
+export function remarkRepoLinks({
+  docsDir,
+  repoDir,
+  repoUrl,
+  repoRef,
+}: RemarkRepoLinksOptions): (tree: Root, file: VFileLike) => void {
   const docsRoot = path.resolve(docsDir);
   const repoRoot = path.resolve(repoDir);
   const normalizedRepoUrl = repoUrl.replace(/\/+$/, '');
@@ -47,10 +54,10 @@ export function remarkRepoLinks({ docsDir, repoDir, repoUrl, repoRef }: RemarkRe
       }
 
       const resolvedTarget = path.resolve(fileDir, targetPath);
-      const rel = path.relative(docsRoot, resolvedTarget).split(path.sep).join('/');
-      if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
-        const repoRel = path.relative(repoRoot, resolvedTarget).split(path.sep).join('/');
-        if (repoRel !== '..' && !repoRel.startsWith('../') && !path.isAbsolute(repoRel)) {
+      const docsRel = relativeWithin(docsRoot, resolvedTarget);
+      if (docsRel === undefined) {
+        const repoRel = relativeWithin(repoRoot, resolvedTarget);
+        if (repoRel !== undefined) {
           if (repoRel === '') {
             return `${normalizedRepoUrl}${suffix}`;
           }
@@ -66,24 +73,55 @@ export function remarkRepoLinks({ docsDir, repoDir, repoUrl, repoRef }: RemarkRe
         }
         return url;
       }
-      if (rel === '' || rel === 'README.md' || rel === 'index.md') {
+      if (docsRel === '' || docsRel === 'README.md' || docsRel === 'index.md') {
         return `/${suffix}`;
       }
-      if (rel.endsWith('/index.md')) {
-        return `/${rel.slice(0, -'index.md'.length)}${suffix}`;
+      if (docsRel.endsWith('/index.md')) {
+        return `/${docsRel.slice(0, -'index.md'.length)}${suffix}`;
       }
-      if (rel.endsWith('.md')) {
-        return `/${rel.slice(0, -3)}/${suffix}`;
+      if (docsRel.endsWith('.md')) {
+        return `/${docsRel.slice(0, -3)}/${suffix}`;
       }
-      if (rel.startsWith('assets/')) {
-        return `/${rel}${suffix}`;
+      if (docsRel.startsWith('assets/')) {
+        return `/${docsRel}${suffix}`;
+      }
+      if (hasIndexPage(resolvedTarget)) {
+        return `/${docsRel}/${suffix}`;
       }
       return url;
     };
 
     visit(tree, ['link', 'definition', 'image'], (node) => {
-      const target = node as Link | Definition | Image;
-      target.url = rewrite(target.url);
+      if (isUrlNode(node)) {
+        node.url = rewrite(node.url);
+      }
     });
   };
+}
+
+function relativeWithin(root: string, target: string): string | undefined {
+  const rel = path.relative(root, target).split(path.sep).join('/');
+  if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+    return undefined;
+  }
+  return rel;
+}
+
+function hasIndexPage(dirPath: string): boolean {
+  try {
+    return fs.statSync(path.join(dirPath, 'index.md')).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isUrlNode(node: unknown): node is UrlNode {
+  return (
+    typeof node === 'object' &&
+    node !== null &&
+    'type' in node &&
+    (node.type === 'link' || node.type === 'definition' || node.type === 'image') &&
+    'url' in node &&
+    typeof node.url === 'string'
+  );
 }

@@ -27,7 +27,7 @@ type HastNode = HastElement | HastText | HastParent;
 const COMPACT_MAX_LEN = 20;
 const PROSE_MIN_LEN = 45;
 
-export function rehypeTableScroll() {
+export function rehypeTableScroll(): (tree: HastNode) => void {
   return (tree: HastNode): void => {
     wrapTables(tree);
   };
@@ -48,7 +48,10 @@ function wrapTables(node: HastNode): void {
       node.children[i] = {
         type: 'element',
         tagName: 'div',
-        properties: { className: ['table-scroll'], tabIndex: 0 },
+        properties: {
+          className: ['table-scroll'],
+          tabIndex: 0,
+        },
         children: [child],
       };
     } else {
