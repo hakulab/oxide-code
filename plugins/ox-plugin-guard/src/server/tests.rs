@@ -1800,7 +1800,8 @@ async fn guard_reinitializes_idempotently_resets_breaker_and_preserves_config_on
         Some(INVALID_PARAMS)
     );
 
-    // Single host/complete proves no rule duplication and custom-pre stayed active; error trips breaker.
+    // Single host/complete proves no rule duplication and custom-pre stayed active, while the error
+    // trips the breaker.
     let pre_invoke = json!({
         "event": "PreToolUse",
         "cwd": dir.path(),
