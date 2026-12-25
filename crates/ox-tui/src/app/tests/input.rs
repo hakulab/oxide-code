@@ -30,6 +30,7 @@ use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::HitTarget;
 use crate::style::config::{TuiConfig, resolve_tui_config};
+use crate::test_support::{enqueue_bash_permission, spawn_subagent_event};
 
 #[test]
 fn handle_key_edits_input_and_submits() {
@@ -105,13 +106,16 @@ fn handle_key_scrolls_and_toggles_expand() {
 }
 
 #[test]
-fn quit_command_exits_immediately_from_key_and_palette() {
+fn quit_command_confirms_when_busy_and_exits_immediately_when_idle() {
     let mut app = test_app();
     app.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
     type_text(&mut app, "draft");
     app.submit_user_message("working".into(), Vec::new());
     assert!(app.is_busy());
-    assert_eq!(app.handle_key(ctrl('q')), Some(AppAction::Quit));
+    assert_eq!(app.handle_key(ctrl('q')), None);
+    assert!(!app.should_quit());
+    assert!(app.overlay().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
     assert!(app.should_quit());
     assert_eq!(app.quit_confirm_hint(), None);
 
@@ -1697,6 +1701,12 @@ fn quit_confirm_clears_on_input_paste_or_mouse_and_ignores_busy_ctrl_d() {
     type_text(&mut app, "/quit");
     assert_eq!(
         app.handle_key_at(key(KeyCode::Enter), t0 + Duration::from_millis(250)),
+        None
+    );
+    assert!(!app.should_quit());
+    assert!(app.overlay().is_some());
+    assert_eq!(
+        app.handle_key_at(key(KeyCode::Enter), t0 + Duration::from_millis(300)),
         Some(AppAction::Quit)
     );
     assert!(app.should_quit());
@@ -2776,7 +2786,7 @@ fn exit_guard_warns_on_ctrl_c_and_confirms_on_quit_when_background_tasks_running
     assert!(notice.urgent);
     assert_eq!(
         notice.message,
-        "1 background task still running. Press Ctrl+C again to cancel it and exit"
+        "Unfinished work (1 background task). Press Ctrl+C again to cancel and exit"
     );
 
     let after_quit_cmd = {
@@ -2936,6 +2946,158 @@ fn clear_input_while_busy_clears_buffer_without_interrupting_turn() {
     assert_eq!(app.input(), "");
     assert!(app.is_busy());
     assert_eq!(app.quit_confirm_hint(), None);
+}
+
+#[test]
+fn unfinished_work_summary_covers_all_active_work_categories_and_list_joins() {
+    let mut app = test_app();
+    assert_eq!(app.unfinished_work_summary(), None);
+
+    app.submit_user_message("working".into(), Vec::new());
+    assert_eq!(
+        app.unfinished_work_summary().as_deref(),
+        Some("an active turn")
+    );
+
+    type_text(&mut app, "/compact");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.unfinished_work_summary().as_deref(),
+        Some("an active turn and a queued compaction")
+    );
+
+    let (steering_tx, _steering_rx) = steering_channel();
+    app.set_active_steering(Some(steering_tx.clone()));
+    steering_tx
+        .send(SteeringMessage::text("follow up"), SteeringMode::Queue)
+        .expect("queue steering message");
+    assert_eq!(
+        app.unfinished_work_summary().as_deref(),
+        Some("an active turn, a queued compaction, and 1 queued message")
+    );
+
+    app.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "queued".to_owned(),
+        }],
+        Vec::new(),
+        None,
+    );
+    app.apply_team_event(spawn_subagent_event(
+        "worker-1",
+        "scan",
+        TeammateState::Running,
+    ));
+    app.apply_team_event(spawn_subagent_event(
+        "worker-2",
+        "lint",
+        TeammateState::Running,
+    ));
+    let _rx1 = enqueue_bash_permission(&mut app, "ls");
+    let _rx2 = enqueue_bash_permission(&mut app, "pwd");
+    assert_eq!(
+        app.unfinished_work_summary().as_deref(),
+        Some(
+            "an active turn, a queued compaction, 2 queued messages, 2 background tasks, and 2 pending permission prompts"
+        )
+    );
+
+    let mut compact_app = test_app();
+    compact_app.begin_manual_compaction();
+    assert_eq!(
+        compact_app.unfinished_work_summary().as_deref(),
+        Some("compaction in progress")
+    );
+}
+
+#[test]
+fn exit_guard_protects_unfinished_work_across_quit_ctrl_c_ctrl_d_and_active_permissions() {
+    let now = Instant::now();
+
+    let mut busy_app = test_app();
+    busy_app.submit_user_message("working".into(), Vec::new());
+    type_text(&mut busy_app, "/quit");
+    assert_eq!(busy_app.handle_key_at(key(KeyCode::Enter), now), None);
+    assert!(!busy_app.should_quit());
+    match busy_app.overlay() {
+        Some(Overlay::Select { title, list, .. }) => {
+            assert_eq!(title, "Unfinished work (an active turn). Cancel and exit?");
+            assert_eq!(list.items, vec!["Cancel & exit", "Stay"]);
+        }
+        other => panic!("expected quit confirmation overlay, got {other:?}"),
+    }
+
+    assert_eq!(
+        busy_app.handle_key_at(key(KeyCode::Down), now + Duration::from_millis(50)),
+        None
+    );
+    assert_eq!(
+        busy_app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(100)),
+        None
+    );
+    assert!(!busy_app.should_quit());
+    assert!(busy_app.overlay().is_none());
+
+    type_text(&mut busy_app, "/quit");
+    assert_eq!(
+        busy_app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(150)),
+        None
+    );
+    assert_eq!(
+        busy_app.handle_key_at(key(KeyCode::Enter), now + Duration::from_millis(200)),
+        Some(AppAction::Quit)
+    );
+    assert!(busy_app.should_quit());
+
+    let mut interrupt_app = test_app();
+    interrupt_app.apply_team_event(spawn_subagent_event(
+        "worker-1",
+        "check",
+        TeammateState::Running,
+    ));
+    assert_eq!(interrupt_app.handle_key_at(ctrl('c'), now), None);
+    assert_eq!(
+        interrupt_app
+            .notices()
+            .primary()
+            .map(|n| n.message.as_str()),
+        Some("Unfinished work (1 background task). Press Ctrl+C again to cancel and exit")
+    );
+    assert_eq!(
+        interrupt_app.handle_key_at(ctrl('c'), now + Duration::from_millis(100)),
+        Some(AppAction::Quit)
+    );
+
+    let mut eof_app = test_app();
+    eof_app.queue_pending_submit(
+        vec![ContentBlock::Text {
+            text: "queued".to_owned(),
+        }],
+        Vec::new(),
+        None,
+    );
+    assert_eq!(eof_app.handle_key_at(ctrl('d'), now), None);
+    assert_eq!(
+        eof_app.notices().primary().map(|n| n.message.as_str()),
+        Some("Unfinished work (1 queued message). Press Ctrl+D again to cancel and exit")
+    );
+    assert_eq!(
+        eof_app.handle_key_at(ctrl('d'), now + Duration::from_millis(100)),
+        Some(AppAction::Quit)
+    );
+
+    let mut perm_app = test_app();
+    perm_app
+        .keymap_mut()
+        .bind(KeyChord::ctrl('q'), CommandId::Quit);
+    let _rx = enqueue_bash_permission(&mut perm_app, "rm -rf /tmp/demo");
+    assert!(perm_app.has_active_permission_overlay());
+    assert_eq!(perm_app.handle_key_at(ctrl('q'), now), None);
+    assert!(!perm_app.should_quit());
+    assert!(
+        perm_app.has_active_permission_overlay(),
+        "quit confirmation must not bypass active permission overlay guard"
+    );
 }
 
 fn test_app_no_hint_cooldown() -> App {

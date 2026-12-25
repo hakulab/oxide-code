@@ -314,6 +314,13 @@ pub(super) enum QuitConfirmKey {
 }
 
 impl QuitConfirmKey {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::CtrlC => "Ctrl+C",
+            Self::CtrlD => "Ctrl+D",
+        }
+    }
+
     pub(super) const fn hint_text(self) -> &'static str {
         match self {
             Self::CtrlC => "Press Ctrl+C again to exit",
@@ -623,7 +630,7 @@ pub(super) enum OverlayKind {
     PermissionConfirm {
         guard_until: Option<Instant>,
     },
-    QuitRunningTasksConfirm,
+    QuitConfirm,
     PluginInspector,
     DoctorInspector,
     ContextBreakdown,
