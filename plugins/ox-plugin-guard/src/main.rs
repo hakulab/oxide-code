@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use ox_plugin_guard::{GuardConfig, serve_with_overlays};
+use ox_plugin_guard::{GuardConfig, is_workspace_scoped_overlay_allow_path, serve_with_overlays};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -35,6 +35,22 @@ async fn main() -> Result<()> {
                     "ox-plugin-guard: ignoring [auto_classifier] in project guard overlay `{}` because global config is authoritative",
                     path.display()
                 );
+            }
+            if let Some(file_edits) = &cfg.file_edits {
+                if file_edits.allow_paths.is_some() {
+                    eprintln!(
+                        "ox-plugin-guard: ignoring [file_edits].allow_paths in project guard overlay `{}` because global config is authoritative",
+                        path.display()
+                    );
+                }
+                for pattern in &file_edits.allow_paths_append {
+                    if !is_workspace_scoped_overlay_allow_path(pattern) {
+                        eprintln!(
+                            "ox-plugin-guard: ignoring out-of-workspace [file_edits].allow_paths_append entry `{pattern}` in project guard overlay `{}`",
+                            path.display()
+                        );
+                    }
+                }
             }
             Ok(cfg)
         })

@@ -13,6 +13,7 @@ use ox_core::test_support::TEST_MODEL;
 use ox_core::trust::TrustDecision;
 use ox_plugin_guard::{
     AutoClassifierConfig, FileEditsConfig, GuardConfig, GuardErrorPolicy, GuardKind, GuardRule,
+    RuleOrigin,
 };
 use ox_plugin_stats::StatsStore;
 use ox_sys::sandbox::{SandboxBackend, SandboxProbe};
@@ -1598,6 +1599,7 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
                 allowed_tools: Some(vec!["read".to_owned()]),
                 max_turns: Some(3),
                 timeout_ms: Some(10_000),
+                origin: RuleOrigin::Global,
             },
             GuardRule {
                 name: Some("prompt-check".to_owned()),
@@ -1616,6 +1618,7 @@ fn doctor_guard_policy_parses_full_ox_plugin_guard_config_schema() {
                 allowed_tools: None,
                 max_turns: None,
                 timeout_ms: None,
+                origin: RuleOrigin::Global,
             },
         ],
         file_edits: Some(FileEditsConfig {

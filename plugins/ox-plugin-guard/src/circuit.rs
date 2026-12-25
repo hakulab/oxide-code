@@ -100,12 +100,6 @@ impl RuleCircuitBreaker {
         Self::new(self.failure_threshold, self.cooldown)
     }
 
-    /// Clears all circuit state, typically after a configuration reload.
-    #[cfg(test)]
-    pub(crate) fn reset(&mut self) {
-        self.entries.clear();
-    }
-
     /// Releases an in-flight half-open probe when the probing evaluation was cancelled.
     pub(crate) fn release_probe(&mut self, key: &CircuitKey) {
         if let Some(CircuitState::HalfOpen {
@@ -290,7 +284,7 @@ mod tests {
     }
 
     #[test]
-    fn reset_clears_open_circuits() {
+    fn fresh_clears_open_circuits_while_preserving_settings() {
         let mut breaker = RuleCircuitBreaker::new(1, Duration::from_secs(60));
         let key = CircuitKey::new(2, None);
         let now = Instant::now();
@@ -307,8 +301,15 @@ mod tests {
             CircuitCheck::Open { .. }
         ));
 
-        breaker.reset();
-        assert_eq!(breaker.check(&key, now), CircuitCheck::Allow);
+        let mut fresh = breaker.fresh();
+        assert_eq!(fresh.check(&key, now), CircuitCheck::Allow);
+        assert_eq!(
+            fresh.record_failure(&key, "err 2".into(), now),
+            CircuitTrip::Tripped {
+                failures: 1,
+                cooldown: Duration::from_secs(60),
+            }
+        );
     }
 
     #[test]

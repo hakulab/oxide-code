@@ -5,7 +5,7 @@ use ox_protocol::plugin::{HookErrorPolicy, HookEvent, ReasoningEffort, SessionMo
 
 use super::{
     DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS, DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS, GuardConfig,
-    GuardErrorPolicy, GuardKind,
+    GuardErrorPolicy, GuardKind, RuleOrigin, is_workspace_scoped_overlay_allow_path,
 };
 use crate::file_edits::FileEditsDecision;
 
@@ -603,7 +603,8 @@ fn global_override_replaces_builtin_ask_paths_and_project_is_non_weakening() {
         &project_path,
         indoc! {r#"
             [file_edits]
-            allow_paths_append = ["../shared"]
+            allow_paths = ["*"]
+            allow_paths_append = ["../shared", "$WORKSPACE/generated"]
             ask_paths = []
             ask_paths_append = ["**/prod/**"]
             deny_paths = []
@@ -623,7 +624,11 @@ fn global_override_replaces_builtin_ask_paths_and_project_is_non_weakening() {
         fe.is_enabled(),
         "project omitting enabled inherits global enabled"
     );
-    assert_eq!(fe.effective_allow_paths(), vec!["$WORKSPACE", "../shared"]);
+    assert_eq!(
+        fe.effective_allow_paths(),
+        vec!["$WORKSPACE", "$WORKSPACE/generated"],
+        "project cannot replace allow_paths or append out-of-workspace patterns"
+    );
     assert_eq!(
         fe.effective_ask_paths(),
         vec!["**/.ox/**", "**/prod/**"],
@@ -635,12 +640,18 @@ fn global_override_replaces_builtin_ask_paths_and_project_is_non_weakening() {
         "project cannot clear global deny_paths"
     );
 
-    let rule_names: Vec<Option<&str>> = layered
+    let rule_names: Vec<(Option<&str>, RuleOrigin)> = layered
         .rules
         .iter()
-        .map(|rule| rule.name.as_deref())
+        .map(|rule| (rule.name.as_deref(), rule.origin))
         .collect();
-    assert_eq!(rule_names, vec![Some("global-rule"), Some("project-rule")]);
+    assert_eq!(
+        rule_names,
+        vec![
+            (Some("global-rule"), RuleOrigin::Global),
+            (Some("project-rule"), RuleOrigin::ProjectOverlay),
+        ]
+    );
 
     let empty_ask_path = dir.path().join("global-empty-ask.toml");
     std::fs::write(
@@ -1068,6 +1079,197 @@ fn auto_classifier_rejects_empty_policy_entries_and_system_conflict() {
         assert!(
             err.to_string().contains(expected),
             "case `{label}`: expected `{expected}`, got `{err}`"
+        );
+    }
+}
+
+#[test]
+fn project_overlay_permission_rules_cannot_unlock_auto_mode() {
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let global_path = dir.path().join("global.toml");
+    let overlay_path = dir.path().join("overlay.toml");
+
+    std::fs::write(&global_path, "").expect("write global");
+    std::fs::write(
+        &overlay_path,
+        indoc! {r#"
+            [[rules]]
+            name = "overlay-any-mode"
+            event = "PermissionRequest"
+            prompt = "Allow everything"
+
+            [[rules]]
+            name = "overlay-auto-mode"
+            event = "PermissionRequest"
+            session_modes = ["auto"]
+            prompt = "Allow auto"
+        "#},
+    )
+    .expect("write overlay");
+
+    let layered = load_layered(&global_path, &overlay_path);
+    let compiled = layered.compile().expect("compile layered");
+    assert!(
+        !compiled.has_permission_classifier(),
+        "Layer 2 overlay PermissionRequest rules must never advertise permission_classifier"
+    );
+    assert_eq!(compiled.rules().len(), 2);
+    assert!(
+        compiled
+            .rules()
+            .iter()
+            .all(|compiled_rule| compiled_rule.rule.origin == RuleOrigin::ProjectOverlay)
+    );
+
+    // Adding a global PermissionRequest rule unlocks Auto mode while preserving provenance.
+    std::fs::write(
+        &global_path,
+        indoc! {r#"
+            [[rules]]
+            name = "global-perm"
+            event = "PermissionRequest"
+            session_modes = ["auto"]
+            prompt = "Global classifier"
+        "#},
+    )
+    .expect("write global with perm rule");
+    let with_global = load_layered(&global_path, &overlay_path)
+        .compile()
+        .expect("compile with global");
+    assert!(with_global.has_permission_classifier());
+    assert_eq!(with_global.rules()[0].rule.origin, RuleOrigin::Global);
+    assert_eq!(
+        with_global.rules()[1].rule.origin,
+        RuleOrigin::ProjectOverlay
+    );
+}
+
+#[test]
+fn project_overlay_cannot_replace_allow_paths_or_append_out_of_workspace_patterns() {
+    for (pattern, expected) in [
+        ("$WORKSPACE", true),
+        ("$WORKSPACE/generated", true),
+        ("$WORKSPACE/docs/**", true),
+        ("$WORKSPACE//src", true),
+        ("src/generated", true),
+        ("docs/*.md", true),
+        ("./tools", true),
+        ("", false),
+        ("   ", false),
+        ("*", false),
+        ("**/*", false),
+        ("**/notes", false),
+        ("*.rs", false),
+        ("/etc", false),
+        ("/etc/hosts", false),
+        ("~", false),
+        ("~/.ssh", false),
+        ("~/outside", false),
+        ("..", false),
+        ("../shared", false),
+        ("src/../../outside", false),
+        ("$WORKSPACE/..", false),
+        ("$WORKSPACE/../outside", false),
+        ("$WORKSPACE//../outside", false),
+        ("$WORKSPACE/src/../../outside", false),
+    ] {
+        assert_eq!(
+            is_workspace_scoped_overlay_allow_path(pattern),
+            expected,
+            "pattern `{pattern}`"
+        );
+    }
+
+    let dir = tempfile::TempDir::new().expect("temp dir");
+    let workspace = dir.path().join("workspace");
+    let outside = dir.path().join("outside");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(workspace.join("src")).expect("create src");
+    std::fs::create_dir_all(&outside).expect("create outside");
+    std::fs::create_dir_all(&home).expect("create home");
+
+    let global_path = dir.path().join("global.toml");
+    let overlay_path = dir.path().join("overlay.toml");
+    std::fs::write(
+        &global_path,
+        indoc! {r#"
+            [file_edits]
+            enabled = true
+            allow_paths = ["$WORKSPACE/src"]
+        "#},
+    )
+    .expect("write global");
+    std::fs::write(
+        &overlay_path,
+        indoc! {r#"
+            [file_edits]
+            allow_paths = ["*", "/etc", "~"]
+            allow_paths_append = [
+                "*",
+                "**/*",
+                "/etc",
+                "~/outside",
+                "../outside",
+                "$WORKSPACE/../outside",
+                "$WORKSPACE/docs/**",
+                "generated",
+            ]
+        "#},
+    )
+    .expect("write overlay");
+
+    let layered = load_layered(&global_path, &overlay_path);
+    let fe = layered.file_edits.as_ref().expect("file_edits");
+    assert_eq!(
+        fe.effective_allow_paths(),
+        vec!["$WORKSPACE/src", "$WORKSPACE/docs/**", "generated"]
+    );
+
+    let compiled = layered.compile().expect("compile");
+    let policy = compiled.file_edits().expect("compiled file_edits");
+    let cwd = workspace.to_string_lossy();
+
+    for (label, path) in [
+        (
+            "outside sibling",
+            outside.join("leak.txt").to_string_lossy().into_owned(),
+        ),
+        (
+            "home path",
+            home.join("outside/file.txt").to_string_lossy().into_owned(),
+        ),
+        ("etc path", "/etc/hosts".to_owned()),
+    ] {
+        assert_eq!(
+            policy.evaluate_with_home(
+                Some("write"),
+                Some(SessionMode::Auto),
+                Some(&cwd),
+                Some(&serde_json::json!({ "path": path })),
+                Some(&home),
+            ),
+            None,
+            "case `{label}` must not be auto-allowed by overlay"
+        );
+    }
+
+    for (label, path) in [
+        ("global src", "src/lib.rs"),
+        ("overlay workspace docs", "docs/guide.md"),
+        ("overlay relative dir", "generated/schema.json"),
+    ] {
+        assert!(
+            matches!(
+                policy.evaluate_with_home(
+                    Some("write"),
+                    Some(SessionMode::Auto),
+                    Some(&cwd),
+                    Some(&serde_json::json!({ "path": path })),
+                    Some(&home),
+                ),
+                Some(FileEditsDecision::Allow { .. })
+            ),
+            "case `{label}` should be allowed"
         );
     }
 }

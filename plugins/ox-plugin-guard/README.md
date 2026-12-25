@@ -138,11 +138,11 @@ Evaluation uses tri-state precedence: `deny_paths` (returns `deny`, hard-rejecti
 | `ask_paths_append`   | `string[]` | `[]`                                             | Extra ask-protected roots or globs appended to `ask_paths` without replacing the base list                     |
 | `deny_paths_append`  | `string[]` | `[]`                                             | Extra hard-denied roots or globs appended to `deny_paths` without replacing the base list                      |
 
-Configuration composes across three layers:
+Configuration composes across these layers:
 
 1. **Layer 0 (built-in `default.toml`)**: Ships the default `[file_edits]` values shown above using the same TOML schema as `guard.toml`.
 2. **Layer 1 (global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`)**: Explicit `allow_paths`, `ask_paths`, and `deny_paths` replace Layer 0 defaults (for example, `ask_paths = []` clears the built-in ask list), while `*_append` fields extend them.
-3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes `allow_paths_append`, `ask_paths_append`, `deny_paths_append`, and `[[rules]]` onto the global baseline and inherits global `enabled` when omitted. Layer 2 is non-weakening on `enabled`, `session_modes`, `ask_paths`, and `deny_paths`, and always ignores project `[auto_classifier]` definitions so global configuration remains authoritative.
+3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes workspace-scoped `allow_paths_append`, `ask_paths_append`, `deny_paths_append`, and `[[rules]]` onto the global baseline and inherits global `enabled` when omitted. Layer 2 ignores `allow_paths` and out-of-workspace `allow_paths_append` entries (those starting with `/`, `~`, `*`, or containing `..`), is non-weakening on `enabled`, `session_modes`, `ask_paths`, and `deny_paths`, and always ignores project `[auto_classifier]` definitions so global configuration remains authoritative. Project `PermissionRequest` rules can tighten policy (`deny` or `ask`), while any `allow` decision is ignored so global rules and `[auto_classifier]` stay authoritative, and project rules never unlock `Auto` mode.
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
@@ -180,7 +180,7 @@ reasoning_effort = "low"
 
 You can also set `model` directly to a configured alias. The alias selects its configured provider even if the session switches providers. An unrecognized `model` is sent as a raw wire model ID to the session's current provider.
 
-Any explicit `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`), or another deterministic rule-based classifier plugin, also unlocks `Auto` mode.
+Any global explicit `PermissionRequest` rule covering `auto` mode (`session_modes` empty or containing `"auto"`), or another deterministic rule-based classifier plugin, also unlocks `Auto` mode.
 
 ### Template Placeholders
 
@@ -244,8 +244,8 @@ Final response:
 
 - **`initialize`**:
 
-  - **Config loading**: Rebuilds idempotently from the startup Layer 0/1 base (`default.toml` plus `--config <path>` files), merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, applies `--overlay <path>` files as Layer 2 non-weakening overlays, validates the result, and resets the circuit breaker. Invalid payloads return `-32602` without altering the active configuration.
-  - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any `PermissionRequest` rule covers `auto` mode.
+  - **Config loading**: Rebuilds idempotently from the startup Layer 0 / 1 base (`default.toml` plus `--config <path>` files), merges inline `config.rules`, `config.file_edits`, and `config.auto_classifier` as Layer 1 overrides, applies `--overlay <path>` files as Layer 2 non-weakening overlays, validates the result, and resets the circuit breaker. Invalid payloads return `-32602` without altering the active configuration.
+  - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any global `PermissionRequest` rule covers `auto` mode.
   - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with a `policy`-stage `PermissionRequest` subscription (`["edit", "write"]`) when `[file_edits]` is enabled, a separate `classifier`-stage `PermissionRequest` subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`, and at most one aggregated subscription per other lifecycle event.
 
 - **`hook/invoke`**: Dispatches concurrently over bidirectional NDJSON multiplexing with per-request `$/cancelRequest` cancellation (returning `-32800` without tripping the circuit breaker). On `PermissionRequest` events, `permission_stage = "policy"` evaluates only `[file_edits]`, `permission_stage = "classifier"` evaluates only `[[rules]]` and `[auto_classifier]`, and an omitted stage evaluates both in order. It short-circuits on the first block or permission decision (`allow` / `deny` / `ask`), delegating `prompt` rules to `host/complete`, `agent` rules to `host/invoke_tool` (`invoke_subagent`), and error warnings to `host/log`, returning a [hook result][Plugin Methods].
