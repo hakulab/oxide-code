@@ -20,11 +20,11 @@ use crate::plugin::{
     PluginHookResult, PluginHookSubscription, PluginManifest, PluginServiceState,
     PluginServiceStatus, PromptSection, PromptSectionsParams, PromptSectionsResult, PromptWaitKind,
     ProtocolVersionMismatch, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
-    ServiceRestartResult, SessionContextSnapshot, SessionMode, StatsTodayParams, StatsTodayResult,
-    TaskCancelParams, TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState,
-    TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams,
-    ToolCallResult, ToolDefinition, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
-    negotiate_protocol,
+    ServiceRestartResult, SessionContextSnapshot, SessionMode, StatsSummaryParams,
+    StatsSummaryResult, StatsWindow, TaskCancelParams, TaskCancelResult, TaskDetachParams,
+    TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, WireAttachmentSource,
+    WireContentBlock, WireMessage, WireRole, negotiate_protocol,
 };
 use crate::sandbox::{LinuxSandboxBackend, SandboxSpec};
 use crate::tui::{
@@ -444,8 +444,9 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<ServiceRestartResult>(&mut schemas, "ServiceRestartResult");
     insert_schema::<SessionContextSnapshot>(&mut schemas, "SessionContextSnapshot");
     insert_schema::<SessionMode>(&mut schemas, "SessionMode");
-    insert_schema::<StatsTodayParams>(&mut schemas, "StatsTodayParams");
-    insert_schema::<StatsTodayResult>(&mut schemas, "StatsTodayResult");
+    insert_schema::<StatsSummaryParams>(&mut schemas, "StatsSummaryParams");
+    insert_schema::<StatsSummaryResult>(&mut schemas, "StatsSummaryResult");
+    insert_schema::<StatsWindow>(&mut schemas, "StatsWindow");
     insert_schema::<TaskCancelParams>(&mut schemas, "TaskCancelParams");
     insert_schema::<TaskCancelResult>(&mut schemas, "TaskCancelResult");
     insert_schema::<TaskDetachParams>(&mut schemas, "TaskDetachParams");

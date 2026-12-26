@@ -687,62 +687,97 @@ async fn serve_records_turn_end_attribution_and_legacy_defaults() {
 }
 
 #[tokio::test]
-async fn serve_advertises_stats_today_and_returns_today_spend() {
+async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     let dir = TempDir::new().expect("tempdir should be created");
-    let db_path = dir.path().join("today-rpc.db");
+    let db_path = dir.path().join("summary-rpc.db");
+    let project_a = dir.path().join("repo-a");
+    let project_b = dir.path().join("repo-b");
+    std::fs::create_dir_all(&project_a).expect("create project_a");
+    std::fs::create_dir_all(&project_b).expect("create project_b");
     let mut client = StatsTestClient::spawn();
 
     let init_resp = client.initialize(&db_path).await;
     let manifest: ox_protocol::plugin::PluginManifest =
         serde_json::from_value(init_resp.result.expect("initialize should succeed"))
             .expect("manifest should deserialize");
-    assert!(manifest.capabilities.stats_today);
+    assert!(manifest.capabilities.stats_summary);
 
-    // Before any turns, stats/today returns $0.00 without creating stats.db.
-    let initial_resp = client
-        .rpc(2, ox_protocol::plugin::METHOD_STATS_TODAY, json!({}))
-        .await;
-    let initial: ox_protocol::plugin::StatsTodayResult =
-        serde_json::from_value(initial_resp.result.expect("stats/today should succeed"))
-            .expect("StatsTodayResult should deserialize");
+    // Before any turns, stats/summary returns zeroed counts and $0.00 without creating stats.db.
+    let initial = client.stats_summary(2, json!({})).await;
+    assert_eq!(initial.window, ox_protocol::plugin::StatsWindow::Today);
+    assert!(initial.date.is_some());
+    assert_eq!(initial.turns, 0);
     assert_eq!(initial.cost_usd, Some(0.0));
+    assert_eq!(initial.input_tokens, 0);
+    assert_eq!(initial.output_tokens, 0);
     assert!(initial.resets_at_ms.is_some());
     assert!(!db_path.exists());
 
-    // Record a priced TurnEnd event and query again.
-    let hook_resp = client
-        .rpc(
-            3,
-            "hook/invoke",
-            json!({
-                "event": "TurnEnd",
-                "cwd": dir.path(),
-                "session_id": "session-1",
-                "provider": "test-provider",
-                "model": "test-model",
-                "usage": {
-                    "input_tokens": 1000,
-                    "output_tokens": 200,
-                    "cost_usd": 0.45
-                }
-            }),
-        )
-        .await;
-    assert!(hook_resp.error.is_none());
+    // Record two priced TurnEnd events across different sessions and project roots.
+    for (id, cwd, session_id, input_tokens, output_tokens, cost_usd) in [
+        (3, &project_a, "session-1", 1_000, 200, 0.45),
+        (4, &project_b, "session-2", 500, 100, 0.25),
+    ] {
+        let hook_resp = client
+            .rpc(
+                id,
+                "hook/invoke",
+                json!({
+                    "event": "TurnEnd",
+                    "cwd": cwd,
+                    "session_id": session_id,
+                    "provider": "test-provider",
+                    "model": "test-model",
+                    "usage": {
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "cost_usd": cost_usd
+                    }
+                }),
+            )
+            .await;
+        assert!(hook_resp.error.is_none());
+    }
 
-    let after_resp = client
-        .rpc(4, ox_protocol::plugin::METHOD_STATS_TODAY, json!(null))
-        .await;
-    let after: ox_protocol::plugin::StatsTodayResult = serde_json::from_value(
-        after_resp
-            .result
-            .expect("stats/today with null params should succeed"),
-    )
-    .expect("StatsTodayResult should deserialize");
+    let after = client.stats_summary(5, json!(null)).await;
+    assert_eq!(after.window, ox_protocol::plugin::StatsWindow::Today);
     assert_eq!(after.date, initial.date);
-    assert!((after.cost_usd.expect("cost_usd") - 0.45).abs() < 1e-6);
+    assert_eq!(after.turns, 2);
+    assert_eq!(after.input_tokens, 1_500);
+    assert_eq!(after.output_tokens, 300);
+    assert!((after.cost_usd.expect("cost_usd") - 0.70).abs() < 1e-6);
 
-    client.shutdown(5).await;
+    let session_summary = client
+        .stats_summary(6, json!({ "window": "all", "session_id": "session-1" }))
+        .await;
+    assert_eq!(
+        session_summary.window,
+        ox_protocol::plugin::StatsWindow::All
+    );
+    assert_eq!(session_summary.date, None);
+    assert_eq!(session_summary.resets_at_ms, None);
+    assert_eq!(session_summary.turns, 1);
+    assert_eq!(session_summary.input_tokens, 1_000);
+    assert_eq!(session_summary.output_tokens, 200);
+    assert!((session_summary.cost_usd.expect("cost_usd") - 0.45).abs() < 1e-6);
+
+    let canonical_b = std::fs::canonicalize(&project_b)
+        .unwrap_or(project_b)
+        .to_string_lossy()
+        .into_owned();
+    let project_summary = client
+        .stats_summary(7, json!({ "window": "30d", "project_root": canonical_b }))
+        .await;
+    assert_eq!(
+        project_summary.window,
+        ox_protocol::plugin::StatsWindow::Days30
+    );
+    assert_eq!(project_summary.turns, 1);
+    assert_eq!(project_summary.input_tokens, 500);
+    assert_eq!(project_summary.output_tokens, 100);
+    assert!((project_summary.cost_usd.expect("cost_usd") - 0.25).abs() < 1e-6);
+
+    client.shutdown(8).await;
 }
 
 fn seed_state_store() -> (TempDir, PathBuf) {
@@ -873,6 +908,18 @@ impl StatsTestClient {
             }),
         )
         .await
+    }
+
+    async fn stats_summary(
+        &mut self,
+        id: i64,
+        params: Value,
+    ) -> ox_protocol::plugin::StatsSummaryResult {
+        let resp = self
+            .rpc(id, ox_protocol::plugin::METHOD_STATS_SUMMARY, params)
+            .await;
+        serde_json::from_value(resp.result.expect("stats/summary should succeed"))
+            .expect("StatsSummaryResult should deserialize")
     }
 
     async fn shutdown(mut self, id: i64) {

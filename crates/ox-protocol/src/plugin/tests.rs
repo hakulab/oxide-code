@@ -243,6 +243,10 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
             permission_classifier: true,
             ..PluginCapabilities::default()
         },
+        PluginCapabilities {
+            stats_summary: true,
+            ..PluginCapabilities::default()
+        },
     ] {
         assert!(!caps.is_empty(), "{caps:?} should not be empty");
     }
@@ -971,58 +975,116 @@ fn wire_message_skips_unknown_block_variants_and_rejects_non_array_content() {
 }
 
 #[test]
-fn stats_today_capability_and_wire_types_roundtrip() {
-    assert_eq!(super::METHOD_STATS_TODAY, "stats/today");
+fn stats_summary_capability_and_params_roundtrip() {
+    assert_eq!(super::METHOD_STATS_SUMMARY, "stats/summary");
 
     let caps = super::PluginCapabilities {
-        stats_today: true,
+        stats_summary: true,
         ..super::PluginCapabilities::default()
     };
     assert!(!caps.is_empty());
     let caps_json = serde_json::to_value(&caps).expect("serialize capabilities");
-    assert_eq!(caps_json, json!({ "stats_today": true }));
+    assert_eq!(caps_json, json!({ "stats_summary": true }));
     let decoded_caps: super::PluginCapabilities =
         serde_json::from_value(caps_json).expect("deserialize capabilities");
     assert_eq!(decoded_caps, caps);
 
-    let params: super::StatsTodayParams =
-        serde_json::from_value(json!({})).expect("deserialize StatsTodayParams");
-    assert_eq!(params, super::StatsTodayParams {});
+    for (window, wire) in [
+        (super::StatsWindow::Today, "today"),
+        (super::StatsWindow::Days7, "7d"),
+        (super::StatsWindow::Days30, "30d"),
+        (super::StatsWindow::All, "all"),
+    ] {
+        let encoded = serde_json::to_value(window).expect("serialize StatsWindow");
+        assert_eq!(encoded, json!(wire));
+        let decoded: super::StatsWindow =
+            serde_json::from_value(encoded).expect("deserialize StatsWindow");
+        assert_eq!(decoded, window);
+    }
+
+    let default_params: super::StatsSummaryParams =
+        serde_json::from_value(json!({})).expect("deserialize default StatsSummaryParams");
+    assert_eq!(default_params, super::StatsSummaryParams::default());
+    assert_eq!(default_params.window, super::StatsWindow::Today);
     assert_eq!(
-        serde_json::to_value(&params).expect("serialize StatsTodayParams"),
-        json!({})
+        serde_json::to_value(&default_params).expect("serialize default StatsSummaryParams"),
+        json!({ "window": "today" })
     );
 
-    let full = super::StatsTodayResult {
-        date: "2026-04-12".to_owned(),
+    let filtered_params = super::StatsSummaryParams {
+        window: super::StatsWindow::Days7,
+        session_id: Some("session-1".to_owned()),
+        project_root: Some("/workspace/repo".to_owned()),
+    };
+    let filtered_json =
+        serde_json::to_value(&filtered_params).expect("serialize filtered StatsSummaryParams");
+    assert_eq!(
+        filtered_json,
+        json!({
+            "window": "7d",
+            "session_id": "session-1",
+            "project_root": "/workspace/repo"
+        })
+    );
+    let filtered_roundtrip: super::StatsSummaryParams =
+        serde_json::from_value(filtered_json).expect("deserialize filtered StatsSummaryParams");
+    assert_eq!(filtered_roundtrip, filtered_params);
+}
+
+#[test]
+fn stats_summary_result_roundtrips_full_and_minimal() {
+    let full = super::StatsSummaryResult {
+        window: super::StatsWindow::Today,
+        date: Some("2026-04-12".to_owned()),
+        turns: 12,
         cost_usd: Some(4.25),
+        input_tokens: 15_000,
+        output_tokens: 3_200,
         resets_at_ms: Some(1_776_038_400_000),
     };
-    let full_json = serde_json::to_value(&full).expect("serialize full StatsTodayResult");
+    let full_json = serde_json::to_value(&full).expect("serialize full StatsSummaryResult");
     assert_eq!(
         full_json,
         json!({
+            "window": "today",
             "date": "2026-04-12",
+            "turns": 12,
             "cost_usd": 4.25,
+            "input_tokens": 15_000,
+            "output_tokens": 3_200,
             "resets_at_ms": 1_776_038_400_000i64
         })
     );
-    let full_roundtrip: super::StatsTodayResult =
-        serde_json::from_value(full_json).expect("deserialize full StatsTodayResult");
+    let full_roundtrip: super::StatsSummaryResult =
+        serde_json::from_value(full_json).expect("deserialize full StatsSummaryResult");
     assert_eq!(full_roundtrip, full);
 
-    let minimal: super::StatsTodayResult = serde_json::from_value(json!({ "date": "2026-04-12" }))
-        .expect("deserialize minimal StatsTodayResult");
+    let minimal: super::StatsSummaryResult = serde_json::from_value(json!({
+        "window": "30d",
+        "turns": 3,
+        "input_tokens": 400,
+        "output_tokens": 120
+    }))
+    .expect("deserialize minimal StatsSummaryResult");
     assert_eq!(
         minimal,
-        super::StatsTodayResult {
-            date: "2026-04-12".to_owned(),
+        super::StatsSummaryResult {
+            window: super::StatsWindow::Days30,
+            date: None,
+            turns: 3,
             cost_usd: None,
+            input_tokens: 400,
+            output_tokens: 120,
             resets_at_ms: None,
         }
     );
     assert_eq!(
-        serde_json::to_value(&minimal).expect("serialize minimal StatsTodayResult"),
-        json!({ "date": "2026-04-12" })
+        serde_json::to_value(&minimal).expect("serialize minimal StatsSummaryResult"),
+        json!({
+            "window": "30d",
+            "turns": 3,
+            "input_tokens": 400,
+            "output_tokens": 120
+        })
     );
 }

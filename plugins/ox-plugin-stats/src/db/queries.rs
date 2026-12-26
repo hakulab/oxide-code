@@ -6,11 +6,11 @@ use std::path::Path;
 use indoc::indoc;
 use jiff::civil::{Date, date};
 use jiff::{Span, ZonedDateTime};
-use ox_protocol::plugin::StatsTodayResult;
+use ox_protocol::plugin::{StatsSummaryParams, StatsSummaryResult, StatsWindow};
 use rusqlite::{Connection, OpenFlags, params};
 
 use super::{
-    BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, DailyActivity, DailyTrendPoint, HEATMAP_DAYS,
+    BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, DailyActivity, DailyTrendPoint, HEATMAP_DAYS, MS_PER_DAY,
     ModelUsageSummary, StatsDbError, StatsRange, StatsReport, ToolUsageSummary, UsageSummary,
 };
 
@@ -27,7 +27,7 @@ pub fn query_stats_report(
     range: StatsRange,
     now_ms: i64,
 ) -> Result<StatsReport, StatsDbError> {
-    let Some(conn) = open_readonly_db(db_path)? else {
+    let Some((conn, _)) = open_readonly_db(db_path)? else {
         return Ok(StatsReport::default());
     };
 
@@ -54,53 +54,75 @@ pub fn query_stats_report(
     })
 }
 
-/// Queries the SQLite stats database at `db_path` for cumulative estimated spend over the local
-/// calendar day containing `now`.
+/// Queries the SQLite stats database at `db_path` for aggregated usage and spend matching
+/// `params` relative to `now`.
 ///
-/// Missing or uninitialized (`user_version == 0`) database files return `$0.00` without mutating
-/// the filesystem. When turns exist for today without recorded pricing, `cost_usd` is `None`.
+/// Missing or uninitialized (`user_version == 0`) database files return zeroed counts and `$0.00`
+/// without mutating the filesystem. When matching turns exist without recorded pricing, `cost_usd`
+/// is `None`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "display-only USD conversion from accumulated micro-dollars"
 )]
-pub fn query_today_spend(
+pub fn query_stats_summary(
     db_path: &Path,
+    params: &StatsSummaryParams,
     now: &ZonedDateTime,
-) -> Result<StatsTodayResult, StatsDbError> {
-    let today = now.date();
-    let date = today.to_string();
-    let tz = now.time_zone().clone();
-    let start_ms = today
-        .at(0, 0, 0, 0)
-        .to_zoned_datetime(tz.clone())
-        .map_or_else(
-            |_| now.timestamp().as_millisecond(),
-            |z| z.timestamp().as_millisecond(),
-        );
-    let next_day_ms = today
-        .tomorrow()
-        .and_then(|next_day| next_day.at(0, 0, 0, 0).to_zoned_datetime(tz))
-        .map(|z| z.timestamp().as_millisecond())
-        .ok();
+) -> Result<StatsSummaryResult, StatsDbError> {
+    let (date, start_ms, end_ms, resets_at_ms) = resolve_summary_window(params.window, now);
 
-    let Some(conn) = open_readonly_db(db_path)? else {
-        return Ok(StatsTodayResult {
-            date,
-            cost_usd: Some(0.0),
-            resets_at_ms: next_day_ms,
-        });
+    let Some((conn, schema_version)) = open_readonly_db(db_path)? else {
+        return Ok(empty_stats_summary(params.window, date, resets_at_ms));
     };
 
-    let end_ms = next_day_ms.unwrap_or(i64::MAX);
-    let (turns, cost_micros): (u64, Option<i64>) = conn.query_row(
-        indoc! {"
-            SELECT COUNT(*) AS turns, SUM(cost_micros) AS cost_micros
-            FROM usage_events
-            WHERE ts_ms >= ?1 AND ts_ms < ?2
-        "},
-        params![start_ms, end_ms],
-        |row| Ok((non_neg_u64(row.get(0)?), row.get(1)?)),
-    )?;
+    if params.project_root.is_some() && schema_version < 2 {
+        return Ok(empty_stats_summary(params.window, date, resets_at_ms));
+    }
+
+    let parse_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<_> {
+        Ok((
+            non_neg_u64(row.get(0)?),
+            row.get::<_, Option<i64>>(1)?,
+            non_neg_u64(row.get(2)?),
+            non_neg_u64(row.get(3)?),
+        ))
+    };
+
+    let (turns, cost_micros, input_tokens, output_tokens) =
+        if let Some(project_root) = params.project_root.as_deref() {
+            conn.query_row(
+                indoc! {"
+                    SELECT
+                        COUNT(*) AS turns,
+                        SUM(cost_micros) AS cost_micros,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens), 0) AS output_tokens
+                    FROM usage_events
+                    WHERE (?1 IS NULL OR ts_ms >= ?1)
+                      AND (?2 IS NULL OR ts_ms < ?2)
+                      AND (?3 IS NULL OR session_id = ?3)
+                      AND project_root = ?4
+                "},
+                params![start_ms, end_ms, params.session_id.as_deref(), project_root],
+                parse_row,
+            )?
+        } else {
+            conn.query_row(
+                indoc! {"
+                    SELECT
+                        COUNT(*) AS turns,
+                        SUM(cost_micros) AS cost_micros,
+                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                        COALESCE(SUM(output_tokens), 0) AS output_tokens
+                    FROM usage_events
+                    WHERE (?1 IS NULL OR ts_ms >= ?1)
+                      AND (?2 IS NULL OR ts_ms < ?2)
+                      AND (?3 IS NULL OR session_id = ?3)
+                "},
+                params![start_ms, end_ms, params.session_id.as_deref()],
+                parse_row,
+            )?
+        };
 
     let cost_usd = if turns == 0 {
         Some(0.0)
@@ -108,14 +130,71 @@ pub fn query_today_spend(
         cost_micros.map(|micros| (micros as f64) / 1_000_000.0)
     };
 
-    Ok(StatsTodayResult {
+    Ok(StatsSummaryResult {
+        window: params.window,
         date,
+        turns,
         cost_usd,
-        resets_at_ms: next_day_ms,
+        input_tokens,
+        output_tokens,
+        resets_at_ms,
     })
 }
 
-fn open_readonly_db(db_path: &Path) -> Result<Option<Connection>, StatsDbError> {
+fn resolve_summary_window(
+    window: StatsWindow,
+    now: &ZonedDateTime,
+) -> (Option<String>, Option<i64>, Option<i64>, Option<i64>) {
+    let now_ms = now.timestamp().as_millisecond();
+    match window {
+        StatsWindow::Today => {
+            let today = now.date();
+            let date = Some(today.to_string());
+            let tz = now.time_zone().clone();
+            let start_ms = today
+                .at(0, 0, 0, 0)
+                .to_zoned_datetime(tz.clone())
+                .map_or(now_ms, |z| z.timestamp().as_millisecond());
+            let next_day_ms = today
+                .tomorrow()
+                .and_then(|next_day| next_day.at(0, 0, 0, 0).to_zoned_datetime(tz))
+                .map(|z| z.timestamp().as_millisecond())
+                .ok();
+            (date, Some(start_ms), next_day_ms, next_day_ms)
+        }
+        StatsWindow::Days7 => (
+            None,
+            Some(now_ms.saturating_sub(7 * MS_PER_DAY)),
+            None,
+            None,
+        ),
+        StatsWindow::Days30 => (
+            None,
+            Some(now_ms.saturating_sub(30 * MS_PER_DAY)),
+            None,
+            None,
+        ),
+        StatsWindow::All => (None, None, None, None),
+    }
+}
+
+fn empty_stats_summary(
+    window: StatsWindow,
+    date: Option<String>,
+    resets_at_ms: Option<i64>,
+) -> StatsSummaryResult {
+    StatsSummaryResult {
+        window,
+        date,
+        turns: 0,
+        cost_usd: Some(0.0),
+        input_tokens: 0,
+        output_tokens: 0,
+        resets_at_ms,
+    }
+}
+
+fn open_readonly_db(db_path: &Path) -> Result<Option<(Connection, u32)>, StatsDbError> {
     if !db_path.exists() {
         return Ok(None);
     }
@@ -137,7 +216,7 @@ fn open_readonly_db(db_path: &Path) -> Result<Option<Connection>, StatsDbError> 
         });
     }
 
-    Ok(Some(conn))
+    Ok(Some((conn, version)))
 }
 
 pub(crate) fn compute_cache_hit_pct(
