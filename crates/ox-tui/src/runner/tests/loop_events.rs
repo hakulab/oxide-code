@@ -40,9 +40,9 @@ use tokio::sync::{mpsc, oneshot};
 use super::super::actions::MOUSE_CAPTURE_NOTICE_KEY;
 use super::super::{
     BackgroundEvent, CompactOutcome, CompactPrepared, EditorOutcome, FRAME_INTERVAL, LoopState,
-    RedrawState, ShellCommandOutcome, SignalEvent, StatuslineRefresher, SyncOutputBackend,
-    draw_synchronized, handle_agent_select, handle_app_action, handle_background_event,
-    handle_notice_expiry, notice_expiry_deadline, poll_unix_signals, prepare_and_render, run_loop,
+    RedrawState, ShellCommandOutcome, SignalEvent, SyncOutputBackend, draw_synchronized,
+    handle_agent_select, handle_app_action, handle_background_event, handle_notice_expiry,
+    notice_expiry_deadline, poll_unix_signals, prepare_loop_iteration, run_loop,
     unix_signal_stream,
 };
 use super::{
@@ -1659,7 +1659,7 @@ async fn unix_signal_stream_delivers_sigcont_as_continue() {
 }
 
 #[tokio::test]
-async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
+async fn prepare_loop_iteration_expires_stale_quit_confirm_and_redraws() {
     let mut app = test_app();
     let armed_at = app.task_clock_now();
     assert_eq!(app.handle_key_at(ctrl('c'), armed_at), None);
@@ -1668,27 +1668,17 @@ async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
     app.set_task_clock_override(Some(armed_at + Duration::from_secs(5)));
 
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
-    let mut refresher = StatuslineRefresher::new();
-    let mut spinner_tick = None;
-    let mut redraw = RedrawState {
-        needs_redraw: false,
-        redraw_pending: false,
-        last_draw: None,
-    };
+    let mut host: TestHost<'_, TestBackend> = TestHost::default();
+    let mut state = LoopState::new((80, 12), &mut app, &host);
+    state.redraw.needs_redraw = false;
 
-    prepare_and_render(
-        &mut terminal,
-        &mut app,
-        &mut refresher,
-        80,
-        &mut spinner_tick,
-        &mut redraw,
-    )
-    .expect("prepare_and_render should succeed");
+    _ = prepare_loop_iteration(&mut terminal, &mut app, &mut state, &mut host)
+        .await
+        .expect("prepare_loop_iteration should succeed");
 
     assert_eq!(app.quit_confirm_hint(), None);
-    assert!(!redraw.needs_redraw);
-    assert!(redraw.last_draw.is_some());
+    assert!(!state.redraw.needs_redraw);
+    assert!(state.redraw.last_draw.is_some());
 }
 
 #[test]
@@ -1717,27 +1707,16 @@ fn permission_guard_notice_expiry_deadline_and_handler() {
 }
 
 #[tokio::test]
-async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
+async fn prepare_loop_iteration_expires_elapsed_permission_guard_and_redraws() {
     let (mut app, t_open, _rx) = guarded_permission_app();
 
     let mut terminal = Terminal::new(TestBackend::new(90, 16)).expect("create test terminal");
-    let mut refresher = StatuslineRefresher::new();
-    let mut spinner_tick = None;
-    let mut redraw = RedrawState {
-        needs_redraw: true,
-        redraw_pending: false,
-        last_draw: None,
-    };
+    let mut host: TestHost<'_, TestBackend> = TestHost::default();
+    let mut state = LoopState::new((90, 16), &mut app, &host);
 
-    prepare_and_render(
-        &mut terminal,
-        &mut app,
-        &mut refresher,
-        90,
-        &mut spinner_tick,
-        &mut redraw,
-    )
-    .expect("initial guarded prepare_and_render should succeed");
+    _ = prepare_loop_iteration(&mut terminal, &mut app, &mut state, &mut host)
+        .await
+        .expect("initial guarded prepare_loop_iteration should succeed");
     let guarded_screen = buffer_text(terminal.backend().buffer());
     assert!(
         guarded_screen.contains("Permission Required (keys guarded)"),
@@ -1746,22 +1725,16 @@ async fn prepare_and_render_expires_elapsed_permission_guard_and_redraws() {
 
     let t_unlock = t_open + PERMISSION_GUARD_WINDOW;
     app.set_task_clock_override(Some(t_unlock));
-    redraw.needs_redraw = false;
-    redraw.last_draw = None;
+    state.redraw.needs_redraw = false;
+    state.redraw.last_draw = None;
 
-    prepare_and_render(
-        &mut terminal,
-        &mut app,
-        &mut refresher,
-        90,
-        &mut spinner_tick,
-        &mut redraw,
-    )
-    .expect("prepare_and_render after expiry should succeed");
+    _ = prepare_loop_iteration(&mut terminal, &mut app, &mut state, &mut host)
+        .await
+        .expect("prepare_loop_iteration after expiry should succeed");
 
     assert_eq!(app.permission_guard_expiry(), None);
-    assert!(!redraw.needs_redraw);
-    assert!(redraw.last_draw.is_some());
+    assert!(!state.redraw.needs_redraw);
+    assert!(state.redraw.last_draw.is_some());
     let unlocked_screen = buffer_text(terminal.backend().buffer());
     assert!(
         unlocked_screen.contains("Permission Required (y/a/n/d · Esc cancel)"),
