@@ -224,6 +224,174 @@ def measure-cli [
   }
 }
 
+# Split a shell command line into raw and unquoted tokens, returning null on unclosed quotes or
+# unquoted shell control operators.
+def split-shell-words [
+  line: string
+]: nothing -> oneof<list<record<raw: string, value: string>>, nothing> {
+  mut tokens: list<record<raw: string, value: string>> = []
+  mut raw = ""
+  mut value = ""
+  mut in_token = false
+  mut quote = ""
+  mut escaped = false
+
+  for ch in ($line | split chars) {
+    if $escaped {
+      $raw = $"($raw)($ch)"
+      $value = $"($value)($ch)"
+      $in_token = true
+      $escaped = false
+      continue
+    }
+
+    if $quote == "'" {
+      $raw = $"($raw)($ch)"
+      if $ch == "'" {
+        $quote = ""
+      } else {
+        $value = $"($value)($ch)"
+      }
+      continue
+    }
+
+    if $quote == '"' {
+      $raw = $"($raw)($ch)"
+      if $ch == '\' {
+        $escaped = true
+      } else if $ch == '"' {
+        $quote = ""
+      } else {
+        $value = $"($value)($ch)"
+      }
+      continue
+    }
+
+    if $ch in [" " "\t"] {
+      if $in_token {
+        $tokens = (
+          $tokens
+          | append {
+            raw: $raw
+            value: $value
+          }
+        )
+        $raw = ""
+        $value = ""
+        $in_token = false
+      }
+      continue
+    }
+
+    if $ch in [";" "|" "&" "<" ">" "`" "(" ")"] {
+      return null
+    }
+
+    if $ch == '\' {
+      $raw = $"($raw)($ch)"
+      $in_token = true
+      $escaped = true
+      continue
+    }
+
+    if $ch in ["'" '"'] {
+      $raw = $"($raw)($ch)"
+      $in_token = true
+      $quote = $ch
+      continue
+    }
+
+    $raw = $"($raw)($ch)"
+    $value = $"($value)($ch)"
+    $in_token = true
+  }
+
+  if $escaped or ($quote | is-not-empty) {
+    return null
+  }
+  if $in_token {
+    $tokens = (
+      $tokens
+      | append {
+        raw: $raw
+        value: $value
+      }
+    )
+  }
+  $tokens
+}
+
+# Extract the target binary from a pass-through `exec` wrapper line with optional flag arguments
+# before `"$@"`, returning null for non-exec lines, positional arguments, or shell operators.
+export def parse-exec-target [line: string]: nothing -> oneof<string, nothing> {
+  let tokens = (split-shell-words $line)
+  if $tokens == null or ($tokens | is-empty) {
+    return null
+  }
+  if ($tokens | first | get value) != "exec" {
+    return null
+  }
+
+  let count = ($tokens | length)
+  mut idx = 1
+
+  while $idx < $count {
+    let tok = ($tokens | get $idx | get value)
+    if $tok == "--" {
+      $idx += 1
+      break
+    } else if $tok == "-a" {
+      $idx += 2
+    } else if $tok in ["-c" "-l"] {
+      $idx += 1
+    } else {
+      break
+    }
+  }
+
+  if $idx >= $count {
+    return null
+  }
+
+  let target = ($tokens | get $idx | get value)
+  if ($target | is-empty) {
+    return null
+  }
+  $idx += 1
+
+  mut end = $count
+  if $end > $idx {
+    let last_raw = ($tokens | get ($end - 1) | get raw)
+    if $last_raw in ['"$@"' '$@' '"$*"' '$*'] {
+      $end -= 1
+    }
+  }
+
+  while $idx < $end {
+    let opt = ($tokens | get $idx | get value)
+    if $opt == "--" {
+      $idx += 1
+      if $idx < $end {
+        return null
+      }
+      break
+    }
+    if not ($opt | str starts-with "-") or $opt == "-" {
+      return null
+    }
+    $idx += 1
+
+    if $idx < $end and not ($opt | str contains "=") {
+      let next_val = ($tokens | get $idx | get value)
+      if not ($next_val | str starts-with "-") {
+        $idx += 1
+      }
+    }
+  }
+
+  $target
+}
+
 def is-generic-runtime [target: path]: nothing -> bool {
   let name = ($target | path basename)
   (
@@ -239,8 +407,6 @@ def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
     return null
   }
 
-  # Match a pass-through `exec` line with no positional script argument before `"$@"`.
-  let exec_re = r#'^\s*exec\s+(?:-a\s+\S+\s+)?(?:"(?<dq>[^"]+)"|'(?<sq>[^']+)'|(?<bare>\S+))(?:\s+(?:"\$@"|\$@|"\$\*"|\$\*))?\s*\z'#
   mut current = ($found | path expand)
 
   for _ in 0..<6 {
@@ -256,17 +422,9 @@ def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
 
     mut target_str: oneof<string, nothing> = null
     for line in ($text | lines) {
-      let parsed = ($line | parse --regex $exec_re)
-      if ($parsed | is-not-empty) {
-        let row = ($parsed | first)
-        let candidate = (
-          [$row.dq $row.sq $row.bare]
-          | where { ($in | is-not-empty) }
-          | get --optional 0
-        )
-        if $candidate != null {
-          $target_str = $candidate
-        }
+      let candidate = (parse-exec-target $line)
+      if $candidate != null {
+        $target_str = $candidate
       }
     }
 
