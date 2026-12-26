@@ -19,7 +19,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 | [`task/cancel`][task-cancel]               | Request cancellation of an active plugin-managed background task          |
 | [`task/detach`][task-detach]               | Promote an in-flight foreground `tool/call` to a background task          |
 | [`service/restart`][service-restart]       | Restart a single managed sub-service without reloading the owning plugin  |
-| [`stats/today`][stats-today]               | Query cumulative estimated spend for the current local calendar day       |
+| [`stats/summary`][stats-summary]           | Query aggregated usage and spend totals over a time window                |
 
 ## `tool/call`
 
@@ -516,18 +516,29 @@ Response:
 }
 ```
 
-## `stats/today`
+## `stats/summary`
 
-Queries cumulative estimated spend for the current local calendar day. Plugins advertise support by setting `"stats_today": true` in their manifest `capabilities`.
+Queries aggregated usage and spend totals over a time window with optional filters. Plugins advertise support by setting `"stats_summary": true` in their manifest `capabilities`.
+
+Parameters:
+
+- `window`: Aggregation window (`"today"`, `"7d"`, `"30d"`, or `"all"`), defaulting to `"today"` when omitted.
+- `session_id`: Optional session identifier filter.
+- `project_root`: Optional workspace or project root filter.
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 12,
-  "method": "stats/today",
-  "params": {}
+  "method": "stats/summary",
+  "params": {
+    "window": "today",
+    // Optional filters (omitted when unset)
+    "session_id": "session-1",
+    "project_root": "/path/to/repo"
+  }
 }
 ```
 
@@ -538,10 +549,15 @@ Response:
   "jsonrpc": "2.0",
   "id": 12,
   "result": {
+    "window": "today",
+    // Present when `window` is `"today"` (`YYYY-MM-DD` in local time)
     "date": "2026-04-12",
-    // Optional (omitted when recorded turns today have no pricing data)
+    "turns": 12,
+    // Optional (omitted when matching turns have no pricing data)
     "cost_usd": 1.28,
-    // Optional next local midnight rollover timestamp in Unix epoch milliseconds
+    "input_tokens": 15000,
+    "output_tokens": 3200,
+    // Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is `"today"`
     "resets_at_ms": 1776038400000
   }
 }
@@ -565,7 +581,7 @@ Response:
 [prompt-sections]: #promptsections
 [service-restart]: #servicerestart
 [Sessions]: ../core/sessions.md#file_snapshots
-[stats-today]: #statstoday
+[stats-summary]: #statssummary
 [System Prompt]: ../core/system-prompt.md
 [task-cancel]: #taskcancel
 [task-detach]: #taskdetach
