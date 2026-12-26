@@ -293,8 +293,7 @@ impl CommandRegistry {
         self.commands.values().map(|cmd| &cmd.spec).collect()
     }
 
-    /// Dispatches `input` if it starts with `ctx.command_prefix`, returning `None` for regular
-    /// prompts.
+    /// Dispatches `input` with `ctx.command_prefix`, returning `None` for regular prompts.
     ///
     /// Resolves exact commands and aliases first, then falls back to a unique plugin suffix
     /// (`<name>` after `:`), returning an ambiguity message if multiple plugins match.

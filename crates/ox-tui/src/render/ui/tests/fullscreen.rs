@@ -1179,10 +1179,10 @@ fn custom_command_prefix_updates_empty_prompt_plugin_notice_and_queued_compact()
         .notices()
         .get("compact.queued")
         .expect("queued compact notice");
+    let message = &compact_notice.message;
     assert!(
-        compact_notice.message.contains("Queued :compact"),
-        "queued compact notice must honor custom prefix: {:?}",
-        compact_notice.message
+        message.contains("Queued :compact"),
+        "queued compact notice must honor custom prefix: {message:?}"
     );
 }
 
@@ -1225,10 +1225,10 @@ fn dynamic_toggle_expand_keybind_updates_hints_rewind_and_task_preview_footers()
         .hint_engine_mut()
         .active()
         .expect("collapsed tools hint should activate after apply_tui_config");
+    let text = &active_hint.text;
     assert!(
-        active_hint.text.contains("Ctrl+T"),
-        "App::with_keymap + apply_tui_config must reflect rebound ToggleExpand: {:?}",
-        active_hint.text
+        text.contains("Ctrl+T"),
+        "App::with_keymap + apply_tui_config must reflect rebound ToggleExpand: {text:?}"
     );
 
     // Rewind footer: rebound `Ctrl+T expand` flips to `Ctrl+T collapse` when expanded.

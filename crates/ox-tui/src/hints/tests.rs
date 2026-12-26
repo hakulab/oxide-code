@@ -710,10 +710,10 @@ fn with_triggers_and_set_triggers_update_builtin_and_active_hints() {
     let expand_hint = keymap_engine
         .evaluate(&collapsed_ctx, None)
         .expect("collapsed tool hint should activate");
+    let expand_text = &expand_hint.text;
     assert!(
-        expand_hint.text.contains("Ctrl+T"),
-        "expected rebound ToggleExpand label in {:?}",
-        expand_hint.text
+        expand_text.contains("Ctrl+T"),
+        "expected rebound ToggleExpand label in {expand_text:?}"
     );
 
     let mut editor_engine =
@@ -726,10 +726,10 @@ fn with_triggers_and_set_triggers_update_builtin_and_active_hints() {
     let editor_hint = editor_engine
         .evaluate(&multiline_ctx, None)
         .expect("external editor hint should activate");
+    let editor_text = &editor_hint.text;
     assert!(
-        editor_hint.text.contains("Ctrl+E"),
-        "expected rebound OpenEditor label in {:?}",
-        editor_hint.text
+        editor_text.contains("Ctrl+E"),
+        "expected rebound OpenEditor label in {editor_text:?}"
     );
 }
 
