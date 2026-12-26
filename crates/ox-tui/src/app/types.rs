@@ -170,16 +170,7 @@ impl UserMessage {
     }
 
     #[must_use]
-    pub fn attachment_count(&self) -> usize {
-        self.parts
-            .iter()
-            .filter(|part| matches!(part, UserMessagePart::Attachment { .. }))
-            .count()
-    }
-
-    #[must_use]
     pub fn plain_text(&self) -> String {
-        let multi = self.attachment_count() > 1;
         let mut out = String::new();
         let mut att_idx = 0usize;
         for part in &self.parts {
@@ -190,12 +181,8 @@ impl UserMessage {
                     filename,
                 } => {
                     att_idx += 1;
-                    let chip = format_attachment_chip(
-                        media_type,
-                        filename.as_deref(),
-                        multi.then_some(att_idx),
-                        None,
-                    );
+                    let chip =
+                        format_attachment_chip(media_type, filename.as_deref(), att_idx, None);
                     out.push_str(&chip);
                 }
             }

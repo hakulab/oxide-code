@@ -802,7 +802,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
             TranscriptEntry::User(msg) => msg.plain_text(),
             other => panic!("expected user entry, got {other:?}"),
         },
-        "[Image: diagram.png]"
+        "[Image #1: diagram.png]"
     );
 
     app.handle_paste(pdf.display().to_string());

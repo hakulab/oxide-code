@@ -37,8 +37,8 @@ impl AttachmentStore {
                 media_type,
                 filename,
                 ..
-            } => format_attachment_chip(media_type, filename.as_deref(), Some(id), Some(glyphs)),
-            _ => format_attachment_chip("", None, Some(id), Some(glyphs)),
+            } => format_attachment_chip(media_type, filename.as_deref(), id, Some(glyphs)),
+            _ => format_attachment_chip("", None, id, Some(glyphs)),
         };
 
         self.entries.push(AttachmentEntry {

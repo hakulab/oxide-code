@@ -1296,17 +1296,17 @@ fn resume_preview_renders_attachment_chips_across_presets() {
     for (preset, expected_single, expected_multi) in [
         (
             "default",
-            "[◫ Image: shot.png]",
+            "[◫ Image #1: shot.png]",
             "[◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]",
         ),
         (
             "nerd",
-            "[\u{f03e} Image: shot.png]",
+            "[\u{f03e} Image #1: shot.png]",
             "[\u{f03e} Image #1: shot.png] [\u{f1c1} PDF #2: spec.pdf]",
         ),
         (
             "ascii",
-            "[Image: shot.png]",
+            "[Image #1: shot.png]",
             "[Image #1: shot.png] [PDF #2: spec.pdf]",
         ),
     ] {
@@ -1391,7 +1391,7 @@ fn entry_viewer_and_rewind_render_attachment_chips_with_expected_styles() {
     type_text(&mut rewind_app, "/rewind");
     rewind_app.handle_key(key(KeyCode::Enter));
     let rewind_buf = render_buffer(&rewind_app, 80, 14);
-    let chip_pos = find_text(&rewind_buf, "[◫ Image: shot.png]");
+    let chip_pos = find_text(&rewind_buf, "[◫ Image #1: shot.png]");
     let body_pos = find_text(&rewind_buf, "Look at");
     let selected_style = rewind_app.theme().overlay.selected;
     assert_cell_style(

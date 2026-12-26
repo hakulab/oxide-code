@@ -757,7 +757,7 @@ mod tests {
         };
 
         let rendered = format_transcript_markdown(&entries, &meta).expect("expected export");
-        assert!(rendered.contains("Check [Image: shot.png]"));
+        assert!(rendered.contains("Check [Image #1: shot.png]"));
         assert!(rendered.contains("[Image #1: shot.png] [PDF #2: spec.pdf]"));
         assert!(!rendered.contains('\x1b'));
         assert!(!rendered.contains('◫'));

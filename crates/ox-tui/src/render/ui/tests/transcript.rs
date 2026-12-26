@@ -2290,17 +2290,17 @@ fn user_attachment_chips_render_with_preset_glyphs_indexing_styling_and_wrapping
     for (preset, single_expected, multi_expected) in [
         (
             "default",
-            "[◫ Image: shot.png]",
+            "[◫ Image #1: shot.png]",
             "[◫ Image #1: shot.png] [◫ File #2: notes 1.bin]",
         ),
         (
             "nerd",
-            "[\u{f03e} Image: shot.png]",
+            "[\u{f03e} Image #1: shot.png]",
             "[\u{f03e} Image #1: shot.png] [\u{f0c6} File #2: notes 1.bin]",
         ),
         (
             "ascii",
-            "[Image: shot.png]",
+            "[Image #1: shot.png]",
             "[Image #1: shot.png] [File #2: notes 1.bin]",
         ),
     ] {

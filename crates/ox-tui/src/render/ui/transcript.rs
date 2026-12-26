@@ -809,7 +809,6 @@ pub(super) fn build_user_message_lines(
     chip_style: Style,
     glyphs: &TuiGlyphsConfig,
 ) -> Vec<Line<'static>> {
-    let multi = message.attachment_count() > 1;
     let mut lines = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
     let mut att_idx = 0usize;
@@ -832,12 +831,8 @@ pub(super) fn build_user_message_lines(
                 filename,
             } => {
                 att_idx += 1;
-                let chip = format_attachment_chip(
-                    media_type,
-                    filename.as_deref(),
-                    multi.then_some(att_idx),
-                    Some(glyphs),
-                );
+                let chip =
+                    format_attachment_chip(media_type, filename.as_deref(), att_idx, Some(glyphs));
                 current.push(Span::styled(chip, chip_style));
             }
         }

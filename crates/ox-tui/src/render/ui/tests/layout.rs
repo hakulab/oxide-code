@@ -1328,7 +1328,7 @@ fn render_pending_steering_strip_above_input() {
     )
     .expect("queue item 2");
 
-    let row1 = "↳ Queued: line one line two [◫ Image: shot.png]";
+    let row1 = "↳ Queued: line one line two [◫ Image #1: shot.png]";
     let row2 = "↳ Queued: [◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]";
     let two_items = render_to_string(&app, 80, 14);
     let activity_row = find_row(&two_items, "Thinking...");
@@ -1363,7 +1363,7 @@ fn render_pending_steering_strip_above_input() {
     ascii_app.set_turn_started_at(None);
     ascii_app.set_active_steering(Some(tx.clone()));
     let ascii_screen = render_to_string(&ascii_app, 80, 14);
-    assert!(ascii_screen.contains("> Queued: line one line two [Image: shot.png]"));
+    assert!(ascii_screen.contains("> Queued: line one line two [Image #1: shot.png]"));
     assert!(ascii_screen.contains("... +2 more queued"));
     assert!(ascii_screen.is_ascii());
 
@@ -2350,7 +2350,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized notice hint expected in:\n{screen}"
     );
     assert!(
-        screen.contains("Queued: steer text [◫ Image: shot 1.png]"),
+        screen.contains("Queued: steer text [◫ Image #1: shot 1.png]"),
         "sanitized steering row expected in:\n{screen}"
     );
     assert!(

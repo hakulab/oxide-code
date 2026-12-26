@@ -453,20 +453,16 @@ impl AttachmentKind {
 pub(crate) fn format_attachment_chip(
     media_type: &str,
     filename: Option<&str>,
-    index: Option<usize>,
+    index: usize,
     glyphs: Option<&TuiGlyphsConfig>,
 ) -> String {
     let icon = glyphs.map_or("", |g| g.attachment_icon(media_type));
     let kind = AttachmentKind::from_media_type(media_type).label();
-    let mut head_parts = Vec::with_capacity(3);
-    if !icon.is_empty() {
-        head_parts.push(Cow::Borrowed(icon));
-    }
-    head_parts.push(Cow::Borrowed(kind));
-    if let Some(n) = index {
-        head_parts.push(Cow::Owned(format!("#{n}")));
-    }
-    let head = head_parts.join(" ");
+    let head = if icon.is_empty() {
+        format!("{kind} #{index}")
+    } else {
+        format!("{icon} {kind} #{index}")
+    };
     match filename.and_then(crate::sanitize_single_line_text) {
         Some(clean) => format!("[{head}: {clean}]"),
         None => format!("[{head}]"),

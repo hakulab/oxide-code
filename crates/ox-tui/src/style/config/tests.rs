@@ -513,60 +513,50 @@ fn format_attachment_chip_covers_presets_indices_mime_types_and_sanitization() {
         .glyphs;
 
     assert_eq!(
-        format_attachment_chip("image/png", Some("shot.png"), None, Some(&default_glyphs)),
-        "[◫ Image: shot.png]"
+        format_attachment_chip("image/png", Some("shot.png"), 1, Some(&default_glyphs)),
+        "[◫ Image #1: shot.png]"
     );
     assert_eq!(
-        format_attachment_chip(
-            "image/png",
-            Some("shot.png"),
-            Some(2),
-            Some(&default_glyphs)
-        ),
+        format_attachment_chip("image/png", Some("shot.png"), 2, Some(&default_glyphs)),
         "[◫ Image #2: shot.png]"
     );
     assert_eq!(
-        format_attachment_chip("image/png", Some("shot.png"), None, Some(&nerd_glyphs)),
-        "[\u{f03e} Image: shot.png]"
+        format_attachment_chip("image/png", Some("shot.png"), 1, Some(&nerd_glyphs)),
+        "[\u{f03e} Image #1: shot.png]"
     );
     assert_eq!(
-        format_attachment_chip(
-            "application/pdf",
-            Some("spec.pdf"),
-            Some(1),
-            Some(&nerd_glyphs)
-        ),
-        "[\u{f1c1} PDF #1: spec.pdf]"
+        format_attachment_chip("application/pdf", Some("spec.pdf"), 2, Some(&nerd_glyphs)),
+        "[\u{f1c1} PDF #2: spec.pdf]"
     );
     assert_eq!(
-        format_attachment_chip("image/png", Some("shot.png"), None, Some(&ascii_glyphs)),
-        "[Image: shot.png]"
+        format_attachment_chip("image/png", Some("shot.png"), 1, Some(&ascii_glyphs)),
+        "[Image #1: shot.png]"
     );
     assert_eq!(
-        format_attachment_chip("image/png", Some("shot.png"), Some(1), None),
+        format_attachment_chip("image/png", Some("shot.png"), 1, None),
         "[Image #1: shot.png]"
     );
     assert_eq!(
         format_attachment_chip(
             "application/x-custom",
             Some("blob.dat"),
-            None,
+            1,
             Some(&ascii_glyphs)
         ),
-        "[File: blob.dat]"
+        "[File #1: blob.dat]"
     );
     assert_eq!(
         format_attachment_chip(
             "audio/mpeg",
             Some(concat!("\x1b[31m", "clip\n\t1.mp3\x1b[0m")),
-            None,
+            1,
             Some(&ascii_glyphs),
         ),
-        "[Audio: clip 1.mp3]"
+        "[Audio #1: clip 1.mp3]"
     );
     assert_eq!(
-        format_attachment_chip("video/mp4", Some("  \x1b[32m\n\t "), None, None),
-        "[Video]"
+        format_attachment_chip("video/mp4", Some("  \x1b[32m\n\t "), 1, None),
+        "[Video #1]"
     );
 }
 

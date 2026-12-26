@@ -1812,7 +1812,7 @@ fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spaci
                 msg.plain_text(),
                 "Compare [Image #1: a.png] with [PDF #2: b.pdf] please"
             );
-            assert_eq!(msg.attachment_count(), 2);
+            assert_eq!(msg.parts().len(), 5);
         }
         other => panic!("expected user entry, got {other:?}"),
     }
@@ -1821,7 +1821,7 @@ fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spaci
     match app.entries().last() {
         Some(TranscriptEntry::User(msg)) => {
             assert_eq!(msg.plain_text(), "[Image #1: a.png] [PDF #2: b.pdf]");
-            assert_eq!(msg.attachment_count(), 2);
+            assert_eq!(msg.parts().len(), 3);
         }
         other => panic!("expected user entry, got {other:?}"),
     }

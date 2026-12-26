@@ -619,12 +619,6 @@ fn build_pending_steering_row(
     };
     let muted = ctx.theme.chrome.muted;
     let chip_style = ctx.theme.attachment_chip_style();
-    let attachment_count = msg
-        .display_content()
-        .iter()
-        .filter(|block| matches!(block, ContentBlock::Attachment { .. }))
-        .count();
-    let multi = attachment_count > 1;
 
     let mut body_spans: Vec<Span<'static>> = Vec::new();
     let mut att_idx = 0usize;
@@ -647,12 +641,8 @@ fn build_pending_steering_row(
                 if !body_spans.is_empty() {
                     body_spans.push(Span::styled(" ", muted));
                 }
-                let chip = format_attachment_chip(
-                    media_type,
-                    filename.as_deref(),
-                    multi.then_some(att_idx),
-                    Some(glyphs),
-                );
+                let chip =
+                    format_attachment_chip(media_type, filename.as_deref(), att_idx, Some(glyphs));
                 body_spans.push(Span::styled(chip, chip_style));
             }
             _ => {}
