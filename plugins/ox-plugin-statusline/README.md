@@ -54,6 +54,9 @@ show_worktree = true
 warn_pct = 50
 error_pct = 80
 
+[statusline.cost]
+mode = "session" # "session" | "today" | "session_and_today"
+
 [statusline.expanded]
 show_hint = true
 ```
@@ -80,13 +83,15 @@ Top-level `left` and `right` provide a single-row shorthand and are mutually exc
 | `git`      | `70`                    | Git branch, worktree indicator, ahead / behind counts, and status markers (`+`, `!`, `?`, `=`, with numeric counts when `show_counts = true`) via cached `git status` (clickable in the TUI to open `/diff`)            |
 | `status`   | `60`                    | Current agent activity (hidden when idle)                                                                                                                                                                               |
 | `context`  | `50`                    | Context token usage with configurable color thresholds (clickable in the TUI to open `/context`)                                                                                                                        |
-| `cost`     | `45`                    | Estimated session cost in USD (`$0.42`, hidden when unset or under `$0.005`, clickable in the TUI to open `/stats`)                                                                                                     |
+| `cost`     | `45`                    | Estimated spend in USD formatted per `[statusline.cost].mode` (`$0.42`, `Today: $1.28`, or `$0.42 · Today: $1.28`, clickable in the TUI to open `/stats`)                                                               |
 | `command`  | `40`                    | First stdout line from an external command as one segment                                                                                                                                                               |
 | `expanded` | `10`                    | Shown as `EXPANDED` when tool call details are expanded, `FOCUS` when focus transcript view is active, or a plain muted shortcut hint (`Ctrl+O expand · Alt+O focus`) in `normal` view when `expanded.show_hint = true` |
 
 Each entry in `left` or `right` (at top level or inside `[[statusline.rows]]`) is either a built-in name string (`"model"`) or an inline table specifying `segment = "<name>"` or `command = ["..."]` with optional style overrides and a signed integer `priority`.
 
 The `git` segment skips non-repositories without spawning a subprocess, resolves linked worktrees and relative `gitdir:` files directly, and caches `git status --porcelain=v2 --branch` with a 2-second fresh TTL, 30-second stale-while-revalidate window, and immediate invalidation when `HEAD` or `index` modification times change.
+
+The `cost` segment supports `[statusline.cost].mode` values `"session"` (default, renders `$0.42` and hides values under `$0.005`), `"today"` (renders `Today: $0.00` when zero and hides when `today_cost_usd` is unavailable), and `"session_and_today"` (renders `$0.42 · Today: $1.28` in Unicode or `$0.42 | Today: $1.28` in ASCII, falling back to whichever side is available and hiding only when both are absent). Clicking `cost` always opens `/stats`.
 
 ### Segment Colors and Styling
 
@@ -102,7 +107,7 @@ The `git` segment renders multi-span colors across `pill`, `plain`, and `powerli
 
 ### Narrow-Terminal Priority
 
-When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model` with an ellipsis, and any remaining segment is truncated with an ellipsis or hidden if its chrome does not fit.
+When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model` with an ellipsis, a `session_and_today` `cost` segment degrades to the compact session amount (`$0.42`) before truncating with an ellipsis, and any remaining segment is truncated with an ellipsis or hidden if its chrome does not fit.
 
 ## Shared Daemon Architecture
 

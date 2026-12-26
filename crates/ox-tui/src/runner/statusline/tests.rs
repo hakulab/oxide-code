@@ -75,6 +75,10 @@ fn width_only_change_detects_pure_resize() {
     cost_changed.cost_usd = Some(0.01);
     assert!(!is_width_only_change(&a, &cost_changed));
 
+    let mut today_cost_changed = b.clone();
+    today_cost_changed.today_cost_usd = Some(3.25);
+    assert!(!is_width_only_change(&a, &today_cost_changed));
+
     let mut tps_changed = b.clone();
     tps_changed.output_tokens_per_sec = Some(42.0);
     assert!(!is_width_only_change(&a, &tps_changed));

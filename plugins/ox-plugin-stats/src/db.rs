@@ -12,8 +12,8 @@ use ox_sys::{fs as ox_fs, xdg};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
-pub use self::queries::query_stats_report;
 pub(crate) use self::queries::{compute_cache_hit_pct, u64_to_f64};
+pub use self::queries::{query_stats_report, query_today_spend};
 use crate::resolve_override_path;
 
 const OX_STATS_DB_ENV: &str = "OX_STATS_DB";

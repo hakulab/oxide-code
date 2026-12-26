@@ -49,6 +49,22 @@ impl StatusLineConfig {
             ..Self::default()
         }
     }
+
+    /// Returns `true` when the active statusline configuration may read `today_cost_usd`.
+    #[must_use]
+    pub fn needs_today_cost(&self) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if self.command.is_some() {
+            return true;
+        }
+        self.options
+            .get("cost")
+            .and_then(|cost| cost.get("mode"))
+            .and_then(Value::as_str)
+            .is_some_and(|mode| matches!(mode, "today" | "session_and_today"))
+    }
 }
 
 #[cfg(test)]
@@ -96,5 +112,40 @@ mod tests {
             cfg.options.get("context_thresholds"),
             Some(&json!({ "warn_pct": 60, "error_pct": 85 }))
         );
+    }
+
+    #[test]
+    fn needs_today_cost_tracks_enabled_command_and_cost_mode() {
+        assert!(!StatusLineConfig::default().needs_today_cost());
+        assert!(!StatusLineConfig::disabled().needs_today_cost());
+        assert!(StatusLineConfig::with_command(vec!["echo".into()]).needs_today_cost());
+
+        let disabled_cmd = StatusLineConfig {
+            enabled: false,
+            command: Some(vec!["echo".into()]),
+            options: std::collections::BTreeMap::new(),
+        };
+        assert!(!disabled_cmd.needs_today_cost());
+
+        let session_cfg: StatusLineConfig = toml::from_str(indoc! {r#"
+            [cost]
+            mode = "session"
+        "#})
+        .expect("parse session cost mode");
+        assert!(!session_cfg.needs_today_cost());
+
+        let today_cfg: StatusLineConfig = toml::from_str(indoc! {r#"
+            [cost]
+            mode = "today"
+        "#})
+        .expect("parse today cost mode");
+        assert!(today_cfg.needs_today_cost());
+
+        let both_cfg: StatusLineConfig = toml::from_str(indoc! {r#"
+            [cost]
+            mode = "session_and_today"
+        "#})
+        .expect("parse session_and_today cost mode");
+        assert!(both_cfg.needs_today_cost());
     }
 }

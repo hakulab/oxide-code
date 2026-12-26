@@ -16,7 +16,7 @@ workspace = true
 anyhow.workspace = true
 clap.workspace = true
 indoc.workspace = true
-jiff.workspace = true
+jiff = { workspace = true, features = ["tz-system", "tzdb-zoneinfo", "tzdb-concatenated"] }
 maud.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true

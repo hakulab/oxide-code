@@ -10,15 +10,17 @@ use ox_jsonrpc::{
 };
 use ox_protocol::plugin::{
     CommandInvokeParams, CommandListResult, HookErrorPolicy, HookEvent, HookInput,
-    InitializeParams, PluginCommand, PluginCommandArg, PluginCommandOutput,
-    PluginCommandOutputMode, PluginHint, PluginHookSubscription, PluginManifest,
+    InitializeParams, METHOD_STATS_TODAY, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandOutput, PluginCommandOutputMode, PluginHint, PluginHookSubscription,
+    PluginManifest, StatsTodayParams, StatsTodayResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::db::{
-    StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report, resolve_db_path,
+    StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report,
+    query_today_spend, resolve_db_path,
 };
 use crate::html::{render_html_report, report_filename, resolve_report_dir, write_html_report};
 use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path};
@@ -93,6 +95,11 @@ where
                 }
             }
 
+            METHOD_STATS_TODAY => match handle_stats_today(params, &config) {
+                Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
+            },
+
             "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
 
             other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
@@ -116,6 +123,10 @@ fn handle_initialize(
 
 fn plugin_manifest() -> PluginManifest {
     PluginManifest {
+        capabilities: PluginCapabilities {
+            stats_today: true,
+            ..PluginCapabilities::default()
+        },
         commands: vec![stats_command()],
         hooks: vec![
             PluginHookSubscription {
@@ -392,6 +403,21 @@ fn handle_hook_invoke(
     }
 
     Ok(json!({}))
+}
+
+fn handle_stats_today(
+    params: Value,
+    config: &PluginConfig,
+) -> std::result::Result<StatsTodayResult, RpcError> {
+    let _parsed: StatsTodayParams = parse_optional_params(METHOD_STATS_TODAY, params)?;
+    let db_path = resolve_db_path(config.db_path.as_deref())
+        .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
+    query_today_spend(&db_path, &jiff::ZonedDateTime::now()).map_err(|err| {
+        RpcError::internal_error(format!(
+            "failed to query today's spend from {}: {err}",
+            db_path.display()
+        ))
+    })
 }
 
 fn get_or_open_store<'a>(

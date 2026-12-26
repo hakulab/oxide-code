@@ -12,7 +12,8 @@ use super::{
 };
 use crate::color::{AnsiColor, Color, Effects, StyledSpan, parse_ansi_spans, rgb};
 use crate::config::{
-    DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle, StatusSegment,
+    CostConfig, CostDisplayMode, DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow,
+    StatusLineStyle, StatusSegment,
 };
 use crate::git::GitInfo;
 use crate::protocol::{
@@ -1301,6 +1302,175 @@ fn normal_view_renders_plain_muted_shortcut_hint_across_styles_and_drops_first_w
     assert!(!blank_plain.contains("focus"));
 }
 
+#[test]
+fn cost_session_and_today_modes_across_styles() {
+    for style in [
+        StatusLineStyle::Pill,
+        StatusLineStyle::Plain,
+        StatusLineStyle::Powerline,
+    ] {
+        let mut session_cfg =
+            StatusLineConfig::with_segments(vec![StatusSegment::cost()], vec![]).with_style(style);
+        session_cfg.cost = CostConfig {
+            mode: CostDisplayMode::Session,
+        };
+        let mut input = sample_input();
+        input.cost_usd = Some(1.23);
+        input.today_cost_usd = Some(9.87);
+        let out = render_statusline_output(&session_cfg, &input, &BTreeMap::new());
+        let plain = strip_ansi(&out.lines[0]);
+        assert!(plain.contains("$1.23"), "{style:?}: {plain}");
+        assert!(!plain.contains("Today"), "{style:?}: {plain}");
+        assert_eq!(out.regions.len(), 1);
+        assert_eq!(
+            out.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/stats".to_owned(),
+            }
+        );
+
+        let mut today_cfg = session_cfg;
+        today_cfg.cost.mode = CostDisplayMode::Today;
+        for (today_val, expected) in [
+            (Some(0.0), Some("Today: $0.00")),
+            (Some(0.001), Some("Today: $0.00")),
+            (Some(4.5), Some("Today: $4.50")),
+            (None, None),
+            (Some(-0.5), None),
+            (Some(f64::NAN), None),
+        ] {
+            let mut input = sample_input();
+            input.cost_usd = Some(1.23);
+            input.today_cost_usd = today_val;
+            let out = render_statusline_output(&today_cfg, &input, &BTreeMap::new());
+            match expected {
+                Some(want) => {
+                    let plain = strip_ansi(&out.lines[0]);
+                    assert!(plain.contains(want), "{style:?} {today_val:?}: {plain}");
+                    assert_eq!(
+                        out.regions[0].action,
+                        HitRegionAction::SlashCommand {
+                            command: "/stats".to_owned(),
+                        }
+                    );
+                }
+                None => assert_eq!(
+                    out.lines,
+                    Vec::<String>::new(),
+                    "{style:?} {today_val:?}: {out:?}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn cost_session_and_today_combined_mode_and_fallbacks_across_styles() {
+    for style in [
+        StatusLineStyle::Pill,
+        StatusLineStyle::Plain,
+        StatusLineStyle::Powerline,
+    ] {
+        let mut both_cfg =
+            StatusLineConfig::with_segments(vec![StatusSegment::cost()], vec![]).with_style(style);
+        both_cfg.cost = CostConfig {
+            mode: CostDisplayMode::SessionAndToday,
+        };
+
+        let mut unicode_input = sample_input();
+        unicode_input.cost_usd = Some(1.23);
+        unicode_input.today_cost_usd = Some(12.34);
+        let unicode_out = render_statusline_output(&both_cfg, &unicode_input, &BTreeMap::new());
+        assert!(
+            strip_ansi(&unicode_out.lines[0]).contains("$1.23 · Today: $12.34"),
+            "{style:?}: {}",
+            strip_ansi(&unicode_out.lines[0])
+        );
+        assert_eq!(unicode_out.regions.len(), 1);
+        assert_eq!(
+            unicode_out.regions[0].action,
+            HitRegionAction::SlashCommand {
+                command: "/stats".to_owned(),
+            }
+        );
+
+        let mut ascii_input = unicode_input;
+        ascii_input.glyphs.ascii = true;
+        let ascii_out = render_statusline_output(&both_cfg, &ascii_input, &BTreeMap::new());
+        assert!(
+            strip_ansi(&ascii_out.lines[0]).contains("$1.23 | Today: $12.34"),
+            "{style:?}: {}",
+            strip_ansi(&ascii_out.lines[0])
+        );
+
+        let mut session_only = sample_input();
+        session_only.cost_usd = Some(1.23);
+        session_only.today_cost_usd = None;
+        let session_only_out = render_statusline_output(&both_cfg, &session_only, &BTreeMap::new());
+        let session_only_plain = strip_ansi(&session_only_out.lines[0]);
+        assert!(session_only_plain.contains("$1.23"));
+        assert!(!session_only_plain.contains("Today"));
+
+        let mut today_only = sample_input();
+        today_only.cost_usd = Some(0.001);
+        today_only.today_cost_usd = Some(3.45);
+        let today_only_out = render_statusline_output(&both_cfg, &today_only, &BTreeMap::new());
+        let today_only_plain = strip_ansi(&today_only_out.lines[0]);
+        assert!(today_only_plain.contains("Today: $3.45"));
+        assert!(!today_only_plain.contains("·"));
+
+        let mut neither = sample_input();
+        neither.cost_usd = None;
+        neither.today_cost_usd = None;
+        assert_eq!(
+            render_statusline_output(&both_cfg, &neither, &BTreeMap::new()).lines,
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[test]
+fn session_and_today_cost_degrades_to_compact_session_label_before_ellipsis() {
+    for style in [
+        StatusLineStyle::Pill,
+        StatusLineStyle::Plain,
+        StatusLineStyle::Powerline,
+    ] {
+        let mut cfg =
+            StatusLineConfig::with_segments(vec![StatusSegment::cost()], vec![]).with_style(style);
+        cfg.cost = CostConfig {
+            mode: CostDisplayMode::SessionAndToday,
+        };
+
+        // Width 12 cannot fit "$1.23 · Today: $12.34" (21 cols) but fits compact "$1.23"
+        // (5 cols + overhead ≤ 3).
+        let mut narrow = sample_input();
+        narrow.cost_usd = Some(1.23);
+        narrow.today_cost_usd = Some(12.34);
+        narrow.width = 12;
+
+        let out = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let plain = strip_ansi(&out.lines[0]);
+        assert!(
+            plain.contains("$1.23"),
+            "{style:?} should degrade to compact session label: {plain:?}"
+        );
+        assert!(
+            !plain.contains("Today") && !plain.contains('…'),
+            "{style:?} should drop Today cleanly without ellipsis: {plain:?}"
+        );
+
+        // Even narrower width (6 cols) falls back to ellipsis truncation on the compact label.
+        narrow.width = 6;
+        let very_narrow = render_statusline_output(&cfg, &narrow, &BTreeMap::new());
+        let very_narrow_plain = strip_ansi(&very_narrow.lines[0]);
+        assert!(
+            very_narrow_plain.contains('…'),
+            "{style:?} should ellipsis-truncate when compact label also overflows: {very_narrow_plain:?}"
+        );
+    }
+}
+
 pub(super) fn sample_input() -> StatusLineInput {
     StatusLineInput {
         cwd: String::new(),
@@ -1314,6 +1484,7 @@ pub(super) fn sample_input() -> StatusLineInput {
             window_size: Some(200_000),
         },
         cost_usd: None,
+        today_cost_usd: None,
         output_tokens_per_sec: None,
         status: "idle".to_owned(),
         session_mode: None,

@@ -33,10 +33,11 @@ pub(super) fn render_powerline_bar(
         ctx,
         layout,
         |segment| {
-            let (label, payload) = render_text_segment(segment, config, ctx, theme)?;
+            let (label, compact_label, payload) = render_text_segment(segment, config, ctx, theme)?;
             let overhead = if payload.is_plain { 1 } else { 3 };
             Some(CollectedSlot {
                 label,
+                compact_label,
                 overhead,
                 payload,
             })

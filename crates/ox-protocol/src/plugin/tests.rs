@@ -969,3 +969,60 @@ fn wire_message_skips_unknown_block_variants_and_rejects_non_array_content() {
         .is_err()
     );
 }
+
+#[test]
+fn stats_today_capability_and_wire_types_roundtrip() {
+    assert_eq!(super::METHOD_STATS_TODAY, "stats/today");
+
+    let caps = super::PluginCapabilities {
+        stats_today: true,
+        ..super::PluginCapabilities::default()
+    };
+    assert!(!caps.is_empty());
+    let caps_json = serde_json::to_value(&caps).expect("serialize capabilities");
+    assert_eq!(caps_json, json!({ "stats_today": true }));
+    let decoded_caps: super::PluginCapabilities =
+        serde_json::from_value(caps_json).expect("deserialize capabilities");
+    assert_eq!(decoded_caps, caps);
+
+    let params: super::StatsTodayParams =
+        serde_json::from_value(json!({})).expect("deserialize StatsTodayParams");
+    assert_eq!(params, super::StatsTodayParams {});
+    assert_eq!(
+        serde_json::to_value(&params).expect("serialize StatsTodayParams"),
+        json!({})
+    );
+
+    let full = super::StatsTodayResult {
+        date: "2026-04-12".to_owned(),
+        cost_usd: Some(4.25),
+        resets_at_ms: Some(1_776_038_400_000),
+    };
+    let full_json = serde_json::to_value(&full).expect("serialize full StatsTodayResult");
+    assert_eq!(
+        full_json,
+        json!({
+            "date": "2026-04-12",
+            "cost_usd": 4.25,
+            "resets_at_ms": 1_776_038_400_000i64
+        })
+    );
+    let full_roundtrip: super::StatsTodayResult =
+        serde_json::from_value(full_json).expect("deserialize full StatsTodayResult");
+    assert_eq!(full_roundtrip, full);
+
+    let minimal: super::StatsTodayResult = serde_json::from_value(json!({ "date": "2026-04-12" }))
+        .expect("deserialize minimal StatsTodayResult");
+    assert_eq!(
+        minimal,
+        super::StatsTodayResult {
+            date: "2026-04-12".to_owned(),
+            cost_usd: None,
+            resets_at_ms: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&minimal).expect("serialize minimal StatsTodayResult"),
+        json!({ "date": "2026-04-12" })
+    );
+}

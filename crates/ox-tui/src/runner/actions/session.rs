@@ -18,6 +18,7 @@ use crate::app::{
     App, BUSY_COMMAND_NOTICE_KEY, RewindMode, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::notices::NoticeSeverity;
+use crate::runner::events::request_today_cost_refresh;
 use crate::runner::recap::is_session_older_than;
 use crate::runner::{LoopContext, RunnerHost, TurnPersistence};
 
@@ -694,6 +695,7 @@ impl<B: Backend, H: RunnerHost<B>> LoopContext<'_, B, H> {
         self.state.active_idle_compact.cancel_and_clear();
         cancel_active_recap(self.app, &mut self.state.active_recap);
         self.state.advance_session_generation();
+        request_today_cost_refresh(self.app, self.state);
     }
 }
 

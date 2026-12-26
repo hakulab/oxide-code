@@ -546,6 +546,120 @@ fn civil_date_roundtrip_handles_leap_years_and_boundaries() {
     }
 }
 
+#[test]
+fn query_today_spend_handles_missing_uninitialized_and_zero_turns_without_creating_db() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let missing_path = dir.path().join("missing.db");
+    let tz = jiff::tz::TimeZone::UTC;
+    let now = jiff::civil::date(2026, 4, 12)
+        .at(15, 30, 0, 0)
+        .to_zoned_datetime(tz.clone())
+        .expect("zoned now");
+    let expected_next_ms = jiff::civil::date(2026, 4, 13)
+        .at(0, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("next midnight")
+        .timestamp()
+        .as_millisecond();
+
+    let missing = super::query_today_spend(&missing_path, &now).expect("query missing db");
+    assert_eq!(missing.date, "2026-04-12");
+    assert_eq!(missing.cost_usd, Some(0.0));
+    assert_eq!(missing.resets_at_ms, Some(expected_next_ms));
+    assert!(
+        !missing_path.exists(),
+        "query_today_spend must not create missing stats.db"
+    );
+
+    let uninit_path = dir.path().join("uninit.db");
+    let _conn = rusqlite::Connection::open(&uninit_path).expect("create empty sqlite");
+    let uninit = super::query_today_spend(&uninit_path, &now).expect("query uninit db");
+    assert_eq!(uninit.date, "2026-04-12");
+    assert_eq!(uninit.cost_usd, Some(0.0));
+    assert_eq!(uninit.resets_at_ms, Some(expected_next_ms));
+
+    let empty_path = dir.path().join("empty.db");
+    let _store = StatsStore::open(&empty_path).expect("open empty store");
+    let empty = super::query_today_spend(&empty_path, &now).expect("query empty store");
+    assert_eq!(empty.date, "2026-04-12");
+    assert_eq!(empty.cost_usd, Some(0.0));
+    assert_eq!(empty.resets_at_ms, Some(expected_next_ms));
+}
+
+#[test]
+fn query_today_spend_sums_only_local_day_and_handles_unpriced_and_dst_bounds() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("today.db");
+    let store = StatsStore::open(&db_path).expect("open store");
+
+    // America/New_York spring-forward day (2026-03-08 is a 23-hour local day).
+    let tz = jiff::tz::TimeZone::get("America/New_York").expect("load America/New_York tz");
+    let start_of_day = jiff::civil::date(2026, 3, 8)
+        .at(0, 0, 0, 0)
+        .to_zoned_datetime(tz.clone())
+        .expect("day start");
+    let now = jiff::civil::date(2026, 3, 8)
+        .at(14, 0, 0, 0)
+        .to_zoned_datetime(tz.clone())
+        .expect("midday");
+    let next_day = jiff::civil::date(2026, 3, 9)
+        .at(0, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("next midnight");
+
+    let start_ms = start_of_day.timestamp().as_millisecond();
+    let next_day_ms = next_day.timestamp().as_millisecond();
+    assert_eq!(next_day_ms - start_ms, 23 * 3_600_000);
+
+    let make_event = |ts_ms: i64, cost_micros: Option<i64>| UsageEvent {
+        ts_ms,
+        session_id: Some("s1".to_owned()),
+        provider: "test-provider".to_owned(),
+        model: "test-model".to_owned(),
+        input_tokens: 100,
+        output_tokens: 50,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_micros,
+        duration_ms: Some(500),
+        ttft_ms: Some(100),
+        is_error: false,
+        project_root: None,
+        is_subagent: false,
+        agent_profile: None,
+    };
+
+    // Yesterday (1ms before midnight) and tomorrow (exactly midnight) must be excluded.
+    _ = store
+        .record_usage(&make_event(start_ms - 1, Some(9_000_000)))
+        .expect("record yesterday");
+    _ = store
+        .record_usage(&make_event(next_day_ms, Some(7_000_000)))
+        .expect("record tomorrow");
+
+    // Unpriced turn today → cost_usd must be None when turns > 0 and SUM(cost_micros) is NULL.
+    _ = store
+        .record_usage(&make_event(start_ms, None))
+        .expect("record unpriced today");
+    let unpriced = super::query_today_spend(&db_path, &now).expect("query unpriced today");
+    assert_eq!(unpriced.date, "2026-03-08");
+    assert_eq!(unpriced.cost_usd, None);
+    assert_eq!(unpriced.resets_at_ms, Some(next_day_ms));
+
+    // Adding priced turns today sums them accurately.
+    _ = store
+        .record_usage(&make_event(start_ms + 3_600_000, Some(1_250_000)))
+        .expect("record priced 1");
+    _ = store
+        .record_usage(&make_event(next_day_ms - 1, Some(750_000)))
+        .expect("record priced 2");
+    let priced = super::query_today_spend(&db_path, &now).expect("query priced today");
+    assert_eq!(priced.date, "2026-03-08");
+    assert_eq!(priced.cost_usd, Some(2.0));
+    assert_eq!(priced.resets_at_ms, Some(next_day_ms));
+}
+
 fn seed_legacy_v1_db(db_path: &Path, now_ms: i64) {
     let conn = rusqlite::Connection::open(db_path).expect("open legacy sqlite");
     conn.execute_batch(indoc! {"

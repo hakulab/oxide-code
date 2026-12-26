@@ -1345,6 +1345,7 @@ pub(super) struct UsageState {
     pub(super) context_window: Option<u64>,
     pub(super) model_pricing: Option<ModelPricing>,
     pub(super) session_cost_micros: Option<i64>,
+    pub(super) today_cost_usd: Option<f64>,
     pub(super) last_output_tokens_per_sec: Option<f64>,
     pub(super) context_metadata: AgentContextMetadata,
 }

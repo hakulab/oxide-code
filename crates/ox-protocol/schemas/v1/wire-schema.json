@@ -2526,6 +2526,10 @@
         "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
         "type": "boolean"
       },
+      "stats_today": {
+        "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
+        "type": "boolean"
+      },
       "task_detach": {
         "description": "Whether the plugin handles `task/detach` requests to promote foreground tool calls to\nbackground tasks.",
         "type": "boolean"
@@ -2959,6 +2963,10 @@
           },
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
+            "type": "boolean"
+          },
+          "stats_today": {
+            "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
             "type": "boolean"
           },
           "task_detach": {
@@ -3738,6 +3746,10 @@
           },
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
+            "type": "boolean"
+          },
+          "stats_today": {
+            "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
             "type": "boolean"
           },
           "task_detach": {
@@ -4938,6 +4950,10 @@
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
           },
+          "stats_today": {
+            "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
+            "type": "boolean"
+          },
           "task_detach": {
             "description": "Whether the plugin handles `task/detach` requests to promote foreground tool calls to\nbackground tasks.",
             "type": "boolean"
@@ -5491,6 +5507,35 @@
     ],
     "title": "SessionMode"
   },
+  "StatsTodayParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters sent to a plugin when querying current-day spend via `stats/today`.",
+    "title": "StatsTodayParams",
+    "type": "object"
+  },
+  "StatsTodayResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `stats/today`.",
+    "properties": {
+      "cost_usd": {
+        "description": "Cumulative estimated spend for `date` in USD, or `None` when recorded turns have no\npricing data.",
+        "format": "double",
+        "type": ["number", "null"]
+      },
+      "date": {
+        "description": "Local calendar date (`YYYY-MM-DD`) covered by this spend total.",
+        "type": "string"
+      },
+      "resets_at_ms": {
+        "description": "Next local midnight rollover timestamp in Unix epoch milliseconds, when known.",
+        "format": "int64",
+        "type": ["integer", "null"]
+      }
+    },
+    "required": ["date"],
+    "title": "StatsTodayResult",
+    "type": "object"
+  },
   "StatusLineInput": {
     "$defs": {
       "ContextInput": {
@@ -5845,6 +5890,11 @@
         "$ref": "#/$defs/ThemeInput",
         "default": {},
         "description": "Semantic theme palette and optional statusline overrides."
+      },
+      "today_cost_usd": {
+        "description": "Cumulative estimated spend for the current local calendar day in USD, when available.",
+        "format": "double",
+        "type": ["number", "null"]
       },
       "transcript_view": {
         "anyOf": [

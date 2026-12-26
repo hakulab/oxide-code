@@ -25,6 +25,9 @@ pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
 /// Host request method sent to restart a single named sub-service managed by a plugin.
 pub const METHOD_SERVICE_RESTART: &str = "service/restart";
 
+/// Host request method sent to query cumulative spend for the current local calendar day.
+pub const METHOD_STATS_TODAY: &str = "stats/today";
+
 /// Host-side capabilities advertised to a plugin during `initialize`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -128,6 +131,9 @@ pub struct PluginCapabilities {
     /// Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub permission_classifier: bool,
+    /// Whether the plugin implements `stats/today` queries for current-day spend totals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stats_today: bool,
 }
 
 impl PluginCapabilities {
@@ -140,6 +146,7 @@ impl PluginCapabilities {
             && !self.task_detach
             && !self.service_restart
             && !self.permission_classifier
+            && !self.stats_today
     }
 }
 

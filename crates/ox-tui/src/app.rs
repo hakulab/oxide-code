@@ -1126,6 +1126,14 @@ impl App {
             .map(|micros| (micros as f64) / 1_000_000.0)
     }
 
+    pub const fn today_cost_usd(&self) -> Option<f64> {
+        self.usage.today_cost_usd
+    }
+
+    pub const fn set_today_cost_usd(&mut self, cost_usd: Option<f64>) {
+        self.usage.today_cost_usd = cost_usd;
+    }
+
     pub const fn output_tokens_per_sec(&self) -> Option<f64> {
         self.usage.last_output_tokens_per_sec
     }

@@ -121,6 +121,7 @@ tmpfs
 tspan
 TSTP
 TTFT
+tzdb
 unanalyzable
 unarchived
 unarchives

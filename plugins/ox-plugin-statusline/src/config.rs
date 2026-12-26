@@ -77,6 +77,27 @@ impl Default for GitConfig {
     }
 }
 
+/// Display mode for the built-in `cost` segment.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CostDisplayMode {
+    /// Cumulative estimated spend for the current session.
+    #[default]
+    Session,
+    /// Cumulative estimated spend for the current local calendar day.
+    Today,
+    /// Both session spend and current local calendar day spend.
+    SessionAndToday,
+}
+
+/// Configuration for the built-in `cost` segment.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostConfig {
+    /// Cost display mode.
+    #[serde(default)]
+    pub mode: CostDisplayMode,
+}
+
 /// Display options for the built-in `expanded` segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpandedConfig {
@@ -443,6 +464,8 @@ pub struct StatusLineConfig {
     pub dir: DirConfig,
     /// Display options for the built-in `git` segment.
     pub git: GitConfig,
+    /// Display options for the built-in `cost` segment.
+    pub cost: CostConfig,
     /// Display options for the built-in `expanded` segment.
     pub expanded: ExpandedConfig,
 }
@@ -464,6 +487,8 @@ struct StatusLineConfigRepr {
     #[serde(default)]
     git: GitConfig,
     #[serde(default)]
+    cost: CostConfig,
+    #[serde(default)]
     expanded: ExpandedConfig,
 }
 
@@ -477,6 +502,7 @@ impl From<StatusLineConfig> for StatusLineConfigRepr {
             context_thresholds: cfg.context_thresholds,
             dir: cfg.dir,
             git: cfg.git,
+            cost: cfg.cost,
             expanded: cfg.expanded,
         }
     }
@@ -509,6 +535,7 @@ impl TryFrom<StatusLineConfigRepr> for StatusLineConfig {
             context_thresholds: repr.context_thresholds,
             dir: repr.dir,
             git: repr.git,
+            cost: repr.cost,
             expanded: repr.expanded,
         })
     }
@@ -524,6 +551,7 @@ impl Default for StatusLineConfig {
             context_thresholds: ContextThresholds::default(),
             dir: DirConfig::default(),
             git: GitConfig::default(),
+            cost: CostConfig::default(),
             expanded: ExpandedConfig::default(),
         }
     }
@@ -585,8 +613,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle,
-        StatusSegment, default_single_row_left, default_single_row_right,
+        CostConfig, CostDisplayMode, DirConfig, DirStyle, GitConfig, StatusLineConfig,
+        StatusLineRow, StatusLineStyle, StatusSegment, default_single_row_left,
+        default_single_row_right,
     };
     use crate::protocol::ThemeStyle;
 
@@ -851,6 +880,31 @@ mod tests {
         }))
         .expect("parse show_worktree=false");
         assert!(!disabled.git.show_worktree);
+    }
+
+    #[test]
+    fn cost_config_mode_roundtrips_and_defaults_to_session() {
+        let default_cfg: StatusLineConfig =
+            serde_json::from_value(json!({})).expect("parse empty statusline config");
+        assert_eq!(default_cfg.cost, CostConfig::default());
+        assert_eq!(default_cfg.cost.mode, CostDisplayMode::Session);
+
+        for (wire_mode, expected) in [
+            ("session", CostDisplayMode::Session),
+            ("today", CostDisplayMode::Today),
+            ("session_and_today", CostDisplayMode::SessionAndToday),
+        ] {
+            let parsed: StatusLineConfig =
+                serde_json::from_value(json!({ "cost": { "mode": wire_mode } }))
+                    .expect("parse cost mode");
+            assert_eq!(parsed.cost.mode, expected);
+
+            let serialized = serde_json::to_value(&parsed).expect("serialize cost mode");
+            assert_eq!(serialized["cost"]["mode"], json!(wire_mode));
+            let reparsed: StatusLineConfig =
+                serde_json::from_value(serialized).expect("reparse cost mode");
+            assert_eq!(reparsed, parsed);
+        }
     }
 
     #[test]

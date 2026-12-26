@@ -18,8 +18,8 @@ use crate::color::{
 };
 use crate::commands::CommandCache;
 use crate::config::{
-    ContextThresholds, DirConfig, ExpandedConfig, GitConfig, StatusLineConfig, StatusLineRow,
-    StatusLineStyle, StatusSegment, StatusSegmentKind,
+    ContextThresholds, CostConfig, CostDisplayMode, DirConfig, ExpandedConfig, GitConfig,
+    StatusLineConfig, StatusLineRow, StatusLineStyle, StatusSegment, StatusSegmentKind,
 };
 use crate::dir::{DirPaths, current_home_dir, format_dir};
 use crate::git::{DEFAULT_GIT_COLD_WAIT, GitCache, GitInfo, ONCE_GIT_COLD_WAIT, find_git_repo};
@@ -234,6 +234,7 @@ fn render_rows_with_env(
         used_tokens: input.context.used_tokens,
         context_window: input.context.window_size,
         cost_usd: input.cost_usd,
+        today_cost_usd: input.today_cost_usd,
         status,
         transcript_view,
         view_hints: input.view_hints.as_ref(),
@@ -297,6 +298,7 @@ struct RenderContext<'a> {
     used_tokens: u64,
     context_window: Option<u64>,
     cost_usd: Option<f64>,
+    today_cost_usd: Option<f64>,
     status: ParsedStatus<'a>,
     transcript_view: TranscriptViewMode,
     view_hints: Option<&'a TranscriptViewHintsInput>,
@@ -326,12 +328,14 @@ struct BarLayout {
 
 struct CollectedSlot<T> {
     label: String,
+    compact_label: Option<String>,
     overhead: usize,
     payload: T,
 }
 
 struct SegmentSlot<T> {
     label: String,
+    compact_label: Option<String>,
     overhead: usize,
     priority: i32,
     action: Option<HitRegionAction>,
@@ -439,6 +443,7 @@ fn render_bar<T>(
         let slot = collect(segment)?;
         Some(SegmentSlot {
             label: slot.label,
+            compact_label: slot.compact_label,
             overhead: slot.overhead,
             priority: effective_slot_priority(segment, ctx),
             action: segment_action(&segment.kind),
@@ -560,6 +565,11 @@ fn fit_status_segments<T>(
     let last = if left.is_empty() { right } else { left };
     if last.len() == 1 && group_width(last, budget.sep_width) > budget.available {
         while group_width(last, budget.sep_width) > budget.available && shrink_slot(&mut last[0]) {}
+        if group_width(last, budget.sep_width) > budget.available
+            && let Some(compact) = last[0].compact_label.take()
+        {
+            last[0].label = compact;
+        }
         if group_width(last, budget.sep_width) > budget.available {
             if last[0].overhead >= budget.available {
                 last.clear();
@@ -660,8 +670,9 @@ fn render_text_segment(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Option<(String, RenderedSegment)> {
+) -> Option<(String, Option<String>, RenderedSegment)> {
     let override_style = resolved_segment_override(segment, theme);
+    let mut compact_label = None;
     let (label, default_style, ansi_spans, semantic_bg, is_plain) = match &segment.kind {
         StatusSegmentKind::Model => {
             let mut style = Style::default().add_effect(Effects::BOLD);
@@ -726,7 +737,8 @@ fn render_text_segment(
         }
 
         StatusSegmentKind::Cost => {
-            let label = format_cost_label(ctx.cost_usd)?;
+            let (label, compact) = format_cost_label(config.cost, ctx)?;
+            compact_label = compact;
             (label, theme.muted, Vec::new(), None, false)
         }
 
@@ -752,6 +764,7 @@ fn render_text_segment(
     };
     Some((
         label,
+        compact_label,
         RenderedSegment {
             style,
             semantic_bg,
@@ -1110,9 +1123,33 @@ fn format_tokens_k(tokens: u64) -> String {
     }
 }
 
-fn format_cost_label(cost_usd: Option<f64>) -> Option<String> {
-    let usd = cost_usd.filter(|val| val.is_finite() && *val >= 0.005)?;
-    Some(format!("${usd:.2}"))
+fn format_cost_label(
+    cost: CostConfig,
+    ctx: &RenderContext<'_>,
+) -> Option<(String, Option<String>)> {
+    let session_part = ctx
+        .cost_usd
+        .filter(|val| val.is_finite() && *val >= 0.005)
+        .map(|val| format!("${val:.2}"));
+    let today_part = ctx
+        .today_cost_usd
+        .filter(|val| val.is_finite() && *val >= 0.0)
+        .map(|val| {
+            let display = if val < 0.005 { 0.0 } else { val };
+            format!("Today: ${display:.2}")
+        });
+    let sep = if ctx.ascii { " | " } else { " · " };
+
+    match cost.mode {
+        CostDisplayMode::Session => session_part.map(|label| (label, None)),
+        CostDisplayMode::Today => today_part.map(|label| (label, None)),
+        CostDisplayMode::SessionAndToday => match (session_part, today_part) {
+            (Some(session), Some(today)) => Some((format!("{session}{sep}{today}"), Some(session))),
+            (Some(session), None) => Some((session, None)),
+            (None, Some(today)) => Some((today, None)),
+            (None, None) => None,
+        },
+    }
 }
 
 fn render_text_status(status: ParsedStatus<'_>, theme: &ResolvedTheme) -> Option<(String, Style)> {
