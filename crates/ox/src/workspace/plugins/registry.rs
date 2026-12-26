@@ -45,6 +45,7 @@ pub(crate) struct SessionToolOverlay {
     pub(crate) tool_overrides: Vec<Arc<dyn Tool>>,
     pub(crate) elicitation_handler: Option<Arc<dyn ElicitationHandler>>,
     pub(crate) capability_router: Option<Arc<ox_acp::CapabilityRouter>>,
+    pub(crate) read_only: bool,
 }
 
 pub(in crate::workspace) fn build_tool_registry(
@@ -104,10 +105,11 @@ pub(crate) fn build_tool_registry_with_overlay(
         raw_registry.register(Arc::new(LoadSkillTool::new(Arc::clone(skills))));
     }
 
+    let read_only = active_profile.is_some_and(|profile| profile.read_only)
+        || overlay.is_some_and(|overlay| overlay.read_only);
     let base_registry = match active_profile {
-        Some(profile) => {
-            filter_tool_registry(&raw_registry, profile.tools.as_deref(), profile.read_only)
-        }
+        Some(profile) => filter_tool_registry(&raw_registry, profile.tools.as_deref(), read_only),
+        None if read_only => raw_registry.filtered_read_only(),
         None => raw_registry,
     };
 
@@ -142,7 +144,6 @@ pub(crate) fn build_tool_registry_with_overlay(
 
     let mut root_registry = (*base_tools).clone();
     root_registry.set_include_subagent_only(false);
-    let read_only = active_profile.is_some_and(|profile| profile.read_only);
     let allowed_tools = active_profile.and_then(|profile| profile.tools.as_deref());
     let mut register_if_allowed = |tool: Arc<dyn Tool>| {
         let spec = tool.spec();

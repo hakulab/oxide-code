@@ -6,6 +6,7 @@ pub mod display;
 pub mod plugin;
 pub mod sandbox;
 mod serde_util;
+pub mod session;
 pub mod tui;
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use thiserror::Error;
 use crate::compaction::estimate_text_tokens;
 
 pub use ox_protocol::plugin::PromptSection;
+pub use ox_protocol::session::PromptTokenBreakdown;
 
 /// Filename searched for instruction documents at package, config, and workspace roots.
 pub const AGENTS_FILENAME: &str = "AGENTS.md";
@@ -57,20 +58,6 @@ pub struct PromptOverridesResult {
     pub applied: usize,
     /// Per-directory or per-file errors recorded without aborting valid siblings.
     pub errors: Vec<PromptError>,
-}
-
-/// Per-source estimated token breakdown of a rendered [`SystemPromptBuilder`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct PromptTokenBreakdown {
-    /// Estimated tokens from instructions (`AGENTS.md`, base system prompt, and other general
-    /// sections).
-    pub instructions_tokens: u64,
-    /// Estimated tokens from the `skills` section.
-    pub skills_tokens: u64,
-    /// Estimated tokens from MCP and tool-index sections (`mcp`, `tools`, or `mcp_*`).
-    pub mcp_index_tokens: u64,
-    /// Sum of all section token estimates.
-    pub total_tokens: u64,
 }
 
 /// Ordered builder for assembling a system prompt from named sections.

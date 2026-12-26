@@ -23,7 +23,12 @@ use crate::protocol::{
     DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
     DAEMON_SHUTDOWN_METHOD, DAEMON_STATUS_METHOD, DaemonAttachMode, DaemonAttachParams,
     DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
-    DaemonShutdownParams, DaemonStatusResult,
+    DaemonShutdownParams, DaemonStatusResult, SESSION_BTW_METHOD, SESSION_COMPACT_METHOD,
+    SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD,
+    SESSION_REWIND_METHOD, SessionBtwParams, SessionBtwResult, SessionCompactParams,
+    SessionCompactResult, SessionContextMetadataParams, SessionContextMetadataResult,
+    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
+    SessionRewindParams, SessionRewindResult,
 };
 use crate::socket::default_log_path;
 
@@ -246,6 +251,84 @@ impl DaemonClient {
     pub async fn close_connection(&mut self) -> Result<()> {
         _ = self.call("shutdown", json!({})).await?;
         Ok(())
+    }
+
+    /// Rewinds a live session to `params.turn_index` via `_session/rewind`.
+    pub async fn session_rewind(
+        &mut self,
+        params: SessionRewindParams,
+    ) -> Result<SessionRewindResult> {
+        let value = serde_json::to_value(params)?;
+        self.call_typed(SESSION_REWIND_METHOD, value).await
+    }
+
+    /// Triggers manual compaction on a live session via `_session/compact`.
+    pub async fn session_compact(
+        &mut self,
+        session_id: impl Into<String>,
+        focus: Option<String>,
+    ) -> Result<SessionCompactResult> {
+        let params = serde_json::to_value(SessionCompactParams {
+            session_id: session_id.into(),
+            focus,
+        })?;
+        self.call_typed(SESSION_COMPACT_METHOD, params).await
+    }
+
+    /// Runs an ephemeral read-only fork (`/btw`) on a live session via `_session/btw`.
+    pub async fn session_btw(
+        &mut self,
+        session_id: impl Into<String>,
+        prompt: impl Into<String>,
+        btw_id: impl Into<String>,
+    ) -> Result<SessionBtwResult> {
+        let params = serde_json::to_value(SessionBtwParams {
+            session_id: session_id.into(),
+            prompt: prompt.into(),
+            btw_id: btw_id.into(),
+        })?;
+        self.call_typed(SESSION_BTW_METHOD, params).await
+    }
+
+    /// Requests foreground-to-background detachment on the active turn via `_session/detach_task`.
+    pub async fn session_detach_task(
+        &mut self,
+        session_id: impl Into<String>,
+    ) -> Result<SessionDetachTaskResult> {
+        let params = serde_json::to_value(SessionDetachTaskParams {
+            session_id: session_id.into(),
+        })?;
+        self.call_typed(SESSION_DETACH_TASK_METHOD, params).await
+    }
+
+    /// Sends `_session/detach_task` as a fire-and-forget JSON-RPC notification.
+    pub async fn notify_session_detach_task(
+        &mut self,
+        session_id: impl Into<String>,
+    ) -> Result<()> {
+        let params = serde_json::to_value(SessionDetachTaskParams {
+            session_id: session_id.into(),
+        })?;
+        self.send_notification(SESSION_DETACH_TASK_METHOD, params)
+            .await
+    }
+
+    /// Queries static context metadata for `session_id` via `_session/context_metadata`.
+    pub async fn session_context_metadata(
+        &mut self,
+        session_id: impl Into<String>,
+    ) -> Result<SessionContextMetadataResult> {
+        let params = serde_json::to_value(SessionContextMetadataParams {
+            session_id: session_id.into(),
+        })?;
+        self.call_typed(SESSION_CONTEXT_METADATA_METHOD, params)
+            .await
+    }
+
+    /// Forks a persisted session via `session/fork` (with optional `readOnly` enforcement).
+    pub async fn session_fork(&mut self, params: SessionForkParams) -> Result<SessionForkResult> {
+        let value = serde_json::to_value(params)?;
+        self.call_typed(SESSION_FORK_METHOD, value).await
     }
 
     async fn write_json<T: serde::Serialize>(&mut self, value: &T) -> Result<()> {

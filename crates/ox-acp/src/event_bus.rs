@@ -302,7 +302,20 @@ impl SessionEventBus {
     /// Slow multi-client subscribers whose channel is full are dropped via `try_send` so they
     /// never block the session worker or other clients.
     pub async fn publish_update(&self, session_id: &str, update: Value) -> WriteStatus {
-        let Some(fanout) = self.record_and_fanout(session_id, &update) else {
+        self.publish_update_with_meta(session_id, update, None)
+            .await
+    }
+
+    /// Assigns the next monotonic `seq`, attaches optional `extra_meta` fields to `params._meta`,
+    /// buffers the serialized `session/update` frame in the ring buffer, and fans it out to all
+    /// subscribed clients.
+    pub async fn publish_update_with_meta(
+        &self,
+        session_id: &str,
+        update: Value,
+        extra_meta: Option<serde_json::Map<String, Value>>,
+    ) -> WriteStatus {
+        let Some(fanout) = self.record_and_fanout(session_id, &update, extra_meta) else {
             return WriteStatus::Closed;
         };
 
@@ -327,21 +340,30 @@ impl SessionEventBus {
         WriteStatus::Written
     }
 
-    fn record_and_fanout(&self, session_id: &str, update: &Value) -> Option<PublishFanout> {
+    fn record_and_fanout(
+        &self,
+        session_id: &str,
+        update: &Value,
+        extra_meta: Option<serde_json::Map<String, Value>>,
+    ) -> Option<PublishFanout> {
         let mut guard = lock_unpoisoned(&self.state);
         let seq = guard.next_seq;
         guard.next_seq = seq.saturating_add(1);
 
-        let params = if self.emit_seq_meta {
+        let mut meta = extra_meta.unwrap_or_default();
+        if self.emit_seq_meta {
+            meta.insert("seq".to_owned(), json!(seq));
+        }
+        let params = if meta.is_empty() {
             json!({
                 "sessionId": session_id,
                 "update": update,
-                "_meta": { "seq": seq },
             })
         } else {
             json!({
                 "sessionId": session_id,
                 "update": update,
+                "_meta": Value::Object(meta),
             })
         };
         let notification = RpcNotification::new("session/update", params);

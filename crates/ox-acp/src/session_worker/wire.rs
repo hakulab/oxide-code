@@ -1,7 +1,6 @@
 //! Outbound ACP wire encoding and session update emission for [`SessionWorker`].
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::path::Path;
 
 use ox_core::agent::{AgentEvent, SteeringMode};
@@ -13,6 +12,7 @@ use ox_core::permissions::SessionMode;
 use ox_core::subagent::TeamEvent;
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
+use ox_protocol::session::encode_base64_attachment_block;
 use serde_json::{Value, json};
 
 use super::SessionWorker;
@@ -354,7 +354,11 @@ impl SessionWorker {
         self.write_warning_notice(&message, &message).await
     }
 
-    async fn write_compacting(&mut self, attempt: u32, max_attempts: u32) -> WriteStatus {
+    pub(super) async fn write_compacting(
+        &mut self,
+        attempt: u32,
+        max_attempts: u32,
+    ) -> WriteStatus {
         if self.client_session_caps.compaction {
             self.send_session_update(json!({
                 "sessionUpdate": "compaction_update",
@@ -689,34 +693,7 @@ pub fn encode_user_attachment_content(
     let AttachmentSource::Base64 { data } = source else {
         return None;
     };
-    let content = if media_type.starts_with("image/") {
-        json!({
-            "type": "image",
-            "data": data,
-            "mimeType": media_type,
-        })
-    } else if media_type.starts_with("audio/") {
-        json!({
-            "type": "audio",
-            "data": data,
-            "mimeType": media_type,
-        })
-    } else {
-        let name = filename
-            .map(|name| name.trim_start_matches('/'))
-            .filter(|name| !name.is_empty())
-            .unwrap_or("attachment");
-        let encoded = percent_encode_uri_path(name);
-        json!({
-            "type": "resource",
-            "resource": {
-                "uri": format!("file:///{encoded}"),
-                "mimeType": media_type,
-                "blob": data,
-            },
-        })
-    };
-    Some(content)
+    Some(encode_base64_attachment_block(media_type, filename, data))
 }
 
 fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
@@ -732,16 +709,4 @@ fn encode_user_content_block(block: &ContentBlock) -> Option<Value> {
         } => encode_user_attachment_content(media_type, filename.as_deref(), source),
         _ => None,
     }
-}
-
-fn percent_encode_uri_path(path: &str) -> String {
-    let mut encoded = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
-            encoded.push(char::from(byte));
-        } else {
-            _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
 }

@@ -22,6 +22,12 @@ use ox_core::session::{
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, ParsedFrame, Response as RpcResponse, RpcError,
 };
+use ox_protocol::session::{
+    SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
+    SessionCompactParams, SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
+    SessionRewindParams,
+};
 use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -858,7 +864,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             "session/list" => self.handle_session_list(req.id, req.params).await?,
             "session/load" => self.handle_session_load(req.id, req.params).await?,
             "session/resume" => self.handle_session_resume(req.id, req.params).await?,
-            "session/fork" => self.handle_session_fork(req.id, req.params).await?,
+            SESSION_FORK_METHOD => self.handle_session_fork(req.id, req.params).await?,
             "session/close" => self.handle_session_close(req.id, req.params).await?,
             "session/set_mode" => self.handle_session_set_mode(req.id, req.params).await?,
             "session/set_config_option" => {
@@ -867,6 +873,16 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             }
             "session/prompt" => self.handle_session_prompt(req.id, req.params).await?,
             "_session/steering" => self.handle_session_steering(req.id, req.params).await?,
+            SESSION_REWIND_METHOD => self.handle_session_rewind(req.id, req.params).await?,
+            SESSION_COMPACT_METHOD => self.handle_session_compact(req.id, req.params).await?,
+            SESSION_BTW_METHOD => self.handle_session_btw(req.id, req.params).await?,
+            SESSION_DETACH_TASK_METHOD => {
+                self.handle_session_detach_task(req.id, req.params).await?;
+            }
+            SESSION_CONTEXT_METADATA_METHOD => {
+                self.handle_session_context_metadata(req.id, req.params)
+                    .await?;
+            }
             "session/cancel" => self.handle_session_cancel(req.id, req.params).await?,
             ACP_CANCEL_REQUEST_METHOD | CANCEL_REQUEST_METHOD => {
                 self.handle_cancel_request(&req.method, req.id, req.params)
@@ -1010,6 +1026,11 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                     },
                     "_meta": {
                         "steering": true,
+                        "rewind": true,
+                        "compact": true,
+                        "btw": true,
+                        "detachTask": true,
+                        "contextMetadata": true,
                     },
                 },
                 "authMethods": [],
@@ -1043,7 +1064,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         let session_id = generate_session_id();
         let built = self
-            .build_session_request(session_id.clone(), parsed.cwd, mcp_servers)
+            .build_session_request(session_id.clone(), parsed.cwd, mcp_servers, false)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1223,7 +1244,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
 
         let Some(parsed) = self
-            .parse_params::<SessionLoadParams>(id.as_ref(), params)
+            .parse_params::<SessionForkParams>(id.as_ref(), params)
             .await?
         else {
             return Ok(());
@@ -1257,7 +1278,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             persisted.is_dir().then_some(persisted)
         });
         let built = self
-            .build_session_request(forked.id.clone(), cwd, mcp_servers)
+            .build_session_request(forked.id.clone(), cwd, mcp_servers, parsed.read_only)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1283,6 +1304,9 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         if cwd_override {
             update_forked_working_dir(&store, &forked, session.agent().workdir());
+        }
+        if parsed.read_only {
+            session.restrict_to_read_only();
         }
 
         let Some(session_lease) = self
@@ -1541,6 +1565,137 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             .await
     }
 
+    async fn handle_session_rewind(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionRewindParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let restore_files = parsed.restore_files.unwrap_or(true);
+        if parsed.files_only && !restore_files {
+            _ = self
+                .writer
+                .send_error(
+                    id,
+                    RpcError::invalid_params("filesOnly cannot be true when restoreFiles is false"),
+                )
+                .await?;
+            return Ok(());
+        }
+        let cmd = SessionCommand::Rewind {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            turn_index: parsed.turn_index,
+            restore_files,
+            files_only: parsed.files_only,
+            force_overwrite: parsed.force_overwrite,
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_session_compact(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionCompactParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let focus = parsed
+            .focus
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        let cmd = SessionCommand::Compact {
+            client_id: self.client_id,
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            focus,
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_session_btw(&mut self, id: Option<Value>, params: Option<Value>) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionBtwParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let prompt = parsed.prompt.trim().to_owned();
+        if prompt.is_empty() {
+            _ = self
+                .writer
+                .send_error(id, RpcError::invalid_params("btw prompt must not be empty"))
+                .await?;
+            return Ok(());
+        }
+        let btw_id = parsed.btw_id.trim().to_owned();
+        if btw_id.is_empty() {
+            _ = self
+                .writer
+                .send_error(id, RpcError::invalid_params("btwId must not be empty"))
+                .await?;
+            return Ok(());
+        }
+        let cmd = SessionCommand::Btw {
+            client_id: self.client_id,
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+            prompt,
+            btw_id,
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_session_detach_task(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionDetachTaskParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let cmd = SessionCommand::DetachTask {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+        };
+        self.dispatch_session_command(&parsed.session_id, id, cmd, RpcError::invalid_params)
+            .await
+    }
+
+    async fn handle_session_context_metadata(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(parsed) = self
+            .parse_params::<SessionContextMetadataParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+        let cmd = SessionCommand::ContextMetadata {
+            id: id.clone(),
+            reply_to: self.writer.clone(),
+        };
+        self.dispatch_session_read_command(&parsed.session_id, id, cmd)
+            .await
+    }
+
     async fn handle_session_cancel(
         &mut self,
         id: Option<Value>,
@@ -1685,7 +1840,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             persisted.is_dir().then_some(persisted)
         });
         let built = self
-            .build_session_request(session_id.clone(), cwd, mcp_servers)
+            .build_session_request(session_id.clone(), cwd, mcp_servers, false)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1961,6 +2116,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         session_id: String,
         cwd: Option<PathBuf>,
         mcp_servers: Vec<AcpMcpServer>,
+        read_only: bool,
     ) -> BuiltSessionRequest {
         self.client_rpc.reopen_session(&session_id);
 
@@ -2037,6 +2193,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             elicitation_handler,
             mcp_servers,
             capability_router: Arc::clone(&capability_router),
+            read_only,
         };
         BuiltSessionRequest {
             req,
@@ -2088,6 +2245,31 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         };
         if let Err(err) = outcome {
             _ = self.writer.send_error(id, err).await?;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_session_read_command(
+        &mut self,
+        session_id: &str,
+        id: Option<Value>,
+        cmd: SessionCommand,
+    ) -> Result<()> {
+        let sent = {
+            let guard = lock_unpoisoned(&self.host.state);
+            guard
+                .sessions
+                .get(session_id)
+                .is_some_and(|hosted| hosted.handle.cmd_tx.send(cmd).is_ok())
+        };
+        if !sent {
+            _ = self
+                .writer
+                .send_error(
+                    id,
+                    RpcError::invalid_params(format!("unknown session `{session_id}`")),
+                )
+                .await?;
         }
         Ok(())
     }

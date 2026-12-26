@@ -206,6 +206,8 @@ pub struct AcpSessionRequest {
     /// workspace fallback tools on this router so tool calls fall back to `ox-plugin-tools` when
     /// no capable client is attached.
     pub capability_router: Arc<CapabilityRouter>,
+    /// When `true`, restrict the session's tool registry and subagent spawner to read-only tools.
+    pub read_only: bool,
 }
 
 type ModelChangeCallback = Box<dyn FnMut(&ResolvedModelTarget) + Send>;
@@ -227,6 +229,7 @@ pub struct AcpSession {
     on_plugin_manifest_refresh: Option<PluginManifestRefreshCallback>,
     on_shutdown: Vec<ShutdownCallback>,
     on_drop: Option<DropCallback>,
+    read_only: bool,
 }
 
 impl AcpSession {
@@ -244,7 +247,17 @@ impl AcpSession {
             on_plugin_manifest_refresh: None,
             on_shutdown: Vec::new(),
             on_drop: None,
+            read_only: false,
         }
+    }
+
+    /// Restricts this session's tool registry to read-only tools and preserves the restriction
+    /// across subsequent plugin manifest refreshes.
+    pub fn restrict_to_read_only(&mut self) {
+        self.read_only = true;
+        let filtered = Arc::new(self.agent.tools().filtered_read_only());
+        self.agent.set_tools(filtered);
+        self.agent.refresh_system_prompt();
     }
 
     /// Attaches a per-session [`TeamHandle`] and live [`TeamEvent`] receiver for background
@@ -360,6 +373,11 @@ impl AcpSession {
         if let Some(mut hook) = self.on_plugin_manifest_refresh.take() {
             hook(&mut self.agent, plugin_name, refreshed_prompt_sections);
             self.on_plugin_manifest_refresh = Some(hook);
+        }
+        if self.read_only {
+            let filtered = Arc::new(self.agent.tools().filtered_read_only());
+            self.agent.set_tools(filtered);
+            self.agent.refresh_system_prompt();
         }
     }
 

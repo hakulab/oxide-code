@@ -17,35 +17,7 @@ use crate::prompt::PromptTokenBreakdown;
 use crate::session::is_user_turn;
 
 pub use ox_protocol::plugin::SessionContextSnapshot;
-
-/// Pre-turn static context metadata derived from an [`Agent`]'s prompt, tools, and compaction
-/// configuration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AgentContextMetadata {
-    pub prompt_breakdown: PromptTokenBreakdown,
-    pub tool_schema_tokens: u64,
-    pub tool_count: u64,
-    pub deferred_tools_loaded: u64,
-    pub auto_compact_threshold_pct: Option<u8>,
-    pub compaction_threshold_tokens: Option<u64>,
-}
-
-impl From<AgentContextMetadata> for SessionContextSnapshot {
-    fn from(meta: AgentContextMetadata) -> Self {
-        Self {
-            auto_compact_threshold_pct: meta.auto_compact_threshold_pct,
-            compaction_threshold_tokens: meta.compaction_threshold_tokens,
-            system_tokens: meta.prompt_breakdown.total_tokens,
-            instructions_tokens: meta.prompt_breakdown.instructions_tokens,
-            skills_tokens: meta.prompt_breakdown.skills_tokens,
-            mcp_index_tokens: meta.prompt_breakdown.mcp_index_tokens,
-            tool_schema_tokens: meta.tool_schema_tokens,
-            tool_count: meta.tool_count,
-            deferred_tools_loaded: meta.deferred_tools_loaded,
-            ..Self::default()
-        }
-    }
-}
+pub use ox_protocol::session::AgentContextMetadata;
 
 /// Computes static context-window metadata for `agent`.
 #[must_use]

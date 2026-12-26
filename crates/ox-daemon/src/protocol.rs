@@ -1,9 +1,21 @@
-//! Wire constants and DTOs for the `daemon/*` JSON-RPC 2.0 extension methods.
+//! Wire constants, DTOs, and pure ACP prompt block encoding helpers for `daemon/*` and private
+//! `_session/*` JSON-RPC 2.0 methods.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use ox_protocol::session::{
+    AcpPromptBlock, AgentContextMetadata as SessionContextMetadataResult,
+    PromptTokenBreakdown as SessionPromptTokenBreakdown, RestoredFileEntry, SESSION_BTW_METHOD,
+    SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD, SESSION_DETACH_TASK_METHOD,
+    SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams, SessionBtwResult,
+    SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
+    SessionDetachTaskParams, SessionDetachTaskResult, SessionForkParams, SessionForkResult,
+    SessionRewindParams, SessionRewindResult, encode_base64_attachment_block, encode_prompt_block,
+    encode_prompt_blocks,
+};
 
 /// JSON-RPC method returning daemon runtime metadata and liveness counters.
 pub const DAEMON_STATUS_METHOD: &str = "daemon/status";

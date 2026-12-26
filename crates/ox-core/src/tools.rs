@@ -266,6 +266,20 @@ impl ToolRegistry {
         }
     }
 
+    /// Returns a read-only view of this registry containing only tools whose live
+    /// [`ToolSpec::read_only`] is `true`, enforcing `read_only_only` on subsequent lookups.
+    #[must_use]
+    pub fn filtered_read_only(&self) -> Self {
+        let mut filtered = Self::new_read_only();
+        filtered.include_subagent_only = self.include_subagent_only;
+        for tool in self.tools.values() {
+            if tool.spec().read_only {
+                filtered.register(Arc::clone(tool));
+            }
+        }
+        filtered
+    }
+
     /// Controls whether tools marked [`ToolSpec::subagent_only`] are visible in this registry.
     #[must_use]
     pub const fn with_subagent_only(mut self, include: bool) -> Self {
@@ -648,6 +662,26 @@ mod tests {
             registry.get("mailbox").is_none(),
             "overwriting an exempt tool via register() must clear its exemption"
         );
+    }
+
+    #[test]
+    fn filtered_read_only_keeps_only_read_only_tools_and_enforces_subsequent_registrations() {
+        let mut registry = ToolRegistry::new().with_subagent_only(true);
+        registry.register(Arc::new(StubTool::new("read").read_only()));
+        registry.register(Arc::new(StubTool::new("write")));
+        registry.register(Arc::new(
+            StubTool::new("sub_ro").read_only().subagent_only(),
+        ));
+        registry.register(Arc::new(StubTool::new("sub_mut").subagent_only()));
+
+        let mut filtered = registry.filtered_read_only();
+        let names: Vec<String> = filtered.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, vec!["read", "sub_ro"]);
+        assert!(filtered.get("write").is_none());
+        assert!(filtered.get("sub_mut").is_none());
+
+        filtered.register(Arc::new(StubTool::new("late_mut")));
+        assert!(filtered.get("late_mut").is_none());
     }
 
     #[tokio::test]
