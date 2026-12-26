@@ -6,13 +6,14 @@ use maud::{Html, html};
 use crate::db::{
     AgentProfileUsageSummary, CostCoverage, ModelUsageSummary, ProjectUsageSummary,
     ProviderUsageSummary, SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary,
+    compute_share_pct,
 };
 use crate::format::{
-    EMPTY_METRIC, format_active_duration_ms, format_bytes, format_cost_coverage,
-    format_duration_ms, format_int, format_opt, format_pct, format_tokens, format_tps,
-    shorten_project_labels,
+    EMPTY_METRIC, format_active_duration_ms, format_bytes, format_cache_hit, format_cost_coverage,
+    format_duration_ms, format_int, format_nonzero_active_duration_ms, format_opt, format_pct,
+    format_tokens, format_tps, shorten_project_labels,
 };
-use crate::metrics::{i64_to_f64, ratio_pct, summarize_tools};
+use crate::metrics::{i64_to_f64, summarize_tools};
 
 struct ColumnSpec {
     label: &'static str,
@@ -467,7 +468,7 @@ pub(super) fn render_projects_table(
         "100.0%".to_owned(),
         format_tokens(usage.total_tokens()),
         format_opt(usage.cache_hit_pct, format_pct),
-        format_active_duration_or_empty(usage.active_duration_ms),
+        format_nonzero_active_duration_ms(usage.active_duration_ms),
         format_cost_coverage(usage.cost_coverage()),
     ];
 
@@ -500,8 +501,18 @@ pub(super) fn render_subagents_section(subagents: &SubagentSummary) -> Html {
         .main
         .total_tokens()
         .saturating_add(subagents.subagent.total_tokens());
-    let main_share = bucket_share(&subagents.main, total_tokens, total_turns);
-    let sub_share = bucket_share(&subagents.subagent, total_tokens, total_turns);
+    let main_share = compute_share_pct(
+        subagents.main.total_tokens(),
+        total_tokens,
+        subagents.main.turns,
+        total_turns,
+    );
+    let sub_share = compute_share_pct(
+        subagents.subagent.total_tokens(),
+        total_tokens,
+        subagents.subagent.turns,
+        total_turns,
+    );
 
     let mut sorted: Vec<&AgentProfileUsageSummary> = subagents.by_profile.iter().collect();
     sorted.sort_by(|a, b| {
@@ -536,10 +547,25 @@ pub(super) fn render_subagents_section(subagents: &SubagentSummary) -> Html {
         format_int(sub.error_turns),
         "100.0%".to_owned(),
         format_tokens(sub.total_tokens()),
-        EMPTY_METRIC.to_owned(),
-        format_active_duration_or_empty(sub.active_duration_ms),
+        format_cache_hit(
+            None,
+            sub.input_tokens,
+            sub.cache_read_tokens,
+            sub.cache_write_tokens,
+        ),
+        format_nonzero_active_duration_ms(sub.active_duration_ms),
         format_cost_coverage(sub.cost_coverage()),
     ];
+
+    let table = SortableTable {
+        heading_id: "subagents-heading",
+        title: "Subagent profile breakdown",
+        caption: "Click any column header to sort subagent profiles. Totals stay pinned in the footer.",
+        empty_text: "No subagent profile turns recorded for this period.",
+        columns: &SUBAGENT_PROFILE_COLUMNS,
+        rows: &rows,
+        footer: &footer,
+    };
 
     html! {
         section class="report-section" aria-labelledby="subagents-heading" {
@@ -548,26 +574,7 @@ pub(super) fn render_subagents_section(subagents: &SubagentSummary) -> Html {
                 (render_subagent_bucket_card("Main agent", &subagents.main, main_share))
                 (render_subagent_bucket_card("Subagents", &subagents.subagent, sub_share))
             }
-            @if rows.is_empty() {
-                div class="empty-state" { "No subagent profile turns recorded for this period." }
-            } @else {
-                p class="table-hint" {
-                    "Click any column header to sort subagent profiles. Totals stay pinned in the footer."
-                }
-                div class="table-scroll"
-                    tabindex="0"
-                    role="region"
-                    aria-label="Subagent profile breakdown" {
-                    table class="data-table" data-sortable="" {
-                        caption class="sr-only" {
-                            "Subagent profile breakdown. Click any column header to sort."
-                        }
-                        (render_table_head(&SUBAGENT_PROFILE_COLUMNS))
-                        (render_table_body(&SUBAGENT_PROFILE_COLUMNS, &rows))
-                        (render_table_foot(&SUBAGENT_PROFILE_COLUMNS, &footer))
-                    }
-                }
-            }
+            (render_sortable_table_content(&table))
         }
     }
 }
@@ -576,7 +583,7 @@ fn render_subagent_bucket_card(label: &str, bucket: &SubagentBucket, share_pct: 
     let tokens = format_tokens(bucket.total_tokens());
     let turns = format_int(bucket.turns);
     let share = format_pct(share_pct);
-    let active = format_active_duration_or_empty(bucket.active_duration_ms);
+    let active = format_nonzero_active_duration_ms(bucket.active_duration_ms);
     let cost = format_cost_coverage(bucket.cost_coverage());
 
     html! {
@@ -587,14 +594,6 @@ fn render_subagent_bucket_card(label: &str, bucket: &SubagentBucket, share_pct: 
                 (turns) " turns | Active " (active) " | Cost " (cost)
             }
         }
-    }
-}
-
-fn bucket_share(bucket: &SubagentBucket, total_tokens: u64, total_turns: u64) -> f64 {
-    if total_tokens > 0 {
-        ratio_pct(bucket.total_tokens(), total_tokens)
-    } else {
-        ratio_pct(bucket.turns, total_turns)
     }
 }
 
@@ -653,20 +652,26 @@ fn render_sortable_table(table: &SortableTable<'_>) -> Html {
     html! {
         section class="report-section" aria-labelledby=(table.heading_id) {
             h2 id=(table.heading_id) class="section-heading" { (table.title) }
-            @if table.rows.is_empty() {
-                div class="empty-state" { (table.empty_text) }
-            } @else {
-                p class="table-hint" { (table.caption) }
-                div class="table-scroll"
-                    tabindex="0"
-                    role="region"
-                    aria-labelledby=(table.heading_id) {
-                    table class="data-table" data-sortable="" {
-                        caption class="sr-only" { (table.title) ". " (table.caption) }
-                        (render_table_head(table.columns))
-                        (render_table_body(table.columns, table.rows))
-                        (render_table_foot(table.columns, table.footer))
-                    }
+            (render_sortable_table_content(table))
+        }
+    }
+}
+
+fn render_sortable_table_content(table: &SortableTable<'_>) -> Html {
+    html! {
+        @if table.rows.is_empty() {
+            div class="empty-state" { (table.empty_text) }
+        } @else {
+            p class="table-hint" { (table.caption) }
+            div class="table-scroll"
+                tabindex="0"
+                role="region"
+                aria-labelledby=(table.heading_id) {
+                table class="data-table" data-sortable="" {
+                    caption class="sr-only" { (table.title) ". " (table.caption) }
+                    (render_table_head(table.columns))
+                    (render_table_body(table.columns, table.rows))
+                    (render_table_foot(table.columns, table.footer))
                 }
             }
         }
@@ -780,14 +785,6 @@ fn active_duration_cell(ms: u64) -> SortableCell {
         }
     } else {
         u64_cell(ms, format_active_duration_ms(ms))
-    }
-}
-
-fn format_active_duration_or_empty(ms: u64) -> String {
-    if ms == 0 {
-        EMPTY_METRIC.to_owned()
-    } else {
-        format_active_duration_ms(ms)
     }
 }
 

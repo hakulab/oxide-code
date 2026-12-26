@@ -23,8 +23,27 @@ const BOUNDS: PlotBounds = PlotBounds {
     height: PLOT_H,
 };
 
-struct RhythmBar {
+struct RhythmBucket {
     label: String,
+    tick_label: Option<String>,
+    turns: u64,
+    tokens: u64,
+    is_peak: bool,
+}
+
+struct RhythmCardConfig<'a> {
+    svg_id: &'static str,
+    title: &'static str,
+    empty_text: &'static str,
+    peak_prefix: &'static str,
+    fallback_takeaway: &'static str,
+    desc_prefix: &'static str,
+    disclosure_caption: &'static str,
+    bucket_header: &'static str,
+    buckets: &'a [RhythmBucket],
+}
+
+struct RhythmBar {
     tick_label: Option<String>,
     value: u64,
     tooltip: String,
@@ -52,156 +71,118 @@ pub(super) fn render_rhythm(rhythm: &ActivityRhythm) -> Html {
 }
 
 fn render_hourly_card(by_hour: &[HourlyActivity], peak_hour: Option<u8>) -> Html {
-    let title = "Activity by hour of day (local time, 00-23)";
-    let has_activity = by_hour.iter().any(|h| h.tokens > 0 || h.turns > 0);
-    if !has_activity {
-        return html! {
-            div class="chart-card" {
-                h3 class="chart-title" { (title) }
-                div class="chart-empty" {
-                    "No hourly activity recorded in this timeframe."
-                }
-            }
-        };
-    }
-
-    let use_tokens = by_hour.iter().any(|h| h.tokens > 0);
-    let peak_entry = peak_hour.and_then(|hour| by_hour.iter().find(|h| h.hour == hour));
-    let takeaway = match peak_entry {
-        Some(entry) => format!(
-            "Peak hour {} reached {} tokens across {} (axis starts at 0).",
-            format_hour_range(entry.hour),
-            format_tokens(entry.tokens),
-            format_turns(entry.turns)
-        ),
-        None => "Hourly token distribution across local hours 00-23 (axis starts at 0).".to_owned(),
-    };
-
-    let bars: Vec<RhythmBar> = by_hour
+    let buckets: Vec<RhythmBucket> = by_hour
         .iter()
         .map(|entry| {
             let show_tick = matches!(entry.hour, 0 | 6 | 12 | 18 | 23);
-            RhythmBar {
+            RhythmBucket {
                 label: format_hour_range(entry.hour),
                 tick_label: show_tick.then(|| format!("{:02}", entry.hour)),
-                value: if use_tokens {
-                    entry.tokens
-                } else {
-                    entry.turns
-                },
-                tooltip: format!(
-                    "{}: {} tokens ({})",
-                    format_hour_range(entry.hour),
-                    format_int(entry.tokens),
-                    format_turns(entry.turns)
-                ),
+                turns: entry.turns,
+                tokens: entry.tokens,
                 is_peak: peak_hour == Some(entry.hour),
             }
         })
         .collect();
 
-    let headers = [
-        DisclosureHeader {
-            label: "Hour (local)",
-            num: false,
-        },
-        DisclosureHeader {
-            label: "Turns",
-            num: true,
-        },
-        DisclosureHeader {
-            label: "Tokens",
-            num: true,
-        },
-    ];
-    let rows: Vec<Vec<String>> = by_hour
-        .iter()
-        .map(|entry| {
-            vec![
-                format_hour_range(entry.hour),
-                format_int(entry.turns),
-                format_int(entry.tokens),
-            ]
-        })
-        .collect();
-
-    let desc = match peak_entry {
-        Some(entry) => format!(
-            "Bar chart of local hourly activity from 00 to 23. Peak hour was {} with {} tokens.",
-            format_hour_range(entry.hour),
-            format_tokens(entry.tokens)
-        ),
-        None => "Bar chart of local hourly activity from 00 to 23.".to_owned(),
-    };
-
-    html! {
-        div class="chart-card" {
-            h3 class="chart-title" { (title) }
-            p class="chart-takeaway" { (takeaway) }
-            (render_rhythm_svg(&RhythmChartSpec {
-                svg_id: "rhythm-hour-chart",
-                svg_title: title,
-                svg_desc: desc,
-                value_uses_tokens: use_tokens,
-                bars: &bars,
-            }))
-            (render_data_disclosure("Activity by local hour of day", &headers, &rows))
-        }
-    }
+    render_rhythm_card(&RhythmCardConfig {
+        svg_id: "rhythm-hour-chart",
+        title: "Activity by hour of day (local time, 00-23)",
+        empty_text: "No hourly activity recorded in this timeframe.",
+        peak_prefix: "Peak hour",
+        fallback_takeaway: "Hourly token distribution across local hours 00-23 (axis starts at 0).",
+        desc_prefix: "Bar chart of local hourly activity from 00 to 23.",
+        disclosure_caption: "Activity by local hour of day",
+        bucket_header: "Hour (local)",
+        buckets: &buckets,
+    })
 }
 
 fn render_weekday_card(by_weekday: &[WeekdayActivity], peak_weekday: Option<u8>) -> Html {
-    let title = "Activity by day of week (Mon-Sun)";
-    let has_activity = by_weekday.iter().any(|d| d.tokens > 0 || d.turns > 0);
-    if !has_activity {
-        return html! {
-            div class="chart-card" {
-                h3 class="chart-title" { (title) }
-                div class="chart-empty" {
-                    "No weekday activity recorded in this timeframe."
-                }
-            }
-        };
-    }
-
-    let use_tokens = by_weekday.iter().any(|d| d.tokens > 0);
-    let peak_entry = peak_weekday.and_then(|day| by_weekday.iter().find(|d| d.weekday == day));
-    let takeaway = match peak_entry {
-        Some(entry) => format!(
-            "Peak day {} reached {} tokens across {} (axis starts at 0).",
-            format_weekday(entry.weekday),
-            format_tokens(entry.tokens),
-            format_turns(entry.turns)
-        ),
-        None => "Activity distribution from Monday through Sunday (axis starts at 0).".to_owned(),
-    };
-
-    let bars: Vec<RhythmBar> = by_weekday
+    let buckets: Vec<RhythmBucket> = by_weekday
         .iter()
         .map(|entry| {
             let label = format_weekday(entry.weekday).to_owned();
-            RhythmBar {
+            RhythmBucket {
                 tick_label: Some(label.clone()),
                 label,
-                value: if use_tokens {
-                    entry.tokens
-                } else {
-                    entry.turns
-                },
-                tooltip: format!(
-                    "{}: {} tokens ({})",
-                    format_weekday(entry.weekday),
-                    format_int(entry.tokens),
-                    format_turns(entry.turns)
-                ),
+                turns: entry.turns,
+                tokens: entry.tokens,
                 is_peak: peak_weekday == Some(entry.weekday),
             }
         })
         .collect();
 
+    render_rhythm_card(&RhythmCardConfig {
+        svg_id: "rhythm-weekday-chart",
+        title: "Activity by day of week (Mon-Sun)",
+        empty_text: "No weekday activity recorded in this timeframe.",
+        peak_prefix: "Peak day",
+        fallback_takeaway: "Activity distribution from Monday through Sunday (axis starts at 0).",
+        desc_prefix: "Bar chart of activity by day of week from Mon to Sun.",
+        disclosure_caption: "Activity by day of week",
+        bucket_header: "Day",
+        buckets: &buckets,
+    })
+}
+
+fn render_rhythm_card(config: &RhythmCardConfig<'_>) -> Html {
+    let has_activity = config.buckets.iter().any(|b| b.tokens > 0 || b.turns > 0);
+    if !has_activity {
+        return html! {
+            div class="chart-card" {
+                h3 class="chart-title" { (config.title) }
+                div class="chart-empty" { (config.empty_text) }
+            }
+        };
+    }
+
+    let use_tokens = config.buckets.iter().any(|b| b.tokens > 0);
+    let peak = config.buckets.iter().find(|b| b.is_peak);
+    let takeaway = match peak {
+        Some(entry) => format!(
+            "{} {} reached {} tokens across {} (axis starts at 0).",
+            config.peak_prefix,
+            entry.label,
+            format_tokens(entry.tokens),
+            format_turns(entry.turns)
+        ),
+        None => config.fallback_takeaway.to_owned(),
+    };
+    let desc = match peak {
+        Some(entry) => format!(
+            "{} {} was {} with {} tokens.",
+            config.desc_prefix,
+            config.peak_prefix,
+            entry.label,
+            format_tokens(entry.tokens)
+        ),
+        None => config.desc_prefix.to_owned(),
+    };
+
+    let bars: Vec<RhythmBar> = config
+        .buckets
+        .iter()
+        .map(|entry| RhythmBar {
+            tick_label: entry.tick_label.clone(),
+            value: if use_tokens {
+                entry.tokens
+            } else {
+                entry.turns
+            },
+            tooltip: format!(
+                "{}: {} tokens ({})",
+                entry.label,
+                format_int(entry.tokens),
+                format_turns(entry.turns)
+            ),
+            is_peak: entry.is_peak,
+        })
+        .collect();
+
     let headers = [
         DisclosureHeader {
-            label: "Day",
+            label: config.bucket_header,
             num: false,
         },
         DisclosureHeader {
@@ -213,38 +194,30 @@ fn render_weekday_card(by_weekday: &[WeekdayActivity], peak_weekday: Option<u8>)
             num: true,
         },
     ];
-    let rows: Vec<Vec<String>> = by_weekday
+    let rows: Vec<Vec<String>> = config
+        .buckets
         .iter()
         .map(|entry| {
             vec![
-                format_weekday(entry.weekday).to_owned(),
+                entry.label.clone(),
                 format_int(entry.turns),
                 format_int(entry.tokens),
             ]
         })
         .collect();
 
-    let desc = match peak_entry {
-        Some(entry) => format!(
-            "Bar chart of activity by day of week from Mon to Sun. Peak day was {} with {} tokens.",
-            format_weekday(entry.weekday),
-            format_tokens(entry.tokens)
-        ),
-        None => "Bar chart of activity by day of week from Mon to Sun.".to_owned(),
-    };
-
     html! {
         div class="chart-card" {
-            h3 class="chart-title" { (title) }
+            h3 class="chart-title" { (config.title) }
             p class="chart-takeaway" { (takeaway) }
             (render_rhythm_svg(&RhythmChartSpec {
-                svg_id: "rhythm-weekday-chart",
-                svg_title: title,
+                svg_id: config.svg_id,
+                svg_title: config.title,
                 svg_desc: desc,
                 value_uses_tokens: use_tokens,
                 bars: &bars,
             }))
-            (render_data_disclosure("Activity by day of week", &headers, &rows))
+            (render_data_disclosure(config.disclosure_caption, &headers, &rows))
         }
     }
 }
@@ -287,8 +260,7 @@ fn render_rhythm_svg(spec: &RhythmChartSpec<'_>) -> Html {
                         width=(bar_w_str)
                         height=(format!("{h:.1}"))
                         rx="2"
-                        fill=(fill)
-                        data-label=(bar.label) {
+                        fill=(fill) {
                         title { (bar.tooltip) }
                     }
                 }

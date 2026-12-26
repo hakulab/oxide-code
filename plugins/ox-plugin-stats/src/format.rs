@@ -1,4 +1,4 @@
-//! Shared metric, unit, and timestamp formatters for Markdown, TUI, and HTML reports.
+//! Shared metric, unit, and timestamp formatters for Markdown, TUI, JSON, and HTML reports.
 
 use std::collections::{HashMap, HashSet};
 
@@ -90,6 +90,14 @@ pub(crate) fn format_active_duration_ms(ms: u64) -> String {
         format!("{:.1}s", u64_to_f64(ms) / 1_000.0)
     } else {
         format!("{ms}ms")
+    }
+}
+
+pub(crate) fn format_nonzero_active_duration_ms(ms: u64) -> String {
+    if ms == 0 {
+        EMPTY_METRIC.to_owned()
+    } else {
+        format_active_duration_ms(ms)
     }
 }
 

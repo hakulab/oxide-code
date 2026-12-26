@@ -18,11 +18,11 @@ use self::tables::{
 };
 use crate::db::{CostCoverage, StatsRange, StatsReport};
 use crate::format::{
-    EMPTY_METRIC, format_active_duration_ms, format_cost_coverage, format_days,
-    format_display_timestamp, format_duration_ms, format_int, format_opt, format_pct,
-    format_tokens, format_tps,
+    EMPTY_METRIC, format_cost_coverage, format_days, format_display_timestamp, format_duration_ms,
+    format_int, format_nonzero_active_duration_ms, format_opt, format_pct, format_tokens,
+    format_tps,
 };
-use crate::metrics::{active_days_count, optional_ratio_pct};
+use crate::metrics::{optional_ratio_pct, range_active_days_count};
 
 const REPORT_CSS: &str = include_str!("../assets/report.css");
 const REPORT_JS: &str = include_str!("../assets/report.js");
@@ -138,12 +138,8 @@ fn render_kpis(report: &StatsReport) -> Html {
         CostCoverage::Complete(_) => "Recorded provider spend".to_owned(),
     };
 
-    let active_days = active_days_count(&report.heatmap);
-    let active_time_value = if usage.active_duration_ms > 0 {
-        format_active_duration_ms(usage.active_duration_ms)
-    } else {
-        EMPTY_METRIC.to_owned()
-    };
+    let active_days = range_active_days_count(&report.daily_trends);
+    let active_time_value = format_nonzero_active_duration_ms(usage.active_duration_ms);
     let active_time_sub = if usage.active_duration_ms > 0 && active_days > 0 {
         format!("Across {}", format_days(active_days))
     } else if usage.active_duration_ms > 0 {

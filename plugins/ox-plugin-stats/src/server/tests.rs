@@ -21,7 +21,7 @@ use super::{
 };
 use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis};
 use crate::export::ReportFormat;
-use crate::open::ReportLauncher;
+use crate::open::{ReportLauncher, file_uri_from_path};
 use crate::test_support::{AttributionRow, read_attribution_rows};
 
 #[test]
@@ -739,7 +739,7 @@ async fn serve_report_command_writes_html_and_honors_open_flag() {
 
 #[tokio::test]
 async fn serve_report_command_exports_json_md_and_html() {
-    let (dir, db_path) = seed_state_store();
+    let (dir, db_path) = seed_april_2026_store();
     let report_dir = dir.path().join("reports");
     let launcher = RecordingLauncher::ok();
     let mut client = StatsTestClient::spawn_with_launcher(Arc::clone(&launcher));
@@ -768,15 +768,18 @@ async fn serve_report_command_exports_json_md_and_html() {
         Some("JSON analytics report (April 2026)")
     );
     let json_uri = extract_file_uri(&json_out.content);
+    let json_path = find_report_with_ext(&report_dir, "json");
+    assert_eq!(json_uri, file_uri_from_path(&json_path));
     assert!(json_uri.contains("stats-report-2026-04-"));
-    assert_extension(json_uri, "json");
-    let json_path = json_uri.trim_start_matches("file://");
     let parsed_json: Value =
-        serde_json::from_str(&fs::read_to_string(json_path).expect("read json report"))
+        serde_json::from_str(&fs::read_to_string(&json_path).expect("read json report"))
             .expect("valid json file");
     assert_eq!(parsed_json["schema_version"], 1);
     assert_eq!(parsed_json["range"]["id"], "2026-04");
     assert_eq!(parsed_json["range"]["kind"], "calendar_month");
+    assert_eq!(parsed_json["summary"]["turns"], 2);
+    assert_eq!(parsed_json["summary"]["cost_usd"], 0.05);
+    assert_eq!(parsed_json["by_model"][0]["model"], "test-model");
 
     let md_resp = client
         .rpc(
@@ -797,13 +800,14 @@ async fn serve_report_command_exports_json_md_and_html() {
         Some("Markdown analytics report (2026)")
     );
     let md_uri = extract_file_uri(&md_out.content);
+    let md_path = find_report_with_ext(&report_dir, "md");
+    assert_eq!(md_uri, file_uri_from_path(&md_path));
     assert!(md_uri.contains("stats-report-2026-"));
-    assert_extension(md_uri, "md");
-    let md_path = md_uri.trim_start_matches("file://");
-    let md_body = fs::read_to_string(md_path).expect("read md report");
+    let md_body = fs::read_to_string(&md_path).expect("read md report");
     assert!(md_body.starts_with("# oxide-code 2026 Wrapped\n"));
-    assert!(md_body.contains("## Overview"));
-    assert!(md_body.contains("## Models"));
+    assert!(md_body.contains("`test-model`"));
+    assert!(md_body.contains("- **Turns**: 2"));
+    assert!(md_body.contains("$0.0500"));
 
     let html_resp = client
         .rpc(
@@ -824,9 +828,15 @@ async fn serve_report_command_exports_json_md_and_html() {
         Some("HTML analytics report (April 2026)")
     );
     assert!(html_out.content.contains("Opened in default browser."));
-    assert_eq!(launcher.opened_paths().len(), 1);
-    let html_body = fs::read_to_string(&launcher.opened_paths()[0]).expect("read html report");
+    let html_uri = extract_file_uri(&html_out.content);
+    let html_path = find_report_with_ext(&report_dir, "html");
+    assert_eq!(html_uri, file_uri_from_path(&html_path));
+    assert_eq!(launcher.opened_paths(), vec![html_path.clone()]);
+    let html_body = fs::read_to_string(&html_path).expect("read html report");
     assert!(html_body.contains("oxide-code April 2026 Summary"));
+    assert!(html_body.contains(">test-model</th>"));
+    assert!(html_body.contains("2 turns recorded"));
+    assert!(html_body.contains("$0.0500"));
 
     client.shutdown(5).await;
 }
@@ -866,22 +876,6 @@ async fn serve_report_command_rejects_invalid_flag_combinations() {
     }
 
     client.shutdown(5).await;
-}
-
-fn extract_file_uri(content: &str) -> &str {
-    content
-        .lines()
-        .find(|line| line.starts_with("file://"))
-        .expect("report output should include file:// URI")
-}
-
-fn assert_extension(uri: &str, expected: &str) {
-    assert!(
-        Path::new(uri)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(expected)),
-        "expected `.{expected}` extension in `{uri}`"
-    );
 }
 
 #[tokio::test]
@@ -1333,4 +1327,66 @@ impl ReportLauncher for RecordingLauncher {
         };
         Box::pin(async move { result })
     }
+}
+
+fn seed_april_2026_store() -> (TempDir, PathBuf) {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("april-2026-stats.db");
+    let store = StatsStore::open(&db_path).expect("stats db should open");
+    // 2026-04-15T12:00:00Z falls inside 2026-04 in every UTC offset (-12..+14).
+    let ts_ms = jiff::Timestamp::new(1_776_254_400, 0)
+        .expect("valid timestamp")
+        .as_millisecond();
+
+    for idx in 0..2 {
+        store
+            .record_usage(&UsageEvent {
+                ts_ms: ts_ms + idx * 60_000,
+                session_id: Some("s-apr".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
+                input_tokens: 1_000,
+                output_tokens: 500,
+                cache_read_tokens: 2_000,
+                cache_write_tokens: 100,
+                reasoning_tokens: 0,
+                cost_micros: Some(25_000),
+                duration_ms: Some(1_200),
+                ttft_ms: Some(180),
+                is_error: false,
+                project_root: Some("/workspace/app".to_owned()),
+                is_subagent: false,
+                agent_profile: None,
+            })
+            .expect("record april usage");
+    }
+
+    (dir, db_path)
+}
+
+fn extract_file_uri(content: &str) -> &str {
+    content
+        .lines()
+        .find(|line| line.starts_with("file://"))
+        .expect("report output should include file:// URI")
+}
+
+fn find_report_with_ext(report_dir: &Path, expected_ext: &str) -> PathBuf {
+    let mut matches: Vec<PathBuf> = fs::read_dir(report_dir)
+        .expect("read report_dir")
+        .filter_map(|entry| {
+            let path = entry.expect("dir entry").path();
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(expected_ext))
+                .then_some(path)
+        })
+        .collect();
+    assert_eq!(
+        matches.len(),
+        1,
+        "expected exactly one `.{expected_ext}` report in {}",
+        report_dir.display()
+    );
+    let path = matches.pop().expect("single report path");
+    fs::canonicalize(&path).unwrap_or(path)
 }

@@ -13,7 +13,7 @@ use crate::db::{
     StatsReport, SubagentBucket, SubagentSummary, ToolUsageSummary, WeekdayActivity,
 };
 use crate::format::{format_filename_timestamp, format_iso_timestamp, format_weekday};
-use crate::metrics::{active_days_count, i64_to_f64};
+use crate::metrics::{i64_to_f64, range_active_days_count};
 use crate::resolve_override_path;
 
 const OX_STATS_REPORT_DIR_ENV: &str = "OX_STATS_REPORT_DIR";
@@ -62,17 +62,17 @@ impl ReportFormat {
     }
 }
 
-/// Returns the default directory for generated reports (`$XDG_STATE_HOME/ox/reports`).
-pub fn default_report_dir() -> Option<PathBuf> {
-    xdg::state_home().map(|dir| dir.join("ox").join("reports"))
-}
-
 pub(crate) fn resolve_report_dir(config_report_dir: Option<&Path>) -> Option<PathBuf> {
     resolve_override_path(
         config_report_dir,
         OX_STATS_REPORT_DIR_ENV,
         default_report_dir,
     )
+}
+
+/// Returns the default directory for generated reports (`$XDG_STATE_HOME/ox/reports`).
+pub fn default_report_dir() -> Option<PathBuf> {
+    xdg::state_home().map(|dir| dir.join("ox").join("reports"))
 }
 
 pub(crate) fn report_filename(range: StatsRange, format: ReportFormat, now_ms: i64) -> String {
@@ -100,19 +100,19 @@ pub(crate) fn write_report_file(
 }
 
 #[derive(Serialize)]
-struct JsonReport {
+struct JsonReport<'a> {
     schema_version: u32,
     generated_at: String,
     range: JsonRange,
-    summary: JsonSummary,
-    by_model: Vec<JsonModelRow>,
-    by_provider: Vec<JsonProviderRow>,
-    by_project: Vec<JsonProjectRow>,
-    subagents: JsonSubagents,
+    summary: JsonSummary<'a>,
+    by_model: Vec<JsonModelRow<'a>>,
+    by_provider: Vec<JsonProviderRow<'a>>,
+    by_project: Vec<JsonProjectRow<'a>>,
+    subagents: JsonSubagents<'a>,
     activity_rhythm: JsonActivityRhythm,
-    daily_trends: Vec<JsonDailyTrendPoint>,
-    heatmap: Vec<JsonDailyActivity>,
-    tools: Vec<JsonToolRow>,
+    daily_trends: Vec<JsonDailyTrendPoint<'a>>,
+    heatmap: Vec<JsonDailyActivity<'a>>,
+    tools: Vec<JsonToolRow<'a>>,
 }
 
 #[derive(Serialize)]
@@ -123,7 +123,7 @@ struct JsonRange {
 }
 
 #[derive(Serialize)]
-struct JsonSummary {
+struct JsonSummary<'a> {
     sessions: u64,
     turns: u64,
     error_turns: u64,
@@ -140,28 +140,28 @@ struct JsonSummary {
     active_days: u64,
     current_streak_days: u64,
     longest_streak_days: u64,
-    peak_day: Option<JsonPeakDay>,
-    favorite_model: Option<JsonFavoriteModel>,
+    peak_day: Option<JsonPeakDay<'a>>,
+    favorite_model: Option<JsonFavoriteModel<'a>>,
     cost_coverage: &'static str,
     cost_usd: Option<f64>,
     priced_turns: u64,
 }
 
 #[derive(Serialize)]
-struct JsonPeakDay {
-    date: String,
+struct JsonPeakDay<'a> {
+    date: &'a str,
     tokens: u64,
 }
 
 #[derive(Serialize)]
-struct JsonFavoriteModel {
-    model: String,
+struct JsonFavoriteModel<'a> {
+    model: &'a str,
     share_pct: f64,
 }
 
 #[derive(Serialize)]
-struct JsonModelRow {
-    model: String,
+struct JsonModelRow<'a> {
+    model: &'a str,
     turns: u64,
     error_turns: u64,
     share_pct: f64,
@@ -180,8 +180,8 @@ struct JsonModelRow {
 }
 
 #[derive(Serialize)]
-struct JsonProviderRow {
-    provider: String,
+struct JsonProviderRow<'a> {
+    provider: &'a str,
     turns: u64,
     error_turns: u64,
     share_pct: f64,
@@ -199,8 +199,8 @@ struct JsonProviderRow {
 }
 
 #[derive(Serialize)]
-struct JsonProjectRow {
-    project_root: Option<String>,
+struct JsonProjectRow<'a> {
+    project_root: Option<&'a str>,
     sessions: u64,
     turns: u64,
     error_turns: u64,
@@ -218,10 +218,10 @@ struct JsonProjectRow {
 }
 
 #[derive(Serialize)]
-struct JsonSubagents {
+struct JsonSubagents<'a> {
     main: JsonSubagentBucket,
     subagent: JsonSubagentBucket,
-    by_profile: Vec<JsonAgentProfileRow>,
+    by_profile: Vec<JsonAgentProfileRow<'a>>,
 }
 
 #[derive(Serialize)]
@@ -240,8 +240,8 @@ struct JsonSubagentBucket {
 }
 
 #[derive(Serialize)]
-struct JsonAgentProfileRow {
-    agent_profile: Option<String>,
+struct JsonAgentProfileRow<'a> {
+    agent_profile: Option<&'a str>,
     turns: u64,
     error_turns: u64,
     share_pct: f64,
@@ -281,8 +281,8 @@ struct JsonWeekdayActivity {
 }
 
 #[derive(Serialize)]
-struct JsonDailyTrendPoint {
-    date: String,
+struct JsonDailyTrendPoint<'a> {
+    date: &'a str,
     turns: u64,
     error_turns: u64,
     sessions: u64,
@@ -298,15 +298,15 @@ struct JsonDailyTrendPoint {
 }
 
 #[derive(Serialize)]
-struct JsonDailyActivity {
-    date: String,
+struct JsonDailyActivity<'a> {
+    date: &'a str,
     value: u64,
     level: u8,
 }
 
 #[derive(Serialize)]
-struct JsonToolRow {
-    tool_name: String,
+struct JsonToolRow<'a> {
+    tool_name: &'a str,
     calls: u64,
     share_pct: f64,
     error_count: u64,
@@ -346,16 +346,16 @@ pub fn render_json_report(range: StatsRange, report: &StatsReport, now_ms: i64) 
             avg_duration_ms: finite_opt(usage.avg_duration_ms),
             avg_ttft_ms: finite_opt(usage.avg_ttft_ms),
             output_tps: finite_opt(usage.output_tps),
-            active_days: active_days_count(&report.heatmap),
+            active_days: range_active_days_count(&report.daily_trends),
             current_streak_days: report.current_streak_days,
             longest_streak_days: report.longest_streak_days,
             peak_day: report.peak_day.as_ref().map(|(date, tokens)| JsonPeakDay {
-                date: date.clone(),
+                date,
                 tokens: *tokens,
             }),
             favorite_model: report.favorite_model.as_ref().map(|(model, share_pct)| {
                 JsonFavoriteModel {
-                    model: model.clone(),
+                    model,
                     share_pct: finite_f64(*share_pct),
                 }
             }),
@@ -379,6 +379,18 @@ pub fn render_json_report(range: StatsRange, report: &StatsReport, now_ms: i64) 
     out
 }
 
+fn cost_coverage_json(coverage: CostCoverage) -> (&'static str, Option<f64>) {
+    match coverage {
+        CostCoverage::None => ("none", None),
+        CostCoverage::Partial { cost_micros, .. } => ("partial", Some(micros_to_usd(cost_micros))),
+        CostCoverage::Complete(cost_micros) => ("complete", Some(micros_to_usd(cost_micros))),
+    }
+}
+
+fn micros_to_usd(cost_micros: i64) -> f64 {
+    i64_to_f64(cost_micros) / 1_000_000.0
+}
+
 const fn range_kind(range: StatsRange) -> &'static str {
     match range {
         StatsRange::Day
@@ -392,30 +404,18 @@ const fn range_kind(range: StatsRange) -> &'static str {
     }
 }
 
-fn cost_coverage_json(coverage: CostCoverage) -> (&'static str, Option<f64>) {
-    match coverage {
-        CostCoverage::None => ("none", None),
-        CostCoverage::Partial { cost_micros, .. } => ("partial", Some(micros_to_usd(cost_micros))),
-        CostCoverage::Complete(cost_micros) => ("complete", Some(micros_to_usd(cost_micros))),
-    }
-}
-
-fn micros_to_usd(cost_micros: i64) -> f64 {
-    i64_to_f64(cost_micros) / 1_000_000.0
+fn finite_opt(value: Option<f64>) -> Option<f64> {
+    value.filter(|v| v.is_finite())
 }
 
 fn finite_f64(value: f64) -> f64 {
     if value.is_finite() { value } else { 0.0 }
 }
 
-fn finite_opt(value: Option<f64>) -> Option<f64> {
-    value.filter(|v| v.is_finite())
-}
-
-fn model_row(row: &ModelUsageSummary) -> JsonModelRow {
+fn model_row(row: &ModelUsageSummary) -> JsonModelRow<'_> {
     let (cost_coverage, cost_usd) = cost_coverage_json(row.cost_coverage());
     JsonModelRow {
-        model: row.model.clone(),
+        model: &row.model,
         turns: row.turns,
         error_turns: row.error_turns,
         share_pct: finite_f64(row.share_pct),
@@ -434,10 +434,10 @@ fn model_row(row: &ModelUsageSummary) -> JsonModelRow {
     }
 }
 
-fn provider_row(row: &ProviderUsageSummary) -> JsonProviderRow {
+fn provider_row(row: &ProviderUsageSummary) -> JsonProviderRow<'_> {
     let (cost_coverage, cost_usd) = cost_coverage_json(row.cost_coverage());
     JsonProviderRow {
-        provider: row.provider.clone(),
+        provider: &row.provider,
         turns: row.turns,
         error_turns: row.error_turns,
         share_pct: finite_f64(row.share_pct),
@@ -455,10 +455,10 @@ fn provider_row(row: &ProviderUsageSummary) -> JsonProviderRow {
     }
 }
 
-fn project_row(row: &ProjectUsageSummary) -> JsonProjectRow {
+fn project_row(row: &ProjectUsageSummary) -> JsonProjectRow<'_> {
     let (cost_coverage, cost_usd) = cost_coverage_json(row.cost_coverage());
     JsonProjectRow {
-        project_root: row.project_root.clone(),
+        project_root: row.project_root.as_deref(),
         sessions: row.sessions,
         turns: row.turns,
         error_turns: row.error_turns,
@@ -476,7 +476,7 @@ fn project_row(row: &ProjectUsageSummary) -> JsonProjectRow {
     }
 }
 
-fn subagents_json(subagents: &SubagentSummary) -> JsonSubagents {
+fn subagents_json(subagents: &SubagentSummary) -> JsonSubagents<'_> {
     JsonSubagents {
         main: subagent_bucket(&subagents.main),
         subagent: subagent_bucket(&subagents.subagent),
@@ -501,10 +501,10 @@ fn subagent_bucket(bucket: &SubagentBucket) -> JsonSubagentBucket {
     }
 }
 
-fn profile_row(row: &AgentProfileUsageSummary) -> JsonAgentProfileRow {
+fn profile_row(row: &AgentProfileUsageSummary) -> JsonAgentProfileRow<'_> {
     let (cost_coverage, cost_usd) = cost_coverage_json(row.cost_coverage());
     JsonAgentProfileRow {
-        agent_profile: row.agent_profile.clone(),
+        agent_profile: row.agent_profile.as_deref(),
         turns: row.turns,
         error_turns: row.error_turns,
         share_pct: finite_f64(row.share_pct),
@@ -547,9 +547,9 @@ fn rhythm_json(rhythm: &ActivityRhythm) -> JsonActivityRhythm {
     }
 }
 
-fn trend_row(point: &DailyTrendPoint) -> JsonDailyTrendPoint {
+fn trend_row(point: &DailyTrendPoint) -> JsonDailyTrendPoint<'_> {
     JsonDailyTrendPoint {
-        date: point.date.clone(),
+        date: &point.date,
         turns: point.turns,
         error_turns: point.error_turns,
         sessions: point.sessions,
@@ -565,17 +565,17 @@ fn trend_row(point: &DailyTrendPoint) -> JsonDailyTrendPoint {
     }
 }
 
-fn heatmap_row(day: &DailyActivity) -> JsonDailyActivity {
+fn heatmap_row(day: &DailyActivity) -> JsonDailyActivity<'_> {
     JsonDailyActivity {
-        date: day.date.clone(),
+        date: &day.date,
         value: day.value,
         level: day.level,
     }
 }
 
-fn tool_row(tool: &ToolUsageSummary) -> JsonToolRow {
+fn tool_row(tool: &ToolUsageSummary) -> JsonToolRow<'_> {
     JsonToolRow {
-        tool_name: tool.tool_name.clone(),
+        tool_name: &tool.tool_name,
         calls: tool.calls,
         share_pct: finite_f64(tool.share_pct),
         error_count: tool.error_count,
@@ -600,11 +600,8 @@ mod tests {
     use super::{
         ReportFormat, render_json_report, report_filename, resolve_report_dir, write_report_file,
     };
-    use crate::db::{
-        ActivityRhythm, AgentProfileUsageSummary, DailyActivity, DailyTrendPoint, HourlyActivity,
-        ModelUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
-        SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity,
-    };
+    use crate::db::{DailyActivity, StatsRange, StatsReport};
+    use crate::test_support::sample_stats_report;
 
     #[test]
     fn report_format_parses_case_insensitively_and_reports_extensions() {
@@ -625,6 +622,19 @@ mod tests {
 
         let err = ReportFormat::parse("csv").expect_err("unsupported format should error");
         assert!(err.contains("expected html, json, or md"));
+    }
+
+    #[test]
+    fn resolve_report_dir_prefers_config_and_ignores_empty() {
+        let configured = Path::new("/tmp/custom-ox-reports");
+        assert_eq!(
+            resolve_report_dir(Some(configured)).as_deref(),
+            Some(configured)
+        );
+        assert_eq!(
+            resolve_report_dir(Some(Path::new(""))),
+            resolve_report_dir(None)
+        );
     }
 
     #[test]
@@ -657,21 +667,8 @@ mod tests {
     }
 
     #[test]
-    fn resolve_report_dir_prefers_config_and_ignores_empty() {
-        let configured = Path::new("/tmp/custom-ox-reports");
-        assert_eq!(
-            resolve_report_dir(Some(configured)).as_deref(),
-            Some(configured)
-        );
-        assert_eq!(
-            resolve_report_dir(Some(Path::new(""))),
-            resolve_report_dir(None)
-        );
-    }
-
-    #[test]
     fn render_json_report_round_trips_populated_metrics_and_range_kinds() {
-        let report = sample_report();
+        let report = sample_stats_report();
         let json_str = render_json_report(
             StatsRange::CalendarMonth {
                 year: 2026,
@@ -688,15 +685,15 @@ mod tests {
         assert_eq!(value["range"]["label"], "April 2026");
         assert_eq!(value["range"]["kind"], "calendar_month");
 
-        assert_eq!(value["summary"]["sessions"], 3);
-        assert_eq!(value["summary"]["turns"], 10);
+        assert_eq!(value["summary"]["sessions"], 4);
+        assert_eq!(value["summary"]["turns"], 12);
         assert_eq!(value["summary"]["total_tokens"], 240_000);
-        assert_eq!(value["summary"]["active_duration_ms"], 18_500);
-        assert_eq!(value["summary"]["active_days"], 1);
+        assert_eq!(value["summary"]["active_duration_ms"], 22_200);
+        assert_eq!(value["summary"]["active_days"], 2);
         assert_eq!(value["summary"]["current_streak_days"], 2);
         assert_eq!(value["summary"]["longest_streak_days"], 5);
-        assert_eq!(value["summary"]["peak_day"]["date"], "2026-04-12");
-        assert_eq!(value["summary"]["peak_day"]["tokens"], 180_000);
+        assert_eq!(value["summary"]["peak_day"]["date"], "2026-12-01");
+        assert_eq!(value["summary"]["peak_day"]["tokens"], 145_000);
         assert_eq!(value["summary"]["favorite_model"]["model"], "test-model");
         assert_eq!(value["summary"]["cost_coverage"], "complete");
         assert_eq!(value["summary"]["cost_usd"], 1.25);
@@ -704,20 +701,21 @@ mod tests {
         assert_eq!(value["by_model"][0]["model"], "test-model");
         assert_eq!(value["by_model"][0]["total_tokens"], 240_000);
         assert_eq!(value["by_provider"][0]["provider"], "test-provider");
-        assert_eq!(value["by_provider"][0]["total_tokens"], 240_000);
-        assert_eq!(value["by_project"][0]["project_root"], "/workspace/app");
-        assert_eq!(value["subagents"]["main"]["turns"], 7);
+        assert_eq!(
+            value["by_project"][0]["project_root"],
+            "/workspace/work/api"
+        );
+        assert_eq!(value["subagents"]["main"]["turns"], 9);
         assert_eq!(value["subagents"]["subagent"]["turns"], 3);
         assert_eq!(
             value["subagents"]["by_profile"][0]["agent_profile"],
             "reviewer"
         );
         assert_eq!(value["activity_rhythm"]["peak_hour"], 14);
-        assert_eq!(value["activity_rhythm"]["peak_weekday"], 2);
-        assert_eq!(value["activity_rhythm"]["by_hour"][0]["hour"], 14);
-        assert_eq!(value["activity_rhythm"]["by_weekday"][0]["label"], "Wed");
-        assert_eq!(value["daily_trends"][0]["total_tokens"], 240_000);
-        assert_eq!(value["heatmap"][0]["date"], "2026-04-12");
+        assert_eq!(value["activity_rhythm"]["peak_weekday"], 1);
+        assert_eq!(value["activity_rhythm"]["by_weekday"][1]["label"], "Tue");
+        assert_eq!(value["daily_trends"].as_array().map(Vec::len), Some(2));
+        assert_eq!(value["heatmap"][0]["date"], "2026-12-01");
         assert_eq!(value["tools"][0]["tool_name"], "bash");
 
         for (range, expected_kind) in [
@@ -735,6 +733,47 @@ mod tests {
             let parsed: Value = serde_json::from_str(&rendered).expect("valid JSON");
             assert_eq!(parsed["range"]["kind"], expected_kind);
         }
+    }
+
+    #[test]
+    fn render_json_report_handles_partial_cost_non_finite_floats_and_range_active_days() {
+        let mut report = sample_stats_report();
+        report.usage.priced_turns = 6;
+        report.usage.cost_micros = Some(500_000);
+        report.usage.cache_hit_pct = Some(f64::NAN);
+        report.usage.output_tps = Some(f64::INFINITY);
+        report.favorite_model = Some(("test-model".to_owned(), f64::NAN));
+        report.heatmap = vec![
+            DailyActivity {
+                date: "2026-11-01".to_owned(),
+                value: 10_000,
+                level: 2,
+            },
+            DailyActivity {
+                date: "2026-11-02".to_owned(),
+                value: 20_000,
+                level: 3,
+            },
+            DailyActivity {
+                date: "2026-11-03".to_owned(),
+                value: 30_000,
+                level: 4,
+            },
+        ];
+        report.daily_trends.clear();
+
+        let rendered = render_json_report(StatsRange::Day, &report, 0);
+        let value: Value = serde_json::from_str(&rendered).expect("valid JSON");
+
+        assert_eq!(value["summary"]["cost_coverage"], "partial");
+        assert_eq!(value["summary"]["cost_usd"], 0.5);
+        assert!(value["summary"]["cache_hit_pct"].is_null());
+        assert!(value["summary"]["output_tps"].is_null());
+        assert_eq!(value["summary"]["favorite_model"]["share_pct"], 0.0);
+        assert_eq!(
+            value["summary"]["active_days"], 0,
+            "summary.active_days must reflect daily_trends in range, not the 24-week heatmap"
+        );
     }
 
     #[test]
@@ -759,167 +798,5 @@ mod tests {
         assert!(value["activity_rhythm"]["peak_hour"].is_null());
         assert!(value["activity_rhythm"]["peak_weekday"].is_null());
         assert_eq!(value["tools"].as_array().map(Vec::len), Some(0));
-    }
-
-    fn sample_report() -> StatsReport {
-        StatsReport {
-            usage: sample_usage_summary(),
-            by_provider: vec![ProviderUsageSummary {
-                provider: "test-provider".to_owned(),
-                turns: 10,
-                error_turns: 1,
-                share_pct: 100.0,
-                input_tokens: 120_000,
-                output_tokens: 30_000,
-                cache_read_tokens: 80_000,
-                cache_write_tokens: 10_000,
-                cache_hit_pct: Some(38.1),
-                output_tps: Some(45.2),
-                avg_duration_ms: Some(1_850.0),
-                cost_micros: Some(1_250_000),
-                priced_turns: 10,
-            }],
-            by_project: vec![ProjectUsageSummary {
-                project_root: Some("/workspace/app".to_owned()),
-                sessions: 3,
-                turns: 10,
-                error_turns: 1,
-                share_pct: 100.0,
-                input_tokens: 120_000,
-                output_tokens: 30_000,
-                cache_read_tokens: 80_000,
-                cache_write_tokens: 10_000,
-                cache_hit_pct: Some(38.1),
-                active_duration_ms: 18_500,
-                cost_micros: Some(1_250_000),
-                priced_turns: 10,
-            }],
-            subagents: sample_subagents(),
-            activity_rhythm: ActivityRhythm {
-                by_hour: vec![HourlyActivity {
-                    hour: 14,
-                    turns: 10,
-                    tokens: 240_000,
-                }],
-                by_weekday: vec![WeekdayActivity {
-                    weekday: 2,
-                    turns: 10,
-                    tokens: 240_000,
-                }],
-                peak_hour: Some(14),
-                peak_weekday: Some(2),
-            },
-            heatmap: vec![DailyActivity {
-                date: "2026-04-12".to_owned(),
-                value: 180_000,
-                level: 4,
-            }],
-            daily_trends: vec![DailyTrendPoint {
-                date: "2026-04-12".to_owned(),
-                turns: 10,
-                error_turns: 1,
-                sessions: 3,
-                input_tokens: 120_000,
-                output_tokens: 30_000,
-                cache_read_tokens: 80_000,
-                cache_write_tokens: 10_000,
-                reasoning_tokens: 2_000,
-                cost_micros: Some(1_250_000),
-                cache_hit_pct: Some(38.1),
-                avg_duration_ms: Some(1_850.0),
-            }],
-            current_streak_days: 2,
-            longest_streak_days: 5,
-            peak_day: Some(("2026-04-12".to_owned(), 180_000)),
-            favorite_model: Some(("test-model".to_owned(), 100.0)),
-            tools: vec![ToolUsageSummary {
-                tool_name: "bash".to_owned(),
-                calls: 6,
-                share_pct: 100.0,
-                error_count: 1,
-                error_pct: 16.7,
-                avg_duration_ms: Some(2_400.0),
-                max_duration_ms: Some(12_000),
-                duration_samples: 6,
-                avg_output_bytes: Some(2_048.0),
-                output_bytes_samples: 6,
-            }],
-        }
-    }
-
-    fn sample_usage_summary() -> UsageSummary {
-        UsageSummary {
-            sessions: 3,
-            turns: 10,
-            error_turns: 1,
-            input_tokens: 120_000,
-            output_tokens: 30_000,
-            cache_read_tokens: 80_000,
-            cache_write_tokens: 10_000,
-            cost_micros: Some(1_250_000),
-            priced_turns: 10,
-            active_duration_ms: 18_500,
-            avg_duration_ms: Some(1_850.0),
-            avg_ttft_ms: Some(320.0),
-            output_tps: Some(45.2),
-            cache_hit_pct: Some(38.1),
-            by_model: vec![ModelUsageSummary {
-                model: "test-model".to_owned(),
-                turns: 10,
-                error_turns: 1,
-                share_pct: 100.0,
-                input_tokens: 120_000,
-                output_tokens: 30_000,
-                cache_read_tokens: 80_000,
-                cache_write_tokens: 10_000,
-                cache_hit_pct: Some(38.1),
-                output_tps: Some(45.2),
-                avg_duration_ms: Some(1_850.0),
-                avg_ttft_ms: Some(320.0),
-                cost_micros: Some(1_250_000),
-                priced_turns: 10,
-            }],
-        }
-    }
-
-    fn sample_subagents() -> SubagentSummary {
-        SubagentSummary {
-            main: SubagentBucket {
-                turns: 7,
-                error_turns: 1,
-                input_tokens: 90_000,
-                output_tokens: 20_000,
-                cache_read_tokens: 60_000,
-                cache_write_tokens: 8_000,
-                active_duration_ms: 13_000,
-                cost_micros: Some(900_000),
-                priced_turns: 7,
-            },
-            subagent: SubagentBucket {
-                turns: 3,
-                error_turns: 0,
-                input_tokens: 30_000,
-                output_tokens: 10_000,
-                cache_read_tokens: 20_000,
-                cache_write_tokens: 2_000,
-                active_duration_ms: 5_500,
-                cost_micros: Some(350_000),
-                priced_turns: 3,
-            },
-            by_profile: vec![AgentProfileUsageSummary {
-                agent_profile: Some("reviewer".to_owned()),
-                turns: 3,
-                error_turns: 0,
-                share_pct: 100.0,
-                input_tokens: 30_000,
-                output_tokens: 10_000,
-                cache_read_tokens: 20_000,
-                cache_write_tokens: 2_000,
-                cache_hit_pct: Some(38.5),
-                active_duration_ms: 5_500,
-                cost_micros: Some(350_000),
-                priced_turns: 3,
-            }],
-        }
     }
 }

@@ -173,8 +173,7 @@ fn plugin_manifest() -> PluginManifest {
 fn stats_command() -> PluginCommand {
     PluginCommand {
         name: "stats".to_owned(),
-        description: "Show usage analytics, provider/project/subagent/model/tool breakdowns, and session context"
-            .to_owned(),
+        description: "Show usage analytics, activity breakdowns, and session context".to_owned(),
         default_keybinding: None,
         arguments: vec![PluginCommandArg {
             name: "range".to_owned(),
@@ -316,19 +315,7 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
             if token.eq_ignore_ascii_case("--plain") {
                 return Err("--plain is not supported with /stats report".to_owned());
             }
-            if token.eq_ignore_ascii_case("--format") {
-                let value = tokens
-                    .next()
-                    .ok_or_else(|| "--format requires a value: html, json, or md".to_owned())?;
-                if format.is_some() {
-                    return Err("--format may only be specified once".to_owned());
-                }
-                format = Some(ReportFormat::parse(value)?);
-                continue;
-            }
-            if let Some((flag, value)) = token.split_once('=')
-                && flag.eq_ignore_ascii_case("--format")
-            {
+            if let Some(value) = extract_format_value(token, &mut tokens)? {
                 if format.is_some() {
                     return Err("--format may only be specified once".to_owned());
                 }
@@ -391,6 +378,24 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
         range: range.unwrap_or(StatsRange::Month),
         plain,
     })
+}
+
+fn extract_format_value<'a>(
+    token: &'a str,
+    tokens: &mut impl Iterator<Item = &'a str>,
+) -> std::result::Result<Option<&'a str>, String> {
+    if token.eq_ignore_ascii_case("--format") {
+        let value = tokens
+            .next()
+            .ok_or_else(|| "--format requires a value: html, json, or md".to_owned())?;
+        return Ok(Some(value));
+    }
+    if let Some((flag, value)) = token.split_once('=')
+        && flag.eq_ignore_ascii_case("--format")
+    {
+        return Ok(Some(value));
+    }
+    Ok(None)
 }
 
 fn handle_hook_invoke(

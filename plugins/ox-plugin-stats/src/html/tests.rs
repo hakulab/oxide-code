@@ -2,12 +2,13 @@ use super::render_html_report;
 use crate::db::{
     ActivityRhythm, AgentProfileUsageSummary, DailyActivity, DailyTrendPoint, HourlyActivity,
     ModelUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
-    SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity,
+    ToolUsageSummary, WeekdayActivity,
 };
+use crate::test_support::sample_stats_report;
 
 #[test]
 fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
-    let report = sample_report();
+    let report = sample_stats_report();
     let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
 
     assert!(html.contains("<!DOCTYPE html>"));
@@ -53,6 +54,9 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
     assert!(html.contains(r#"id="rhythm-hour-chart-title""#));
     assert!(html.contains(r#"id="rhythm-weekday-chart-title""#));
     assert!(html.contains(r#"fill="var(--accent)""#));
+    assert!(html.contains(r#"fill="var(--heat-2)""#));
+    assert!(html.contains("Across 2 days"));
+    assert!(html.contains("38.5%"));
     assert!(html.contains(r#"id="tokens-chart-title""#));
     assert!(html.contains(r#"id="cost-chart-title""#));
     assert!(html.contains(r#"id="cache-chart-title""#));
@@ -72,7 +76,7 @@ fn render_html_report_is_self_contained_with_csp_and_ssr_markup() {
 
 #[test]
 fn render_html_report_uses_calendar_aware_wrapped_and_monthly_headers() {
-    let report = sample_report();
+    let report = sample_stats_report();
 
     let year_html = render_html_report(
         StatsRange::CalendarYear { year: 2026 },
@@ -101,7 +105,7 @@ fn render_html_report_escapes_hostile_strings_and_blocks_template_injection() {
     let hostile =
         r#"</script><script>alert(1)</script><!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&"'"#;
     let escaped = "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;!--{{SCRIPT}}{{STYLES}}{{TITLE}}{{MAIN}}&amp;&quot;'";
-    let mut report = sample_report();
+    let mut report = sample_stats_report();
     report.usage.by_model[0].model = hostile.to_owned();
     report.by_provider[0].provider = hostile.to_owned();
     report.by_project[0].project_root = Some(format!("/workspace/{hostile}"));
@@ -137,7 +141,7 @@ fn render_html_report_escapes_hostile_strings_and_blocks_template_injection() {
 
 #[test]
 fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
-    let mut report = sample_report();
+    let mut report = sample_stats_report();
     report.usage.by_model = vec![
         ModelUsageSummary {
             model: "small-model".to_owned(),
@@ -223,7 +227,7 @@ fn render_html_report_presorts_models_and_tools_and_omits_null_sort_values() {
 
 #[test]
 fn render_html_report_formats_partial_cost_coverage_in_kpis_and_models_table() {
-    let mut partial_zero = sample_report();
+    let mut partial_zero = sample_stats_report();
     partial_zero.usage.turns = 3;
     partial_zero.usage.priced_turns = 1;
     partial_zero.usage.cost_micros = Some(0);
@@ -236,7 +240,7 @@ fn render_html_report_formats_partial_cost_coverage_in_kpis_and_models_table() {
     assert!(zero_html.contains(r#"<td class="num">--</td>"#));
     assert!(!zero_html.contains(r#"data-sort-value="0">$0.0000"#));
 
-    let mut partial_nonzero = sample_report();
+    let mut partial_nonzero = sample_stats_report();
     partial_nonzero.usage.turns = 4;
     partial_nonzero.usage.priced_turns = 2;
     partial_nonzero.usage.cost_micros = Some(125_000);
@@ -276,7 +280,7 @@ fn render_html_report_handles_empty_single_point_zero_cost_and_long_series() {
     assert!(zero_heatmap_html.contains("No daily activity recorded yet."));
     assert!(!zero_heatmap_html.contains(r#"data-heatmap="""#));
 
-    let mut single_point = sample_report();
+    let mut single_point = sample_stats_report();
     single_point.daily_trends.truncate(1);
     let single_html = render_html_report(StatsRange::Day, &single_point, 1_750_000_000_000);
     assert!(single_html.contains(r#"id="cost-chart-title""#));
@@ -287,7 +291,7 @@ fn render_html_report_handles_empty_single_point_zero_cost_and_long_series() {
     );
     assert_no_invalid_svg_floats(&single_html);
 
-    let mut zero_cost = sample_report();
+    let mut zero_cost = sample_stats_report();
     for point in &mut zero_cost.daily_trends {
         point.cost_micros = Some(0);
     }
@@ -296,7 +300,7 @@ fn render_html_report_handles_empty_single_point_zero_cost_and_long_series() {
     assert!(zero_cost_html.contains("$0.0000"));
     assert_no_invalid_svg_floats(&zero_cost_html);
 
-    let mut long_series = sample_report();
+    let mut long_series = sample_stats_report();
     long_series.daily_trends = (0..90)
         .map(|day| DailyTrendPoint {
             date: format!("2026-01-{:02}", (day % 28) + 1),
@@ -319,6 +323,181 @@ fn render_html_report_handles_empty_single_point_zero_cost_and_long_series() {
     assert_no_invalid_svg_floats(&long_html);
 }
 
+#[test]
+fn render_html_report_handles_turn_only_rhythm() {
+    let mut report = sample_stats_report();
+    report.activity_rhythm = ActivityRhythm {
+        by_hour: vec![
+            HourlyActivity {
+                hour: 9,
+                turns: 2,
+                tokens: 0,
+            },
+            HourlyActivity {
+                hour: 15,
+                turns: 5,
+                tokens: 0,
+            },
+        ],
+        by_weekday: vec![
+            WeekdayActivity {
+                weekday: 0,
+                turns: 3,
+                tokens: 0,
+            },
+            WeekdayActivity {
+                weekday: 4,
+                turns: 4,
+                tokens: 0,
+            },
+        ],
+        peak_hour: Some(15),
+        peak_weekday: Some(4),
+    };
+
+    let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
+    assert!(html.contains(r#"fill="var(--accent)""#));
+    assert!(html.contains(r#"fill="var(--heat-2)""#));
+    assert_no_invalid_svg_floats(&html);
+}
+
+#[test]
+fn render_html_report_presorts_providers_and_projects() {
+    let mut report = sample_stats_report();
+    report.by_provider = vec![
+        ProviderUsageSummary {
+            provider: "small-provider".to_owned(),
+            turns: 2,
+            error_turns: 0,
+            share_pct: 20.0,
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            output_tps: None,
+            avg_duration_ms: None,
+            cost_micros: None,
+            priced_turns: 0,
+        },
+        ProviderUsageSummary {
+            provider: "large-provider".to_owned(),
+            turns: 10,
+            error_turns: 1,
+            share_pct: 80.0,
+            input_tokens: 50_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            output_tps: None,
+            avg_duration_ms: None,
+            cost_micros: None,
+            priced_turns: 0,
+        },
+    ];
+    report.by_project = vec![
+        ProjectUsageSummary {
+            project_root: Some("/workspace/small-proj".to_owned()),
+            sessions: 1,
+            turns: 1,
+            error_turns: 0,
+            share_pct: 10.0,
+            input_tokens: 500,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            active_duration_ms: 1_000,
+            cost_micros: None,
+            priced_turns: 0,
+        },
+        ProjectUsageSummary {
+            project_root: Some("/workspace/large-proj".to_owned()),
+            sessions: 3,
+            turns: 9,
+            error_turns: 0,
+            share_pct: 90.0,
+            input_tokens: 40_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            active_duration_ms: 9_000,
+            cost_micros: None,
+            priced_turns: 0,
+        },
+    ];
+
+    let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
+    assert!(
+        html.find(">large-provider</th>") < html.find(">small-provider</th>"),
+        "providers must be pre-sorted by total_tokens desc"
+    );
+    assert!(
+        html.find(">large-proj</th>") < html.find(">small-proj</th>"),
+        "projects must be pre-sorted by total_tokens desc"
+    );
+}
+
+#[test]
+fn render_html_report_handles_subagent_profiles_and_footer_cache_hit() {
+    let mut report = sample_stats_report();
+    report.subagents.by_profile = vec![
+        AgentProfileUsageSummary {
+            agent_profile: None,
+            turns: 1,
+            error_turns: 0,
+            share_pct: 25.0,
+            input_tokens: 5_000,
+            output_tokens: 1_000,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_pct: None,
+            active_duration_ms: 1_000,
+            cost_micros: None,
+            priced_turns: 0,
+        },
+        AgentProfileUsageSummary {
+            agent_profile: Some("explorer".to_owned()),
+            turns: 2,
+            error_turns: 0,
+            share_pct: 75.0,
+            input_tokens: 25_000,
+            output_tokens: 7_000,
+            cache_read_tokens: 20_000,
+            cache_write_tokens: 2_000,
+            cache_hit_pct: Some(42.6),
+            active_duration_ms: 5_000,
+            cost_micros: Some(300_000),
+            priced_turns: 2,
+        },
+    ];
+
+    let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
+    assert!(
+        html.find(">explorer</th>") < html.find(">(default)</th>"),
+        "subagent profiles must be pre-sorted by total_tokens desc with None labeled (default)"
+    );
+    let subagents_section = html
+        .split(r#"id="subagents-heading""#)
+        .nth(1)
+        .expect("subagents section");
+    let tfoot = subagents_section
+        .split("<tfoot>")
+        .nth(1)
+        .expect("subagents tfoot");
+    assert!(
+        tfoot.contains(">38.5%</td>"),
+        "subagents footer must compute cache hit rate from subagent bucket totals"
+    );
+
+    report.subagents.by_profile.clear();
+    let main_only_html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
+    assert!(main_only_html.contains("Main agent"));
+    assert!(main_only_html.contains("No subagent profile turns recorded for this period."));
+}
+
 fn assert_no_invalid_svg_floats(html: &str) {
     assert!(!html.contains("NaN"), "rendered HTML must not contain NaN");
     for marker in [r#""inf""#, r#""-inf""#, "Infinity"] {
@@ -338,230 +517,4 @@ fn strip_tailwind_license_comment(html: &str) -> String {
         out.replace_range(start..start + rel_end + 2, "");
     }
     out
-}
-
-fn sample_report() -> StatsReport {
-    StatsReport {
-        usage: sample_usage(),
-        heatmap: vec![DailyActivity {
-            date: "2026-12-01".to_owned(),
-            value: 15_000,
-            level: 3,
-        }],
-        daily_trends: sample_trends(),
-        current_streak_days: 2,
-        longest_streak_days: 5,
-        peak_day: Some(("2026-12-01".to_owned(), 145_000)),
-        favorite_model: Some(("test-model".to_owned(), 100.0)),
-        tools: vec![ToolUsageSummary {
-            tool_name: "bash".to_owned(),
-            calls: 6,
-            share_pct: 100.0,
-            error_count: 1,
-            error_pct: 16.7,
-            avg_duration_ms: Some(2_400.0),
-            max_duration_ms: Some(12_000),
-            duration_samples: 6,
-            avg_output_bytes: Some(2_048.0),
-            output_bytes_samples: 6,
-        }],
-        by_provider: vec![ProviderUsageSummary {
-            provider: "test-provider".to_owned(),
-            turns: 12,
-            error_turns: 2,
-            share_pct: 100.0,
-            input_tokens: 120_000,
-            output_tokens: 30_000,
-            cache_read_tokens: 80_000,
-            cache_write_tokens: 10_000,
-            cache_hit_pct: Some(38.1),
-            output_tps: Some(45.2),
-            avg_duration_ms: Some(1_850.0),
-            cost_micros: Some(1_250_000),
-            priced_turns: 12,
-        }],
-        by_project: sample_projects(),
-        subagents: sample_subagents(),
-        activity_rhythm: sample_rhythm(),
-    }
-}
-
-fn sample_usage() -> UsageSummary {
-    UsageSummary {
-        sessions: 4,
-        turns: 12,
-        error_turns: 2,
-        input_tokens: 120_000,
-        output_tokens: 30_000,
-        cache_read_tokens: 80_000,
-        cache_write_tokens: 10_000,
-        cache_hit_pct: Some(38.1),
-        avg_duration_ms: Some(1_850.0),
-        avg_ttft_ms: Some(320.0),
-        output_tps: Some(45.2),
-        cost_micros: Some(1_250_000),
-        priced_turns: 12,
-        active_duration_ms: 22_200,
-        by_model: vec![ModelUsageSummary {
-            model: "test-model".to_owned(),
-            turns: 12,
-            error_turns: 2,
-            share_pct: 100.0,
-            input_tokens: 120_000,
-            output_tokens: 30_000,
-            cache_read_tokens: 80_000,
-            cache_write_tokens: 10_000,
-            cache_hit_pct: Some(38.1),
-            output_tps: Some(45.2),
-            avg_duration_ms: Some(1_850.0),
-            avg_ttft_ms: Some(320.0),
-            cost_micros: Some(1_250_000),
-            priced_turns: 12,
-        }],
-    }
-}
-
-fn sample_trends() -> Vec<DailyTrendPoint> {
-    vec![
-        DailyTrendPoint {
-            date: "2026-11-30".to_owned(),
-            turns: 5,
-            error_turns: 1,
-            sessions: 2,
-            input_tokens: 50_000,
-            output_tokens: 10_000,
-            cache_read_tokens: 30_000,
-            cache_write_tokens: 5_000,
-            reasoning_tokens: 1_000,
-            cost_micros: Some(500_000),
-            cache_hit_pct: Some(35.3),
-            avg_duration_ms: Some(1_500.0),
-        },
-        DailyTrendPoint {
-            date: "2026-12-01".to_owned(),
-            turns: 7,
-            error_turns: 1,
-            sessions: 2,
-            input_tokens: 70_000,
-            output_tokens: 20_000,
-            cache_read_tokens: 50_000,
-            cache_write_tokens: 5_000,
-            reasoning_tokens: 2_000,
-            cost_micros: Some(750_000),
-            cache_hit_pct: Some(40.0),
-            avg_duration_ms: Some(2_100.0),
-        },
-    ]
-}
-
-fn sample_projects() -> Vec<ProjectUsageSummary> {
-    vec![
-        ProjectUsageSummary {
-            project_root: Some("/workspace/work/api".to_owned()),
-            sessions: 2,
-            turns: 7,
-            error_turns: 1,
-            share_pct: 58.3,
-            input_tokens: 70_000,
-            output_tokens: 18_000,
-            cache_read_tokens: 46_000,
-            cache_write_tokens: 6_000,
-            cache_hit_pct: Some(37.7),
-            active_duration_ms: 13_000,
-            cost_micros: Some(750_000),
-            priced_turns: 7,
-        },
-        ProjectUsageSummary {
-            project_root: Some("/workspace/personal/api".to_owned()),
-            sessions: 1,
-            turns: 3,
-            error_turns: 1,
-            share_pct: 25.0,
-            input_tokens: 30_000,
-            output_tokens: 7_000,
-            cache_read_tokens: 20_000,
-            cache_write_tokens: 3_000,
-            cache_hit_pct: Some(37.7),
-            active_duration_ms: 6_000,
-            cost_micros: Some(300_000),
-            priced_turns: 3,
-        },
-        ProjectUsageSummary {
-            project_root: None,
-            sessions: 1,
-            turns: 2,
-            error_turns: 0,
-            share_pct: 16.7,
-            input_tokens: 20_000,
-            output_tokens: 5_000,
-            cache_read_tokens: 14_000,
-            cache_write_tokens: 1_000,
-            cache_hit_pct: Some(40.0),
-            active_duration_ms: 3_200,
-            cost_micros: Some(200_000),
-            priced_turns: 2,
-        },
-    ]
-}
-
-fn sample_subagents() -> SubagentSummary {
-    SubagentSummary {
-        main: SubagentBucket {
-            turns: 9,
-            error_turns: 2,
-            input_tokens: 90_000,
-            output_tokens: 22_000,
-            cache_read_tokens: 60_000,
-            cache_write_tokens: 8_000,
-            active_duration_ms: 16_200,
-            cost_micros: Some(950_000),
-            priced_turns: 9,
-        },
-        subagent: SubagentBucket {
-            turns: 3,
-            error_turns: 0,
-            input_tokens: 30_000,
-            output_tokens: 8_000,
-            cache_read_tokens: 20_000,
-            cache_write_tokens: 2_000,
-            active_duration_ms: 6_000,
-            cost_micros: Some(300_000),
-            priced_turns: 3,
-        },
-        by_profile: vec![AgentProfileUsageSummary {
-            agent_profile: Some("reviewer".to_owned()),
-            turns: 3,
-            error_turns: 0,
-            share_pct: 100.0,
-            input_tokens: 30_000,
-            output_tokens: 8_000,
-            cache_read_tokens: 20_000,
-            cache_write_tokens: 2_000,
-            cache_hit_pct: Some(38.5),
-            active_duration_ms: 6_000,
-            cost_micros: Some(300_000),
-            priced_turns: 3,
-        }],
-    }
-}
-
-fn sample_rhythm() -> ActivityRhythm {
-    ActivityRhythm {
-        by_hour: (0..24)
-            .map(|hour| HourlyActivity {
-                hour,
-                turns: if hour == 14 { 6 } else { 0 },
-                tokens: if hour == 14 { 145_000 } else { 0 },
-            })
-            .collect(),
-        by_weekday: (0..7)
-            .map(|weekday| WeekdayActivity {
-                weekday,
-                turns: if weekday == 1 { 7 } else { 0 },
-                tokens: if weekday == 1 { 145_000 } else { 0 },
-            })
-            .collect(),
-        peak_hour: Some(14),
-        peak_weekday: Some(1),
-    }
 }

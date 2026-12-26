@@ -32,7 +32,7 @@ To regenerate the deterministic light and dark HTML report previews in `docs/ass
 
 ## Usage
 
-Run `/stats [24h|7d|30d|90d|all|YYYY|YYYY-MM|YYYY-MM-DD..YYYY-MM-DD] [--plain]` in the TUI to view usage over rolling windows (24 hours, 7 days, 30 days by default, 90 days, or all time), calendar years, calendar months, or inclusive custom date ranges. Range shortcuts (`day`, `today`, `1d`, `week`, `month`, `quarter`) are also accepted. Pass `--plain` to omit the interactive ANSI view and render only the Markdown summary table.
+Run `/stats [24h|7d|30d|90d|all|YYYY|YYYY-MM|YYYY-MM-DD..YYYY-MM-DD] [--plain]` in the TUI to view usage over rolling windows (`30d` by default), calendar years, calendar months, or inclusive custom date ranges. Accepted range shortcuts are `day`, `today`, `1d`, `week`, `month`, and `quarter`. Pass `--plain` to omit the interactive ANSI view and render only the Markdown summary table.
 
 Run `/stats report [range] [--format html|json|md] [--open]` to export an offline analytics report (`html` by default, with `markdown` accepted as an alias for `md`) and return a clickable `file://` URI. Pass `--open` with HTML reports to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere). Launcher failures are reported as a non-fatal warning after the link.
 
@@ -73,7 +73,7 @@ When `/stats report` runs, `ox-plugin-stats`:
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-stats` under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`. Override the database path or HTML report directory via `[[plugins]].config`:
+`ox` auto-enables `ox-plugin-stats` under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`. Override the database path or report export directory via `[[plugins]].config`:
 
 ```toml title="config.toml"
 [[plugins]]

@@ -2,8 +2,8 @@
 //!
 //! Records turn and tool telemetry from `TurnEnd` and `PostToolUse` hooks in
 //! `$XDG_STATE_HOME/ox/stats.db` by default. Serves `/stats` over NDJSON-RPC 2.0,
-//! returning a tabbed ANSI view, a Markdown table fallback, or a self-contained HTML
-//! analytics report.
+//! returning a tabbed ANSI view, a Markdown table fallback, or exported HTML, JSON,
+//! and Markdown analytics reports.
 
 mod db;
 mod export;

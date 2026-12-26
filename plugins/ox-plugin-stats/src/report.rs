@@ -4,14 +4,14 @@ use std::fmt::Write as _;
 
 use crate::db::{
     AgentProfileUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
-    SubagentSummary, ToolUsageSummary, UsageSummary,
+    SubagentSummary, ToolUsageSummary, UsageSummary, compute_share_pct,
 };
 use crate::format::{
-    EMPTY_METRIC, format_active_duration_ms, format_bytes, format_cache_hit, format_cost_coverage,
-    format_days, format_display_timestamp, format_duration_ms, format_hour_range, format_int,
-    format_opt, format_pct, format_tokens, format_weekday, shorten_project_labels,
+    EMPTY_METRIC, format_bytes, format_cache_hit, format_cost_coverage, format_days,
+    format_display_timestamp, format_duration_ms, format_hour_range, format_int,
+    format_nonzero_active_duration_ms, format_opt, format_pct, format_tokens, format_weekday,
+    shorten_project_labels,
 };
-use crate::metrics::ratio_pct;
 
 /// Renders a [`UsageSummary`] for `range` as a Markdown report.
 pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> String {
@@ -41,7 +41,7 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
     );
 
     for row in &summary.by_model {
-        let model = &row.model;
+        let model = escape_md_cell(&row.model);
         let turns = row.turns;
         let input = row.input_tokens;
         let output = row.output_tokens;
@@ -76,11 +76,18 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
 /// Renders a full GitHub Flavored Markdown analytics report for `/stats report --format md`.
 pub fn format_full_markdown(range: StatsRange, report: &StatsReport, now_ms: i64) -> String {
     let mut out = String::new();
-    if let StatsRange::CalendarYear { year } = range {
-        _ = writeln!(out, "# oxide-code {year:04} Wrapped\n");
-    } else {
-        let label = range.label();
-        _ = writeln!(out, "# oxide-code Usage Report — {label}\n");
+    match range {
+        StatsRange::CalendarYear { year } => {
+            _ = writeln!(out, "# oxide-code {year:04} Wrapped\n");
+        }
+        StatsRange::CalendarMonth { .. } => {
+            let label = range.label();
+            _ = writeln!(out, "# oxide-code {label} Summary\n");
+        }
+        _ => {
+            let label = range.label();
+            _ = writeln!(out, "# oxide-code Usage Report ({label})\n");
+        }
     }
 
     let generated = format_display_timestamp(now_ms);
@@ -125,11 +132,7 @@ fn write_overview_section(out: &mut String, report: &StatsReport) {
         format_tokens(usage.cache_read_tokens),
         format_tokens(usage.cache_write_tokens)
     );
-    let active_time = if usage.active_duration_ms > 0 {
-        format_active_duration_ms(usage.active_duration_ms)
-    } else {
-        EMPTY_METRIC.to_owned()
-    };
+    let active_time = format_nonzero_active_duration_ms(usage.active_duration_ms);
     let cost = format_cost_coverage(usage.cost_coverage());
     let streaks = format!(
         "{} current, {} longest",
@@ -257,11 +260,7 @@ fn write_projects_section(out: &mut String, projects: &[ProjectUsageSummary]) {
         let turns = format_int(row.turns);
         let share = format_pct(row.share_pct);
         let total_tokens = format_tokens(row.total_tokens());
-        let active_time = if row.active_duration_ms > 0 {
-            format_active_duration_ms(row.active_duration_ms)
-        } else {
-            EMPTY_METRIC.to_owned()
-        };
+        let active_time = format_nonzero_active_duration_ms(row.active_duration_ms);
         let cost = format_cost_coverage(row.cost_coverage());
         _ = writeln!(
             out,
@@ -286,16 +285,18 @@ fn write_subagents_section(out: &mut String, subagents: &SubagentSummary) {
         .main
         .total_tokens()
         .saturating_add(subagents.subagent.total_tokens());
-    let main_share = if total_tokens > 0 {
-        ratio_pct(subagents.main.total_tokens(), total_tokens)
-    } else {
-        ratio_pct(subagents.main.turns, total_turns)
-    };
-    let sub_share = if total_tokens > 0 {
-        ratio_pct(subagents.subagent.total_tokens(), total_tokens)
-    } else {
-        ratio_pct(subagents.subagent.turns, total_turns)
-    };
+    let main_share = compute_share_pct(
+        subagents.main.total_tokens(),
+        total_tokens,
+        subagents.main.turns,
+        total_turns,
+    );
+    let sub_share = compute_share_pct(
+        subagents.subagent.total_tokens(),
+        total_tokens,
+        subagents.subagent.turns,
+        total_turns,
+    );
 
     _ = writeln!(
         out,
@@ -309,11 +310,7 @@ fn write_subagents_section(out: &mut String, subagents: &SubagentSummary) {
         let turns = format_int(bucket.turns);
         let share_str = format_pct(share);
         let tokens = format_tokens(bucket.total_tokens());
-        let active = if bucket.active_duration_ms > 0 {
-            format_active_duration_ms(bucket.active_duration_ms)
-        } else {
-            EMPTY_METRIC.to_owned()
-        };
+        let active = format_nonzero_active_duration_ms(bucket.active_duration_ms);
         let cost = format_cost_coverage(bucket.cost_coverage());
         _ = writeln!(
             out,
@@ -342,11 +339,7 @@ fn write_subagent_profiles_table(out: &mut String, profiles: &[AgentProfileUsage
         let errors = format_int(row.error_turns);
         let share = format_pct(row.share_pct);
         let tokens = format_tokens(row.total_tokens());
-        let active = if row.active_duration_ms > 0 {
-            format_active_duration_ms(row.active_duration_ms)
-        } else {
-            EMPTY_METRIC.to_owned()
-        };
+        let active = format_nonzero_active_duration_ms(row.active_duration_ms);
         let cost = format_cost_coverage(row.cost_coverage());
         _ = writeln!(
             out,
@@ -394,11 +387,8 @@ fn escape_md_cell(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{format_full_markdown, format_usage_markdown};
-    use crate::db::{
-        ActivityRhythm, AgentProfileUsageSummary, ModelUsageSummary, ProjectUsageSummary,
-        ProviderUsageSummary, StatsRange, StatsReport, SubagentBucket, SubagentSummary,
-        ToolUsageSummary, UsageSummary,
-    };
+    use crate::db::{ModelUsageSummary, StatsRange, StatsReport, UsageSummary};
+    use crate::test_support::sample_stats_report;
 
     #[test]
     fn format_usage_markdown_renders_populated_summary_table() {
@@ -462,195 +452,116 @@ mod tests {
     }
 
     #[test]
-    fn format_usage_markdown_handles_empty_summary() {
+    fn format_usage_markdown_handles_empty_summary_and_escapes_model_cells() {
         let rendered = format_usage_markdown(StatsRange::Day, &UsageSummary::default());
         assert!(rendered.contains("Last 24 Hours"));
         assert!(rendered.contains("No usage events recorded"));
+
+        let mut hostile = sample_stats_report().usage;
+        hostile.by_model[0].model = "evil|name`row\r\ninject".to_owned();
+        let escaped = format_usage_markdown(StatsRange::Week, &hostile);
+        assert!(escaped.contains("| `evil\\|name'row  inject` |"));
     }
 
     #[test]
     fn format_full_markdown_renders_sections_and_wrapped_year_heading() {
-        let report = sample_full_report();
-        let wrapped = format_full_markdown(
-            StatsRange::CalendarYear { year: 2026 },
-            &report,
-            1_750_000_000_000,
+        let report = sample_stats_report();
+
+        insta::assert_snapshot!(
+            format_full_markdown(
+                StatsRange::CalendarYear { year: 2026 },
+                &report,
+                1_750_000_000_000,
+            ),
+            @"
+        # oxide-code 2026 Wrapped
+
+        Generated: 2025-06-15 15:06:40 UTC
+
+        ## Overview
+
+        - **Sessions**: 4
+        - **Turns**: 12 (2 failed)
+        - **Total Tokens**: 240.0K (120.0K in / 30.0K out)
+        - **Cache Hit Rate**: 38.1% (80.0K cached / 10.0K write)
+        - **Active Time**: 22.2s
+        - **Est. Cost**: $1.2500
+        - **Streaks**: 2 days current, 5 days longest
+        - **Peak Day**: 2026-12-01 (145.0K tokens)
+        - **Peak Hour**: 14:00-15:00 (Tue)
+
+        ## Models
+
+        | Model | Turns | Share | Input | Output | Cache Read | Cache Hit | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `test-model` | 12 | 100.0% | 120.0K | 30.0K | 80.0K | 38.1% | $1.2500 |
+
+        ## Providers
+
+        | Provider | Turns | Errors | Share | Total Tokens | Cache Hit | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `test-provider` | 12 | 2 | 100.0% | 240.0K | 38.1% | $1.2500 |
+
+        ## Projects
+
+        | Project | Sessions | Turns | Share | Total Tokens | Active Time | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `work/api` | 2 | 7 | 58.3% | 140.0K | 13.0s | $0.7500 |
+        | `personal/api` | 1 | 3 | 25.0% | 60.0K | 6.0s | $0.3000 |
+        | `(unattributed)` | 1 | 2 | 16.7% | 40.0K | 3.2s | $0.2000 |
+
+        ## Subagents
+
+        | Role | Turns | Share | Total Tokens | Active Time | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: |
+        | Main agent | 9 | 75.0% | 180.0K | 16.2s | $0.9500 |
+        | Subagents | 3 | 25.0% | 60.0K | 6.0s | $0.3000 |
+
+        | Profile | Turns | Errors | Share | Total Tokens | Active Time | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `reviewer` | 3 | 0 | 100.0% | 60.0K | 6.0s | $0.3000 |
+
+        ## Tools
+
+        | Tool | Calls | Share | Errors | Error Rate | Avg Duration | Avg Output |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `bash` | 6 | 100.0% | 1 | 16.7% | 2.40s | 2.0 KB |
+        "
         );
-        assert!(wrapped.starts_with("# oxide-code 2026 Wrapped\n"));
-        assert!(wrapped.contains("Generated: 2025-06-15 15:06:40 UTC"));
-        assert!(wrapped.contains("- **Sessions**: 4"));
-        assert!(wrapped.contains("- **Turns**: 10 (1 failed)"));
-        assert!(wrapped.contains("- **Active Time**: 1m 35s"));
-        assert!(wrapped.contains("- **Streaks**: 3 days current, 9 days longest"));
-        assert!(wrapped.contains("- **Peak Day**: 2026-04-12 (180.0K tokens)"));
-        assert!(wrapped.contains("- **Peak Hour**: 14:00-15:00 (Wed)"));
-        assert!(wrapped.contains("## Models"));
-        assert!(wrapped.contains("`test-model`"));
-        assert!(wrapped.contains("## Providers"));
-        assert!(wrapped.contains("`test-provider`"));
-        assert!(wrapped.contains("## Projects"));
-        assert!(wrapped.contains("`api`"));
-        assert!(wrapped.contains("`(unattributed)`"));
-        assert!(wrapped.contains("## Subagents"));
-        assert!(wrapped.contains("Main agent"));
-        assert!(wrapped.contains("`reviewer`"));
-        assert!(wrapped.contains("## Tools"));
-        assert!(wrapped.contains("`bash`"));
     }
 
-    fn sample_full_report() -> StatsReport {
-        StatsReport {
-            usage: UsageSummary {
-                sessions: 4,
-                turns: 10,
-                error_turns: 1,
-                input_tokens: 120_000,
-                output_tokens: 30_000,
-                cache_read_tokens: 80_000,
-                cache_write_tokens: 10_000,
-                cost_micros: Some(1_250_000),
-                priced_turns: 10,
-                active_duration_ms: 95_000,
-                cache_hit_pct: Some(38.1),
-                by_model: vec![ModelUsageSummary {
-                    model: "test-model".to_owned(),
-                    turns: 10,
-                    error_turns: 1,
-                    share_pct: 100.0,
-                    input_tokens: 120_000,
-                    output_tokens: 30_000,
-                    cache_read_tokens: 80_000,
-                    cache_write_tokens: 10_000,
-                    cache_hit_pct: Some(38.1),
-                    output_tps: Some(45.0),
-                    avg_duration_ms: Some(9_500.0),
-                    avg_ttft_ms: Some(300.0),
-                    cost_micros: Some(1_250_000),
-                    priced_turns: 10,
-                }],
-                ..UsageSummary::default()
-            },
-            by_provider: vec![ProviderUsageSummary {
-                provider: "test-provider".to_owned(),
-                turns: 10,
-                error_turns: 1,
-                share_pct: 100.0,
-                input_tokens: 120_000,
-                output_tokens: 30_000,
-                cache_read_tokens: 80_000,
-                cache_write_tokens: 10_000,
-                cache_hit_pct: Some(38.1),
-                output_tps: Some(45.0),
-                avg_duration_ms: Some(9_500.0),
-                cost_micros: Some(1_250_000),
-                priced_turns: 10,
-            }],
-            by_project: sample_projects(),
-            subagents: sample_subagents(),
-            activity_rhythm: ActivityRhythm {
-                peak_hour: Some(14),
-                peak_weekday: Some(2),
-                ..ActivityRhythm::default()
-            },
-            current_streak_days: 3,
-            longest_streak_days: 9,
-            peak_day: Some(("2026-04-12".to_owned(), 180_000)),
-            tools: vec![ToolUsageSummary {
-                tool_name: "bash".to_owned(),
-                calls: 5,
-                share_pct: 100.0,
-                error_count: 1,
-                error_pct: 20.0,
-                avg_duration_ms: Some(1_200.0),
-                max_duration_ms: Some(3_000),
-                duration_samples: 5,
-                avg_output_bytes: Some(2_048.0),
-                output_bytes_samples: 5,
-            }],
-            ..StatsReport::default()
-        }
-    }
+    #[test]
+    fn format_full_markdown_covers_month_heading_hostile_cells_and_subagent_edge_cases() {
+        let mut report = sample_stats_report();
+        report.usage.by_model[0].model = "m|1`a\nb".to_owned();
+        report.by_provider[0].provider = "p|1`a\rb".to_owned();
+        report.subagents.by_profile[0].agent_profile = None;
+        report.tools[0].tool_name = "t|1`a\r\nb".to_owned();
 
-    fn sample_projects() -> Vec<ProjectUsageSummary> {
-        vec![
-            ProjectUsageSummary {
-                project_root: Some("/workspace/api".to_owned()),
-                sessions: 3,
-                turns: 8,
-                error_turns: 1,
-                share_pct: 80.0,
-                input_tokens: 96_000,
-                output_tokens: 24_000,
-                cache_read_tokens: 64_000,
-                cache_write_tokens: 8_000,
-                cache_hit_pct: Some(38.1),
-                active_duration_ms: 75_000,
-                cost_micros: Some(1_000_000),
-                priced_turns: 8,
+        let month_md = format_full_markdown(
+            StatsRange::CalendarMonth {
+                year: 2026,
+                month: 4,
             },
-            ProjectUsageSummary {
-                project_root: None,
-                sessions: 1,
-                turns: 2,
-                error_turns: 0,
-                share_pct: 20.0,
-                input_tokens: 24_000,
-                output_tokens: 6_000,
-                cache_read_tokens: 16_000,
-                cache_write_tokens: 2_000,
-                cache_hit_pct: Some(38.1),
-                active_duration_ms: 20_000,
-                cost_micros: Some(250_000),
-                priced_turns: 2,
-            },
-        ]
-    }
+            &report,
+            0,
+        );
+        assert!(month_md.starts_with("# oxide-code April 2026 Summary\n"));
+        assert!(month_md.contains("| `m\\|1'a b` |"));
+        assert!(month_md.contains("| `p\\|1'a b` |"));
+        assert!(month_md.contains("| `(default)` |"));
+        assert!(month_md.contains("| `t\\|1'a  b` |"));
 
-    fn sample_subagents() -> SubagentSummary {
-        SubagentSummary {
-            main: SubagentBucket {
-                turns: 7,
-                error_turns: 1,
-                input_tokens: 84_000,
-                output_tokens: 21_000,
-                cache_read_tokens: 56_000,
-                cache_write_tokens: 7_000,
-                active_duration_ms: 65_000,
-                cost_micros: Some(875_000),
-                priced_turns: 7,
-            },
-            subagent: SubagentBucket {
-                turns: 3,
-                error_turns: 0,
-                input_tokens: 36_000,
-                output_tokens: 9_000,
-                cache_read_tokens: 24_000,
-                cache_write_tokens: 3_000,
-                active_duration_ms: 30_000,
-                cost_micros: Some(375_000),
-                priced_turns: 3,
-            },
-            by_profile: vec![AgentProfileUsageSummary {
-                agent_profile: Some("reviewer".to_owned()),
-                turns: 3,
-                error_turns: 0,
-                share_pct: 100.0,
-                input_tokens: 36_000,
-                output_tokens: 9_000,
-                cache_read_tokens: 24_000,
-                cache_write_tokens: 3_000,
-                cache_hit_pct: Some(38.1),
-                active_duration_ms: 30_000,
-                cost_micros: Some(375_000),
-                priced_turns: 3,
-            }],
-        }
+        report.subagents.by_profile.clear();
+        let main_only = format_full_markdown(StatsRange::Month, &report, 0);
+        assert!(main_only.contains("Main agent"));
+        assert!(main_only.contains("No subagent profile turns recorded for this period."));
     }
 
     #[test]
     fn format_full_markdown_handles_empty_report() {
         let rendered = format_full_markdown(StatsRange::Month, &StatsReport::default(), 0);
-        assert!(rendered.starts_with("# oxide-code Usage Report — Last 30 Days\n"));
+        assert!(rendered.starts_with("# oxide-code Usage Report (Last 30 Days)\n"));
         assert!(rendered.contains("No model usage recorded for this period."));
         assert!(rendered.contains("No provider usage recorded for this period."));
         assert!(rendered.contains("No project usage recorded for this period."));
