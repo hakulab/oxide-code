@@ -67,6 +67,9 @@ fn parse_range_accepts_supported_tokens_and_rejects_unknown() {
         "year",
         "1969",
         "1969-12",
+        "9999",
+        "9999-12",
+        "9999-12-31..9999-12-31",
         "2026-00",
         "2026-13",
         "2026-3",
@@ -939,6 +942,283 @@ fn query_stats_summary_handles_legacy_v1_schema() {
     assert_eq!(legacy_project.cost_usd, Some(0.0));
 }
 
+#[test]
+fn query_stats_report_in_tz_enforces_exact_calendar_bounds_and_heatmap_anchor() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("calendar.db");
+    let tz = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+    seed_calendar_store(&db_path, &tz);
+
+    let now = jiff::civil::date(2026, 3, 15)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("now");
+
+    let dec_report = query_stats_report_in_tz(
+        &db_path,
+        StatsRange::CalendarMonth {
+            year: 2025,
+            month: 12,
+        },
+        &now,
+    )
+    .expect("query 2025-12");
+    assert_eq!(dec_report.usage.turns, 2);
+    assert_eq!(dec_report.usage.input_tokens, 350);
+    assert_eq!(dec_report.usage.active_duration_ms, 4_000);
+    assert_eq!(dec_report.peak_day, Some(("2025-12-31".to_owned(), 250)));
+    assert_eq!(
+        dec_report.heatmap.last().map(|d| d.date.as_str()),
+        Some("2025-12-31")
+    );
+    assert_eq!(dec_report.current_streak_days, 2);
+    assert!(dec_report.longest_streak_days >= 2);
+    assert_eq!(dec_report.tools.len(), 1);
+    assert_eq!(dec_report.tools[0].tool_name, "read");
+    assert_eq!(dec_report.tools[0].calls, 1);
+
+    let empty_report = query_stats_report_in_tz(
+        &db_path,
+        StatsRange::CalendarMonth {
+            year: 2024,
+            month: 2,
+        },
+        &now,
+    )
+    .expect("query empty 2024-02");
+    assert_eq!(empty_report.usage.turns, 0);
+    assert_eq!(empty_report.by_provider, []);
+    assert_eq!(empty_report.by_project, []);
+    assert_eq!(empty_report.activity_rhythm.by_hour.len(), 24);
+    assert_eq!(empty_report.activity_rhythm.by_weekday.len(), 7);
+    assert_eq!(empty_report.activity_rhythm.peak_hour, None);
+    assert_eq!(empty_report.activity_rhythm.peak_weekday, None);
+    assert_eq!(
+        empty_report.heatmap.last().map(|d| d.date.as_str()),
+        Some("2024-02-29")
+    );
+}
+
+#[test]
+fn query_stats_report_in_tz_handles_year_custom_quarter_and_invalid_bounds() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("calendar-extra.db");
+    let tz = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+    seed_calendar_store(&db_path, &tz);
+
+    let now = jiff::civil::date(2026, 3, 15)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("now");
+
+    let year_2025 =
+        query_stats_report_in_tz(&db_path, StatsRange::CalendarYear { year: 2025 }, &now)
+            .expect("query 2025");
+    assert_eq!(year_2025.usage.turns, 3);
+    assert_eq!(year_2025.usage.input_tokens, 10_349);
+    assert_eq!(
+        year_2025.heatmap.last().map(|d| d.date.as_str()),
+        Some("2025-12-31")
+    );
+
+    let current_month = query_stats_report_in_tz(
+        &db_path,
+        StatsRange::CalendarMonth {
+            year: 2026,
+            month: 3,
+        },
+        &now,
+    )
+    .expect("query current month 2026-03");
+    assert_eq!(current_month.usage.turns, 2);
+    assert_eq!(
+        current_month.heatmap.last().map(|d| d.date.as_str()),
+        Some("2026-03-15")
+    );
+
+    let custom = query_stats_report_in_tz(
+        &db_path,
+        StatsRange::Custom {
+            start: jiff::civil::date(2025, 12, 1),
+            end: jiff::civil::date(2025, 12, 31),
+        },
+        &now,
+    )
+    .expect("query custom dec");
+    assert_eq!(custom.usage.turns, 2);
+    assert_eq!(custom.usage.input_tokens, 350);
+
+    let quarter = query_stats_report_in_tz(&db_path, StatsRange::Quarter, &now).expect("query 90d");
+    assert_eq!(quarter.usage.turns, 4);
+
+    for invalid_range in [
+        StatsRange::CalendarMonth {
+            year: 9999,
+            month: 12,
+        },
+        StatsRange::CalendarMonth {
+            year: 2026,
+            month: 13,
+        },
+        StatsRange::CalendarYear { year: 9999 },
+        StatsRange::Custom {
+            start: jiff::civil::date(2026, 3, 15),
+            end: jiff::civil::date(2026, 3, 1),
+        },
+    ] {
+        let empty = query_stats_report_in_tz(&db_path, invalid_range, &now)
+            .expect("unrepresentable range returns empty");
+        assert_eq!(
+            empty.usage.turns, 0,
+            "range {invalid_range:?} must be empty"
+        );
+    }
+}
+
+#[test]
+fn query_stats_report_in_tz_aggregates_providers_projects_subagents_and_rhythm() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("breakdowns.db");
+    let tz = jiff::tz::TimeZone::UTC;
+    seed_breakdown_store(&db_path, &tz);
+
+    let now = jiff::civil::date(2026, 3, 10)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("now");
+    let report = query_stats_report_in_tz(&db_path, StatsRange::All, &now).expect("query all");
+
+    assert_eq!(report.usage.active_duration_ms, 5_500);
+    assert_eq!(report.by_provider.len(), 2);
+    assert_eq!(report.by_provider[0].provider, "provider-a");
+    assert_eq!(report.by_provider[0].total_tokens(), 3_500);
+    assert_eq!(report.by_provider[1].provider, "provider-b");
+    assert_eq!(report.by_provider[1].total_tokens(), 1_000);
+
+    assert_eq!(report.by_project.len(), 2);
+    assert_eq!(
+        report.by_project[0].project_root.as_deref(),
+        Some("/workspace/repo-a")
+    );
+    assert_eq!(report.by_project[0].turns, 2);
+    assert_eq!(report.by_project[0].sessions, 1);
+    assert_eq!(report.by_project[0].active_duration_ms, 4_500);
+    assert_eq!(report.by_project[1].project_root, None);
+    assert_eq!(report.by_project[1].turns, 1);
+    assert_eq!(report.by_project[1].total_tokens(), 400);
+
+    let sub = &report.subagents;
+    assert_eq!(sub.main.turns + sub.subagent.turns, report.usage.turns);
+    assert_eq!(
+        sub.main.total_tokens() + sub.subagent.total_tokens(),
+        report.usage.total_tokens()
+    );
+    assert_eq!(
+        sub.main.active_duration_ms + sub.subagent.active_duration_ms,
+        report.usage.active_duration_ms
+    );
+    assert_eq!(sub.by_profile.len(), 2);
+    assert_eq!(sub.by_profile[0].agent_profile.as_deref(), Some("reviewer"));
+    assert_eq!(sub.by_profile[1].agent_profile, None);
+    let profile_turns: u64 = sub.by_profile.iter().map(|p| p.turns).sum();
+    let profile_tokens: u64 = sub
+        .by_profile
+        .iter()
+        .map(super::AgentProfileUsageSummary::total_tokens)
+        .sum();
+    assert_eq!(profile_turns, sub.subagent.turns);
+    assert_eq!(profile_tokens, sub.subagent.total_tokens());
+
+    assert_eq!(report.activity_rhythm.by_hour.len(), 24);
+    assert_eq!(report.activity_rhythm.by_weekday.len(), 7);
+    assert_eq!(report.activity_rhythm.peak_hour, Some(14));
+    assert_eq!(report.activity_rhythm.peak_weekday, Some(2));
+    assert_eq!(report.activity_rhythm.by_hour[14].turns, 2);
+    assert_eq!(report.activity_rhythm.by_hour[14].tokens, 4_100);
+    assert_eq!(report.activity_rhythm.by_hour[9].turns, 1);
+    assert_eq!(report.activity_rhythm.by_weekday[2].turns, 2);
+    assert_eq!(report.activity_rhythm.by_weekday[3].turns, 1);
+}
+
+#[test]
+fn query_stats_report_in_tz_buckets_non_utc_normalizes_empty_strings_and_breaks_rhythm_ties() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("tz-ties.db");
+    let store = StatsStore::open(&db_path).expect("open store");
+    let tz_plus8 = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+
+    // 2026-03-04T17:30:00Z is 2026-03-05 01:30 +08:00 (Thursday, weekday index 3).
+    let utc_event = jiff::civil::date(2026, 3, 4)
+        .at(17, 30, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .expect("utc dt")
+        .timestamp()
+        .as_millisecond();
+    // 2026-03-05 02:00 +08:00 (same tokens across 2 turns -> higher turns wins over 01:00).
+    let tie_winner = jiff::civil::date(2026, 3, 5)
+        .at(2, 0, 0, 0)
+        .to_zoned_datetime(tz_plus8.clone())
+        .expect("local 02:00")
+        .timestamp()
+        .as_millisecond();
+    // 2026-03-05 03:00 +08:00 (same tokens and 2 turns -> earlier hour 02:00 wins).
+    let tie_later = jiff::civil::date(2026, 3, 5)
+        .at(3, 0, 0, 0)
+        .to_zoned_datetime(tz_plus8.clone())
+        .expect("local 03:00")
+        .timestamp()
+        .as_millisecond();
+
+    let make = |ts_ms: i64, tokens: u64, root: Option<&str>, profile: Option<&str>| UsageEvent {
+        ts_ms,
+        session_id: Some("s1".to_owned()),
+        provider: "test-provider".to_owned(),
+        model: "test-model".to_owned(),
+        input_tokens: tokens,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_micros: None,
+        duration_ms: Some(100),
+        ttft_ms: None,
+        is_error: false,
+        project_root: root.map(str::to_owned),
+        is_subagent: true,
+        agent_profile: profile.map(str::to_owned),
+    };
+
+    for ev in [
+        make(utc_event, 200, Some(""), Some("")),
+        make(tie_winner, 100, None, None),
+        make(tie_winner + 1_000, 100, Some(""), Some("")),
+        make(tie_later, 100, None, None),
+        make(tie_later + 1_000, 100, None, None),
+    ] {
+        _ = store.record_usage(&ev).expect("record");
+    }
+
+    let now = jiff::civil::date(2026, 3, 10)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz_plus8)
+        .expect("now");
+    let report = query_stats_report_in_tz(&db_path, StatsRange::All, &now).expect("query");
+
+    assert_eq!(report.daily_trends.len(), 1);
+    assert_eq!(report.daily_trends[0].date, "2026-03-05");
+    assert_eq!(report.activity_rhythm.by_hour[1].tokens, 200);
+    assert_eq!(report.activity_rhythm.by_hour[1].turns, 1);
+    assert_eq!(report.activity_rhythm.peak_hour, Some(2));
+    assert_eq!(report.activity_rhythm.peak_weekday, Some(3));
+
+    assert_eq!(report.by_project.len(), 1);
+    assert_eq!(report.by_project[0].project_root, None);
+    assert_eq!(report.by_project[0].turns, 5);
+    assert_eq!(report.subagents.by_profile.len(), 1);
+    assert_eq!(report.subagents.by_profile[0].agent_profile, None);
+    assert_eq!(report.subagents.by_profile[0].turns, 5);
+}
+
 fn seed_legacy_v1_db(db_path: &Path, now_ms: i64) {
     let conn = rusqlite::Connection::open(db_path).expect("open legacy sqlite");
     conn.execute_batch(indoc! {"
@@ -1099,13 +1379,8 @@ fn seed_windowed_summary_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
     (dir, db_path)
 }
 
-#[test]
-fn query_stats_report_in_tz_enforces_exact_calendar_bounds_and_heatmap_anchor() {
-    let dir = TempDir::new().expect("tempdir");
-    let db_path = dir.path().join("calendar.db");
-    let store = StatsStore::open(&db_path).expect("open store");
-    let tz = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
-
+fn seed_calendar_store(db_path: &Path, tz: &jiff::tz::TimeZone) {
+    let store = StatsStore::open(db_path).expect("open store");
     let ms = |y: i16, m: i8, d: i8, h: i8, min: i8, s: i8| {
         jiff::civil::date(y, m, d)
             .at(h, min, s, 0)
@@ -1117,11 +1392,6 @@ fn query_stats_report_in_tz_enforces_exact_calendar_bounds_and_heatmap_anchor() 
 
     let dec_start = ms(2025, 12, 1, 0, 0, 0);
     let jan_start = ms(2026, 1, 1, 0, 0, 0);
-    let now = jiff::civil::date(2026, 3, 15)
-        .at(12, 0, 0, 0)
-        .to_zoned_datetime(tz.clone())
-        .expect("now");
-
     let make = |ts_ms: i64, input_tokens: u64| UsageEvent {
         ts_ms,
         session_id: Some("s1".to_owned()),
@@ -1141,146 +1411,29 @@ fn query_stats_report_in_tz_enforces_exact_calendar_bounds_and_heatmap_anchor() 
         agent_profile: None,
     };
 
-    // 1ms before Dec 1 and exact Jan 1 midnight must be excluded from 2025-12.
-    _ = store
-        .record_usage(&make(dec_start - 1, 9_999))
-        .expect("nov");
-    _ = store
-        .record_usage(&make(dec_start, 100))
-        .expect("dec start");
-    _ = store
-        .record_usage(&make(jan_start - 1, 250))
-        .expect("dec end");
-    _ = store.record_usage(&make(jan_start, 8_888)).expect("jan");
-    // Recent streak on today (2026-03-15) and yesterday (2026-03-14) for all-time streak check.
-    _ = store
-        .record_usage(&make(ms(2026, 3, 14, 10, 0, 0), 500))
-        .expect("yesterday");
-    _ = store
-        .record_usage(&make(ms(2026, 3, 15, 10, 0, 0), 600))
-        .expect("today");
+    for ev in [
+        make(dec_start - 1, 9_999),
+        make(dec_start, 100),
+        make(jan_start - 1, 250),
+        make(jan_start, 8_888),
+        make(ms(2026, 3, 14, 10, 0, 0), 500),
+        make(ms(2026, 3, 15, 10, 0, 0), 600),
+    ] {
+        _ = store.record_usage(&ev).expect("record usage");
+    }
 
-    let dec_report = query_stats_report_in_tz(
-        &db_path,
-        StatsRange::CalendarMonth {
-            year: 2025,
-            month: 12,
-        },
-        &now,
-    )
-    .expect("query 2025-12");
-    assert_eq!(dec_report.usage.turns, 2);
-    assert_eq!(dec_report.usage.input_tokens, 350);
-    assert_eq!(dec_report.usage.active_duration_ms, 4_000);
-    assert_eq!(
-        dec_report.peak_day,
-        Some(("2025-12-31".to_owned(), 250)),
-        "peak_day must be scoped to [start_ms, end_ms)"
-    );
-    assert_eq!(
-        dec_report.heatmap.last().map(|d| d.date.as_str()),
-        Some("2025-12-31"),
-        "heatmap must anchor on min(today, range_end_inclusive)"
-    );
-    assert_eq!(
-        dec_report.current_streak_days, 2,
-        "current streak stays all-time"
-    );
-    assert!(dec_report.longest_streak_days >= 2);
-
-    // Empty calendar range returns zero turns and empty breakdowns.
-    let empty_report = query_stats_report_in_tz(
-        &db_path,
-        StatsRange::CalendarMonth {
-            year: 2024,
-            month: 2,
-        },
-        &now,
-    )
-    .expect("query empty 2024-02");
-    assert_eq!(empty_report.usage.turns, 0);
-    assert_eq!(empty_report.by_provider, []);
-    assert_eq!(empty_report.by_project, []);
-    assert_eq!(empty_report.activity_rhythm.by_hour.len(), 24);
-    assert_eq!(empty_report.activity_rhythm.by_weekday.len(), 7);
-    assert_eq!(empty_report.activity_rhythm.peak_hour, None);
-    assert_eq!(empty_report.activity_rhythm.peak_weekday, None);
-    assert_eq!(
-        empty_report.heatmap.last().map(|d| d.date.as_str()),
-        Some("2024-02-29"),
-        "leap-year February anchors on Feb 29"
-    );
-}
-
-#[test]
-fn query_stats_report_in_tz_aggregates_providers_projects_subagents_and_rhythm() {
-    let dir = TempDir::new().expect("tempdir");
-    let db_path = dir.path().join("breakdowns.db");
-    let tz = jiff::tz::TimeZone::UTC;
-    seed_breakdown_store(&db_path, &tz);
-
-    let now = jiff::civil::date(2026, 3, 10)
-        .at(12, 0, 0, 0)
-        .to_zoned_datetime(tz)
-        .expect("now");
-    let report = query_stats_report_in_tz(&db_path, StatsRange::All, &now).expect("query all");
-
-    // Active duration sums all positive durations.
-    assert_eq!(report.usage.active_duration_ms, 5_500);
-
-    // Providers ordered by tokens descending.
-    assert_eq!(report.by_provider.len(), 2);
-    assert_eq!(report.by_provider[0].provider, "provider-a");
-    assert_eq!(report.by_provider[0].total_tokens(), 3_500);
-    assert_eq!(report.by_provider[1].provider, "provider-b");
-    assert_eq!(report.by_provider[1].total_tokens(), 1_000);
-
-    // Projects preserve NULL bucket.
-    assert_eq!(report.by_project.len(), 2);
-    assert_eq!(
-        report.by_project[0].project_root.as_deref(),
-        Some("/workspace/repo-a")
-    );
-    assert_eq!(report.by_project[0].turns, 2);
-    assert_eq!(report.by_project[0].sessions, 1);
-    assert_eq!(report.by_project[0].active_duration_ms, 4_500);
-    assert_eq!(report.by_project[1].project_root, None);
-    assert_eq!(report.by_project[1].turns, 1);
-    assert_eq!(report.by_project[1].total_tokens(), 400);
-
-    // Disjoint subagent invariants: main + subagent == usage, sum(by_profile) == subagent.
-    let sub = &report.subagents;
-    assert_eq!(sub.main.turns + sub.subagent.turns, report.usage.turns);
-    assert_eq!(
-        sub.main.total_tokens() + sub.subagent.total_tokens(),
-        report.usage.total_tokens()
-    );
-    assert_eq!(
-        sub.main.active_duration_ms + sub.subagent.active_duration_ms,
-        report.usage.active_duration_ms
-    );
-    assert_eq!(sub.by_profile.len(), 2);
-    assert_eq!(sub.by_profile[0].agent_profile.as_deref(), Some("reviewer"));
-    assert_eq!(sub.by_profile[1].agent_profile, None);
-    let profile_turns: u64 = sub.by_profile.iter().map(|p| p.turns).sum();
-    let profile_tokens: u64 = sub
-        .by_profile
-        .iter()
-        .map(super::AgentProfileUsageSummary::total_tokens)
-        .sum();
-    assert_eq!(profile_turns, sub.subagent.turns);
-    assert_eq!(profile_tokens, sub.subagent.total_tokens());
-
-    // Activity rhythm: 24 hours + 7 weekdays, peak hour 14, peak weekday Wednesday (2).
-    assert_eq!(report.activity_rhythm.by_hour.len(), 24);
-    assert_eq!(report.activity_rhythm.by_weekday.len(), 7);
-    assert_eq!(report.activity_rhythm.peak_hour, Some(14));
-    assert_eq!(report.activity_rhythm.peak_weekday, Some(2));
-    assert_eq!(report.activity_rhythm.by_hour[14].turns, 2);
-    assert_eq!(report.activity_rhythm.by_hour[14].tokens, 4_100);
-    assert_eq!(report.activity_rhythm.by_hour[9].turns, 1);
-    assert_eq!(report.activity_rhythm.by_weekday[2].turns, 2);
-    assert_eq!(report.activity_rhythm.by_weekday[3].turns, 1);
+    for (ts_ms, tool_name) in [(dec_start, "read"), (jan_start, "bash")] {
+        _ = store
+            .record_tool_event(&ToolEvent {
+                ts_ms,
+                session_id: Some("s1".to_owned()),
+                tool_name: tool_name.to_owned(),
+                is_error: false,
+                duration_ms: Some(20),
+                output_bytes: Some(512),
+            })
+            .expect("record tool");
+    }
 }
 
 fn seed_breakdown_store(db_path: &Path, tz: &jiff::tz::TimeZone) {

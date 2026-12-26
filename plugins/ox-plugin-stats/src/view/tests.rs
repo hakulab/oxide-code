@@ -86,27 +86,41 @@ fn build_stats_view_emits_seven_tabs_and_five_timeframe_filters() {
     assert!(overview.contains("Sessions"));
     assert!(overview.contains("Highlights"));
     assert!(overview.contains("Active time"));
+    assert!(overview.contains("22.2s"));
     assert!(overview.contains("Peak hour"));
+    assert!(overview.contains("14:00-15:00 (Wed)"));
     assert!(overview.contains("Top Models"));
 
     let providers = tab_plain(&view, 2);
     assert!(providers.contains("Token Share by Provider"));
     assert!(providers.contains("Provider Breakdown"));
     assert!(providers.contains("test-provider"));
+    assert!(providers.contains("100.0%"));
+    assert!(providers.contains("$1.2500"));
+    assert!(providers.contains("Total"));
 
     let projects = tab_plain(&view, 3);
     assert!(projects.contains("Token Share by Project"));
     assert!(projects.contains("Project Breakdown"));
     assert!(projects.contains("work/api"));
+    assert!(projects.contains("50.0%"));
+    assert!(projects.contains("11.1s"));
     assert!(projects.contains("personal/api"));
+    assert!(projects.contains("33.3%"));
     assert!(projects.contains("(unattributed)"));
+    assert!(projects.contains("240.0K"));
 
     let subagents = tab_plain(&view, 4);
     assert!(subagents.contains("Main vs Subagents"));
     assert!(subagents.contains("Main"));
+    assert!(subagents.contains("66.7%"));
+    assert!(subagents.contains("14.8s"));
     assert!(subagents.contains("Subagents"));
+    assert!(subagents.contains("33.3%"));
+    assert!(subagents.contains("7.4s"));
     assert!(subagents.contains("Subagent Profiles"));
     assert!(subagents.contains("reviewer"));
+    assert!(subagents.contains("$0.4000"));
 
     let context = tab_plain(&view, 6);
     assert!(context.contains("Context Window"));
@@ -150,6 +164,44 @@ fn build_stats_view_appends_dynamic_calendar_filter_pill_within_caps() {
     assert_eq!(last.id, "2026-03");
     assert_eq!(last.label, "March 2026");
     assert_eq!(last.args, "2026-03");
+}
+
+#[test]
+fn subagents_tab_handles_main_only_turns_and_unnamed_profiles() {
+    let mut main_only = sample_report();
+    main_only.subagents = SubagentSummary {
+        main: SubagentBucket {
+            turns: 12,
+            error_turns: 1,
+            input_tokens: 120_000,
+            output_tokens: 30_000,
+            cache_read_tokens: 80_000,
+            cache_write_tokens: 10_000,
+            active_duration_ms: 22_200,
+            cost_micros: Some(1_250_000),
+            priced_turns: 12,
+        },
+        subagent: SubagentBucket::default(),
+        by_profile: Vec::new(),
+    };
+    let main_view = build_stats_view(
+        StatsRange::Month,
+        &main_only,
+        None,
+        &RenderContext::default(),
+    );
+    let main_tab = tab_plain(&main_view, 4);
+    assert!(main_tab.contains("Main vs Subagents"));
+    assert!(main_tab.contains("No subagent turns recorded for Last 30 Days."));
+    assert!(!main_tab.contains("Subagent Profiles"));
+
+    let mut unnamed = sample_report();
+    unnamed.subagents.by_profile[0].agent_profile = None;
+    let unnamed_view =
+        build_stats_view(StatsRange::Month, &unnamed, None, &RenderContext::default());
+    let unnamed_tab = tab_plain(&unnamed_view, 4);
+    assert!(unnamed_tab.contains("Subagent Profiles"));
+    assert!(unnamed_tab.contains("(unnamed)"));
 }
 
 #[test]

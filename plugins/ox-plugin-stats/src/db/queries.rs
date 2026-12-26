@@ -1,5 +1,6 @@
 //! Read-only SQLite usage and tool aggregation queries for `/stats`.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -8,18 +9,24 @@ use jiff::civil::{Date, date};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ZonedDateTime};
 use ox_protocol::plugin::{StatsSummaryParams, StatsSummaryResult, StatsWindow};
-use rusqlite::{Connection, OpenFlags, ToSql, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, ToSql, TransactionBehavior, params, params_from_iter};
 
 use super::{
     ActivityRhythm, AgentProfileUsageSummary, BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, DailyActivity,
     DailyTrendPoint, HEATMAP_DAYS, HourlyActivity, MS_PER_DAY, ModelUsageSummary,
     ProjectUsageSummary, ProviderUsageSummary, StatsDbError, StatsRange, StatsReport,
-    SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity,
+    SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity, sum_tokens,
 };
 
 const EPOCH_DATE: Date = date(1970, 1, 1);
 
-type DailyActivityQuery = (Vec<DailyActivity>, u64, u64, Option<(String, u64)>);
+type DailyActivityQuery = (
+    Vec<DailyActivity>,
+    u64,
+    u64,
+    Option<(String, u64)>,
+    ActivityRhythm,
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct QueryBounds {
@@ -28,6 +35,11 @@ struct QueryBounds {
 }
 
 impl QueryBounds {
+    const EMPTY: Self = Self {
+        start_ms: Some(i64::MAX),
+        end_ms: Some(i64::MIN),
+    };
+
     fn contains(self, ts_ms: i64) -> bool {
         self.start_ms.is_none_or(|start| ts_ms >= start)
             && self.end_ms.is_none_or(|end| ts_ms < end)
@@ -66,36 +78,37 @@ pub fn query_stats_report_in_tz(
     range: StatsRange,
     now: &ZonedDateTime,
 ) -> Result<StatsReport, StatsDbError> {
-    let Some((conn, schema_version)) = open_readonly_db(db_path)? else {
+    let Some((mut conn, schema_version)) = open_readonly_db(db_path)? else {
         return Ok(StatsReport::default());
     };
 
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
     let bounds = resolve_query_bounds(range, now);
-    let usage = query_usage_summary(&conn, bounds)?;
+    let usage = query_usage_summary(&tx, bounds)?;
     let favorite_model = usage
         .by_model
         .first()
         .map(|m| (m.model.clone(), m.share_pct));
     let by_provider = if usage.turns > 0 {
-        query_provider_summaries(&conn, bounds, usage.total_tokens(), usage.turns)?
+        query_provider_summaries(&tx, bounds, usage.total_tokens(), usage.turns)?
     } else {
         Vec::new()
     };
     let by_project = if usage.turns > 0 {
-        query_project_summaries(&conn, schema_version, bounds, &usage)?
+        query_project_summaries(&tx, schema_version, bounds, &usage)?
     } else {
         Vec::new()
     };
     let subagents = if usage.turns > 0 {
-        query_subagent_summary(&conn, schema_version, bounds, &usage)?
+        query_subagent_summary(&tx, schema_version, bounds, &usage)?
     } else {
         SubagentSummary::default()
     };
-    let activity_rhythm = query_activity_rhythm(&conn, bounds, now.time_zone())?;
-    let (heatmap, current_streak_days, longest_streak_days, peak_day) =
-        query_daily_activity(&conn, bounds, range, now)?;
-    let daily_trends = query_daily_trends(&conn, bounds, now.time_zone())?;
-    let tools = query_tool_summary(&conn, bounds)?;
+    let (heatmap, current_streak_days, longest_streak_days, peak_day, activity_rhythm) =
+        query_daily_activity(&tx, bounds, range, now)?;
+    let daily_trends = query_daily_trends(&tx, bounds, now.time_zone())?;
+    let tools = query_tool_summary(&tx, bounds)?;
+    tx.finish()?;
 
     Ok(StatsReport {
         usage,
@@ -228,16 +241,22 @@ fn resolve_query_bounds(range: StatsRange, now: &ZonedDateTime) -> QueryBounds {
             end_ms: None,
         },
         StatsRange::CalendarMonth { year, month } => {
-            let start_ms = Date::new(year, month, 1)
-                .ok()
-                .and_then(|d| date_midnight_ms(d, tz));
             let next_month = if month == 12 {
                 Date::new(year.saturating_add(1), 1, 1).ok()
             } else {
-                Date::new(year, month + 1, 1).ok()
+                Date::new(year, month.saturating_add(1), 1).ok()
             };
+            let start_ms = Date::new(year, month, 1)
+                .ok()
+                .and_then(|d| date_midnight_ms(d, tz));
             let end_ms = next_month.and_then(|d| date_midnight_ms(d, tz));
-            QueryBounds { start_ms, end_ms }
+            match (start_ms, end_ms) {
+                (Some(s), Some(e)) => QueryBounds {
+                    start_ms: Some(s),
+                    end_ms: Some(e),
+                },
+                _ => QueryBounds::EMPTY,
+            }
         }
         StatsRange::CalendarYear { year } => {
             let start_ms = Date::new(year, 1, 1)
@@ -246,12 +265,27 @@ fn resolve_query_bounds(range: StatsRange, now: &ZonedDateTime) -> QueryBounds {
             let end_ms = Date::new(year.saturating_add(1), 1, 1)
                 .ok()
                 .and_then(|d| date_midnight_ms(d, tz));
-            QueryBounds { start_ms, end_ms }
+            match (start_ms, end_ms) {
+                (Some(s), Some(e)) => QueryBounds {
+                    start_ms: Some(s),
+                    end_ms: Some(e),
+                },
+                _ => QueryBounds::EMPTY,
+            }
         }
         StatsRange::Custom { start, end } => {
+            if start > end {
+                return QueryBounds::EMPTY;
+            }
             let start_ms = date_midnight_ms(start, tz);
             let end_ms = end.tomorrow().ok().and_then(|d| date_midnight_ms(d, tz));
-            QueryBounds { start_ms, end_ms }
+            match (start_ms, end_ms) {
+                (Some(s), Some(e)) => QueryBounds {
+                    start_ms: Some(s),
+                    end_ms: Some(e),
+                },
+                _ => QueryBounds::EMPTY,
+            }
         }
         StatsRange::All => QueryBounds {
             start_ms: None,
@@ -267,28 +301,6 @@ fn date_midnight_ms(date: Date, tz: &TimeZone) -> Option<i64> {
         .map(|z| z.timestamp().as_millisecond())
 }
 
-fn heatmap_anchor_epoch(range: StatsRange, today: Date) -> Option<i64> {
-    let today_epoch = date_to_epoch_day(today)?;
-    let range_end = match range {
-        StatsRange::CalendarMonth { year, month } => {
-            let first = Date::new(year, month, 1).ok()?;
-            Date::new(year, month, first.days_in_month()).ok()
-        }
-        StatsRange::CalendarYear { year } => Date::new(year, 12, 31).ok(),
-        StatsRange::Custom { end, .. } => Some(end),
-        StatsRange::Day
-        | StatsRange::Week
-        | StatsRange::Month
-        | StatsRange::Quarter
-        | StatsRange::All => None,
-    };
-
-    Some(match range_end.and_then(date_to_epoch_day) {
-        Some(end_epoch) => today_epoch.min(end_epoch),
-        None => today_epoch,
-    })
-}
-
 fn date_to_epoch_day(date: Date) -> Option<i64> {
     Some(i64::from(date.since(EPOCH_DATE).ok()?.get_days()))
 }
@@ -298,16 +310,9 @@ fn resolve_summary_window(window: StatsWindow, now: &ZonedDateTime) -> SummaryWi
     match window {
         StatsWindow::Today => {
             let today = now.date();
-            let tz = now.time_zone().clone();
-            let start_ms = today
-                .at(0, 0, 0, 0)
-                .to_zoned_datetime(tz.clone())
-                .map_or(now_ms, |z| z.timestamp().as_millisecond());
-            let next_day_ms = today
-                .tomorrow()
-                .and_then(|next_day| next_day.at(0, 0, 0, 0).to_zoned_datetime(tz))
-                .map(|z| z.timestamp().as_millisecond())
-                .ok();
+            let tz = now.time_zone();
+            let start_ms = date_midnight_ms(today, tz).unwrap_or(now_ms);
+            let next_day_ms = today.tomorrow().ok().and_then(|d| date_midnight_ms(d, tz));
             SummaryWindowBounds {
                 date: Some(today.to_string()),
                 start_ms: Some(start_ms),
@@ -392,7 +397,7 @@ pub(crate) fn compute_cache_hit_pct(
     }
 }
 
-fn compute_share_pct(
+pub(crate) fn compute_share_pct(
     part_tokens: u64,
     total_tokens: u64,
     part_turns: u64,
@@ -539,10 +544,12 @@ fn query_model_summaries(
         let avg_duration_ms: Option<f64> = row.get(11)?;
         let avg_ttft_ms: Option<f64> = row.get(12)?;
 
-        let model_tokens = input_tokens
-            .saturating_add(output_tokens)
-            .saturating_add(cache_read_tokens)
-            .saturating_add(cache_write_tokens);
+        let model_tokens = sum_tokens(
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+        );
         let share_pct = compute_share_pct(model_tokens, total_tokens, turns, total_turns);
 
         Ok(ModelUsageSummary {
@@ -567,11 +574,7 @@ fn query_model_summaries(
         })
     })?;
 
-    let mut models = Vec::new();
-    for row in rows {
-        models.push(row?);
-    }
-    Ok(models)
+    rows.collect()
 }
 
 fn query_provider_summaries(
@@ -619,10 +622,12 @@ fn query_provider_summaries(
         let provider_duration_ms = non_neg_u64(row.get(10)?);
         let avg_duration_ms: Option<f64> = row.get(11)?;
 
-        let provider_tokens = input_tokens
-            .saturating_add(output_tokens)
-            .saturating_add(cache_read_tokens)
-            .saturating_add(cache_write_tokens);
+        let provider_tokens = sum_tokens(
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+        );
         let share_pct = compute_share_pct(provider_tokens, total_tokens, turns, total_turns);
 
         Ok(ProviderUsageSummary {
@@ -646,11 +651,7 @@ fn query_provider_summaries(
         })
     })?;
 
-    let mut providers = Vec::new();
-    for row in rows {
-        providers.push(row?);
-    }
-    Ok(providers)
+    rows.collect()
 }
 
 fn query_project_summaries(
@@ -717,10 +718,12 @@ fn query_project_summaries(
         let cost_micros: Option<i64> = row.get(9)?;
         let priced_turns = non_neg_u64(row.get(10)?);
 
-        let project_tokens = input_tokens
-            .saturating_add(output_tokens)
-            .saturating_add(cache_read_tokens)
-            .saturating_add(cache_write_tokens);
+        let project_tokens = sum_tokens(
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+        );
         let share_pct = compute_share_pct(project_tokens, total_tokens, turns, total_turns);
 
         Ok(ProjectUsageSummary {
@@ -744,11 +747,7 @@ fn query_project_summaries(
         })
     })?;
 
-    let mut projects = Vec::new();
-    for row in rows {
-        projects.push(row?);
-    }
-    Ok(projects)
+    rows.collect()
 }
 
 fn query_subagent_summary(
@@ -873,10 +872,12 @@ fn query_subagent_profiles(
         let cost_micros: Option<i64> = row.get(8)?;
         let priced_turns = non_neg_u64(row.get(9)?);
 
-        let profile_tokens = input_tokens
-            .saturating_add(output_tokens)
-            .saturating_add(cache_read_tokens)
-            .saturating_add(cache_write_tokens);
+        let profile_tokens = sum_tokens(
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
+        );
         let share_pct = compute_share_pct(profile_tokens, subagent_tokens, turns, subagent_turns);
 
         Ok(AgentProfileUsageSummary {
@@ -899,90 +900,7 @@ fn query_subagent_profiles(
         })
     })?;
 
-    let mut profiles = Vec::new();
-    for row in profile_rows {
-        profiles.push(row?);
-    }
-    Ok(profiles)
-}
-
-fn query_activity_rhythm(
-    conn: &Connection,
-    bounds: QueryBounds,
-    tz: &TimeZone,
-) -> Result<ActivityRhythm, rusqlite::Error> {
-    let mut by_hour: Vec<HourlyActivity> = (0u8..24)
-        .map(|hour| HourlyActivity {
-            hour,
-            turns: 0,
-            tokens: 0,
-        })
-        .collect();
-    let mut by_weekday: Vec<WeekdayActivity> = (0u8..7)
-        .map(|weekday| WeekdayActivity {
-            weekday,
-            turns: 0,
-            tokens: 0,
-        })
-        .collect();
-
-    let mut stmt = conn.prepare(indoc! {"
-        SELECT
-            ts_ms,
-            input_tokens + output_tokens + cache_read_tokens + cache_write_tokens AS tokens
-        FROM usage_events
-        WHERE (?1 IS NULL OR ts_ms >= ?1) AND (?2 IS NULL OR ts_ms < ?2)
-    "})?;
-    let rows = stmt.query_map(params![bounds.start_ms, bounds.end_ms], |row| {
-        let ts_ms: i64 = row.get(0)?;
-        let tokens = non_neg_u64(row.get(1)?);
-        Ok((ts_ms, tokens))
-    })?;
-
-    for row in rows {
-        let (ts_ms, tokens) = row?;
-        let Ok(ts) = Timestamp::from_millisecond(ts_ms) else {
-            continue;
-        };
-        let local = ts.to_zoned_datetime(tz.clone());
-        let hour = usize::try_from(local.hour()).unwrap_or(0);
-        let weekday = usize::try_from(local.weekday().to_monday_zero_offset()).unwrap_or(0);
-        if let Some(bucket) = by_hour.get_mut(hour) {
-            bucket.turns = bucket.turns.saturating_add(1);
-            bucket.tokens = bucket.tokens.saturating_add(tokens);
-        }
-        if let Some(bucket) = by_weekday.get_mut(weekday) {
-            bucket.turns = bucket.turns.saturating_add(1);
-            bucket.tokens = bucket.tokens.saturating_add(tokens);
-        }
-    }
-
-    let peak_hour = by_hour
-        .iter()
-        .filter(|entry| entry.turns > 0)
-        .fold(None::<&HourlyActivity>, |best, entry| match best {
-            None => Some(entry),
-            Some(prev) if (entry.tokens, entry.turns) > (prev.tokens, prev.turns) => Some(entry),
-            Some(prev) => Some(prev),
-        })
-        .map(|entry| entry.hour);
-
-    let peak_weekday = by_weekday
-        .iter()
-        .filter(|entry| entry.turns > 0)
-        .fold(None::<&WeekdayActivity>, |best, entry| match best {
-            None => Some(entry),
-            Some(prev) if (entry.tokens, entry.turns) > (prev.tokens, prev.turns) => Some(entry),
-            Some(prev) => Some(prev),
-        })
-        .map(|entry| entry.weekday);
-
-    Ok(ActivityRhythm {
-        by_hour,
-        by_weekday,
-        peak_hour,
-        peak_weekday,
-    })
+    profile_rows.collect()
 }
 
 fn query_daily_activity(
@@ -1001,6 +919,21 @@ fn query_daily_activity(
 
     let mut tokens_by_day: HashMap<i64, u64> = HashMap::new();
     let mut range_by_day: BTreeMap<i64, (u64, u64)> = BTreeMap::new();
+    let mut by_hour: Vec<HourlyActivity> = (0u8..24)
+        .map(|hour| HourlyActivity {
+            hour,
+            turns: 0,
+            tokens: 0,
+        })
+        .collect();
+    let mut by_weekday: Vec<WeekdayActivity> = (0u8..7)
+        .map(|weekday| WeekdayActivity {
+            weekday,
+            turns: 0,
+            tokens: 0,
+        })
+        .collect();
+
     let rows = stmt.query_map([], |row| {
         let ts_ms: i64 = row.get(0)?;
         let tokens = non_neg_u64(row.get(1)?);
@@ -1012,8 +945,8 @@ fn query_daily_activity(
         let Ok(ts) = Timestamp::from_millisecond(ts_ms) else {
             continue;
         };
-        let local_date = ts.to_zoned_datetime(tz.clone()).date();
-        let Some(epoch_day) = date_to_epoch_day(local_date) else {
+        let local = ts.to_zoned_datetime(tz.clone());
+        let Some(epoch_day) = date_to_epoch_day(local.date()) else {
             continue;
         };
         let entry = tokens_by_day.entry(epoch_day).or_insert(0);
@@ -1023,6 +956,17 @@ fn query_daily_activity(
             let (range_tokens, range_events) = range_by_day.entry(epoch_day).or_insert((0, 0));
             *range_tokens = range_tokens.saturating_add(tokens);
             *range_events = range_events.saturating_add(1);
+
+            let hour = usize::try_from(local.hour()).unwrap_or(0);
+            let weekday = usize::try_from(local.weekday().to_monday_zero_offset()).unwrap_or(0);
+            if let Some(bucket) = by_hour.get_mut(hour) {
+                bucket.turns = bucket.turns.saturating_add(1);
+                bucket.tokens = bucket.tokens.saturating_add(tokens);
+            }
+            if let Some(bucket) = by_weekday.get_mut(weekday) {
+                bucket.turns = bucket.turns.saturating_add(1);
+                bucket.tokens = bucket.tokens.saturating_add(tokens);
+            }
         }
     }
 
@@ -1037,6 +981,23 @@ fn query_daily_activity(
         }
     }
 
+    let peak_hour = by_hour
+        .iter()
+        .filter(|e| e.turns > 0)
+        .max_by_key(|e| (e.tokens, e.turns, Reverse(e.hour)))
+        .map(|e| e.hour);
+    let peak_weekday = by_weekday
+        .iter()
+        .filter(|e| e.turns > 0)
+        .max_by_key(|e| (e.tokens, e.turns, Reverse(e.weekday)))
+        .map(|e| e.weekday);
+    let activity_rhythm = ActivityRhythm {
+        by_hour,
+        by_weekday,
+        peak_hour,
+        peak_weekday,
+    };
+
     let mut active_days: Vec<i64> = tokens_by_day
         .iter()
         .filter_map(|(&day, &tokens)| (tokens > 0).then_some(day))
@@ -1044,13 +1005,19 @@ fn query_daily_activity(
     active_days.sort_unstable();
 
     let Some(today_epoch) = date_to_epoch_day(now.date()) else {
-        return Ok((Vec::new(), 0, 0, peak_day));
+        return Ok((Vec::new(), 0, 0, peak_day, activity_rhythm));
     };
     let (current_streak, longest_streak) = compute_streaks(&active_days, today_epoch);
     let anchor_epoch = heatmap_anchor_epoch(range, now.date()).unwrap_or(today_epoch);
     let heatmap = build_heatmap(&tokens_by_day, anchor_epoch);
 
-    Ok((heatmap, current_streak, longest_streak, peak_day))
+    Ok((
+        heatmap,
+        current_streak,
+        longest_streak,
+        peak_day,
+        activity_rhythm,
+    ))
 }
 
 #[derive(Default)]
@@ -1318,6 +1285,28 @@ pub(super) fn compute_streaks(sorted_active_days: &[i64], today_epoch: i64) -> (
     }
 
     (current, longest)
+}
+
+fn heatmap_anchor_epoch(range: StatsRange, today: Date) -> Option<i64> {
+    let today_epoch = date_to_epoch_day(today)?;
+    let range_end = match range {
+        StatsRange::CalendarMonth { year, month } => {
+            let first = Date::new(year, month, 1).ok()?;
+            Date::new(year, month, first.days_in_month()).ok()
+        }
+        StatsRange::CalendarYear { year } => Date::new(year, 12, 31).ok(),
+        StatsRange::Custom { end, .. } => Some(end),
+        StatsRange::Day
+        | StatsRange::Week
+        | StatsRange::Month
+        | StatsRange::Quarter
+        | StatsRange::All => None,
+    };
+
+    Some(match range_end.and_then(date_to_epoch_day) {
+        Some(end_epoch) => today_epoch.min(end_epoch),
+        None => today_epoch,
+    })
 }
 
 fn build_heatmap(tokens_by_day: &HashMap<i64, u64>, end_epoch: i64) -> Vec<DailyActivity> {

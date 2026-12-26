@@ -78,21 +78,13 @@ pub(crate) fn format_duration_ms(ms: f64) -> String {
 }
 
 pub(crate) fn format_active_duration_ms(ms: u64) -> String {
-    if ms >= 3_600_000 {
-        let total_mins = ms.saturating_add(30_000) / 60_000;
-        let hours = total_mins / 60;
-        let mins = total_mins % 60;
-        format!("{hours}h {mins}m")
-    } else if ms >= 60_000 {
+    if ms >= 60_000 {
         let total_secs = ms.saturating_add(500) / 1_000;
         if total_secs >= 3_600 {
-            let hours = total_secs / 3_600;
-            let mins = (total_secs % 3_600) / 60;
-            format!("{hours}h {mins}m")
+            let total_mins = ms.saturating_add(30_000) / 60_000;
+            format!("{}h {}m", total_mins / 60, total_mins % 60)
         } else {
-            let mins = total_secs / 60;
-            let secs = total_secs % 60;
-            format!("{mins}m {secs}s")
+            format!("{}m {}s", total_secs / 60, total_secs % 60)
         }
     } else if ms >= 1_000 {
         format!("{:.1}s", u64_to_f64(ms) / 1_000.0)
@@ -284,6 +276,18 @@ mod tests {
     }
 
     #[test]
+    fn format_tokens_scales_units() {
+        for (tokens, expected) in [
+            (850, "850"),
+            (42_500, "42.5K"),
+            (1_250_000, "1.25M"),
+            (2_500_000_000, "2.50B"),
+        ] {
+            assert_eq!(format_tokens(tokens), expected, "tokens={tokens}");
+        }
+    }
+
+    #[test]
     fn format_cost_usd_rounds_half_up_without_negative_zero() {
         for (micros, expected) in [
             (0, "$0.0000"),
@@ -302,18 +306,6 @@ mod tests {
     }
 
     #[test]
-    fn format_tokens_scales_units() {
-        for (tokens, expected) in [
-            (850, "850"),
-            (42_500, "42.5K"),
-            (1_250_000, "1.25M"),
-            (2_500_000_000, "2.50B"),
-        ] {
-            assert_eq!(format_tokens(tokens), expected, "tokens={tokens}");
-        }
-    }
-
-    #[test]
     fn format_duration_ms_scales_units() {
         for (ms, expected) in [
             (420.0, "420ms"),
@@ -323,6 +315,58 @@ mod tests {
         ] {
             assert_eq!(format_duration_ms(ms), expected, "ms={ms}");
         }
+    }
+
+    #[test]
+    fn format_active_duration_hour_and_weekday_helpers() {
+        for (ms, expected) in [
+            (0, "0ms"),
+            (450, "450ms"),
+            (1_500, "1.5s"),
+            (65_000, "1m 5s"),
+            (3_599_600, "1h 0m"),
+            (3_600_000, "1h 0m"),
+            (5_400_000, "1h 30m"),
+        ] {
+            assert_eq!(format_active_duration_ms(ms), expected, "ms={ms}");
+        }
+
+        assert_eq!(format_hour_range(0), "00:00-01:00");
+        assert_eq!(format_hour_range(14), "14:00-15:00");
+        assert_eq!(format_hour_range(23), "23:00-00:00");
+
+        assert_eq!(format_weekday(0), "Mon");
+        assert_eq!(format_weekday(4), "Fri");
+        assert_eq!(format_weekday(6), "Sun");
+        assert_eq!(format_weekday(9), "Unknown");
+    }
+
+    #[test]
+    fn shorten_project_labels_disambiguates_collisions_and_handles_none() {
+        let labels = shorten_project_labels(&[
+            Some("/Users/dev/work/api"),
+            Some("/Users/dev/personal/api"),
+            Some("/Users/dev/work/web"),
+            None,
+        ]);
+        assert_eq!(
+            labels,
+            vec!["work/api", "personal/api", "web", "(unattributed)"]
+        );
+
+        let shallow_vs_nested = shorten_project_labels(&[Some("/app"), Some("/work/app")]);
+        assert_eq!(shallow_vs_nested, vec!["app", "work/app"]);
+
+        let deeper = shorten_project_labels(&[
+            Some("/a/shared/app"),
+            Some("/b/shared/app"),
+            Some("/"),
+            Some(""),
+        ]);
+        assert_eq!(
+            deeper,
+            vec!["a/shared/app", "b/shared/app", "/", "(unattributed)"]
+        );
     }
 
     #[test]
@@ -384,54 +428,5 @@ mod tests {
             "1970-01-01 00:00:00 UTC"
         );
         assert_eq!(format_filename_timestamp(i64::MAX), "19700101-000000");
-    }
-
-    #[test]
-    fn format_active_duration_hour_and_weekday_helpers() {
-        for (ms, expected) in [
-            (0, "0ms"),
-            (450, "450ms"),
-            (1_500, "1.5s"),
-            (65_000, "1m 5s"),
-            (3_599_600, "1h 0m"),
-            (3_600_000, "1h 0m"),
-            (5_400_000, "1h 30m"),
-        ] {
-            assert_eq!(format_active_duration_ms(ms), expected, "ms={ms}");
-        }
-
-        assert_eq!(format_hour_range(0), "00:00-01:00");
-        assert_eq!(format_hour_range(14), "14:00-15:00");
-        assert_eq!(format_hour_range(23), "23:00-00:00");
-
-        assert_eq!(format_weekday(0), "Mon");
-        assert_eq!(format_weekday(4), "Fri");
-        assert_eq!(format_weekday(6), "Sun");
-        assert_eq!(format_weekday(9), "Unknown");
-    }
-
-    #[test]
-    fn shorten_project_labels_disambiguates_collisions_and_handles_none() {
-        let labels = shorten_project_labels(&[
-            Some("/Users/dev/work/api"),
-            Some("/Users/dev/personal/api"),
-            Some("/Users/dev/work/web"),
-            None,
-        ]);
-        assert_eq!(
-            labels,
-            vec!["work/api", "personal/api", "web", "(unattributed)"]
-        );
-
-        let deeper = shorten_project_labels(&[
-            Some("/a/shared/app"),
-            Some("/b/shared/app"),
-            Some("/"),
-            Some(""),
-        ]);
-        assert_eq!(
-            deeper,
-            vec!["a/shared/app", "b/shared/app", "/", "(unattributed)"]
-        );
     }
 }

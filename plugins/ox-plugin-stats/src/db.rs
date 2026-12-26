@@ -13,7 +13,7 @@ use ox_sys::{fs as ox_fs, xdg};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
-pub(crate) use self::queries::{compute_cache_hit_pct, u64_to_f64};
+pub(crate) use self::queries::{compute_cache_hit_pct, compute_share_pct, u64_to_f64};
 pub use self::queries::{query_stats_report, query_stats_report_in_tz, query_stats_summary};
 use crate::resolve_override_path;
 
@@ -316,14 +316,14 @@ pub enum StatsRange {
     Quarter,
     /// Specific local calendar month (`YYYY-MM`).
     CalendarMonth {
-        /// Four-digit calendar year (`1970..=9999`).
+        /// Four-digit calendar year (`1970..=9998`).
         year: i16,
         /// Month of year (`1..=12`).
         month: i8,
     },
     /// Specific local calendar year (`YYYY`).
     CalendarYear {
-        /// Four-digit calendar year (`1970..=9999`).
+        /// Four-digit calendar year (`1970..=9998`).
         year: i16,
     },
     /// Inclusive local calendar date range (`YYYY-MM-DD..YYYY-MM-DD`).
@@ -371,10 +371,10 @@ impl StatsRange {
         if trimmed.len() == 4 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
             let year: i16 = trimmed
                 .parse()
-                .map_err(|_| format!("invalid year {trimmed:?}: expected YYYY in 1970..=9999"))?;
-            if !(1970..=9999).contains(&year) {
+                .map_err(|_| format!("invalid year {trimmed:?}: expected YYYY in 1970..=9998"))?;
+            if !(1970..=9998).contains(&year) {
                 return Err(format!(
-                    "invalid year {trimmed:?}: expected a year between 1970 and 9999"
+                    "invalid year {trimmed:?}: expected a year between 1970 and 9998"
                 ));
             }
             return Ok(Self::CalendarYear { year });
@@ -389,12 +389,12 @@ impl StatsRange {
         {
             let year: i16 = year_raw.parse().map_err(|_| {
                 format!(
-                    "invalid calendar month {trimmed:?}: expected YYYY-MM with year 1970..=9999"
+                    "invalid calendar month {trimmed:?}: expected YYYY-MM with year 1970..=9998"
                 )
             })?;
-            if !(1970..=9999).contains(&year) {
+            if !(1970..=9998).contains(&year) {
                 return Err(format!(
-                    "invalid calendar month {trimmed:?}: year must be between 1970 and 9999"
+                    "invalid calendar month {trimmed:?}: year must be between 1970 and 9998"
                 ));
             }
             let month: i8 = month_raw.parse().map_err(|_| {
@@ -471,8 +471,8 @@ fn parse_calendar_date(raw: &str) -> Result<jiff::civil::Date, String> {
     let year: i16 = raw[..4]
         .parse()
         .map_err(|_| format!("{raw:?} has an invalid year"))?;
-    if !(1970..=9999).contains(&year) {
-        return Err(format!("{raw:?} year must be between 1970 and 9999"));
+    if !(1970..=9998).contains(&year) {
+        return Err(format!("{raw:?} year must be between 1970 and 9998"));
     }
     let month: i8 = raw[5..7]
         .parse()
@@ -557,10 +557,12 @@ pub struct ModelUsageSummary {
 impl ModelUsageSummary {
     /// Returns total tokens across input, output, cache read, and cache write buckets.
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.cache_write_tokens)
+        sum_tokens(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
     }
 
     /// Returns whether recorded costs cover none, part, or all of this model's turns.
@@ -607,16 +609,30 @@ pub struct UsageSummary {
 impl UsageSummary {
     /// Returns total tokens across input, output, cache read, and cache write buckets.
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.cache_write_tokens)
+        sum_tokens(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
     }
 
     /// Returns whether recorded costs cover none, part, or all of the window's turns.
     pub fn cost_coverage(&self) -> CostCoverage {
         resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
     }
+}
+
+pub(crate) fn sum_tokens(
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+) -> u64 {
+    input_tokens
+        .saturating_add(output_tokens)
+        .saturating_add(cache_read_tokens)
+        .saturating_add(cache_write_tokens)
 }
 
 fn resolve_cost_coverage(
@@ -683,10 +699,12 @@ pub struct DailyTrendPoint {
 impl DailyTrendPoint {
     /// Returns total tokens across input, output, cache read, and cache write buckets.
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.cache_write_tokens)
+        sum_tokens(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
     }
 }
 
@@ -749,10 +767,12 @@ pub struct ProviderUsageSummary {
 impl ProviderUsageSummary {
     /// Returns total tokens across input, output, cache read, and cache write buckets.
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.cache_write_tokens)
+        sum_tokens(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
     }
 
     /// Returns whether recorded costs cover none, part, or all of this provider's turns.
@@ -795,10 +815,12 @@ pub struct ProjectUsageSummary {
 impl ProjectUsageSummary {
     /// Returns total tokens across input, output, cache read, and cache write buckets.
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.cache_write_tokens)
+        sum_tokens(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
     }
 
     /// Returns whether recorded costs cover none, part, or all of this project's turns.
@@ -816,7 +838,8 @@ pub struct AgentProfileUsageSummary {
     pub turns: u64,
     /// Number of recorded turns that ended in an error.
     pub error_turns: u64,
-    /// Share of total subagent tokens (or turns when tokens are zero) as a percentage (`0.0..=100.0`).
+    /// Share of total subagent tokens (or turns when tokens are zero) as a percentage
+    /// (`0.0..=100.0`).
     pub share_pct: f64,
     /// Total input tokens consumed.
     pub input_tokens: u64,
@@ -839,10 +862,12 @@ pub struct AgentProfileUsageSummary {
 impl AgentProfileUsageSummary {
     /// Returns total tokens across input, output, cache read, and cache write buckets.
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.cache_write_tokens)
+        sum_tokens(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
     }
 
     /// Returns whether recorded costs cover none, part, or all of this profile's turns.
@@ -877,10 +902,12 @@ pub struct SubagentBucket {
 impl SubagentBucket {
     /// Returns total tokens across input, output, cache read, and cache write buckets.
     pub fn total_tokens(&self) -> u64 {
-        self.input_tokens
-            .saturating_add(self.output_tokens)
-            .saturating_add(self.cache_read_tokens)
-            .saturating_add(self.cache_write_tokens)
+        sum_tokens(
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_write_tokens,
+        )
     }
 
     /// Returns whether recorded costs cover none, part, or all of this bucket's turns.
@@ -931,7 +958,8 @@ pub struct ActivityRhythm {
     pub by_weekday: Vec<WeekdayActivity>,
     /// Busiest local hour (`0..=23`) by tokens, breaking ties by turns then earlier hour.
     pub peak_hour: Option<u8>,
-    /// Busiest local weekday (`0 = Monday ..= 6 = Sunday`) by tokens, breaking ties by turns then earlier weekday.
+    /// Busiest local weekday (`0 = Monday ..= 6 = Sunday`) by tokens, breaking ties by turns
+    /// then earlier weekday.
     pub peak_weekday: Option<u8>,
 }
 
@@ -941,15 +969,18 @@ pub struct ActivityRhythm {
 pub struct StatsReport {
     /// Overall and per-model usage aggregates for the selected timeframe.
     pub usage: UsageSummary,
-    /// Per-provider breakdown ordered by total tokens descending, turns descending, and provider ascending.
+    /// Per-provider breakdown ordered by total tokens descending, turns descending, and provider
+    /// ascending.
     pub by_provider: Vec<ProviderUsageSummary>,
-    /// Per-project breakdown ordered by total tokens descending, turns descending, and path ascending.
+    /// Per-project breakdown ordered by total tokens descending, turns descending, and path
+    /// ascending.
     pub by_project: Vec<ProjectUsageSummary>,
     /// Main-agent vs subagent usage breakdown and per-profile subagent rows.
     pub subagents: SubagentSummary,
     /// Local time-of-day and day-of-week activity distribution within the selected timeframe.
     pub activity_rhythm: ActivityRhythm,
-    /// Contiguous [`HEATMAP_DAYS`]-day (24-week) daily token activity anchored on today or the calendar range end.
+    /// Contiguous [`HEATMAP_DAYS`]-day (24-week) daily token activity anchored on today or the
+    /// calendar range end.
     pub heatmap: Vec<DailyActivity>,
     /// Daily token, cost, cache, and latency trend series within the selected timeframe.
     pub daily_trends: Vec<DailyTrendPoint>,

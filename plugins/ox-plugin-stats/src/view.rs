@@ -21,7 +21,7 @@ use self::theme::{Breakpoint, DrawCtx, ViewGlyphs, fg_only};
 pub use self::theme::{RenderContext, StatsTheme};
 use crate::db::{
     CostCoverage, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
-    SubagentSummary, ToolUsageSummary, UsageSummary, u64_to_f64,
+    SubagentSummary, ToolUsageSummary, UsageSummary, compute_share_pct,
 };
 use crate::format::{
     EMPTY_METRIC, format_active_duration_ms, format_bytes, format_calls, format_cost_coverage,
@@ -167,44 +167,29 @@ fn build_overview_tab(
 }
 
 fn build_models_tab(range: StatsRange, usage: &UsageSummary, width: u16, ctx: DrawCtx) -> ViewTab {
-    let mut lines = Vec::new();
-    if usage.by_model.is_empty() {
-        lines.extend(render_notice(
-            ctx.glyphs.notice_info,
-            ctx.theme.info,
-            &format!("No model usage recorded for {}.", range.label()),
-            width,
-            ctx,
-        ));
-    } else {
-        let items: Vec<BarItem> = usage
-            .by_model
-            .iter()
-            .map(|m| {
-                (
-                    m.model.clone(),
-                    format_tokens(m.total_tokens()),
-                    (m.share_pct / 100.0).clamp(0.0, 1.0),
-                    Some(format_pct(m.share_pct)),
-                )
-            })
-            .collect();
-        lines.extend(render_bar_list("Token Share by Model", &items, width, ctx));
-        lines.push(String::new());
-        lines.extend(render_table_lines(
-            &build_models_table_spec(usage),
-            width,
-            ctx,
-        ));
-    }
-
-    ViewTab {
-        id: Some("models".to_owned()),
-        label: "Models".to_owned(),
-        scope_label: Some(range.label().into_owned()),
-        filterable: true,
-        lines,
-    }
+    let items: Vec<BarItem> = usage
+        .by_model
+        .iter()
+        .map(|m| {
+            (
+                m.model.clone(),
+                format_tokens(m.total_tokens()),
+                (m.share_pct / 100.0).clamp(0.0, 1.0),
+                Some(format_pct(m.share_pct)),
+            )
+        })
+        .collect();
+    build_breakdown_tab(
+        "models",
+        "Models",
+        "No model usage recorded",
+        "Token Share by Model",
+        range,
+        &items,
+        &build_models_table_spec(usage),
+        width,
+        ctx,
+    )
 }
 
 fn build_providers_tab(
@@ -214,48 +199,28 @@ fn build_providers_tab(
     width: u16,
     ctx: DrawCtx,
 ) -> ViewTab {
-    let mut lines = Vec::new();
-    if providers.is_empty() {
-        lines.extend(render_notice(
-            ctx.glyphs.notice_info,
-            ctx.theme.info,
-            &format!("No provider usage recorded for {}.", range.label()),
-            width,
-            ctx,
-        ));
-    } else {
-        let items: Vec<BarItem> = providers
-            .iter()
-            .map(|p| {
-                (
-                    p.provider.clone(),
-                    format_tokens(p.total_tokens()),
-                    (p.share_pct / 100.0).clamp(0.0, 1.0),
-                    Some(format_pct(p.share_pct)),
-                )
-            })
-            .collect();
-        lines.extend(render_bar_list(
-            "Token Share by Provider",
-            &items,
-            width,
-            ctx,
-        ));
-        lines.push(String::new());
-        lines.extend(render_table_lines(
-            &build_providers_table_spec(usage, providers),
-            width,
-            ctx,
-        ));
-    }
-
-    ViewTab {
-        id: Some("providers".to_owned()),
-        label: "Providers".to_owned(),
-        scope_label: Some(range.label().into_owned()),
-        filterable: true,
-        lines,
-    }
+    let items: Vec<BarItem> = providers
+        .iter()
+        .map(|p| {
+            (
+                p.provider.clone(),
+                format_tokens(p.total_tokens()),
+                (p.share_pct / 100.0).clamp(0.0, 1.0),
+                Some(format_pct(p.share_pct)),
+            )
+        })
+        .collect();
+    build_breakdown_tab(
+        "providers",
+        "Providers",
+        "No provider usage recorded",
+        "Token Share by Provider",
+        range,
+        &items,
+        &build_providers_table_spec(usage, providers),
+        width,
+        ctx,
+    )
 }
 
 fn build_projects_tab(
@@ -265,47 +230,66 @@ fn build_projects_tab(
     width: u16,
     ctx: DrawCtx,
 ) -> ViewTab {
+    let roots: Vec<Option<&str>> = projects.iter().map(|p| p.project_root.as_deref()).collect();
+    let labels = shorten_project_labels(&roots);
+    let items: Vec<BarItem> = projects
+        .iter()
+        .zip(&labels)
+        .map(|(p, label)| {
+            (
+                label.clone(),
+                format_tokens(p.total_tokens()),
+                (p.share_pct / 100.0).clamp(0.0, 1.0),
+                Some(format_pct(p.share_pct)),
+            )
+        })
+        .collect();
+    build_breakdown_tab(
+        "projects",
+        "Projects",
+        "No project usage recorded",
+        "Token Share by Project",
+        range,
+        &items,
+        &build_projects_table_spec(usage, projects, &labels),
+        width,
+        ctx,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared layout builder for token-share breakdown tabs"
+)]
+fn build_breakdown_tab(
+    id: &str,
+    label: &str,
+    empty_prefix: &str,
+    bar_title: &str,
+    range: StatsRange,
+    items: &[BarItem],
+    table: &TableSpec,
+    width: u16,
+    ctx: DrawCtx,
+) -> ViewTab {
     let mut lines = Vec::new();
-    if projects.is_empty() {
+    if items.is_empty() {
         lines.extend(render_notice(
             ctx.glyphs.notice_info,
             ctx.theme.info,
-            &format!("No project usage recorded for {}.", range.label()),
+            &format!("{empty_prefix} for {}.", range.label()),
             width,
             ctx,
         ));
     } else {
-        let roots: Vec<Option<&str>> = projects.iter().map(|p| p.project_root.as_deref()).collect();
-        let labels = shorten_project_labels(&roots);
-        let items: Vec<BarItem> = projects
-            .iter()
-            .zip(&labels)
-            .map(|(p, label)| {
-                (
-                    label.clone(),
-                    format_tokens(p.total_tokens()),
-                    (p.share_pct / 100.0).clamp(0.0, 1.0),
-                    Some(format_pct(p.share_pct)),
-                )
-            })
-            .collect();
-        lines.extend(render_bar_list(
-            "Token Share by Project",
-            &items,
-            width,
-            ctx,
-        ));
+        lines.extend(render_bar_list(bar_title, items, width, ctx));
         lines.push(String::new());
-        lines.extend(render_table_lines(
-            &build_projects_table_spec(usage, projects, &labels),
-            width,
-            ctx,
-        ));
+        lines.extend(render_table_lines(table, width, ctx));
     }
 
     ViewTab {
-        id: Some("projects".to_owned()),
-        label: "Projects".to_owned(),
+        id: Some(id.to_owned()),
+        label: label.to_owned(),
         scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
@@ -809,79 +793,80 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
 }
 
 fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
-    TableSpec {
-        title: Some("Model Breakdown"),
-        show_header: true,
-        fill_width: false,
-        columns: &[
-            ("Model", Alignment::Left, 0),
-            ("Turns", Alignment::Right, 1),
-            ("In", Alignment::Right, 0),
-            ("Out", Alignment::Right, 0),
-            ("Cache %", Alignment::Right, 2),
-            ("TPS", Alignment::Right, 3),
-            ("Est. Cost", Alignment::Right, 2),
-        ],
-        rows: usage
-            .by_model
-            .iter()
-            .map(|m| {
-                vec![
-                    m.model.clone(),
-                    m.turns.to_string(),
-                    format_tokens(m.input_tokens),
-                    format_tokens(m.output_tokens),
-                    format_opt(m.cache_hit_pct, format_pct),
-                    format_opt(m.output_tps, format_tps_value),
-                    format_cost_coverage(m.cost_coverage()),
-                ]
-            })
-            .collect(),
-        row_swatches: Vec::new(),
-        footer: Some(vec![
-            "Total".to_owned(),
-            usage.turns.to_string(),
-            format_tokens(usage.input_tokens),
-            format_tokens(usage.output_tokens),
-            format_opt(usage.cache_hit_pct, format_pct),
-            format_opt(usage.output_tps, format_tps_value),
-            format_cost_coverage(usage.cost_coverage()),
-        ]),
-        post_footer_rows: Vec::new(),
-    }
+    let rows = usage
+        .by_model
+        .iter()
+        .map(|m| {
+            vec![
+                m.model.clone(),
+                m.turns.to_string(),
+                format_tokens(m.input_tokens),
+                format_tokens(m.output_tokens),
+                format_opt(m.cache_hit_pct, format_pct),
+                format_opt(m.output_tps, format_tps_value),
+                format_cost_coverage(m.cost_coverage()),
+            ]
+        })
+        .collect();
+    build_usage_breakdown_table_spec("Model Breakdown", "Model", usage, rows)
 }
 
 fn build_providers_table_spec(
     usage: &UsageSummary,
     providers: &[ProviderUsageSummary],
 ) -> TableSpec {
+    let rows = providers
+        .iter()
+        .map(|p| {
+            vec![
+                p.provider.clone(),
+                p.turns.to_string(),
+                format_tokens(p.input_tokens),
+                format_tokens(p.output_tokens),
+                format_opt(p.cache_hit_pct, format_pct),
+                format_opt(p.output_tps, format_tps_value),
+                format_cost_coverage(p.cost_coverage()),
+            ]
+        })
+        .collect();
+    build_usage_breakdown_table_spec("Provider Breakdown", "Provider", usage, rows)
+}
+
+fn build_usage_breakdown_table_spec(
+    title: &'static str,
+    first_col: &'static str,
+    usage: &UsageSummary,
+    rows: Vec<Vec<String>>,
+) -> TableSpec {
+    const MODEL_COLUMNS: &[(&str, Alignment, u8)] = &[
+        ("Model", Alignment::Left, 0),
+        ("Turns", Alignment::Right, 1),
+        ("In", Alignment::Right, 0),
+        ("Out", Alignment::Right, 0),
+        ("Cache %", Alignment::Right, 2),
+        ("TPS", Alignment::Right, 3),
+        ("Est. Cost", Alignment::Right, 2),
+    ];
+    const PROVIDER_COLUMNS: &[(&str, Alignment, u8)] = &[
+        ("Provider", Alignment::Left, 0),
+        ("Turns", Alignment::Right, 1),
+        ("In", Alignment::Right, 0),
+        ("Out", Alignment::Right, 0),
+        ("Cache %", Alignment::Right, 2),
+        ("TPS", Alignment::Right, 3),
+        ("Est. Cost", Alignment::Right, 2),
+    ];
+    let columns = if first_col == "Provider" {
+        PROVIDER_COLUMNS
+    } else {
+        MODEL_COLUMNS
+    };
     TableSpec {
-        title: Some("Provider Breakdown"),
+        title: Some(title),
         show_header: true,
         fill_width: false,
-        columns: &[
-            ("Provider", Alignment::Left, 0),
-            ("Turns", Alignment::Right, 1),
-            ("In", Alignment::Right, 0),
-            ("Out", Alignment::Right, 0),
-            ("Cache %", Alignment::Right, 2),
-            ("TPS", Alignment::Right, 3),
-            ("Est. Cost", Alignment::Right, 2),
-        ],
-        rows: providers
-            .iter()
-            .map(|p| {
-                vec![
-                    p.provider.clone(),
-                    p.turns.to_string(),
-                    format_tokens(p.input_tokens),
-                    format_tokens(p.output_tokens),
-                    format_opt(p.cache_hit_pct, format_pct),
-                    format_opt(p.output_tps, format_tps_value),
-                    format_cost_coverage(p.cost_coverage()),
-                ]
-            })
-            .collect(),
+        columns,
+        rows,
         row_swatches: Vec::new(),
         footer: Some(vec![
             "Total".to_owned(),
@@ -946,15 +931,27 @@ fn build_subagents_summary_table_spec(
 ) -> TableSpec {
     let total_tokens = usage.total_tokens();
     let total_turns = usage.turns;
-    let bucket_share = |tokens: u64, turns: u64| {
-        if total_tokens > 0 {
-            (u64_to_f64(tokens) / u64_to_f64(total_tokens)) * 100.0
-        } else if total_turns > 0 {
-            (u64_to_f64(turns) / u64_to_f64(total_turns)) * 100.0
-        } else {
-            0.0
-        }
-    };
+    let rows = [
+        ("Main", &subagents.main),
+        ("Subagents", &subagents.subagent),
+    ]
+    .into_iter()
+    .map(|(role, bucket)| {
+        vec![
+            role.to_owned(),
+            bucket.turns.to_string(),
+            format_tokens(bucket.total_tokens()),
+            format_pct(compute_share_pct(
+                bucket.total_tokens(),
+                total_tokens,
+                bucket.turns,
+                total_turns,
+            )),
+            format_nonzero_active(bucket.active_duration_ms),
+            format_cost_coverage(bucket.cost_coverage()),
+        ]
+    })
+    .collect();
 
     TableSpec {
         title: Some("Main vs Subagents"),
@@ -968,30 +965,7 @@ fn build_subagents_summary_table_spec(
             ("Active", Alignment::Right, 3),
             ("Est. Cost", Alignment::Right, 2),
         ],
-        rows: vec![
-            vec![
-                "Main".to_owned(),
-                subagents.main.turns.to_string(),
-                format_tokens(subagents.main.total_tokens()),
-                format_pct(bucket_share(
-                    subagents.main.total_tokens(),
-                    subagents.main.turns,
-                )),
-                format_nonzero_active(subagents.main.active_duration_ms),
-                format_cost_coverage(subagents.main.cost_coverage()),
-            ],
-            vec![
-                "Subagents".to_owned(),
-                subagents.subagent.turns.to_string(),
-                format_tokens(subagents.subagent.total_tokens()),
-                format_pct(bucket_share(
-                    subagents.subagent.total_tokens(),
-                    subagents.subagent.turns,
-                )),
-                format_nonzero_active(subagents.subagent.active_duration_ms),
-                format_cost_coverage(subagents.subagent.cost_coverage()),
-            ],
-        ],
+        rows,
         row_swatches: Vec::new(),
         footer: Some(vec![
             "Total".to_owned(),

@@ -358,6 +358,78 @@ async fn serve_command_invoke_renders_day_all_and_plain_outputs() {
 }
 
 #[tokio::test]
+async fn serve_command_invoke_handles_calendar_view_and_custom_report_slug() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("stats.db");
+    let report_dir = dir.path().join("reports");
+    let launcher = RecordingLauncher::ok();
+    let mut client = StatsTestClient::spawn_with_launcher(Arc::clone(&launcher));
+
+    let init = client
+        .initialize_with_report_dir(&db_path, &report_dir)
+        .await;
+    assert!(init.error.is_none());
+
+    let view_resp = client
+        .rpc(
+            2,
+            "command/invoke",
+            json!({
+                "name": "stats",
+                "args": "2026-03",
+                "context": {}
+            }),
+        )
+        .await;
+    assert!(view_resp.error.is_none(), "error: {:?}", view_resp.error);
+    let view_out: PluginCommandOutput =
+        serde_json::from_value(view_resp.result.expect("view result")).expect("parse view output");
+    assert_eq!(
+        view_out.description.as_deref(),
+        Some("Usage summary (March 2026)")
+    );
+    let view = view_out.view.expect("view payload");
+    assert_eq!(view["active_filter"], "2026-03");
+    assert_eq!(view["filters"].as_array().expect("filters").len(), 6);
+    assert_eq!(view["tabs"].as_array().expect("tabs").len(), 7);
+
+    let report_resp = client
+        .rpc(
+            3,
+            "command/invoke",
+            json!({
+                "name": "stats",
+                "args": "report 2026-01-01..2026-01-31",
+                "context": {}
+            }),
+        )
+        .await;
+    assert!(
+        report_resp.error.is_none(),
+        "error: {:?}",
+        report_resp.error
+    );
+    let report_out: PluginCommandOutput =
+        serde_json::from_value(report_resp.result.expect("report result"))
+            .expect("parse report output");
+    let file_uri_line = report_out
+        .content
+        .lines()
+        .find(|line| line.starts_with("file://"))
+        .expect("report output should contain file:// URI");
+    assert!(
+        file_uri_line.contains("stats-report-2026-01-01_to_2026-01-31-"),
+        "expected custom slug in report URI: {file_uri_line}"
+    );
+    assert!(
+        !file_uri_line.contains(".."),
+        "custom report filename must not contain `..`: {file_uri_line}"
+    );
+
+    client.shutdown(4).await;
+}
+
+#[tokio::test]
 async fn serve_rejects_invalid_rpc_requests() {
     let (_dir, db_path) = seed_state_store();
     let mut client = StatsTestClient::spawn();
@@ -1031,76 +1103,4 @@ impl ReportLauncher for RecordingLauncher {
         };
         Box::pin(async move { result })
     }
-}
-
-#[tokio::test]
-async fn serve_command_invoke_handles_calendar_view_and_custom_report_slug() {
-    let dir = TempDir::new().expect("tempdir");
-    let db_path = dir.path().join("stats.db");
-    let report_dir = dir.path().join("reports");
-    let launcher = RecordingLauncher::ok();
-    let mut client = StatsTestClient::spawn_with_launcher(Arc::clone(&launcher));
-
-    let init = client
-        .initialize_with_report_dir(&db_path, &report_dir)
-        .await;
-    assert!(init.error.is_none());
-
-    let view_resp = client
-        .rpc(
-            2,
-            "command/invoke",
-            json!({
-                "name": "stats",
-                "args": "2026-03",
-                "context": {}
-            }),
-        )
-        .await;
-    assert!(view_resp.error.is_none(), "error: {:?}", view_resp.error);
-    let view_out: PluginCommandOutput =
-        serde_json::from_value(view_resp.result.expect("view result")).expect("parse view output");
-    assert_eq!(
-        view_out.description.as_deref(),
-        Some("Usage summary (March 2026)")
-    );
-    let view = view_out.view.expect("view payload");
-    assert_eq!(view["active_filter"], "2026-03");
-    assert_eq!(view["filters"].as_array().expect("filters").len(), 6);
-    assert_eq!(view["tabs"].as_array().expect("tabs").len(), 7);
-
-    let report_resp = client
-        .rpc(
-            3,
-            "command/invoke",
-            json!({
-                "name": "stats",
-                "args": "report 2026-01-01..2026-01-31",
-                "context": {}
-            }),
-        )
-        .await;
-    assert!(
-        report_resp.error.is_none(),
-        "error: {:?}",
-        report_resp.error
-    );
-    let report_out: PluginCommandOutput =
-        serde_json::from_value(report_resp.result.expect("report result"))
-            .expect("parse report output");
-    let file_uri_line = report_out
-        .content
-        .lines()
-        .find(|line| line.starts_with("file://"))
-        .expect("report output should contain file:// URI");
-    assert!(
-        file_uri_line.contains("stats-report-2026-01-01_to_2026-01-31-"),
-        "expected custom slug in report URI: {file_uri_line}"
-    );
-    assert!(
-        !file_uri_line.contains(".."),
-        "custom report filename must not contain `..`: {file_uri_line}"
-    );
-
-    client.shutdown(4).await;
 }

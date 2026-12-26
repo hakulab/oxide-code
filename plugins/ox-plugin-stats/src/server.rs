@@ -42,6 +42,14 @@ enum ParsedStatsCommand {
     Report { range: StatsRange, open: bool },
 }
 
+impl ParsedStatsCommand {
+    fn range(self) -> StatsRange {
+        match self {
+            Self::View { range, .. } | Self::Report { range, .. } => range,
+        }
+    }
+}
+
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
 pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
 where
@@ -186,17 +194,17 @@ async fn handle_command_invoke<L: ReportLauncher>(
     let parsed = parse_command_args(&invoke.args).map_err(RpcError::invalid_params)?;
     let db_path = resolve_db_path(config.db_path.as_deref())
         .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
+    let now = jiff::ZonedDateTime::now();
+    let range = parsed.range();
+    let report = query_stats_report_in_tz(&db_path, range, &now).map_err(|err| {
+        RpcError::internal_error(format!(
+            "failed to query stats database {}: {err}",
+            db_path.display()
+        ))
+    })?;
 
     match parsed {
         ParsedStatsCommand::View { range, plain } => {
-            let now = jiff::ZonedDateTime::now();
-            let report = query_stats_report_in_tz(&db_path, range, &now).map_err(|err| {
-                RpcError::internal_error(format!(
-                    "failed to query stats database {}: {err}",
-                    db_path.display()
-                ))
-            })?;
-
             let content = format_usage_markdown(range, &report.usage);
             let description = format!("Usage summary ({})", range.label());
             let view = if plain {
@@ -224,14 +232,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
         }
 
         ParsedStatsCommand::Report { range, open } => {
-            let now = jiff::ZonedDateTime::now();
             let now_ms = now.timestamp().as_millisecond();
-            let report = query_stats_report_in_tz(&db_path, range, &now).map_err(|err| {
-                RpcError::internal_error(format!(
-                    "failed to query stats database {}: {err}",
-                    db_path.display()
-                ))
-            })?;
             let html = render_html_report(range, &report, now_ms);
             let report_dir = resolve_report_dir(config.report_dir.as_deref()).ok_or_else(|| {
                 RpcError::internal_error("could not resolve stats report directory")
