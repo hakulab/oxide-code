@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 
-use super::super::{App, AppStatus, SessionTarget, SessionViewState, TranscriptEntry};
+use super::super::{App, AppAction, AppStatus, SessionTarget, SessionViewState, TranscriptEntry};
 use super::{key, test_app, type_text};
 use crate::input::overlay::Overlay;
 use crate::permissions::PendingPermissionRequest;
@@ -122,6 +122,19 @@ fn focusing_secondary_session_isolates_transcript_composer_usage_and_activity() 
     type_text(&mut app, "blocked prompt");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.input(), "blocked prompt");
+
+    app.set_input("!echo hi".to_owned());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.input(), "!echo hi");
+
+    app.set_input("!!echo hi".to_owned());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::RunShell {
+            command: "echo hi".to_owned(),
+            inject: false,
+        })
+    );
 
     assert!(app.focus_session(SessionTarget::Root));
     assert_eq!(app.entries().len(), 2);

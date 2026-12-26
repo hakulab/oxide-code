@@ -32,6 +32,14 @@ impl App {
             if parsed.body.trim().is_empty() {
                 return None;
             }
+            if parsed.inject && self.active_session().is_read_only() {
+                self.push_notice(
+                    READ_ONLY_SESSION_NOTICE_KEY,
+                    NoticeSeverity::Info,
+                    "Session is read-only.",
+                );
+                return None;
+            }
             if parsed.inject && self.is_busy() {
                 let prefix = triggers.shell;
                 let non_inject_hint = if triggers.shell_inject_default {

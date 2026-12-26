@@ -430,25 +430,6 @@ impl App {
         self.last_overlay_outcome.as_ref()
     }
 
-    fn permission_cache_for(&self, target: &SessionTarget) -> Option<&SessionPermissionCache> {
-        self.sessions
-            .get(target)
-            .map(|session| session.permission_cache.as_ref())
-    }
-
-    fn clear_permission_overlay(&mut self) {
-        if matches!(
-            self.overlay,
-            Some(ActiveOverlay {
-                kind: OverlayKind::PermissionConfirm { .. },
-                ..
-            })
-        ) {
-            self.cancel_mouse_gesture();
-            self.overlay = None;
-        }
-    }
-
     /// Opens the permission overlay immediately if `request` targets the focused session and no
     /// overlay or prompt is active, or queues `request` otherwise.
     pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
@@ -611,6 +592,12 @@ impl App {
         }
     }
 
+    fn permission_cache_for(&self, target: &SessionTarget) -> Option<&SessionPermissionCache> {
+        self.sessions
+            .get(target)
+            .map(|session| session.permission_cache.as_ref())
+    }
+
     fn activate_permission_request_at(&mut self, request: PendingPermissionRequest, now: Instant) {
         let id = self.permissions.next_id;
         self.permissions.next_id = self.permissions.next_id.wrapping_add(1);
@@ -641,6 +628,19 @@ impl App {
         self.permissions.active = Some((id, request));
         self.close_fullscreen();
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm { guard_until });
+    }
+
+    fn clear_permission_overlay(&mut self) {
+        if matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::PermissionConfirm { .. },
+                ..
+            })
+        ) {
+            self.cancel_mouse_gesture();
+            self.overlay = None;
+        }
     }
 
     pub(super) fn close_fullscreen(&mut self) {

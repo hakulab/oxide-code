@@ -290,13 +290,13 @@ impl App {
         self.park_active_permission_for_focus_switch();
         let now = self.task_clock_now();
         self.clear_pending_chord_at(now);
+        _ = self.sessions.set_focused(target);
         if matches!(
             self.fullscreen,
             Some(FullscreenMode::Rewind(_) | FullscreenMode::EntryViewer(_))
         ) {
             self.close_fullscreen();
         }
-        _ = self.sessions.set_focused(target);
         self.sync_live_overlay();
         if self.overlay.is_none() && self.permissions.active.is_none() {
             self.promote_next_permission();
