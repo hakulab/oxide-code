@@ -243,19 +243,16 @@ impl App {
             }
             HistoryCmd::ClearProject => {
                 let cwd = self.normalized_cwd();
-                let session = self.active_session_mut();
-                session.composer.history.clear();
-                if let (Some(store), Some(cwd)) =
-                    (session.meta.history_store.as_mut(), cwd.as_deref())
+                self.sessions.active_mut().composer.history.clear();
+                if let (Some(store), Some(cwd)) = (self.env.history_store.as_mut(), cwd.as_deref())
                 {
                     store.clear_project(cwd);
                 }
                 self.push_system_message("Cleared prompt history for this project.");
             }
             HistoryCmd::ClearAll => {
-                let session = self.active_session_mut();
-                session.composer.history.clear();
-                if let Some(store) = session.meta.history_store.as_mut() {
+                self.sessions.active_mut().composer.history.clear();
+                if let Some(store) = self.env.history_store.as_mut() {
                     store.clear_all();
                 }
                 self.push_system_message("Cleared prompt history for all projects.");

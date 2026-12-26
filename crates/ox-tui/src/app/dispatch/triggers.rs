@@ -6,7 +6,6 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::App;
-use crate::app::session_view::active_session_mut_in;
 use crate::input::trigger::{TriggerContext, TriggerRouter};
 
 impl App {
@@ -105,10 +104,10 @@ impl App {
             return;
         }
         let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
+        let session = self.sessions.active_mut();
         let ctx = TriggerContext {
             commands: &self.commands,
-            skills: session.meta.skills.as_deref(),
+            skills: self.env.skills.as_deref(),
             cwd: session.meta.cwd.as_deref().map(Path::new),
         };
         let detected = router.detect_with_file_cache(

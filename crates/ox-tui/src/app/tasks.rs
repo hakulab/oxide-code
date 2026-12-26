@@ -17,7 +17,6 @@ use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls,
     non_empty_user_message_to_transcript_entry,
 };
-use super::session_view::active_session_mut_in;
 use super::{
     App, AppAction, ExpandState, FocusTarget, FullscreenMode, LocalNotice, NormalFocus,
     ScrollState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TrackedEntries,
@@ -1371,9 +1370,7 @@ impl App {
             let TaskId::Subagent(to) = &state.task_id else {
                 return None;
             };
-            active_session_mut_in(&mut self.sessions, &self.focused)
-                .activity
-                .clear_typing();
+            self.sessions.active_mut().activity.clear_typing();
             Some(AppAction::SendSubagentMessage {
                 to: to.clone(),
                 body,
@@ -1382,9 +1379,7 @@ impl App {
             if let Some(draft) = state.message_draft.as_mut()
                 && handle_text_cursor_key(draft, &mut state.message_cursor, key)
             {
-                active_session_mut_in(&mut self.sessions, &self.focused)
-                    .activity
-                    .record_typing(now);
+                self.sessions.active_mut().activity.record_typing(now);
             }
             None
         }

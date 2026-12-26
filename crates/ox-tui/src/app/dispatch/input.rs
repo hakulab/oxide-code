@@ -2,7 +2,6 @@
 
 use std::time::Instant;
 
-use crate::app::session_view::active_session_mut_in;
 use crate::app::{App, OverlayKind};
 use crate::hints::HINT_ID_CLEAR_INPUT;
 use crate::input::history::format_history_preview;
@@ -125,7 +124,7 @@ impl App {
     }
 
     fn recall_pending_steering(&mut self) -> bool {
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
+        let session = self.sessions.active_mut();
         let Some(sender) = session.activity.active_steering() else {
             return false;
         };
@@ -217,7 +216,7 @@ impl App {
         if !cfg.enabled || cfg.max_entries == 0 {
             return None;
         }
-        let store = self.active_session().meta.history_store.as_ref()?;
+        let store = self.env.history_store.as_ref()?;
         let mut entries = store.load_all(cfg.max_entries);
         entries.reverse();
         Some(entries)
@@ -236,12 +235,12 @@ impl App {
             return;
         }
         let cwd = self.normalized_cwd();
-        let session = self.active_session_mut();
-        session
+        self.sessions
+            .active_mut()
             .composer
             .history
             .push(trimmed.to_owned(), cfg.max_entries);
-        if let (Some(store), Some(cwd)) = (session.meta.history_store.as_mut(), cwd.as_deref()) {
+        if let (Some(store), Some(cwd)) = (self.env.history_store.as_mut(), cwd.as_deref()) {
             store.append(cwd, trimmed, &cfg);
         }
     }

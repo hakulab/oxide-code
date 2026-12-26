@@ -12,7 +12,6 @@ use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, finalize_running_tool_calls_on_done,
     finalize_running_tool_calls_on_error, messages_to_transcript_entries,
 };
-use super::session_view::active_session_mut_in;
 use super::{
     App, AppAction, ExpandOverrides, FocusTarget, NormalFocus, ScrollState, TrackedEntries,
     TranscriptEntry,
@@ -329,9 +328,7 @@ impl App {
             && let Some(side) = self.side_chat.as_mut()
         {
             side.input.insert_char(ch);
-            active_session_mut_in(&mut self.sessions, &self.focused)
-                .activity
-                .record_typing(now);
+            self.sessions.active_mut().activity.record_typing(now);
         }
         None
     }
@@ -416,9 +413,7 @@ impl App {
         if prompt.is_empty() {
             return None;
         }
-        active_session_mut_in(&mut self.sessions, &self.focused)
-            .activity
-            .clear_typing();
+        self.sessions.active_mut().activity.clear_typing();
         side.entries
             .push(TranscriptEntry::User(prompt.clone().into()));
         side.turn_started_at = Some(now);
@@ -459,9 +454,7 @@ impl App {
             self.mark_hint_feature_used(HINT_ID_CLEAR_INPUT);
         }
         if mutated {
-            active_session_mut_in(&mut self.sessions, &self.focused)
-                .activity
-                .record_typing(now);
+            self.sessions.active_mut().activity.record_typing(now);
         }
     }
 
@@ -486,9 +479,7 @@ impl App {
             let normalized = normalize_pasted_text(text);
             if !normalized.is_empty() {
                 side.input.insert_str(&normalized);
-                active_session_mut_in(&mut self.sessions, &self.focused)
-                    .activity
-                    .record_typing(now);
+                self.sessions.active_mut().activity.record_typing(now);
             }
         }
     }

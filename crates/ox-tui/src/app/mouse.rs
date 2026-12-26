@@ -7,7 +7,6 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 
 use super::resume::ResumeOutcome;
-use super::session_view::active_session_in;
 use super::{
     App, AppAction, EntryViewerSource, FullscreenMode, LastClick, MouseGesture, TranscriptEntry,
 };
@@ -189,9 +188,7 @@ impl App {
 
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         self.last_click = None;
-                        let entries = &active_session_in(&self.sessions, &self.focused)
-                            .transcript
-                            .entries;
+                        let entries = &self.sessions.active().transcript.entries;
                         let is_tool_call =
                             matches!(entries.get(idx), Some(TranscriptEntry::ToolCall { .. }));
                         if idx < entries.len()
@@ -270,11 +267,7 @@ impl App {
                     state.scroll_preview(step, up);
                 } else {
                     let delta = if up { -1 } else { 1 };
-                    let store = active_session_in(&self.sessions, &self.focused)
-                        .meta
-                        .session_store
-                        .as_ref();
-                    state.move_selection(delta, store);
+                    state.move_selection(delta, self.env.session_store.as_ref());
                 }
                 None
             }
@@ -289,9 +282,8 @@ impl App {
 
     fn handle_resume_click(&mut self, col: u16, row: u16, now: Instant) -> Option<AppAction> {
         let hit = self.hit_map().borrow().hit_test(col, row);
-        let meta = &active_session_in(&self.sessions, &self.focused).meta;
-        let active_session_id = meta.session_id.as_deref();
-        let store = meta.session_store.as_ref();
+        let active_session_id = self.sessions.active().meta.session_id.as_deref();
+        let store = self.env.session_store.as_ref();
 
         let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
             return None;
@@ -797,8 +789,7 @@ impl App {
             }
             Some(HitTarget::WelcomeSession(idx)) if self.is_welcome_visible() => {
                 return self
-                    .active_session()
-                    .meta
+                    .env
                     .recent_sessions
                     .get(idx)
                     .map(|session| AppAction::SwitchSession(session.id.clone()));

@@ -152,10 +152,7 @@ impl App {
             return false;
         };
         if self.active_session().composer.is_empty() {
-            let glyphs = self.tui_config.glyphs.clone();
-            self.active_session_mut()
-                .composer
-                .load_blocks(queued.display_content.unwrap_or(queued.content), &glyphs);
+            self.load_composer_blocks(queued.display_content.unwrap_or(queued.content));
         }
         self.sync_plugin_loading_notice();
         true
@@ -194,7 +191,7 @@ impl App {
     }
 
     pub fn plugins(&self) -> &[Arc<PluginClient>] {
-        &self.active_session().meta.plugins
+        &self.env.plugins
     }
 
     pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) {
@@ -208,7 +205,7 @@ impl App {
             .map(|client| (client.manifest().name.clone(), None))
             .collect();
         self.reregister_plugin_commands_and_hints(&plugins);
-        self.active_session_mut().meta.plugins = plugins;
+        self.env.plugins = plugins;
         self.sync_unavailable_plugins_notice();
         self.sync_plugin_service_notices();
         self.sync_plugin_inspector();
@@ -311,21 +308,19 @@ impl App {
 
         if let Some(new_client) = client {
             let new_name = new_client.manifest().name.clone();
-            let plugins = &mut self.active_session_mut().meta.plugins;
-            if let Some(slot) = plugins.iter_mut().find(|existing| {
+            if let Some(slot) = self.env.plugins.iter_mut().find(|existing| {
                 let existing_name = existing.manifest().name.clone();
                 existing_name == target || existing_name == new_name
             }) {
                 *slot = new_client;
             } else {
-                plugins.push(new_client);
+                self.env.plugins.push(new_client);
             }
             _ = self.plugins.reloading.remove(&new_name);
             _ = self.plugins.unavailable.remove(target);
             _ = self.plugins.unavailable.remove(&new_name);
         } else if error.is_some() && !retain_existing_on_error {
-            self.active_session_mut()
-                .meta
+            self.env
                 .plugins
                 .retain(|existing| existing.manifest().name != target);
         }
@@ -334,7 +329,7 @@ impl App {
             self.mark_plugin_unavailable_with_reason(target.to_owned(), err);
         }
 
-        let plugins = self.active_session().meta.plugins.clone();
+        let plugins = self.env.plugins.clone();
         self.reregister_plugin_commands_and_hints(&plugins);
         self.sync_unavailable_plugins_notice();
         self.sync_plugin_service_notices();
@@ -347,7 +342,7 @@ impl App {
         self.plugins
             .restarting_services
             .retain(|(p, s)| !(p == plugin && s == service));
-        let plugins = self.active_session().meta.plugins.clone();
+        let plugins = self.env.plugins.clone();
         self.reregister_plugin_commands_and_hints(&plugins);
         self.sync_plugin_service_notices();
         self.sync_plugin_inspector();
@@ -523,7 +518,7 @@ impl App {
         self.remove_notice_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
         let prefix = self.command_prefix();
         let mut pending = Vec::new();
-        for client in &self.active_session().meta.plugins {
+        for client in &self.env.plugins {
             if self.is_client_unavailable(client) {
                 continue;
             }
@@ -570,8 +565,7 @@ impl App {
 
     #[must_use]
     pub fn plugin_by_name(&self, name: &str) -> Option<Arc<PluginClient>> {
-        self.active_session()
-            .meta
+        self.env
             .plugins
             .iter()
             .find(|client| client.manifest().name == name)

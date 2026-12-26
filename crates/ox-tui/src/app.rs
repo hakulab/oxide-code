@@ -22,7 +22,7 @@ mod types;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
@@ -54,11 +54,12 @@ use self::doctor_inspector::DoctorInspectorState;
 pub(crate) use self::entry_viewer::entry_viewer_copy_text;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
+use self::session_view::SessionViews;
 pub use self::session_view::{SessionTarget, SessionViewState};
-use self::session_view::{active_session_in, active_session_mut_in};
 pub use self::side_chat::SideChatState;
 use self::state::{
-    DebugOpaque, ModeSelection, PermissionQueue, PluginRuntimeState, StatuslineState, ThemeState,
+    AppEnvironment, DebugOpaque, ModeSelection, PermissionQueue, PluginRuntimeState,
+    StatuslineState, ThemeState,
 };
 pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState, TrackedEntries};
 use self::tasks::BackgroundTaskStripState;
@@ -130,8 +131,8 @@ pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
 
 #[derive(Debug)]
 pub struct App {
-    sessions: BTreeMap<SessionTarget, SessionViewState>,
-    focused: SessionTarget,
+    sessions: SessionViews,
+    env: AppEnvironment,
     statusline: StatuslineState,
     theme_state: ThemeState,
     tui_config: Box<TuiConfig>,
@@ -174,11 +175,9 @@ impl App {
     pub fn new(model: impl Into<String>) -> Self {
         let tui_config = Box::new(TuiConfig::default());
         let hint_engine = HintEngine::with_triggers(tui_config.hints, tui_config.input.triggers);
-        let mut sessions = BTreeMap::new();
-        _ = sessions.insert(SessionTarget::Root, SessionViewState::new(model));
         Self {
-            sessions,
-            focused: SessionTarget::Root,
+            sessions: SessionViews::new(model.into()),
+            env: AppEnvironment::default(),
             statusline: StatuslineState::default(),
             theme_state: ThemeState::default(),
             tui_config,
@@ -220,20 +219,17 @@ impl App {
 
     #[must_use]
     pub const fn focused_target(&self) -> &SessionTarget {
-        &self.focused
+        self.sessions.focused()
     }
 
     #[must_use]
     pub fn active_session(&self) -> &SessionViewState {
-        active_session_in(&self.sessions, &self.focused)
+        self.sessions.active()
     }
 
     #[must_use]
     pub fn active_session_mut(&mut self) -> &mut SessionViewState {
-        if !self.sessions.contains_key(&self.focused) {
-            self.focused = SessionTarget::Root;
-        }
-        active_session_mut_in(&mut self.sessions, &self.focused)
+        self.sessions.active_mut()
     }
 
     #[must_use]
@@ -251,39 +247,57 @@ impl App {
         target: SessionTarget,
         state: SessionViewState,
     ) -> &mut SessionViewState {
-        self.sessions.entry(target).or_insert(state)
+        self.sessions.ensure(target, state)
     }
 
+    /// Inserts or replaces a non-root session view, denying any pending permissions for a replaced
+    /// target. Replacing [`SessionTarget::Root`] is rejected and returns `None`.
     pub fn insert_session(
         &mut self,
         target: SessionTarget,
         state: SessionViewState,
     ) -> Option<SessionViewState> {
-        self.sessions.insert(target, state)
-    }
-
-    /// Removes a non-root session view. [`SessionTarget::Root`] can never be removed.
-    pub fn remove_session(&mut self, target: &SessionTarget) -> Option<SessionViewState> {
         if matches!(target, SessionTarget::Root) {
             return None;
         }
-        let removed = self.sessions.remove(target);
-        if removed.is_some() && &self.focused == target {
+        if self.sessions.contains(&target) {
+            self.cancel_pending_permissions_for(&target);
+        }
+        self.sessions.insert(target, state)
+    }
+
+    /// Removes a non-root session view after denying its pending permissions.
+    /// [`SessionTarget::Root`] can never be removed.
+    pub fn remove_session(&mut self, target: &SessionTarget) -> Option<SessionViewState> {
+        if matches!(target, SessionTarget::Root) || !self.sessions.contains(target) {
+            return None;
+        }
+        self.cancel_pending_permissions_for(target);
+        if self.sessions.focused() == target {
             _ = self.focus_session(SessionTarget::Root);
         }
-        removed
+        self.sessions.remove(target)
     }
 
     /// Focuses `target` if it exists in the session map, returning `false` otherwise.
     pub fn focus_session(&mut self, target: SessionTarget) -> bool {
-        if !self.sessions.contains_key(&target) {
+        if !self.sessions.contains(&target) {
             return false;
         }
-        if self.focused == target {
+        if self.sessions.focused() == &target {
             return true;
         }
         self.park_active_permission_for_focus_switch();
-        self.focused = target;
+        let now = self.task_clock_now();
+        self.clear_pending_chord_at(now);
+        if matches!(
+            self.fullscreen,
+            Some(FullscreenMode::Rewind(_) | FullscreenMode::EntryViewer(_))
+        ) {
+            self.close_fullscreen();
+        }
+        _ = self.sessions.set_focused(target);
+        self.sync_live_overlay();
         if self.overlay.is_none() && self.permissions.active.is_none() {
             self.promote_next_permission();
         }
@@ -317,7 +331,7 @@ impl App {
     #[must_use]
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.active_session_mut().meta.session_id = Some(session_id.into());
-        if self.active_session().meta.session_store.is_some() {
+        if self.env.session_store.is_some() {
             self.refresh_recent_sessions();
         }
         self
@@ -327,72 +341,69 @@ impl App {
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
         self.active_session_mut().meta.cwd = Some(cwd.into());
         self.reload_prompt_history();
-        if self.active_session().meta.session_store.is_some() {
+        if self.env.session_store.is_some() {
             self.refresh_recent_sessions();
         }
         self
     }
 
     #[must_use]
-    pub fn with_sandbox_enabled(mut self, enabled: bool) -> Self {
-        self.active_session_mut().meta.sandbox_enabled = enabled;
+    pub const fn with_sandbox_enabled(mut self, enabled: bool) -> Self {
+        self.env.sandbox_enabled = enabled;
         self
     }
 
     #[must_use]
-    pub fn sandbox_enabled(&self) -> bool {
-        self.active_session().meta.sandbox_enabled
+    pub const fn sandbox_enabled(&self) -> bool {
+        self.env.sandbox_enabled
     }
 
     #[must_use]
     pub fn with_recent_sessions(mut self, mut sessions: Vec<SessionRecord>) -> Self {
         sessions.truncate(MAX_RECENT_SESSIONS);
-        self.active_session_mut().meta.recent_sessions = sessions;
+        self.env.recent_sessions = sessions;
         self
     }
 
     #[must_use]
     pub fn recent_sessions(&self) -> &[SessionRecord] {
-        &self.active_session().meta.recent_sessions
+        &self.env.recent_sessions
     }
 
     #[must_use]
     pub fn with_app_version(mut self, version: impl Into<Cow<'static, str>>) -> Self {
-        self.active_session_mut().meta.app_version = version.into();
+        self.env.app_version = version.into();
         self
     }
 
     #[must_use]
     pub fn app_version(&self) -> &str {
-        self.active_session().meta.app_version.as_ref()
+        self.env.app_version.as_ref()
     }
 
     #[must_use]
     pub fn plugin_count(&self) -> usize {
-        let meta = &self.active_session().meta;
-        meta.plugin_count_override.unwrap_or(meta.plugins.len())
+        self.env
+            .plugin_count_override
+            .unwrap_or(self.env.plugins.len())
     }
 
     #[must_use]
     pub fn skill_count(&self) -> usize {
-        self.active_session()
-            .meta
-            .skills
-            .as_deref()
-            .map_or(0, SkillRegistry::len)
+        self.env.skills.as_deref().map_or(0, SkillRegistry::len)
     }
 
     #[doc(hidden)]
-    pub fn set_plugin_count_override(&mut self, count: Option<usize>) {
-        self.active_session_mut().meta.plugin_count_override = count;
+    pub const fn set_plugin_count_override(&mut self, count: Option<usize>) {
+        self.env.plugin_count_override = count;
     }
 
     pub(crate) fn refresh_recent_sessions(&mut self) {
-        let meta = &mut self.active_session_mut().meta;
-        let Some(store) = meta.session_store.as_ref() else {
-            meta.recent_sessions.clear();
+        let Some(store) = self.env.session_store.as_ref() else {
+            self.env.recent_sessions.clear();
             return;
         };
+        let meta = &self.sessions.active().meta;
         let cwd = meta.cwd.as_deref();
         let active_id = meta.session_id.as_deref();
         match with_session_store(store, |s| {
@@ -404,7 +415,7 @@ impl App {
             )
         }) {
             Ok(page) => {
-                meta.recent_sessions = page
+                self.env.recent_sessions = page
                     .sessions
                     .into_iter()
                     .filter(|record| Some(record.id.as_str()) != active_id)
@@ -412,20 +423,20 @@ impl App {
                     .collect();
             }
             Err(_) => {
-                meta.recent_sessions.clear();
+                self.env.recent_sessions.clear();
             }
         }
     }
 
     #[must_use]
-    pub fn with_workspace_trust(mut self, trusted: bool) -> Self {
-        self.active_session_mut().meta.workspace_trusted = Some(trusted);
+    pub const fn with_workspace_trust(mut self, trusted: bool) -> Self {
+        self.env.workspace_trusted = Some(trusted);
         self
     }
 
     #[must_use]
-    pub fn workspace_trusted(&self) -> Option<bool> {
-        self.active_session().meta.workspace_trusted
+    pub const fn workspace_trusted(&self) -> Option<bool> {
+        self.env.workspace_trusted
     }
 
     #[must_use]
@@ -590,7 +601,7 @@ impl App {
 
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
-        self.active_session_mut().meta.session_store = Some(store);
+        self.env.session_store = Some(store);
         self.refresh_recent_sessions();
         self
     }
@@ -598,13 +609,13 @@ impl App {
     #[must_use]
     pub fn with_hint_store(mut self, store: HintStore) -> Self {
         self.hint_engine.load_from_store(&store);
-        self.active_session_mut().meta.hint_store = Some(store);
+        self.env.hint_store = Some(store);
         self
     }
 
     #[must_use]
     pub fn with_history_store(mut self, store: HistoryStore) -> Self {
-        self.active_session_mut().meta.history_store = Some(store);
+        self.env.history_store = Some(store);
         self.reload_prompt_history();
         self
     }
@@ -683,12 +694,15 @@ impl App {
 
     #[must_use]
     pub fn with_permission_cache(mut self, cache: Arc<SessionPermissionCache>) -> Self {
-        self.permissions.cache = cache;
+        self.sessions
+            .get_mut(&SessionTarget::Root)
+            .expect("root session exists")
+            .permission_cache = cache;
         self
     }
 
     pub fn clear_permission_cache(&self) {
-        self.permissions.cache.clear();
+        self.active_session().permission_cache.clear();
     }
 
     #[must_use]
@@ -751,7 +765,7 @@ impl App {
     #[must_use]
     pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
         self.commands.register_skills(skills);
-        self.active_session_mut().meta.skills = Some(Arc::clone(skills));
+        self.env.skills = Some(Arc::clone(skills));
         self
     }
 
@@ -956,11 +970,11 @@ impl App {
     }
 
     pub fn session_store(&self) -> Option<&Arc<Mutex<SessionStore>>> {
-        self.active_session().meta.session_store.as_ref()
+        self.env.session_store.as_ref()
     }
 
     pub fn set_session_store(&mut self, store: Arc<Mutex<SessionStore>>) {
-        self.active_session_mut().meta.session_store = Some(store);
+        self.env.session_store = Some(store);
         self.refresh_recent_sessions();
     }
 
@@ -1251,21 +1265,23 @@ impl App {
     }
 
     pub(super) fn reload_prompt_history(&mut self) {
-        let cfg = self.tui_config.input.history;
-        let cwd = self.normalized_cwd();
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
-        let Some(store) = session.meta.history_store.as_ref() else {
+        let Some(store) = self.env.history_store.as_ref() else {
             return;
         };
+        let cfg = self.tui_config.input.history;
         if !cfg.enabled || cfg.max_entries == 0 {
-            session.composer.history.clear();
+            self.sessions.active_mut().composer.history.clear();
             return;
         }
-        let Some(cwd) = cwd else {
+        let Some(cwd) = self.normalized_cwd() else {
             return;
         };
         let loaded = store.load_project(&cwd, cfg.max_entries);
-        session.composer.history.replace_entries(loaded);
+        self.sessions
+            .active_mut()
+            .composer
+            .history
+            .replace_entries(loaded);
     }
 
     /// Replaces the input buffer, moves the cursor to the end, clears history browsing and
@@ -1275,8 +1291,8 @@ impl App {
     }
 
     pub(crate) fn load_composer_blocks(&mut self, blocks: Vec<ContentBlock>) {
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
-        session
+        self.sessions
+            .active_mut()
             .composer
             .load_blocks(blocks, &self.tui_config.glyphs);
     }
@@ -1490,7 +1506,8 @@ impl App {
 
     #[must_use]
     pub fn elapsed_turn_secs(&self) -> Option<u64> {
-        self.active_session().activity.elapsed_turn_secs()
+        let now = self.task_clock_now();
+        self.active_session().activity.elapsed_turn_secs(now)
     }
 
     #[doc(hidden)]
@@ -1502,26 +1519,22 @@ impl App {
 
     #[must_use]
     pub fn task_clock_now(&self) -> Instant {
-        self.active_session().activity.task_clock_now()
+        self.env.task_clock_now()
     }
 
     #[doc(hidden)]
-    pub fn set_task_clock_override(&mut self, now: Option<Instant>) {
-        self.active_session_mut()
-            .activity
-            .set_task_clock_override(now);
+    pub const fn set_task_clock_override(&mut self, now: Option<Instant>) {
+        self.env.set_task_clock_override(now);
     }
 
     #[must_use]
     pub(crate) fn wall_clock_now_ms(&self) -> i64 {
-        self.active_session().activity.wall_clock_now_ms()
+        self.env.wall_clock_now_ms()
     }
 
     #[doc(hidden)]
-    pub fn set_wall_clock_ms_override(&mut self, now_ms: Option<i64>) {
-        self.active_session_mut()
-            .activity
-            .set_wall_clock_ms_override(now_ms);
+    pub const fn set_wall_clock_ms_override(&mut self, now_ms: Option<i64>) {
+        self.env.set_wall_clock_ms_override(now_ms);
     }
 
     pub fn spinner_tick(&self) -> usize {

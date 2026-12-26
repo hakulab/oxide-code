@@ -10,7 +10,6 @@ use ox_core::session::is_user_turn;
 use ox_protocol::display::{ToolDisplay, sanitize_single_line};
 
 use super::TrackedEntries;
-use super::session_view::active_session_mut_in;
 use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry, UserMessage};
 use crate::hints::{HINT_ID_CLEAR_INPUT, HintContext};
 use crate::input::keymap::CommandId;
@@ -87,17 +86,17 @@ impl App {
             Ok(StreamEntryUpdate::Streaming) => {
                 self.active_session_mut()
                     .activity
-                    .set_busy(AppStatus::Streaming);
+                    .set_busy(AppStatus::Streaming, now);
             }
             Ok(StreamEntryUpdate::Thinking) => {
                 self.active_session_mut()
                     .activity
-                    .set_busy(AppStatus::Thinking);
+                    .set_busy(AppStatus::Thinking, now);
             }
             Ok(StreamEntryUpdate::RunningTool(name)) => {
                 self.active_session_mut()
                     .activity
-                    .set_busy(AppStatus::RunningTool(name));
+                    .set_busy(AppStatus::RunningTool(name), now);
             }
             Ok(StreamEntryUpdate::Unchanged) => {}
             Err(AgentEvent::TurnUsage(turn)) => {
@@ -117,13 +116,14 @@ impl App {
                 attempt,
                 max_attempts,
             }) => {
-                self.active_session_mut()
-                    .activity
-                    .set_busy(AppStatus::Compacting {
+                self.active_session_mut().activity.set_busy(
+                    AppStatus::Compacting {
                         attempt,
                         max_attempts,
                         manual: false,
-                    });
+                    },
+                    now,
+                );
             }
             Err(AgentEvent::Compacted {
                 before_messages,
@@ -197,8 +197,9 @@ impl App {
 
     fn record_submitted_user_message(&mut self, message: Message) -> Vec<Message> {
         self.push_user_message(message);
+        let now = self.task_clock_now();
         let session = self.active_session_mut();
-        session.activity.start_turn();
+        session.activity.start_turn(now);
         session.transcript.messages.clone()
     }
 
@@ -218,10 +219,11 @@ impl App {
         trigger_label: &str,
         messages: Vec<Message>,
     ) {
+        let now = self.task_clock_now();
         {
             let session = self.active_session_mut();
             if matches!(session.activity.status(), AppStatus::Compacting { .. }) {
-                session.activity.set_busy(AppStatus::Thinking);
+                session.activity.set_busy(AppStatus::Thinking, now);
             }
             session.usage.reset_context();
         }
@@ -237,9 +239,10 @@ impl App {
     }
 
     fn apply_compaction_failed(&mut self, error: &str, attempts: u32) {
+        let now = self.task_clock_now();
         let session = self.active_session_mut();
         if matches!(session.activity.status(), AppStatus::Compacting { .. }) {
-            session.activity.set_busy(AppStatus::Thinking);
+            session.activity.set_busy(AppStatus::Thinking, now);
         }
         let unit = crate::pluralize(
             usize::try_from(attempts).unwrap_or(usize::MAX),
@@ -259,7 +262,8 @@ impl App {
         now: Instant,
     ) {
         finalize_running_tool_calls_on_done(&mut self.active_session_mut().transcript.entries, now);
-        self.cancel_pending_permissions();
+        let focused = self.sessions.focused().clone();
+        self.cancel_pending_permissions_for(&focused);
         self.active_session_mut().transcript.messages = messages;
         self.restore_pending_steering();
         let session = self.active_session_mut();
@@ -282,7 +286,8 @@ impl App {
             now,
             err,
         );
-        self.cancel_pending_permissions();
+        let focused = self.sessions.focused().clone();
+        self.cancel_pending_permissions_for(&focused);
         self.restore_pending_steering();
         let session = self.active_session_mut();
         session.activity.clear_busy();
@@ -305,13 +310,15 @@ impl App {
 
     /// Marks the app busy while a manual `/compact` runs in the background.
     pub fn begin_manual_compaction(&mut self) {
-        self.active_session_mut()
-            .activity
-            .set_busy(AppStatus::Compacting {
+        let now = self.task_clock_now();
+        self.active_session_mut().activity.set_busy(
+            AppStatus::Compacting {
                 attempt: 1,
                 max_attempts: 1,
                 manual: true,
-            });
+            },
+            now,
+        );
     }
 
     /// Returns to idle after a manual `/compact` completes or fails, yielding any queued submit
@@ -325,8 +332,8 @@ impl App {
             .flatten()
     }
 
-    /// Transitions to idle, denies pending permissions, cancels running tool calls, and appends
-    /// an `"Interrupted."` notice.
+    /// Transitions to idle, denies pending permissions for the focused session, cancels running
+    /// tool calls, and appends an `"Interrupted."` notice.
     pub fn interrupt_active_turn(&mut self) {
         self.clear_pending_compact();
         if self.is_manual_compacting() {
@@ -334,7 +341,8 @@ impl App {
         }
         self.restore_pending_steering();
         self.active_session_mut().activity.clear_busy();
-        self.cancel_pending_permissions();
+        let focused = self.sessions.focused().clone();
+        self.cancel_pending_permissions_for(&focused);
         let now = self.task_clock_now();
         let transcript = &mut self.active_session_mut().transcript;
         cancel_running_tool_calls(&mut transcript.entries, now);
@@ -346,7 +354,7 @@ impl App {
     /// Drains any unconsumed user steering messages from the active turn and restores them into
     /// the composer without overwriting existing composer text or attachments.
     pub(crate) fn restore_pending_steering(&mut self) {
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
+        let session = self.sessions.active_mut();
         let pending = session.activity.take_pending_steering();
         let mut blocks = Vec::new();
         for msg in pending {
@@ -460,10 +468,7 @@ impl App {
         self.reset_usage_context();
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
-            let session = active_session_mut_in(&mut self.sessions, &self.focused);
-            session
-                .composer
-                .load_blocks(removed.into_display_content(), &self.tui_config.glyphs);
+            self.load_composer_blocks(removed.into_display_content());
         }
         self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
         Some(prompt)
@@ -481,7 +486,7 @@ impl App {
         let now_ms = u64::try_from(self.wall_clock_now_ms()).unwrap_or(0);
         let fold_chars = self.tui_config.input.paste.fold_chars;
         let fold_lines = self.tui_config.input.paste.fold_lines;
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
+        let session = self.sessions.active();
         let turn_count = session
             .transcript
             .messages
@@ -520,7 +525,7 @@ impl App {
 
         _ = self
             .hint_engine
-            .evaluate(&ctx, session.meta.hint_store.as_mut());
+            .evaluate(&ctx, self.env.hint_store.as_mut());
     }
 
     pub(super) fn trigger_partial_line_kill_hint(&mut self) {
@@ -533,26 +538,23 @@ impl App {
             return;
         };
         let now_ms = u64::try_from(self.wall_clock_now_ms()).unwrap_or(0);
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
         _ = self.hint_engine.try_activate_contextual(
             HINT_ID_CLEAR_INPUT,
             format!("Press {seq} to clear the entire input"),
             now_ms,
-            session.meta.hint_store.as_mut(),
+            self.env.hint_store.as_mut(),
         );
     }
 
     pub fn dismiss_active_hint(&mut self) -> bool {
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
         self.hint_engine
-            .dismiss_active(session.meta.hint_store.as_mut())
+            .dismiss_active(self.env.hint_store.as_mut())
     }
 
     pub fn mark_hint_feature_used(&mut self, hint_id: &str) {
-        let session = active_session_mut_in(&mut self.sessions, &self.focused);
         _ = self
             .hint_engine
-            .mark_demonstrated(hint_id, session.meta.hint_store.as_mut());
+            .mark_demonstrated(hint_id, self.env.hint_store.as_mut());
     }
 }
 

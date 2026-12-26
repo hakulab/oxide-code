@@ -9,6 +9,8 @@ use crate::input::command::{CommandEffect, LocalEffect};
 use crate::input::trigger::{TriggerRouter, parse_shell_prefix};
 use crate::notices::NoticeSeverity;
 
+const READ_ONLY_SESSION_NOTICE_KEY: &str = "session.read_only";
+
 impl App {
     pub(super) fn handle_submit(&mut self) -> Option<AppAction> {
         self.active_session_mut().composer.clear_trigger();
@@ -52,6 +54,15 @@ impl App {
         let trimmed_start = self.active_session().composer.input.as_str().trim_start();
         if trimmed_start.starts_with(triggers.command) {
             return self.handle_command_submit();
+        }
+
+        if self.active_session().is_read_only() {
+            self.push_notice(
+                READ_ONLY_SESSION_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Session is read-only.",
+            );
+            return None;
         }
 
         let submission = self.take_composer_submission();
@@ -105,6 +116,14 @@ impl App {
         if !self.is_busy() || self.is_manual_compacting() {
             return None;
         }
+        if self.active_session().is_read_only() {
+            self.push_notice(
+                READ_ONLY_SESSION_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Session is read-only.",
+            );
+            return None;
+        }
         if self
             .active_session()
             .composer
@@ -140,7 +159,7 @@ impl App {
             session.composer.take_submission()
         };
         self.record_prompt_history(&resolved.history_text, resolved.has_leading_space);
-        let (loaded_skills, display_content) = match self.active_session().meta.skills.as_deref() {
+        let (loaded_skills, display_content) = match self.env.skills.as_deref() {
             Some(skills) => {
                 let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
                 router.expand_inline_skills_in_blocks(&mut resolved.content, skills)

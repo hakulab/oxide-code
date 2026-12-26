@@ -1,9 +1,11 @@
 //! Per-session view state and session target routing for [`super::App`].
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ox_core::agent::DetachHandle;
 use ox_core::client::Usage;
+use ox_core::permissions::SessionPermissionCache;
 
 use super::state::{ActivityState, ComposerState, SessionMeta, TranscriptState, UsageState};
 use super::types::{AppStatus, PendingCompact, PendingSubmit, TranscriptEntry};
@@ -30,6 +32,7 @@ pub struct SessionViewState {
     pub(super) pending_submit: Option<PendingSubmit>,
     pub(super) pending_compact: Option<PendingCompact>,
     pub(super) active_detach: Option<DetachHandle>,
+    pub(super) permission_cache: Arc<SessionPermissionCache>,
     pub(super) read_only: bool,
 }
 
@@ -45,6 +48,7 @@ impl SessionViewState {
             pending_submit: None,
             pending_compact: None,
             active_detach: None,
+            permission_cache: Arc::new(SessionPermissionCache::new()),
             read_only: false,
         }
     }
@@ -100,27 +104,87 @@ impl SessionViewState {
     }
 }
 
-pub(super) fn active_session_in<'a>(
-    sessions: &'a BTreeMap<SessionTarget, SessionViewState>,
-    focused: &SessionTarget,
-) -> &'a SessionViewState {
-    sessions
-        .get(focused)
-        .or_else(|| sessions.get(&SessionTarget::Root))
-        .expect("App always contains SessionTarget::Root")
+/// Encapsulates the session map and focused target, preserving the invariant that
+/// [`SessionTarget::Root`] is always present and `focused` always refers to an existing entry.
+#[derive(Debug)]
+pub(super) struct SessionViews {
+    sessions: BTreeMap<SessionTarget, SessionViewState>,
+    focused: SessionTarget,
 }
 
-pub(super) fn active_session_mut_in<'a>(
-    sessions: &'a mut BTreeMap<SessionTarget, SessionViewState>,
-    focused: &SessionTarget,
-) -> &'a mut SessionViewState {
-    if sessions.contains_key(focused) {
-        sessions
-            .get_mut(focused)
-            .expect("focused session exists in App::sessions")
-    } else {
-        sessions
-            .get_mut(&SessionTarget::Root)
-            .expect("App always contains SessionTarget::Root")
+impl SessionViews {
+    pub(super) fn new(root_model: String) -> Self {
+        let mut sessions = BTreeMap::new();
+        _ = sessions.insert(SessionTarget::Root, SessionViewState::new(root_model));
+        Self {
+            sessions,
+            focused: SessionTarget::Root,
+        }
+    }
+
+    pub(super) const fn focused(&self) -> &SessionTarget {
+        &self.focused
+    }
+
+    pub(super) fn active(&self) -> &SessionViewState {
+        self.sessions
+            .get(&self.focused)
+            .expect("focused session exists")
+    }
+
+    pub(super) fn active_mut(&mut self) -> &mut SessionViewState {
+        self.sessions
+            .get_mut(&self.focused)
+            .expect("focused session exists")
+    }
+
+    pub(super) fn get(&self, target: &SessionTarget) -> Option<&SessionViewState> {
+        self.sessions.get(target)
+    }
+
+    pub(super) fn get_mut(&mut self, target: &SessionTarget) -> Option<&mut SessionViewState> {
+        self.sessions.get_mut(target)
+    }
+
+    pub(super) fn contains(&self, target: &SessionTarget) -> bool {
+        self.sessions.contains_key(target)
+    }
+
+    pub(super) fn ensure(
+        &mut self,
+        target: SessionTarget,
+        state: SessionViewState,
+    ) -> &mut SessionViewState {
+        self.sessions.entry(target).or_insert(state)
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        target: SessionTarget,
+        state: SessionViewState,
+    ) -> Option<SessionViewState> {
+        if matches!(target, SessionTarget::Root) {
+            return None;
+        }
+        self.sessions.insert(target, state)
+    }
+
+    pub(super) fn remove(&mut self, target: &SessionTarget) -> Option<SessionViewState> {
+        if matches!(target, SessionTarget::Root) {
+            return None;
+        }
+        debug_assert!(
+            &self.focused != target,
+            "caller must refocus before removing the focused session"
+        );
+        self.sessions.remove(target)
+    }
+
+    pub(super) fn set_focused(&mut self, target: SessionTarget) -> bool {
+        if !self.sessions.contains_key(&target) {
+            return false;
+        }
+        self.focused = target;
+        true
     }
 }

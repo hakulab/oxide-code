@@ -152,7 +152,10 @@ fn notification_copy_text(notifications: &[BackgroundNotification]) -> Option<St
 
 impl App {
     pub fn open_entry_viewer(&mut self, source: EntryViewerSource, entry_idx: usize) -> bool {
-        if self.pending_permission_for(&self.focused).is_some() {
+        if self
+            .pending_permission_for(self.sessions.focused())
+            .is_some()
+        {
             return false;
         }
         let entry = match source {

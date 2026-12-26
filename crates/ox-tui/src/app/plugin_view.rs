@@ -141,7 +141,11 @@ impl App {
         args: String,
         viewport: (u16, u16),
     ) {
-        if view.tabs.is_empty() || self.pending_permission_for(&self.focused).is_some() {
+        if view.tabs.is_empty()
+            || self
+                .pending_permission_for(self.sessions.focused())
+                .is_some()
+        {
             return;
         }
         let generation = self.next_plugin_view_generation();

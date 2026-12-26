@@ -5,7 +5,6 @@ use std::time::Instant;
 
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 
-use crate::app::session_view::active_session_mut_in;
 use crate::app::{App, FocusTarget, FullscreenMode, NormalFocus};
 use crate::clipboard::is_remote_session;
 use crate::input::paste::{
@@ -46,9 +45,7 @@ impl App {
                     draft.insert_str(cursor, &flattened);
                     state.message_cursor = cursor + flattened.len();
                     if !flattened.is_empty() {
-                        active_session_mut_in(&mut self.sessions, &self.focused)
-                            .activity
-                            .record_typing(now);
+                        self.sessions.active_mut().activity.record_typing(now);
                     }
                 }
                 return;
@@ -110,7 +107,7 @@ impl App {
         let line_count = normalized.lines().count();
         let char_count = normalized.chars().count();
         let paste_err = {
-            let session = active_session_mut_in(&mut self.sessions, &self.focused);
+            let session = self.sessions.active_mut();
             let trimmed_input = session.composer.input.as_str().trim_start();
             let inline_prefix_mode = trimmed_input.starts_with(triggers.shell)
                 || trimmed_input.starts_with(triggers.command)
@@ -153,8 +150,8 @@ impl App {
         let max_bytes = self.active_session().composer.attachment_max_bytes;
         match attachment_from_bytes(bytes, media_type, filename, max_bytes) {
             Ok(block) => {
-                let session = active_session_mut_in(&mut self.sessions, &self.focused);
-                session
+                self.sessions
+                    .active_mut()
                     .composer
                     .insert_attachments([block], &self.tui_config.glyphs);
                 self.refresh_trigger();
@@ -176,8 +173,8 @@ impl App {
             }
         }
         if !blocks.is_empty() {
-            let session = active_session_mut_in(&mut self.sessions, &self.focused);
-            session
+            self.sessions
+                .active_mut()
                 .composer
                 .insert_attachments(blocks, &self.tui_config.glyphs);
             self.refresh_trigger();
