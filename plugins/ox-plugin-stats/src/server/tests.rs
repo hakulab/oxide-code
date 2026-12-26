@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use ox_jsonrpc::{Request, Response, read_line, write_message};
 use ox_protocol::plugin::{
-    HookEvent, HookInput, HookUsage, PluginCommandOutput, PluginCommandOutputMode, PluginManifest,
-    SessionContextSnapshot,
+    HookEvent, HookInput, HookUsage, METHOD_STATS_SUMMARY, PluginCommandOutput,
+    PluginCommandOutputMode, PluginManifest, SessionContextSnapshot, StatsSummaryResult,
+    StatsWindow,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -327,8 +328,16 @@ async fn serve_rejects_invalid_rpc_requests() {
             Some("unknown command"),
         ),
         (
-            "unknown_method",
+            "invalid_stats_summary_window",
             5,
+            METHOD_STATS_SUMMARY,
+            json!({ "window": "90d" }),
+            ox_jsonrpc::INVALID_PARAMS,
+            None,
+        ),
+        (
+            "unknown_method",
+            6,
             "unknown/method",
             json!({}),
             ox_jsonrpc::METHOD_NOT_FOUND,
@@ -692,19 +701,19 @@ async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     let db_path = dir.path().join("summary-rpc.db");
     let project_a = dir.path().join("repo-a");
     let project_b = dir.path().join("repo-b");
-    std::fs::create_dir_all(&project_a).expect("create project_a");
-    std::fs::create_dir_all(&project_b).expect("create project_b");
+    fs::create_dir_all(project_a.join(".git")).expect("create project_a .git");
+    fs::create_dir_all(project_b.join(".git")).expect("create project_b .git");
     let mut client = StatsTestClient::spawn();
 
     let init_resp = client.initialize(&db_path).await;
-    let manifest: ox_protocol::plugin::PluginManifest =
+    let manifest: PluginManifest =
         serde_json::from_value(init_resp.result.expect("initialize should succeed"))
             .expect("manifest should deserialize");
     assert!(manifest.capabilities.stats_summary);
 
     // Before any turns, stats/summary returns zeroed counts and $0.00 without creating stats.db.
     let initial = client.stats_summary(2, json!({})).await;
-    assert_eq!(initial.window, ox_protocol::plugin::StatsWindow::Today);
+    assert_eq!(initial.window, StatsWindow::Today);
     assert!(initial.date.is_some());
     assert_eq!(initial.turns, 0);
     assert_eq!(initial.cost_usd, Some(0.0));
@@ -740,7 +749,7 @@ async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     }
 
     let after = client.stats_summary(5, json!(null)).await;
-    assert_eq!(after.window, ox_protocol::plugin::StatsWindow::Today);
+    assert_eq!(after.window, StatsWindow::Today);
     assert_eq!(after.date, initial.date);
     assert_eq!(after.turns, 2);
     assert_eq!(after.input_tokens, 1_500);
@@ -750,10 +759,7 @@ async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     let session_summary = client
         .stats_summary(6, json!({ "window": "all", "session_id": "session-1" }))
         .await;
-    assert_eq!(
-        session_summary.window,
-        ox_protocol::plugin::StatsWindow::All
-    );
+    assert_eq!(session_summary.window, StatsWindow::All);
     assert_eq!(session_summary.date, None);
     assert_eq!(session_summary.resets_at_ms, None);
     assert_eq!(session_summary.turns, 1);
@@ -761,17 +767,14 @@ async fn serve_advertises_stats_summary_and_returns_filtered_summaries() {
     assert_eq!(session_summary.output_tokens, 200);
     assert!((session_summary.cost_usd.expect("cost_usd") - 0.45).abs() < 1e-6);
 
-    let canonical_b = std::fs::canonicalize(&project_b)
+    let canonical_b = fs::canonicalize(&project_b)
         .unwrap_or(project_b)
         .to_string_lossy()
         .into_owned();
     let project_summary = client
         .stats_summary(7, json!({ "window": "30d", "project_root": canonical_b }))
         .await;
-    assert_eq!(
-        project_summary.window,
-        ox_protocol::plugin::StatsWindow::Days30
-    );
+    assert_eq!(project_summary.window, StatsWindow::Days30);
     assert_eq!(project_summary.turns, 1);
     assert_eq!(project_summary.input_tokens, 500);
     assert_eq!(project_summary.output_tokens, 100);
@@ -910,14 +913,8 @@ impl StatsTestClient {
         .await
     }
 
-    async fn stats_summary(
-        &mut self,
-        id: i64,
-        params: Value,
-    ) -> ox_protocol::plugin::StatsSummaryResult {
-        let resp = self
-            .rpc(id, ox_protocol::plugin::METHOD_STATS_SUMMARY, params)
-            .await;
+    async fn stats_summary(&mut self, id: i64, params: Value) -> StatsSummaryResult {
+        let resp = self.rpc(id, METHOD_STATS_SUMMARY, params).await;
         serde_json::from_value(resp.result.expect("stats/summary should succeed"))
             .expect("StatsSummaryResult should deserialize")
     }

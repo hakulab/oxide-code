@@ -12,11 +12,11 @@ use super::{
     HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HookInput, HostAskPermissionParams,
     HostCompleteParams, HostCompleteResult, HostEmitHintResult, HostInvokeToolParams,
     HostListPeersParams, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginConfig, PluginHint,
-    PluginServiceState, ReasoningEffort, ReconciledSessionContext, SessionContextSnapshot,
-    SessionMode, TaskCancelParams, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskOutputStream, ToolCallParams, ToolCallResult, WireAttachmentSource, WireContentBlock,
-    WireMessage, WireRole,
+    InitializeParams, METHOD_STATS_SUMMARY, PROTOCOL_VERSION, PluginCapabilities, PluginConfig,
+    PluginHint, PluginServiceState, ReasoningEffort, ReconciledSessionContext,
+    SessionContextSnapshot, SessionMode, StatsSummaryParams, StatsSummaryResult, StatsWindow,
+    TaskCancelParams, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    ToolCallParams, ToolCallResult, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
 };
 
 #[test]
@@ -976,43 +976,43 @@ fn wire_message_skips_unknown_block_variants_and_rejects_non_array_content() {
 
 #[test]
 fn stats_summary_capability_and_params_roundtrip() {
-    assert_eq!(super::METHOD_STATS_SUMMARY, "stats/summary");
+    assert_eq!(METHOD_STATS_SUMMARY, "stats/summary");
 
-    let caps = super::PluginCapabilities {
+    let caps = PluginCapabilities {
         stats_summary: true,
-        ..super::PluginCapabilities::default()
+        ..PluginCapabilities::default()
     };
     assert!(!caps.is_empty());
     let caps_json = serde_json::to_value(&caps).expect("serialize capabilities");
     assert_eq!(caps_json, json!({ "stats_summary": true }));
-    let decoded_caps: super::PluginCapabilities =
+    let decoded_caps: PluginCapabilities =
         serde_json::from_value(caps_json).expect("deserialize capabilities");
     assert_eq!(decoded_caps, caps);
 
     for (window, wire) in [
-        (super::StatsWindow::Today, "today"),
-        (super::StatsWindow::Days7, "7d"),
-        (super::StatsWindow::Days30, "30d"),
-        (super::StatsWindow::All, "all"),
+        (StatsWindow::Today, "today"),
+        (StatsWindow::Days7, "7d"),
+        (StatsWindow::Days30, "30d"),
+        (StatsWindow::All, "all"),
     ] {
         let encoded = serde_json::to_value(window).expect("serialize StatsWindow");
         assert_eq!(encoded, json!(wire));
-        let decoded: super::StatsWindow =
+        let decoded: StatsWindow =
             serde_json::from_value(encoded).expect("deserialize StatsWindow");
         assert_eq!(decoded, window);
     }
 
-    let default_params: super::StatsSummaryParams =
+    let default_params: StatsSummaryParams =
         serde_json::from_value(json!({})).expect("deserialize default StatsSummaryParams");
-    assert_eq!(default_params, super::StatsSummaryParams::default());
-    assert_eq!(default_params.window, super::StatsWindow::Today);
+    assert_eq!(default_params, StatsSummaryParams::default());
+    assert_eq!(default_params.window, StatsWindow::Today);
     assert_eq!(
         serde_json::to_value(&default_params).expect("serialize default StatsSummaryParams"),
         json!({ "window": "today" })
     );
 
-    let filtered_params = super::StatsSummaryParams {
-        window: super::StatsWindow::Days7,
+    let filtered_params = StatsSummaryParams {
+        window: StatsWindow::Days7,
         session_id: Some("session-1".to_owned()),
         project_root: Some("/workspace/repo".to_owned()),
     };
@@ -1026,15 +1026,15 @@ fn stats_summary_capability_and_params_roundtrip() {
             "project_root": "/workspace/repo"
         })
     );
-    let filtered_roundtrip: super::StatsSummaryParams =
+    let filtered_roundtrip: StatsSummaryParams =
         serde_json::from_value(filtered_json).expect("deserialize filtered StatsSummaryParams");
     assert_eq!(filtered_roundtrip, filtered_params);
 }
 
 #[test]
 fn stats_summary_result_roundtrips_full_and_minimal() {
-    let full = super::StatsSummaryResult {
-        window: super::StatsWindow::Today,
+    let full = StatsSummaryResult {
+        window: StatsWindow::Today,
         date: Some("2026-04-12".to_owned()),
         turns: 12,
         cost_usd: Some(4.25),
@@ -1055,11 +1055,11 @@ fn stats_summary_result_roundtrips_full_and_minimal() {
             "resets_at_ms": 1_776_038_400_000i64
         })
     );
-    let full_roundtrip: super::StatsSummaryResult =
+    let full_roundtrip: StatsSummaryResult =
         serde_json::from_value(full_json).expect("deserialize full StatsSummaryResult");
     assert_eq!(full_roundtrip, full);
 
-    let minimal: super::StatsSummaryResult = serde_json::from_value(json!({
+    let minimal: StatsSummaryResult = serde_json::from_value(json!({
         "window": "30d",
         "turns": 3,
         "input_tokens": 400,
@@ -1068,8 +1068,8 @@ fn stats_summary_result_roundtrips_full_and_minimal() {
     .expect("deserialize minimal StatsSummaryResult");
     assert_eq!(
         minimal,
-        super::StatsSummaryResult {
-            window: super::StatsWindow::Days30,
+        StatsSummaryResult {
+            window: StatsWindow::Days30,
             date: None,
             turns: 3,
             cost_usd: None,

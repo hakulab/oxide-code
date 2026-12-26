@@ -520,12 +520,6 @@ Response:
 
 Queries aggregated usage and spend totals over a time window with optional filters. Plugins advertise support by setting `"stats_summary": true` in their manifest `capabilities`.
 
-Parameters:
-
-- `window`: Aggregation window (`"today"`, `"7d"`, `"30d"`, or `"all"`), defaulting to `"today"` when omitted.
-- `session_id`: Optional session identifier filter.
-- `project_root`: Optional workspace or project root filter.
-
 Request:
 
 ```jsonc
@@ -534,6 +528,7 @@ Request:
   "id": 12,
   "method": "stats/summary",
   "params": {
+    // Optional ("today", "7d", "30d", or "all", defaults to "today")
     "window": "today",
     // Optional filters (omitted when unset)
     "session_id": "session-1",
@@ -557,7 +552,7 @@ Response:
     "cost_usd": 1.28,
     "input_tokens": 15000,
     "output_tokens": 3200,
-    // Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is `"today"`
+    // Optional next local midnight rollover in Unix epoch ms (when known and `window` is `"today"`)
     "resets_at_ms": 1776038400000
   }
 }

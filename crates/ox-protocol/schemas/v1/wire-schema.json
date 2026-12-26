@@ -5608,7 +5608,7 @@
         "type": "integer"
       },
       "resets_at_ms": {
-        "description": "Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is\n`today`.",
+        "description": "Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is `today`.",
         "format": "int64",
         "type": ["integer", "null"]
       },

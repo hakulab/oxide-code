@@ -467,6 +467,7 @@ async fn mock_stats_summary_plugin(
                         ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &manifest))
                     }
                     METHOD_STATS_SUMMARY => {
+                        assert_eq!(req.params, Some(json!({ "window": "today" })));
                         calls.fetch_add(1, Ordering::SeqCst);
                         if let Some(gate) = &gate {
                             gate.notified().await;

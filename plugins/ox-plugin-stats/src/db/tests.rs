@@ -805,6 +805,21 @@ fn query_stats_summary_filters_by_session_and_project_root() {
     assert_eq!(by_both.input_tokens, 400);
     assert_eq!(by_both.output_tokens, 160);
     assert_eq!(by_both.cost_usd, Some(0.5));
+
+    let by_project_30d = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::Days30,
+            session_id: None,
+            project_root: Some("/repo-b".to_owned()),
+        },
+        &now,
+    )
+    .expect("query 30d by project");
+    assert_eq!(by_project_30d.turns, 1);
+    assert_eq!(by_project_30d.input_tokens, 400);
+    assert_eq!(by_project_30d.output_tokens, 160);
+    assert_eq!(by_project_30d.cost_usd, Some(0.5));
 }
 
 #[test]
@@ -844,49 +859,6 @@ fn query_stats_summary_handles_legacy_v1_schema() {
     .expect("query legacy v1 by project");
     assert_eq!(legacy_project.turns, 0);
     assert_eq!(legacy_project.cost_usd, Some(0.0));
-}
-
-fn seed_windowed_summary_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
-    let dir = TempDir::new().expect("tempdir should be created");
-    let db_path = dir.path().join("windows.db");
-    let store = StatsStore::open(&db_path).expect("open store");
-
-    for (ts_ms, session_id, project_root, input_tokens, output_tokens, cost_micros) in [
-        (now_ms - 1_000, "s1", "/repo-a", 100, 40, 100_000),
-        (now_ms - 3 * MS_PER_DAY, "s2", "/repo-a", 200, 80, 250_000),
-        (now_ms - 15 * MS_PER_DAY, "s1", "/repo-b", 400, 160, 500_000),
-        (
-            now_ms - 45 * MS_PER_DAY,
-            "s3",
-            "/repo-b",
-            800,
-            320,
-            1_000_000,
-        ),
-    ] {
-        _ = store
-            .record_usage(&UsageEvent {
-                ts_ms,
-                session_id: Some(session_id.to_owned()),
-                provider: "test-provider".to_owned(),
-                model: "test-model".to_owned(),
-                input_tokens,
-                output_tokens,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                reasoning_tokens: 0,
-                cost_micros: Some(cost_micros),
-                duration_ms: Some(500),
-                ttft_ms: Some(100),
-                is_error: false,
-                project_root: Some(project_root.to_owned()),
-                is_subagent: false,
-                agent_profile: None,
-            })
-            .expect("record windowed event");
-    }
-
-    (dir, db_path)
 }
 
 fn seed_legacy_v1_db(db_path: &Path, now_ms: i64) {
@@ -1001,6 +973,49 @@ fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
                 output_bytes: Some(output_bytes),
             })
             .expect("tool event should record");
+    }
+
+    (dir, db_path)
+}
+
+fn seed_windowed_summary_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("windows.db");
+    let store = StatsStore::open(&db_path).expect("open store");
+
+    for (ts_ms, session_id, project_root, input_tokens, output_tokens, cost_micros) in [
+        (now_ms - 1_000, "s1", "/repo-a", 100, 40, 100_000),
+        (now_ms - 3 * MS_PER_DAY, "s2", "/repo-a", 200, 80, 250_000),
+        (now_ms - 15 * MS_PER_DAY, "s1", "/repo-b", 400, 160, 500_000),
+        (
+            now_ms - 45 * MS_PER_DAY,
+            "s3",
+            "/repo-b",
+            800,
+            320,
+            1_000_000,
+        ),
+    ] {
+        _ = store
+            .record_usage(&UsageEvent {
+                ts_ms,
+                session_id: Some(session_id.to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
+                input_tokens,
+                output_tokens,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros: Some(cost_micros),
+                duration_ms: Some(500),
+                ttft_ms: Some(100),
+                is_error: false,
+                project_root: Some(project_root.to_owned()),
+                is_subagent: false,
+                agent_profile: None,
+            })
+            .expect("record windowed event");
     }
 
     (dir, db_path)

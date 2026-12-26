@@ -7,7 +7,7 @@ use indoc::indoc;
 use jiff::civil::{Date, date};
 use jiff::{Span, ZonedDateTime};
 use ox_protocol::plugin::{StatsSummaryParams, StatsSummaryResult, StatsWindow};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, ToSql, params, params_from_iter};
 
 use super::{
     BUSY_TIMEOUT, CURRENT_SCHEMA_VERSION, DailyActivity, DailyTrendPoint, HEATMAP_DAYS, MS_PER_DAY,
@@ -17,6 +17,13 @@ use super::{
 const EPOCH_DATE: Date = date(1970, 1, 1);
 
 type DailyActivityQuery = (Vec<DailyActivity>, u64, u64, Option<(String, u64)>);
+
+struct SummaryWindowBounds {
+    date: Option<String>,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    resets_at_ms: Option<i64>,
+}
 
 /// Queries the SQLite stats database at `db_path` for a complete [`StatsReport`] over `range`.
 ///
@@ -69,60 +76,66 @@ pub fn query_stats_summary(
     params: &StatsSummaryParams,
     now: &ZonedDateTime,
 ) -> Result<StatsSummaryResult, StatsDbError> {
-    let (date, start_ms, end_ms, resets_at_ms) = resolve_summary_window(params.window, now);
+    let bounds = resolve_summary_window(params.window, now);
 
     let Some((conn, schema_version)) = open_readonly_db(db_path)? else {
-        return Ok(empty_stats_summary(params.window, date, resets_at_ms));
+        return Ok(empty_stats_summary(
+            params.window,
+            bounds.date,
+            bounds.resets_at_ms,
+        ));
     };
 
     if params.project_root.is_some() && schema_version < 2 {
-        return Ok(empty_stats_summary(params.window, date, resets_at_ms));
+        return Ok(empty_stats_summary(
+            params.window,
+            bounds.date,
+            bounds.resets_at_ms,
+        ));
     }
 
-    let parse_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<_> {
-        Ok((
-            non_neg_u64(row.get(0)?),
-            row.get::<_, Option<i64>>(1)?,
-            non_neg_u64(row.get(2)?),
-            non_neg_u64(row.get(3)?),
-        ))
-    };
+    let mut conditions: Vec<&'static str> = Vec::new();
+    let mut values: Vec<&dyn ToSql> = Vec::new();
+    if let Some(start_ms) = &bounds.start_ms {
+        conditions.push("ts_ms >= ?");
+        values.push(start_ms);
+    }
+    if let Some(end_ms) = &bounds.end_ms {
+        conditions.push("ts_ms < ?");
+        values.push(end_ms);
+    }
+    if let Some(session_id) = &params.session_id {
+        conditions.push("session_id = ?");
+        values.push(session_id);
+    }
+    if let Some(project_root) = &params.project_root {
+        conditions.push("project_root = ?");
+        values.push(project_root);
+    }
+
+    let mut sql = indoc! {"
+        SELECT
+            COUNT(*) AS turns,
+            SUM(cost_micros) AS cost_micros,
+            COALESCE(SUM(input_tokens), 0) AS input_tokens,
+            COALESCE(SUM(output_tokens), 0) AS output_tokens
+        FROM usage_events
+    "}
+    .to_owned();
+    if !conditions.is_empty() {
+        sql.push_str("WHERE ");
+        sql.push_str(&conditions.join(" AND "));
+    }
 
     let (turns, cost_micros, input_tokens, output_tokens) =
-        if let Some(project_root) = params.project_root.as_deref() {
-            conn.query_row(
-                indoc! {"
-                    SELECT
-                        COUNT(*) AS turns,
-                        SUM(cost_micros) AS cost_micros,
-                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                        COALESCE(SUM(output_tokens), 0) AS output_tokens
-                    FROM usage_events
-                    WHERE (?1 IS NULL OR ts_ms >= ?1)
-                      AND (?2 IS NULL OR ts_ms < ?2)
-                      AND (?3 IS NULL OR session_id = ?3)
-                      AND project_root = ?4
-                "},
-                params![start_ms, end_ms, params.session_id.as_deref(), project_root],
-                parse_row,
-            )?
-        } else {
-            conn.query_row(
-                indoc! {"
-                    SELECT
-                        COUNT(*) AS turns,
-                        SUM(cost_micros) AS cost_micros,
-                        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                        COALESCE(SUM(output_tokens), 0) AS output_tokens
-                    FROM usage_events
-                    WHERE (?1 IS NULL OR ts_ms >= ?1)
-                      AND (?2 IS NULL OR ts_ms < ?2)
-                      AND (?3 IS NULL OR session_id = ?3)
-                "},
-                params![start_ms, end_ms, params.session_id.as_deref()],
-                parse_row,
-            )?
-        };
+        conn.query_row(&sql, params_from_iter(values), |row| {
+            Ok((
+                non_neg_u64(row.get(0)?),
+                row.get::<_, Option<i64>>(1)?,
+                non_neg_u64(row.get(2)?),
+                non_neg_u64(row.get(3)?),
+            ))
+        })?;
 
     let cost_usd = if turns == 0 {
         Some(0.0)
@@ -132,24 +145,20 @@ pub fn query_stats_summary(
 
     Ok(StatsSummaryResult {
         window: params.window,
-        date,
+        date: bounds.date,
         turns,
         cost_usd,
         input_tokens,
         output_tokens,
-        resets_at_ms,
+        resets_at_ms: bounds.resets_at_ms,
     })
 }
 
-fn resolve_summary_window(
-    window: StatsWindow,
-    now: &ZonedDateTime,
-) -> (Option<String>, Option<i64>, Option<i64>, Option<i64>) {
+fn resolve_summary_window(window: StatsWindow, now: &ZonedDateTime) -> SummaryWindowBounds {
     let now_ms = now.timestamp().as_millisecond();
     match window {
         StatsWindow::Today => {
             let today = now.date();
-            let date = Some(today.to_string());
             let tz = now.time_zone().clone();
             let start_ms = today
                 .at(0, 0, 0, 0)
@@ -160,37 +169,31 @@ fn resolve_summary_window(
                 .and_then(|next_day| next_day.at(0, 0, 0, 0).to_zoned_datetime(tz))
                 .map(|z| z.timestamp().as_millisecond())
                 .ok();
-            (date, Some(start_ms), next_day_ms, next_day_ms)
+            SummaryWindowBounds {
+                date: Some(today.to_string()),
+                start_ms: Some(start_ms),
+                end_ms: next_day_ms,
+                resets_at_ms: next_day_ms,
+            }
         }
-        StatsWindow::Days7 => (
-            None,
-            Some(now_ms.saturating_sub(7 * MS_PER_DAY)),
-            None,
-            None,
-        ),
-        StatsWindow::Days30 => (
-            None,
-            Some(now_ms.saturating_sub(30 * MS_PER_DAY)),
-            None,
-            None,
-        ),
-        StatsWindow::All => (None, None, None, None),
-    }
-}
-
-fn empty_stats_summary(
-    window: StatsWindow,
-    date: Option<String>,
-    resets_at_ms: Option<i64>,
-) -> StatsSummaryResult {
-    StatsSummaryResult {
-        window,
-        date,
-        turns: 0,
-        cost_usd: Some(0.0),
-        input_tokens: 0,
-        output_tokens: 0,
-        resets_at_ms,
+        StatsWindow::Days7 => SummaryWindowBounds {
+            date: None,
+            start_ms: Some(now_ms.saturating_sub(7 * MS_PER_DAY)),
+            end_ms: None,
+            resets_at_ms: None,
+        },
+        StatsWindow::Days30 => SummaryWindowBounds {
+            date: None,
+            start_ms: Some(now_ms.saturating_sub(30 * MS_PER_DAY)),
+            end_ms: None,
+            resets_at_ms: None,
+        },
+        StatsWindow::All => SummaryWindowBounds {
+            date: None,
+            start_ms: None,
+            end_ms: None,
+            resets_at_ms: None,
+        },
     }
 }
 
@@ -217,6 +220,22 @@ fn open_readonly_db(db_path: &Path) -> Result<Option<(Connection, u32)>, StatsDb
     }
 
     Ok(Some((conn, version)))
+}
+
+fn empty_stats_summary(
+    window: StatsWindow,
+    date: Option<String>,
+    resets_at_ms: Option<i64>,
+) -> StatsSummaryResult {
+    StatsSummaryResult {
+        window,
+        date,
+        turns: 0,
+        cost_usd: Some(0.0),
+        input_tokens: 0,
+        output_tokens: 0,
+        resets_at_ms,
+    }
 }
 
 pub(crate) fn compute_cache_hit_pct(

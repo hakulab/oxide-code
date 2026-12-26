@@ -577,8 +577,7 @@ pub struct StatsSummaryResult {
     pub input_tokens: u64,
     /// Cumulative output tokens across matching turns.
     pub output_tokens: u64,
-    /// Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is
-    /// `today`.
+    /// Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is `today`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at_ms: Option<i64>,
 }
