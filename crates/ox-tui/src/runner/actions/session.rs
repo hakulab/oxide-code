@@ -18,6 +18,7 @@ use crate::app::{
     App, BUSY_COMMAND_NOTICE_KEY, RewindMode, SESSION_ARCHIVE_NOTICE_KEY, with_session_store,
 };
 use crate::notices::NoticeSeverity;
+use crate::runner::events::request_today_cost_refresh;
 use crate::runner::recap::is_session_older_than;
 use crate::runner::{LoopContext, RunnerHost, TurnPersistence};
 
@@ -302,6 +303,7 @@ pub(super) fn handle_clear_action<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopCo
         ctx.host.reset_session_state();
     }
     ctx.host.sync_context_metadata(ctx.app);
+    request_today_cost_refresh(ctx.app, ctx.state);
 }
 
 pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
@@ -325,6 +327,7 @@ pub(super) fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
     ) {
         ctx.on_session_transition();
         ctx.state.turn_persistence.reset(len);
+        request_today_cost_refresh(ctx.app, ctx.state);
         if let Some(blocks) = prefill {
             ctx.app.load_composer_blocks(blocks);
         }
@@ -413,6 +416,7 @@ pub(super) fn handle_switch_session_action<B: Backend, H: RunnerHost<B>>(
     ctx.on_session_transition();
     ctx.host.sync_context_metadata(ctx.app);
     ctx.state.turn_persistence.reset(ctx.app.messages().len());
+    request_today_cost_refresh(ctx.app, ctx.state);
     ctx.app
         .record_activity(tokio::time::Instant::now().into_std());
     if let (Some(threshold), Some(updated_at)) = (
@@ -529,6 +533,7 @@ pub(super) fn handle_fork_session_action<B: Backend, H: RunnerHost<B>>(
     if let Some(len) = handle_fork_session(ctx.app, session_id, at, title, ctx.host) {
         ctx.on_session_transition();
         ctx.state.turn_persistence.reset(len);
+        request_today_cost_refresh(ctx.app, ctx.state);
     }
 }
 

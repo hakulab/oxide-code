@@ -544,6 +544,9 @@ pub struct StatusLineInput {
     /// Cumulative estimated session cost in USD, when model pricing is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Cumulative estimated spend for the current local calendar day in USD, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub today_cost_usd: Option<f64>,
     /// Output token throughput (tokens / s) of the latest completed turn, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens_per_sec: Option<f64>,
@@ -834,6 +837,7 @@ mod tests {
                     window_size: None,
                 },
                 cost_usd: None,
+                today_cost_usd: None,
                 output_tokens_per_sec: None,
                 status: "idle".to_owned(),
                 session_mode: Some(mode),
@@ -901,5 +905,25 @@ mod tests {
         let roundtrip: StatusLineInput =
             serde_json::from_value(wire).expect("deserialize with view_hints");
         assert_eq!(roundtrip.view_hints, with_hints.view_hints);
+    }
+
+    #[test]
+    fn statusline_input_roundtrips_optional_today_cost_usd() {
+        let legacy: StatusLineInput = serde_json::from_value(json!({
+            "model": { "id": "test-model" },
+            "context": { "used_tokens": 100 }
+        }))
+        .expect("deserialize without today_cost_usd");
+        assert_eq!(legacy.today_cost_usd, None);
+        let legacy_json = serde_json::to_value(&legacy).expect("serialize without today_cost_usd");
+        assert!(legacy_json.get("today_cost_usd").is_none());
+
+        let mut with_today = legacy;
+        with_today.today_cost_usd = Some(12.34);
+        let wire = serde_json::to_value(&with_today).expect("serialize with today_cost_usd");
+        assert_eq!(wire["today_cost_usd"], json!(12.34));
+        let roundtrip: StatusLineInput =
+            serde_json::from_value(wire).expect("deserialize with today_cost_usd");
+        assert_eq!(roundtrip.today_cost_usd, Some(12.34));
     }
 }

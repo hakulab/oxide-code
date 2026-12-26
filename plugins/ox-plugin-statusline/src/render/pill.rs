@@ -69,10 +69,11 @@ fn collect_pill_slot(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> Option<CollectedSlot<PillPayload>> {
-    let (label, payload) = render_pill_segment(segment, config, ctx, theme)?;
+    let (label, compact_label, payload) = render_pill_segment(segment, config, ctx, theme)?;
     let overhead = pill_slot_overhead(ctx.ascii, &payload);
     Some(CollectedSlot {
         label,
+        compact_label,
         overhead,
         payload,
     })
@@ -104,8 +105,9 @@ fn render_pill_segment(
     config: &StatusLineConfig,
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
-) -> Option<(String, PillPayload)> {
+) -> Option<(String, Option<String>, PillPayload)> {
     let override_style = resolved_segment_override(segment, theme);
+    let mut compact_label = None;
     let (label, default_bg, default_style, ansi_spans, is_plain) = match &segment.kind {
         StatusSegmentKind::Model => {
             let (bg, style) = pill_body_style(
@@ -146,7 +148,8 @@ fn render_pill_segment(
             (label, bg, style, Vec::new(), false)
         }
         StatusSegmentKind::Cost => {
-            let label = format_cost_label(ctx.cost_usd)?;
+            let (label, compact) = format_cost_label(config.cost, ctx)?;
+            compact_label = compact;
             let (bg, style) = neutral_pill_style(theme);
             (label, bg, style, Vec::new(), false)
         }
@@ -181,6 +184,7 @@ fn render_pill_segment(
 
     Some((
         label,
+        compact_label,
         PillPayload {
             pill_bg,
             body_style,

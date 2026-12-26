@@ -37,8 +37,8 @@ pub use self::host::{
 };
 pub use self::manifest::{
     DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_SERVICE_RESTART,
-    NegotiatedProtocol, PROTOCOL_VERSION, PluginCapabilities, PluginManifest, PluginServiceState,
-    PluginServiceStatus, ProtocolVersionMismatch, SUPPORTED_PROTOCOL_VERSIONS,
+    METHOD_STATS_TODAY, NegotiatedProtocol, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
+    PluginServiceState, PluginServiceStatus, ProtocolVersionMismatch, SUPPORTED_PROTOCOL_VERSIONS,
     ServiceRestartParams, ServiceRestartResult, negotiate_protocol,
 };
 pub use self::messages::{WireAttachmentSource, WireContentBlock, WireMessage, WireRole};
@@ -523,6 +523,26 @@ pub struct CompactionRpcResult {
     /// compaction.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_files: Vec<String>,
+}
+
+/// Parameters sent to a plugin when querying current-day spend via `stats/today`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct StatsTodayParams {}
+
+/// Result returned by a plugin in response to `stats/today`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct StatsTodayResult {
+    /// Local calendar date (`YYYY-MM-DD`) covered by this spend total.
+    pub date: String,
+    /// Cumulative estimated spend for `date` in USD, or `None` when recorded turns have no
+    /// pricing data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    /// Next local midnight rollover timestamp in Unix epoch milliseconds, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
 }
 
 /// Parameters for the `tool/call` host request.

@@ -142,6 +142,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
             window_size: app.context_window(),
         },
         cost_usd: app.session_cost_usd(),
+        today_cost_usd: app.today_cost_usd(),
         output_tokens_per_sec: app.output_tokens_per_sec(),
         status,
         session_mode: app.visible_session_mode(),

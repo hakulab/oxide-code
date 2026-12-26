@@ -9,7 +9,7 @@ use ox_core::doctor::DoctorReport;
 use ox_core::hooks::{HookInput, PromptWaitKind};
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginLifecycleEvent,
-    PluginTaskEvent,
+    PluginTaskEvent, StatsTodayResult,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::subagent::TeamEvent;
@@ -20,7 +20,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use super::actions::{cancel_active_recap, spawn_plugin_load};
-use super::events::maybe_spawn_diff_refresh;
+use super::events::{maybe_spawn_diff_refresh, request_today_cost_refresh_with};
 use super::host::{CompactPrepared, PluginReloadOutcome, PreparedPlugins, RunnerHost};
 use super::statusline::StatuslineRefresher;
 use crate::app::{App, PluginLoadKind};
@@ -339,6 +339,24 @@ pub(super) struct RecapOutcome {
     pub(super) result: std::result::Result<HostCompleteResult, String>,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct TodayCostTracker {
+    pub(super) in_flight: bool,
+    pub(super) pending_refresh: bool,
+    pub(super) generation: u64,
+    pub(super) resets_at_ms: Option<i64>,
+}
+
+pub(super) enum TodayCostError {
+    Rpc(PluginError),
+    Timeout,
+}
+
+pub(super) struct TodayCostOutcome {
+    pub(super) generation: u64,
+    pub(super) result: std::result::Result<StatsTodayResult, TodayCostError>,
+}
+
 pub(super) enum BackgroundEvent {
     PluginCommand(Box<PluginCommandOutcome>),
     PluginLoad(PluginLoadOutcome),
@@ -351,6 +369,7 @@ pub(super) enum BackgroundEvent {
     Doctor(DoctorRunOutcome),
     Compact(Box<CompactOutcome>),
     Recap(RecapOutcome),
+    TodayCost(TodayCostOutcome),
 }
 
 pub(super) struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
@@ -389,6 +408,7 @@ pub(super) struct LoopState {
     pub(super) shell_cancel: CancelOnDrop,
     pub(super) pending_injected_shells: Vec<ShellCommandOutcome>,
     pub(super) refresher: StatuslineRefresher,
+    pub(super) today_cost: TodayCostTracker,
     pub(super) background_tx: mpsc::UnboundedSender<BackgroundEvent>,
     pub(super) background_rx: mpsc::UnboundedReceiver<BackgroundEvent>,
     pub(super) plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
@@ -431,6 +451,8 @@ impl LoopState {
         }
 
         app.record_activity(Instant::now().into_std());
+        let mut today_cost = TodayCostTracker::default();
+        request_today_cost_refresh_with(app, &mut today_cost, &background_tx);
 
         Self {
             terminal_size: initial_size,
@@ -447,6 +469,7 @@ impl LoopState {
             shell_cancel: CancelOnDrop::new(),
             pending_injected_shells: Vec::new(),
             refresher: StatuslineRefresher::new(),
+            today_cost,
             background_tx,
             background_rx,
             plugin_hint_rx: app.take_plugin_hint_receiver(),

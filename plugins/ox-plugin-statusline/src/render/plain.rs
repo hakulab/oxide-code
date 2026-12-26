@@ -31,9 +31,10 @@ pub(super) fn render_plain_bar(
         ctx,
         layout,
         |segment| {
-            let (label, payload) = render_text_segment(segment, config, ctx, theme)?;
+            let (label, compact_label, payload) = render_text_segment(segment, config, ctx, theme)?;
             Some(CollectedSlot {
                 label,
+                compact_label,
                 overhead: 0,
                 payload,
             })

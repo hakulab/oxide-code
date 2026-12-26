@@ -77,6 +77,27 @@ impl Default for GitConfig {
     }
 }
 
+/// Display mode for the built-in `cost` segment.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CostDisplayMode {
+    /// Cumulative estimated spend for the current session.
+    #[default]
+    Session,
+    /// Cumulative estimated spend for the current local calendar day.
+    Today,
+    /// Both session spend and current local calendar day spend.
+    SessionAndToday,
+}
+
+/// Configuration for the built-in `cost` segment.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CostConfig {
+    /// Cost display mode.
+    #[serde(default)]
+    pub mode: CostDisplayMode,
+}
+
 /// Display options for the built-in `expanded` segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpandedConfig {
@@ -443,6 +464,8 @@ pub struct StatusLineConfig {
     pub dir: DirConfig,
     /// Display options for the built-in `git` segment.
     pub git: GitConfig,
+    /// Display options for the built-in `cost` segment.
+    pub cost: CostConfig,
     /// Display options for the built-in `expanded` segment.
     pub expanded: ExpandedConfig,
 }
@@ -464,6 +487,8 @@ struct StatusLineConfigRepr {
     #[serde(default)]
     git: GitConfig,
     #[serde(default)]
+    cost: CostConfig,
+    #[serde(default)]
     expanded: ExpandedConfig,
 }
 
@@ -477,6 +502,7 @@ impl From<StatusLineConfig> for StatusLineConfigRepr {
             context_thresholds: cfg.context_thresholds,
             dir: cfg.dir,
             git: cfg.git,
+            cost: cfg.cost,
             expanded: cfg.expanded,
         }
     }
@@ -509,6 +535,7 @@ impl TryFrom<StatusLineConfigRepr> for StatusLineConfig {
             context_thresholds: repr.context_thresholds,
             dir: repr.dir,
             git: repr.git,
+            cost: repr.cost,
             expanded: repr.expanded,
         })
     }
@@ -524,6 +551,7 @@ impl Default for StatusLineConfig {
             context_thresholds: ContextThresholds::default(),
             dir: DirConfig::default(),
             git: GitConfig::default(),
+            cost: CostConfig::default(),
             expanded: ExpandedConfig::default(),
         }
     }

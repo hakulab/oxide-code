@@ -7,7 +7,9 @@ use crossterm::event::{Event, KeyEvent, KeyEventKind, MouseEventKind};
 use futures_util::{FutureExt as _, StreamExt as _};
 use ox_core::agent::{AgentEvent, AgentEventStream, SteeringOrigin};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
-use ox_core::plugin::{PluginHint, PluginTaskEvent};
+use ox_core::plugin::{
+    PluginError, PluginHint, PluginLifecycleEvent, PluginTaskEvent, RPC_METHOD_NOT_FOUND,
+};
 use ox_core::subagent::TeamEvent;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -23,7 +25,8 @@ use super::actions::{
 use super::host::RunnerHost;
 use super::state::{
     ActiveBackgroundOp, ActiveBtw, ActiveSideTurn, ActiveTurn, BackgroundEvent, LoopContext,
-    LoopControl, LoopState, RedrawState, ShellCommandOutcome, TurnPersistence,
+    LoopControl, LoopState, RedrawState, ShellCommandOutcome, TodayCostError, TodayCostOutcome,
+    TodayCostTracker, TurnPersistence,
 };
 use super::statusline::StatuslineRefresher;
 use super::{SignalEvent, SyncOutputBackend, draw_synchronized};
@@ -34,6 +37,7 @@ use crate::render::ui::statusline_slot_width;
 const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
 pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 const PLUGIN_VIEW_RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
+const TODAY_COST_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DRAIN_AGENT_EVENTS: usize = 256;
 
 pub(super) async fn prepare_loop_iteration<B, H>(
@@ -49,6 +53,13 @@ where
 {
     if app.expire_transients(app.task_clock_now()) {
         state.redraw.needs_redraw = true;
+    }
+    if state
+        .today_cost
+        .resets_at_ms
+        .is_some_and(|resets_at| app.wall_clock_now_ms() >= resets_at)
+    {
+        handle_today_cost_rollover(app, state);
     }
     {
         let mut ctx = state.context(terminal, app, host);
@@ -381,7 +392,7 @@ where
     B::Error: Send + Sync + 'static,
     H: RunnerHost<B>,
 {
-    let immediate = drain_agent_events(
+    let (immediate, refresh_today_cost) = drain_agent_events(
         maybe_agent,
         app,
         &mut state.turn_persistence,
@@ -389,6 +400,9 @@ where
         host,
         &state.background_tx,
     );
+    if refresh_today_cost {
+        request_today_cost_refresh(app, state);
+    }
     let flushed_shells = flush_pending_injected_shells(app, state, host);
     if !app.is_busy()
         && state.active_turn.stream.is_none()
@@ -404,7 +418,7 @@ where
     Ok(())
 }
 
-/// Returns `true` if any drained event requires an immediate redraw.
+/// Returns `(immediate_redraw, refresh_today_cost)`.
 fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,
@@ -412,9 +426,10 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     active_turn: &mut ActiveTurn,
     host: &mut H,
     background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
-) -> bool {
+) -> (bool, bool) {
     let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
     let mut diff_mutated = is_diff_mutating_event(first.as_ref());
+    let mut refresh_today_cost = is_today_cost_agent_trigger(first.as_ref(), active_turn);
     let (mut immediate, mut pending_mail) =
         handle_agent_event(first, app, turn_persistence, active_turn, host);
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
@@ -432,6 +447,9 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         }
         if is_diff_mutating_event(next.as_ref()) {
             diff_mutated = true;
+        }
+        if is_today_cost_agent_trigger(next.as_ref(), active_turn) {
+            refresh_today_cost = true;
         }
         let (next_immediate, next_mail) =
             handle_agent_event(next, app, turn_persistence, active_turn, host);
@@ -454,7 +472,13 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         start_mailbox_turn(app, &pending_mail, active_turn, host);
         immediate = true;
     }
-    immediate
+    (immediate, refresh_today_cost)
+}
+
+fn is_today_cost_agent_trigger(event: Option<&AgentEvent>, active_turn: &ActiveTurn) -> bool {
+    matches!(event, Some(AgentEvent::Done { .. } | AgentEvent::Error(_)))
+        || (matches!(event, Some(AgentEvent::ToolCallStart { .. }))
+            && active_turn.active_tool_calls.is_empty())
 }
 
 fn is_diff_mutating_event(event: Option<&AgentEvent>) -> bool {
@@ -715,7 +739,9 @@ pub(super) fn drain_side_events<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     active_side: &mut ActiveSideTurn,
     host: &mut H,
-) -> bool {
+) -> (bool, bool) {
+    let mut refresh_today_cost =
+        matches!(first, Some(AgentEvent::Done { .. } | AgentEvent::Error(_)));
     let mut immediate = handle_side_event(first, app, active_side, host);
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
         let Some(stream) = active_side.stream.as_mut() else {
@@ -724,11 +750,14 @@ pub(super) fn drain_side_events<B: Backend, H: RunnerHost<B>>(
         let Some(next) = stream.next().now_or_never() else {
             break;
         };
+        if matches!(next, Some(AgentEvent::Done { .. } | AgentEvent::Error(_))) {
+            refresh_today_cost = true;
+        }
         if handle_side_event(next, app, active_side, host) {
             immediate = true;
         }
     }
-    immediate
+    (immediate, refresh_today_cost)
 }
 
 fn handle_side_event<B: Backend, H: RunnerHost<B>>(
@@ -848,9 +877,11 @@ pub(super) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         BackgroundEvent::PluginLoad(outcome) => {
             state.active_plugin_load.clear();
             apply_plugin_load_outcome(app, outcome, &mut state.active_turn, host);
+            request_today_cost_refresh(app, state);
         }
         BackgroundEvent::SinglePluginTask(outcome) => {
             apply_single_plugin_task_outcome(app, outcome, host);
+            request_today_cost_refresh(app, state);
         }
         BackgroundEvent::ServiceRestart(outcome) => {
             apply_service_restart_outcome(app, outcome, host, &state.background_tx);
@@ -887,6 +918,9 @@ pub(super) fn handle_background_event<B: Backend, H: RunnerHost<B>>(
         }
         BackgroundEvent::Recap(outcome) => {
             apply_recap_outcome(app, outcome, &mut state.active_recap);
+        }
+        BackgroundEvent::TodayCost(outcome) => {
+            apply_today_cost_outcome(app, state, outcome);
         }
     }
 }
@@ -1011,12 +1045,21 @@ pub(super) fn handle_team_select(
     state: &mut LoopState,
     redraw_timer: Pin<&mut tokio::time::Sleep>,
 ) {
+    let mut saw_turn_cost = false;
     if let Some(immediate) = drain_unbounded_events(
         maybe_team,
         &mut state.team_event_rx,
         is_immediate_team_event,
-        |event| app.apply_team_event(event),
+        |event| {
+            if matches!(event, TeamEvent::TurnCost { .. }) {
+                saw_turn_cost = true;
+            }
+            app.apply_team_event(event);
+        },
     ) {
+        if saw_turn_cost {
+            request_today_cost_refresh(app, state);
+        }
         schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
     }
 }
@@ -1122,4 +1165,128 @@ pub(super) fn handle_notice_expiry(
     let prune_at = notice_deadline.map_or(now, |(_, expires_at)| now.max(expires_at));
     _ = app.expire_transients(prune_at);
     redraw.needs_redraw = true;
+}
+
+pub(super) fn request_today_cost_refresh(app: &mut App, state: &mut LoopState) {
+    request_today_cost_refresh_with(app, &mut state.today_cost, &state.background_tx);
+}
+
+pub(super) fn request_today_cost_refresh_with(
+    app: &mut App,
+    tracker: &mut TodayCostTracker,
+    background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
+) {
+    if !app.statusline().needs_today_cost() {
+        clear_today_cost(app, tracker);
+        return;
+    }
+
+    let Some(client) = find_healthy_stats_today_plugin(app) else {
+        clear_today_cost(app, tracker);
+        return;
+    };
+
+    if tracker.in_flight {
+        tracker.pending_refresh = true;
+        return;
+    }
+
+    tracker.in_flight = true;
+    tracker.pending_refresh = false;
+    let generation = tracker.generation;
+    let tx = background_tx.clone();
+    tokio::spawn(async move {
+        let result = match tokio::time::timeout(TODAY_COST_TIMEOUT, client.stats_today()).await {
+            Ok(Ok(stats)) => Ok(stats),
+            Ok(Err(err)) => Err(TodayCostError::Rpc(err)),
+            Err(_) => Err(TodayCostError::Timeout),
+        };
+        _ = tx.send(BackgroundEvent::TodayCost(TodayCostOutcome {
+            generation,
+            result,
+        }));
+    });
+}
+
+pub(super) fn handle_plugin_lifecycle_today_cost(
+    event: &PluginLifecycleEvent,
+    app: &mut App,
+    state: &mut LoopState,
+) {
+    match event {
+        PluginLifecycleEvent::Restarted { .. } => {
+            request_today_cost_refresh(app, state);
+        }
+        PluginLifecycleEvent::Unavailable { .. } => {
+            if find_healthy_stats_today_plugin(app).is_none() {
+                clear_today_cost(app, &mut state.today_cost);
+            }
+        }
+        PluginLifecycleEvent::Restarting { .. } | PluginLifecycleEvent::RestartCancelled { .. } => {
+        }
+    }
+}
+
+pub(super) fn today_rollover_deadline(app: &App, tracker: &TodayCostTracker) -> Option<Instant> {
+    if !app.statusline().needs_today_cost() {
+        return None;
+    }
+    let resets_at_ms = tracker.resets_at_ms?;
+    let remaining_ms = resets_at_ms.saturating_sub(app.wall_clock_now_ms()).max(0);
+    let duration = Duration::from_millis(u64::try_from(remaining_ms).unwrap_or(u64::MAX));
+    Some(Instant::now() + duration)
+}
+
+pub(super) fn handle_today_cost_rollover(app: &mut App, state: &mut LoopState) {
+    state.today_cost.resets_at_ms = None;
+    request_today_cost_refresh(app, state);
+}
+
+fn apply_today_cost_outcome(app: &mut App, state: &mut LoopState, outcome: TodayCostOutcome) {
+    state.today_cost.in_flight = false;
+    if outcome.generation == state.today_cost.generation {
+        match outcome.result {
+            Ok(today) => {
+                app.set_today_cost_usd(today.cost_usd);
+                state.today_cost.resets_at_ms = today.resets_at_ms;
+            }
+            Err(TodayCostError::Rpc(
+                PluginError::Rpc {
+                    code: RPC_METHOD_NOT_FOUND,
+                    ..
+                }
+                | PluginError::Unavailable { .. },
+            )) => {
+                app.set_today_cost_usd(None);
+                state.today_cost.resets_at_ms = None;
+            }
+            Err(TodayCostError::Rpc(err)) => {
+                tracing::debug!(error = %err, "stats/today RPC failed; retaining previous spend");
+            }
+            Err(TodayCostError::Timeout) => {
+                tracing::debug!("stats/today RPC timed out; retaining previous spend");
+            }
+        }
+    }
+    if std::mem::take(&mut state.today_cost.pending_refresh) {
+        request_today_cost_refresh(app, state);
+    }
+}
+
+fn find_healthy_stats_today_plugin(
+    app: &App,
+) -> Option<std::sync::Arc<ox_core::plugin::PluginClient>> {
+    app.plugins()
+        .iter()
+        .find(|client| {
+            client.manifest().capabilities.stats_today && !app.is_client_unavailable(client)
+        })
+        .cloned()
+}
+
+fn clear_today_cost(app: &mut App, tracker: &mut TodayCostTracker) {
+    app.set_today_cost_usd(None);
+    tracker.resets_at_ms = None;
+    tracker.pending_refresh = false;
+    tracker.generation = tracker.generation.wrapping_add(1);
 }

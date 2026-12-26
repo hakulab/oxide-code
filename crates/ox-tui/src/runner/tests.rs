@@ -6,6 +6,7 @@ mod plugin_loading;
 mod prompt_wait;
 mod rewind_restore;
 mod sessions;
+mod today_cost;
 
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};

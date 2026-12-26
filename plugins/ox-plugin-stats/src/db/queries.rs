@@ -4,8 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use indoc::indoc;
-use jiff::Span;
 use jiff::civil::{Date, date};
+use jiff::{Span, ZonedDateTime};
+use ox_protocol::plugin::StatsTodayResult;
 use rusqlite::{Connection, OpenFlags, params};
 
 use super::{
@@ -67,6 +68,88 @@ pub fn query_stats_report(
         peak_day,
         favorite_model,
         tools,
+    })
+}
+
+/// Queries the SQLite stats database at `db_path` for cumulative estimated spend over the local
+/// calendar day containing `now`.
+///
+/// Missing or uninitialized (`user_version == 0`) database files return `$0.00` without mutating
+/// the filesystem. When turns exist for today without recorded pricing, `cost_usd` is `None`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only USD conversion from accumulated micro-dollars"
+)]
+pub fn query_today_spend(
+    db_path: &Path,
+    now: &ZonedDateTime,
+) -> Result<StatsTodayResult, StatsDbError> {
+    let today = now.date();
+    let date = today.to_string();
+    let tz = now.time_zone().clone();
+    let start_ms = today
+        .at(0, 0, 0, 0)
+        .to_zoned_datetime(tz.clone())
+        .map_or_else(
+            |_| now.timestamp().as_millisecond(),
+            |z| z.timestamp().as_millisecond(),
+        );
+    let next_day_ms = today
+        .tomorrow()
+        .and_then(|next_day| next_day.at(0, 0, 0, 0).to_zoned_datetime(tz))
+        .map(|z| z.timestamp().as_millisecond())
+        .ok();
+
+    if !db_path.exists() {
+        return Ok(StatsTodayResult {
+            date,
+            cost_usd: Some(0.0),
+            resets_at_ms: next_day_ms,
+        });
+    }
+
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 0 {
+        return Ok(StatsTodayResult {
+            date,
+            cost_usd: Some(0.0),
+            resets_at_ms: next_day_ms,
+        });
+    }
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StatsDbError::UnsupportedSchemaVersion {
+            version,
+            max_supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    let end_ms = next_day_ms.unwrap_or(i64::MAX);
+    let (turns, cost_micros): (u64, Option<i64>) = conn.query_row(
+        indoc! {"
+            SELECT COUNT(*) AS turns, SUM(cost_micros) AS cost_micros
+            FROM usage_events
+            WHERE ts_ms >= ?1 AND ts_ms < ?2
+        "},
+        params![start_ms, end_ms],
+        |row| Ok((non_neg_u64(row.get(0)?), row.get(1)?)),
+    )?;
+
+    let cost_usd = if turns == 0 {
+        Some(0.0)
+    } else {
+        cost_micros.map(|micros| (micros as f64) / 1_000_000.0)
+    };
+
+    Ok(StatsTodayResult {
+        date,
+        cost_usd,
+        resets_at_ms: next_day_ms,
     })
 }
 

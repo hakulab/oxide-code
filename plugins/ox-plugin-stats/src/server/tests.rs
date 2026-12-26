@@ -851,6 +851,65 @@ impl RecordingLauncher {
     }
 }
 
+#[tokio::test]
+async fn serve_advertises_stats_today_and_returns_today_spend() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("today-rpc.db");
+    let mut client = StatsTestClient::spawn();
+
+    let init_resp = client.initialize(&db_path).await;
+    let manifest: ox_protocol::plugin::PluginManifest =
+        serde_json::from_value(init_resp.result.expect("initialize should succeed"))
+            .expect("manifest should deserialize");
+    assert!(manifest.capabilities.stats_today);
+
+    // Before any turns, stats/today returns $0.00 without creating stats.db.
+    let initial_resp = client
+        .rpc(2, ox_protocol::plugin::METHOD_STATS_TODAY, json!({}))
+        .await;
+    let initial: ox_protocol::plugin::StatsTodayResult =
+        serde_json::from_value(initial_resp.result.expect("stats/today should succeed"))
+            .expect("StatsTodayResult should deserialize");
+    assert_eq!(initial.cost_usd, Some(0.0));
+    assert!(initial.resets_at_ms.is_some());
+    assert!(!db_path.exists());
+
+    // Record a priced TurnEnd event and query again.
+    let hook_resp = client
+        .rpc(
+            3,
+            "hook/invoke",
+            json!({
+                "event": "TurnEnd",
+                "cwd": dir.path(),
+                "session_id": "session-1",
+                "provider": "test-provider",
+                "model": "test-model",
+                "usage": {
+                    "input_tokens": 1000,
+                    "output_tokens": 200,
+                    "cost_usd": 0.45
+                }
+            }),
+        )
+        .await;
+    assert!(hook_resp.error.is_none());
+
+    let after_resp = client
+        .rpc(4, ox_protocol::plugin::METHOD_STATS_TODAY, json!(null))
+        .await;
+    let after: ox_protocol::plugin::StatsTodayResult = serde_json::from_value(
+        after_resp
+            .result
+            .expect("stats/today with null params should succeed"),
+    )
+    .expect("StatsTodayResult should deserialize");
+    assert_eq!(after.date, initial.date);
+    assert!((after.cost_usd.expect("cost_usd") - 0.45).abs() < 1e-6);
+
+    client.shutdown(5).await;
+}
+
 impl ReportLauncher for RecordingLauncher {
     fn open<'a>(
         &'a self,

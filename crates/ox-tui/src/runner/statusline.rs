@@ -181,6 +181,7 @@ fn is_width_only_change(prev: &StatusLineInput, next: &StatusLineInput) -> bool 
         reasoning_effort,
         context,
         cost_usd,
+        today_cost_usd,
         output_tokens_per_sec,
         status,
         session_mode,
@@ -199,6 +200,7 @@ fn is_width_only_change(prev: &StatusLineInput, next: &StatusLineInput) -> bool 
         && *reasoning_effort == next.reasoning_effort
         && *context == next.context
         && *cost_usd == next.cost_usd
+        && *today_cost_usd == next.today_cost_usd
         && *output_tokens_per_sec == next.output_tokens_per_sec
         && *status == next.status
         && *session_mode == next.session_mode
