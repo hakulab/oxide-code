@@ -32,7 +32,7 @@ pub(super) const fn nav_vertical_key(ascii: bool) -> &'static str {
 }
 
 pub(super) const fn nav_horizontal_key(ascii: bool) -> &'static str {
-    if ascii { "<-/->" } else { "←/→" }
+    if ascii { "Left/Right" } else { "←/→" }
 }
 
 pub(super) fn join_hints(items: &[&str], ascii: bool) -> String {

@@ -14,7 +14,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
                                              │
                                              │
 ─────────────────────────────────────────────┴──────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Esc close
+↑/↓ · Tab scope · Shift+Tab filter · Enter resume · Ctrl+D delete · Ctrl+A archive · Esc close
 
 === width 80 ===
 ⌕  Search...                                      Current Folder   Active  (1/1)
@@ -28,7 +28,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 
 
 ────────────────────────────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+E preview · Esc close
+↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close
 
 === width 60 ===
 ⌕  Search...                  Current Folder   Active  (1/1)
@@ -42,7 +42,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 
 
 ────────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Esc close
+↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Esc close
 
 === width 50 ===
 ⌕  Search...        Current Folder   Active  (1/1)
@@ -56,7 +56,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 
 
 ──────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Enter resume · Esc close
+↑/↓ · Tab scope · Enter resume · Esc close
 
 === width 40 ===
 ⌕  Search...       Current Folder  (1/1)
@@ -70,7 +70,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 
 
 ────────────────────────────────────────
-↑/↓ select · Enter resume · Esc close
+↑/↓ · Enter resume · Esc close
 
 === width 20 ===
 ⌕  Search...   (1/1)
@@ -84,4 +84,4 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 
 
 ────────────────────
-Enter resume
+↑/↓ · Enter resume

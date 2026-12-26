@@ -101,7 +101,7 @@ Mutating `edit` and `write` calls record pre-edit bytes (up to 10 MiB) into `blo
 
 ## Rewind Semantics
 
-A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. In the TUI, `/rewind` and `/fork <turn>` count from the first user turn after the latest compaction boundary. The summary itself has no turn number.
+A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. In the TUI, `/rewind` and `/fork <turn>` use 1-based turn numbers starting from the first user turn after the latest compaction boundary, while `ox-core`'s `RewindTarget` and `ForkPoint` use zero-based turn indices. The summary itself has no turn number.
 
 - **Atomic SQLite transaction**: Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, prunes any superseded compaction records, and deletes superseded `file_snapshots` rows. Rewind targets can address:
 
@@ -130,9 +130,9 @@ Forking creates a new independent session from an existing parent session withou
   - **Session head**: Copies all messages in the parent session.
   - **Sequence number**: Copies messages through an inclusive sequence number `up_to_seq`.
   - **Before compaction**: Copies messages through `up_to_seq` and only compaction records strictly earlier than `up_to_seq`, leaving the forked session active at that epoch.
-  - **User turn**: Resolves a zero-based user turn and copies messages through that turn.
+  - **User turn**: Resolves a zero-based `ForkPoint` user turn index in `ox-core` and copies messages through that turn.
 
-- From the CLI, pass `--fork` (optionally with `-c` / `--continue`, `--session <id>`, or `-r` / `--resume <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` to fork the active session in place and switch directly to the new fork. When no session database is attached, forking is unavailable.
+- From the CLI, pass `--fork` (optionally with `-c` / `--continue`, `--session <id>`, or `-r` / `--resume <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` (with a 1-based turn number) to fork the active session in place and switch directly to the new fork. When no session database is attached, forking is unavailable.
 
 ## Compaction Epochs
 

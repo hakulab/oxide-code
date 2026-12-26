@@ -879,7 +879,7 @@ impl App {
     fn dispatch_slash_input(&mut self, command: &str) -> Option<AppAction> {
         let prefix = self.command_prefix();
         let input = format!("{prefix}{command}");
-        let effect = self.dispatch_command(&input, prefix)?;
+        let effect = self.dispatch_command(&input)?;
         self.apply_command_effect(effect)
     }
 

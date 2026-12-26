@@ -307,6 +307,6 @@ fn reverse_search_title(all_projects: bool) -> &'static str {
     if all_projects {
         "Reverse search (all projects)"
     } else {
-        "Reverse search"
+        "Reverse search (this project)"
     }
 }

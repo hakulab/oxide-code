@@ -26,13 +26,9 @@ use crate::render::wrapping::truncate_to_width;
 const CODE_PREVIEW_MAX_WIDTH: usize = 50;
 
 impl App {
-    pub(in crate::app) fn dispatch_command(
-        &self,
-        input: &str,
-        prefix: char,
-    ) -> Option<CommandEffect> {
+    pub(in crate::app) fn dispatch_command(&self, input: &str) -> Option<CommandEffect> {
         let ctx = self.command_context();
-        self.commands.dispatch(input, prefix, &ctx)
+        self.commands.dispatch(input, &ctx)
     }
 
     pub(super) fn command_context(&self) -> CommandContext<'_> {
@@ -43,6 +39,7 @@ impl App {
             session_id: self.session.session_id.as_deref(),
             cwd: self.session.cwd.as_deref().map(Path::new),
             now_secs,
+            command_prefix: self.command_prefix(),
         }
     }
 

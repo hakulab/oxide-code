@@ -180,7 +180,7 @@ impl App {
                 self.complete_permission_overlay(outcome, now);
                 None
             }
-            (OverlayKind::QuitConfirm, OverlayOutcome::Selected { index: 0, .. }) => {
+            (OverlayKind::QuitConfirm, OverlayOutcome::Confirmed(true)) => {
                 self.should_quit = true;
                 Some(AppAction::Quit)
             }
@@ -202,6 +202,11 @@ impl App {
     fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {
         match target {
             PaletteTarget::SlashCommand(name) => self.dispatch_slash_command_by_name(&name),
+
+            PaletteTarget::Prefill(text) => {
+                self.set_input(text);
+                None
+            }
 
             PaletteTarget::KeyAction(action) => self.execute_command_id(action, None, now),
         }

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::compaction::{SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG};
@@ -1597,166 +1597,6 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     }
 }
 
-fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output: &str) {
-    app.submit_user_message(prompt.into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: format!("call-{tool_name}"),
-        name: tool_name.into(),
-        arguments: json!({"path": "src/main.rs"}),
-        summary: None,
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: format!("call-{tool_name}"),
-        name: tool_name.into(),
-        content: output.into(),
-        is_error: false,
-        display: None,
-    });
-    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
-    let mut messages = app.messages().to_vec();
-    messages.push(Message::assistant("done"));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages,
-    });
-}
-
-trait MouseClickExt {
-    fn click(&mut self, events: [MouseEvent; 2]) -> Option<AppAction>;
-    fn click_at(&mut self, events: [MouseEvent; 2], now: Instant) -> Option<AppAction>;
-}
-
-impl MouseClickExt for App {
-    fn click(&mut self, events: [MouseEvent; 2]) -> Option<AppAction> {
-        let now = self.task_clock_now();
-        self.click_at(events, now)
-    }
-
-    fn click_at(&mut self, [down, up]: [MouseEvent; 2], now: Instant) -> Option<AppAction> {
-        assert_eq!(self.handle_mouse_at(down, now), None);
-        self.handle_mouse_at(up, now)
-    }
-}
-
-fn left_click(col: u16, row: u16) -> [MouseEvent; 2] {
-    [
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::NONE,
-        },
-        MouseEvent {
-            kind: MouseEventKind::Up(MouseButton::Left),
-            column: col,
-            row,
-            modifiers: KeyModifiers::NONE,
-        },
-    ]
-}
-
-fn wheel(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind,
-        column: col,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
-
-fn make_resume_store() -> Arc<Mutex<SessionStore>> {
-    let store = SessionStore::open_in_memory().expect("open in-memory store");
-    let beta_messages = (1..=10).flat_map(|i| {
-        [
-            Message::user(format!("beta preview line {i:02}")),
-            Message::assistant(format!("beta reply line {i:02}")),
-        ]
-    });
-    for seed in [
-        SessionSeed::new("s-first")
-            .title("Alpha Session")
-            .working_dir("/work/proj-a")
-            .message(Message::user("first preview prompt")),
-        SessionSeed::new("s-second")
-            .title("Beta Session")
-            .working_dir("/work/proj-a")
-            .messages(beta_messages),
-        SessionSeed::new("s-third")
-            .title("Gamma Session")
-            .working_dir("/work/proj-a")
-            .message(Message::user("gamma preview prompt")),
-        SessionSeed::new("s-other")
-            .title("Other Project")
-            .working_dir("/work/proj-b")
-            .message(Message::user("other project prompt")),
-    ] {
-        _ = seed.seed_into(&store);
-    }
-    Arc::new(Mutex::new(store))
-}
-
-fn open_resume_app(store: Arc<Mutex<SessionStore>>) -> App {
-    let mut app = test_app()
-        .with_cwd("/work/proj-a")
-        .with_session_id("s-third")
-        .with_session_store(store);
-    type_text(&mut app, "/resume");
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
-    app
-}
-
-fn resume_state(app: &App) -> &ResumeState {
-    match app.fullscreen() {
-        Some(FullscreenMode::Resume(state)) => state,
-        _ => panic!("expected resume fullscreen"),
-    }
-}
-
-fn make_rewind_app() -> App {
-    let mut app = test_app();
-    for i in 1..=4 {
-        app.submit_user_message(format!("user turn {i}"), Vec::new());
-        app.apply_agent_event(AgentEvent::TextDelta(format!(
-            "reply {i} line a\nreply {i} line b\nreply {i} line c"
-        )));
-        let mut msgs = app.messages().to_vec();
-        msgs.push(Message::assistant(format!("reply {i}")));
-        app.apply_agent_event(AgentEvent::Done {
-            reason: AgentStopReason::Completed(StopReason::EndTurn),
-            turns: 1,
-            messages: msgs,
-        });
-    }
-    app.submit_user_message("user turn 5".into(), Vec::new());
-    app.apply_agent_event(AgentEvent::ThinkingDelta(
-        "thought line 1\nthought line 2".into(),
-    ));
-    app.apply_agent_event(AgentEvent::ToolCallStart {
-        id: "t-rewind".into(),
-        name: "search_code".into(),
-        arguments: json!({"query": "hit_map"}),
-        summary: None,
-    });
-    app.apply_agent_event(AgentEvent::ToolResult {
-        call_id: "t-rewind".into(),
-        name: "search_code".into(),
-        content: "match 1\nmatch 2".into(),
-        is_error: false,
-        display: None,
-    });
-    app.apply_agent_event(AgentEvent::TextDelta("final reply".into()));
-    let mut msgs = app.messages().to_vec();
-    msgs.push(Message::assistant("final reply"));
-    app.apply_agent_event(AgentEvent::Done {
-        reason: AgentStopReason::Completed(StopReason::EndTurn),
-        turns: 1,
-        messages: msgs,
-    });
-    app
-}
-
 #[test]
 fn clicking_notice_bar_opens_plugin_status_overlay_and_wheel_scrolls_it() {
     let mut app = test_app();
@@ -1826,7 +1666,16 @@ fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_over
 #[test]
 fn double_clicking_rewind_turn_confirms_rewind_and_transcript_click_toggles_expand() {
     let mut app = make_rewind_app();
-    push_completed_tool_turn(&mut app, "extra", "read_file", "line 1\nline 2\nline 3");
+    push_completed_tool_turn(
+        &mut app,
+        "extra",
+        "read_file",
+        indoc! {"
+            line 1
+            line 2
+            line 3"
+        },
+    );
     let tool_idx = tool_entry_idx(app.entries(), "read_file");
     let main_buf = render_buffer(&app, 90, 24);
     let (toggle_col, toggle_row) = find_text(&main_buf, "read_file");
@@ -1868,7 +1717,7 @@ fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
     assert_eq!(app.click(left_click(preview_col, preview_row)), None);
     assert_eq!(resume_state(&app).show_preview, !was_preview);
 
-    let buf2 = render_buffer(&app, 110, 24);
+    let buf2 = render_buffer(&app, 126, 24);
     let (rename_col, rename_row) = find_text(&buf2, "Ctrl+R rename");
     assert_eq!(app.click(left_click(rename_col, rename_row)), None);
     assert!(resume_state(&app).renaming.is_some());
@@ -1984,7 +1833,11 @@ fn clicking_code_block_copy_button_copies_raw_code_across_wraps_and_scroll() {
                 entry_idx: 1,
                 block_idx: 0,
             },
-            text: "let x = 1;\nlet y = 2;\n".into(),
+            text: indoc! {"
+                let x = 1;
+                let y = 2;
+            "}
+            .into(),
         })
     );
 
@@ -2105,16 +1958,6 @@ fn clicking_code_block_copy_button_works_in_side_chat_task_preview_and_compactio
     let (header_col, header_row) = find_text(&compact_buf, "Compaction summary");
     assert_eq!(compact_app.click(left_click(header_col, header_row)), None);
     assert!(compact_app.expanded() && !compact_app.is_entry_expanded(0));
-}
-
-fn compaction_summary_message(summary_md: &str) -> Message {
-    Message::user(format!(
-        "{SUMMARY_OPEN_TAG}\n{summary_md}\n{SUMMARY_CLOSE_TAG}"
-    ))
-    .with_compaction(ox_core::compaction::CompactionMetadata {
-        summary: summary_md.to_owned(),
-        ..ox_core::compaction::CompactionMetadata::default()
-    })
 }
 
 #[test]
@@ -2276,7 +2119,11 @@ fn code_block_copy_feedback_degrades_in_ascii_and_omits_in_narrow_viewport() {
 fn copied_code_block_clears_across_surface_reset_rewind_side_chat_and_task_preview_transitions() {
     let mut app = test_app().with_messages(vec![
         Message::user("turn 1"),
-        Message::assistant("```rust\nfirst();\n```\n"),
+        Message::assistant(indoc! {"
+            ```rust
+            first();
+            ```
+        "}),
     ]);
     let transcript_block = CodeBlockId {
         surface: CodeBlockSurface::Transcript,
@@ -2298,7 +2145,11 @@ fn copied_code_block_clears_across_surface_reset_rewind_side_chat_and_task_previ
     app.mark_code_block_copied(transcript_block);
     app.replace_transcript_from_messages(vec![
         Message::user("turn 1"),
-        Message::assistant("```rust\nsecond();\n```\n"),
+        Message::assistant(indoc! {"
+            ```rust
+            second();
+            ```
+        "}),
     ]);
     assert_eq!(app.copied_code_block(), None);
 
@@ -3487,6 +3338,226 @@ fn clicking_session_mode_badge_cycles_mode_across_border_styles_and_header() {
     assert_eq!(header_app.session_mode(), SessionMode::Plan);
 }
 
+fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output: &str) {
+    app.submit_user_message(prompt.into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: format!("call-{tool_name}"),
+        name: tool_name.into(),
+        arguments: json!({"path": "src/main.rs"}),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: format!("call-{tool_name}"),
+        name: tool_name.into(),
+        content: output.into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+    let mut messages = app.messages().to_vec();
+    messages.push(Message::assistant("done"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages,
+    });
+}
+
+trait MouseClickExt {
+    fn click(&mut self, events: [MouseEvent; 2]) -> Option<AppAction>;
+    fn click_at(&mut self, events: [MouseEvent; 2], now: Instant) -> Option<AppAction>;
+}
+
+impl MouseClickExt for App {
+    fn click(&mut self, events: [MouseEvent; 2]) -> Option<AppAction> {
+        let now = self.task_clock_now();
+        self.click_at(events, now)
+    }
+
+    fn click_at(&mut self, [down, up]: [MouseEvent; 2], now: Instant) -> Option<AppAction> {
+        assert_eq!(self.handle_mouse_at(down, now), None);
+        self.handle_mouse_at(up, now)
+    }
+}
+
+fn left_click(col: u16, row: u16) -> [MouseEvent; 2] {
+    [
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+        MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        },
+    ]
+}
+
+fn wheel(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn make_resume_store() -> Arc<Mutex<SessionStore>> {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    let beta_messages = (1..=10).flat_map(|i| {
+        [
+            Message::user(format!("beta preview line {i:02}")),
+            Message::assistant(format!("beta reply line {i:02}")),
+        ]
+    });
+    for seed in [
+        SessionSeed::new("s-first")
+            .title("Alpha Session")
+            .working_dir("/work/proj-a")
+            .message(Message::user("first preview prompt")),
+        SessionSeed::new("s-second")
+            .title("Beta Session")
+            .working_dir("/work/proj-a")
+            .messages(beta_messages),
+        SessionSeed::new("s-third")
+            .title("Gamma Session")
+            .working_dir("/work/proj-a")
+            .message(Message::user("gamma preview prompt")),
+        SessionSeed::new("s-other")
+            .title("Other Project")
+            .working_dir("/work/proj-b")
+            .message(Message::user("other project prompt")),
+    ] {
+        _ = seed.seed_into(&store);
+    }
+    Arc::new(Mutex::new(store))
+}
+
+fn open_resume_app(store: Arc<Mutex<SessionStore>>) -> App {
+    let mut app = test_app()
+        .with_cwd("/work/proj-a")
+        .with_session_id("s-third")
+        .with_session_store(store);
+    type_text(&mut app, "/resume");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
+    app
+}
+
+fn resume_state(app: &App) -> &ResumeState {
+    match app.fullscreen() {
+        Some(FullscreenMode::Resume(state)) => state,
+        _ => panic!("expected resume fullscreen"),
+    }
+}
+
+fn make_rewind_app() -> App {
+    let mut app = test_app();
+    for i in 1..=4 {
+        app.submit_user_message(format!("user turn {i}"), Vec::new());
+        app.apply_agent_event(AgentEvent::TextDelta(formatdoc! {"
+            reply {i} line a
+            reply {i} line b
+            reply {i} line c"
+        }));
+        let mut msgs = app.messages().to_vec();
+        msgs.push(Message::assistant(format!("reply {i}")));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: msgs,
+        });
+    }
+    app.submit_user_message("user turn 5".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        indoc! {"
+            thought line 1
+            thought line 2"
+        }
+        .into(),
+    ));
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t-rewind".into(),
+        name: "search_code".into(),
+        arguments: json!({"query": "hit_map"}),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "t-rewind".into(),
+        name: "search_code".into(),
+        content: indoc! {"
+            match 1
+            match 2"
+        }
+        .into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::TextDelta("final reply".into()));
+    let mut msgs = app.messages().to_vec();
+    msgs.push(Message::assistant("final reply"));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: msgs,
+    });
+    app
+}
+
+fn tool_entry_idx(entries: &[TranscriptEntry], target: &str) -> usize {
+    entries
+        .iter()
+        .position(|e| matches!(e, TranscriptEntry::ToolCall { name, .. } if name == target))
+        .unwrap_or_else(|| panic!("expected `{target}` tool call entry"))
+}
+
+fn copy_block_action(
+    surface: CodeBlockSurface,
+    entry_idx: usize,
+    block_idx: usize,
+    text: &str,
+) -> AppAction {
+    AppAction::CopyCodeBlock {
+        block: CodeBlockId {
+            surface,
+            entry_idx,
+            block_idx,
+        },
+        text: text.into(),
+    }
+}
+
+fn compaction_summary_message(summary_md: &str) -> Message {
+    Message::user(formatdoc! {"
+        {SUMMARY_OPEN_TAG}
+        {summary_md}
+        {SUMMARY_CLOSE_TAG}"
+    })
+    .with_compaction(ox_core::compaction::CompactionMetadata {
+        summary: summary_md.to_owned(),
+        ..ox_core::compaction::CompactionMetadata::default()
+    })
+}
+
+fn find_text_on_row(buf: &Buffer, row: u16, needle: &str) -> (u16, u16) {
+    let line: String = (0..buf.area.width)
+        .map(|col| buf[(col, row)].symbol())
+        .collect();
+    if let Some(byte_idx) = line.find(needle) {
+        let col = line[..byte_idx].chars().count();
+        return (u16::try_from(col).unwrap_or(u16::MAX), row);
+    }
+    panic!("text `{needle}` not found on row {row}:\n{line}");
+}
+
+fn label_width_u16(label: &str) -> u16 {
+    u16::try_from(label.chars().count()).expect("label width fits in u16")
+}
+
 fn left_down(col: u16, row: u16) -> MouseEvent {
     MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
@@ -3512,42 +3583,4 @@ fn left_up(col: u16, row: u16) -> MouseEvent {
         row,
         modifiers: KeyModifiers::NONE,
     }
-}
-
-fn copy_block_action(
-    surface: CodeBlockSurface,
-    entry_idx: usize,
-    block_idx: usize,
-    text: &str,
-) -> AppAction {
-    AppAction::CopyCodeBlock {
-        block: CodeBlockId {
-            surface,
-            entry_idx,
-            block_idx,
-        },
-        text: text.into(),
-    }
-}
-
-fn label_width_u16(label: &str) -> u16 {
-    u16::try_from(label.chars().count()).expect("label width fits in u16")
-}
-
-fn tool_entry_idx(entries: &[TranscriptEntry], target: &str) -> usize {
-    entries
-        .iter()
-        .position(|e| matches!(e, TranscriptEntry::ToolCall { name, .. } if name == target))
-        .unwrap_or_else(|| panic!("expected `{target}` tool call entry"))
-}
-
-fn find_text_on_row(buf: &Buffer, row: u16, needle: &str) -> (u16, u16) {
-    let line: String = (0..buf.area.width)
-        .map(|col| buf[(col, row)].symbol())
-        .collect();
-    if let Some(byte_idx) = line.find(needle) {
-        let col = line[..byte_idx].chars().count();
-        return (u16::try_from(col).unwrap_or(u16::MAX), row);
-    }
-    panic!("text `{needle}` not found on row {row}:\n{line}");
 }

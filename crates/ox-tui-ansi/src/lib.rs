@@ -220,6 +220,23 @@ mod tests {
             lines,
             vec!["\x1b[1m\x1b[31mAB\x1b[32mCD\x1b[0m\x1b[32mEF\x1b[0mGH"]
         );
+
+        let mut transitions = Buffer::empty(Rect::new(0, 0, 10, 1));
+        transitions.set_string(0, 0, "A", Style::default().fg(Color::Red).bg(Color::Blue));
+        transitions.set_string(1, 0, "B", Style::default().bg(Color::Blue));
+        transitions.set_string(2, 0, "C", Style::default().fg(Color::Red).bg(Color::Blue));
+        transitions.set_string(3, 0, "D", Style::default().fg(Color::Red));
+        transitions.set_string(
+            4,
+            0,
+            "E",
+            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        );
+
+        assert_eq!(
+            buffer_to_ansi(&transitions),
+            vec!["\x1b[31m\x1b[44mA\x1b[0m\x1b[44mB\x1b[31mC\x1b[0m\x1b[31mD\x1b[1mE\x1b[0m"]
+        );
     }
 
     #[test]

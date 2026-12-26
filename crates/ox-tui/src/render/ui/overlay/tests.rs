@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::plugin::{PluginClient, PluginLifecycleEvent, PluginManifest, ToolDefinition};
 use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
@@ -13,7 +14,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::lists::{TwoColumnLayout, TwoColumnRow, TwoColumnStyle, fit_two_column_row};
 use super::scrollable::{StatusRow, fit_status_row};
-use super::{OverlayChrome, list_position_indicator, overlay_height, render_overlay};
+use super::{OverlayChrome, list_position_indicator, prepare_overlay};
 use crate::app::{App, PluginLoadKind};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{
@@ -106,7 +107,12 @@ fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
     let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
     assert!(text.contains("c copy"));
     assert!(text.contains("↑↓ 5-14/29"));
-    assert!(!text.contains("Line 1\n"));
+    assert!(
+        !text
+            .lines()
+            .any(|row| row.trim_matches(['│', ' ']) == "Line 1"),
+        "scrolled info overlay must not show Line 1:\n{text}"
+    );
     assert!(text.contains("Line 3"));
 
     loaded.scroll(500, false);
@@ -438,11 +444,7 @@ fn confirm_overlay_renders_custom_labels_and_wraps_buttons_when_narrow() {
     let mut hits = HitMap::default();
     terminal
         .draw(|frame| {
-            render_overlay(
-                &app,
-                &permission,
-                narrow_ctx,
-                chrome,
+            prepare_overlay(&app, &permission, narrow_ctx, chrome, narrow_h).render(
                 frame,
                 Rect::new(0, 0, 24, narrow_h),
                 &mut hits,
@@ -802,6 +804,86 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
     );
 }
 
+#[test]
+fn empty_select_and_palette_omit_enter_hint_and_prefill_shows_enter_prefill() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+
+    let empty_select = Overlay::select("Pick", Vec::new());
+    let select_h = overlay_height(&app, &empty_select, ctx, 12, false);
+    let select_text = draw_overlay_text(&app, &empty_select, ctx, 60, select_h);
+    assert!(
+        !select_text.contains("Enter confirm"),
+        "empty Select overlay must omit Enter confirm:\n{select_text}"
+    );
+
+    let empty_palette = Overlay::palette("Command Palette", Vec::new());
+    let palette_h = overlay_height(&app, &empty_palette, ctx, 12, false);
+    let palette_text = draw_overlay_text(&app, &empty_palette, ctx, 60, palette_h);
+    assert!(
+        !palette_text.contains("Enter "),
+        "empty Palette overlay must omit Enter hint:\n{palette_text}"
+    );
+
+    let prefill_palette = Overlay::palette(
+        "Command Palette",
+        vec![PaletteEntry {
+            name: "/btw".into(),
+            description: "Ask side question".into(),
+            shortcut: None,
+            target: PaletteTarget::Prefill("/btw ".into()),
+        }],
+    );
+    let prefill_h = overlay_height(&app, &prefill_palette, ctx, 12, false);
+    let prefill_text = draw_overlay_text(&app, &prefill_palette, ctx, 60, prefill_h);
+    assert!(
+        prefill_text.contains("Enter prefill"),
+        "prefill Palette entry must show Enter prefill:\n{prefill_text}"
+    );
+
+    let generic_select = Overlay::select("Pick item", vec!["one".into()]);
+    let generic_h = overlay_height(&app, &generic_select, ctx, 12, false);
+    let generic_text = draw_overlay_text(&app, &generic_select, ctx, 60, generic_h);
+    assert!(
+        !generic_text.contains("Tab scope"),
+        "generic Select overlay must omit Tab scope:\n{generic_text}"
+    );
+
+    let mut reverse_app = App::new(TEST_MODEL);
+    reverse_app.set_input("cargo test".into());
+    _ = reverse_app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    _ = reverse_app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    let reverse_overlay = reverse_app.overlay().expect("reverse search overlay");
+    let reverse_h = overlay_height(&reverse_app, reverse_overlay, ctx, 12, false);
+    let reverse_text = draw_overlay_text(&reverse_app, reverse_overlay, ctx, 60, reverse_h);
+    assert!(
+        reverse_text.contains("Tab scope")
+            && reverse_text.contains("Reverse search (this project)"),
+        "ReverseSearch overlay must show Tab scope and project scope title:\n{reverse_text}"
+    );
+}
+
+fn overlay_height(
+    app: &App,
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    max_height: u16,
+    ascii: bool,
+) -> u16 {
+    let chrome = OverlayChrome {
+        search_icon: "?",
+        spinner: "⠋",
+        dismiss: overlay.dismiss_policy(),
+        ascii,
+    };
+    prepare_overlay(app, overlay, ctx, chrome, max_height).height()
+}
+
 fn draw_overlay_text(
     app: &App,
     overlay: &Overlay,
@@ -827,13 +909,10 @@ fn draw_overlay(
         dismiss: overlay.dismiss_policy(),
         ascii: false,
     };
+    let render_ctx = RenderCtx { width, ..ctx };
     terminal
         .draw(|frame| {
-            render_overlay(
-                app,
-                overlay,
-                ctx,
-                chrome,
+            prepare_overlay(app, overlay, render_ctx, chrome, height).render(
                 frame,
                 Rect::new(0, 0, width, height),
                 &mut hits,

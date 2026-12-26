@@ -46,45 +46,6 @@ impl<'a> WrapOptions<'a> {
     }
 }
 
-/// Returns the hanging indent width in display columns for a rendered Markdown list item
-/// (`• `, `* `, `<n>. `, optional `[ ] ` / `[x] `) or its indented continuation paragraph,
-/// or `0` when the line has no hanging indent.
-fn list_hanging_indent_width(text: &str) -> usize {
-    let leading_spaces = text.bytes().take_while(|&b| b == b' ').count();
-    let after_spaces = &text[leading_spaces..];
-    if after_spaces.is_empty() {
-        return 0;
-    }
-
-    if let Some(after_marker) = strip_list_marker(after_spaces) {
-        let after_task = after_marker
-            .strip_prefix(TASK_CHECKED)
-            .or_else(|| after_marker.strip_prefix(TASK_UNCHECKED))
-            .unwrap_or(after_marker);
-        if after_task.is_empty() {
-            return 0;
-        }
-        let prefix_len = text.len() - after_task.len();
-        return text[..prefix_len].width();
-    }
-
-    leading_spaces
-}
-
-fn strip_list_marker(text: &str) -> Option<&str> {
-    if let Some(rest) = text
-        .strip_prefix(UNORDERED_BULLET)
-        .or_else(|| text.strip_prefix(ASCII_UNORDERED_BULLET))
-    {
-        return Some(rest);
-    }
-    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    if digits > 0 {
-        return text[digits..].strip_prefix(". ");
-    }
-    None
-}
-
 pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
     let text = crate::sanitize_body_line(text);
     if text.width() <= max_width {
@@ -222,30 +183,6 @@ pub(crate) fn wrap_raw_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usi
     recover_ranges(raw_line, &wrapped, "", "")
 }
 
-enum WrapStrategy {
-    EmptyOrZero,
-    Fits,
-    Slow(usize),
-}
-
-fn classify_wrap(line: &Line<'_>, options: &WrapOptions<'_>) -> WrapStrategy {
-    let (is_empty, can_fast_path, line_width, last_char) = inspect_line(line, options.width);
-    if options.width == 0 || is_empty {
-        return WrapStrategy::EmptyOrZero;
-    }
-
-    let initial_width = spans_width(&options.initial_indent);
-    // Match `textwrap::wrap` by falling back when trailing whitespace would be trimmed.
-    if can_fast_path
-        && !last_char.is_some_and(char::is_whitespace)
-        && initial_width.saturating_add(line_width) <= options.width
-    {
-        WrapStrategy::Fits
-    } else {
-        WrapStrategy::Slow(initial_width)
-    }
-}
-
 pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<'static>> {
     match classify_wrap(line, options) {
         WrapStrategy::EmptyOrZero => {
@@ -357,6 +294,30 @@ pub(crate) fn clamp_wrapped_lines(
     wrapped.push(line);
 }
 
+enum WrapStrategy {
+    EmptyOrZero,
+    Fits,
+    Slow(usize),
+}
+
+fn classify_wrap(line: &Line<'_>, options: &WrapOptions<'_>) -> WrapStrategy {
+    let (is_empty, can_fast_path, line_width, last_char) = inspect_line(line, options.width);
+    if options.width == 0 || is_empty {
+        return WrapStrategy::EmptyOrZero;
+    }
+
+    let initial_width = spans_width(&options.initial_indent);
+    // Match `textwrap::wrap` by falling back when trailing whitespace would be trimmed.
+    if can_fast_path
+        && !last_char.is_some_and(char::is_whitespace)
+        && initial_width.saturating_add(line_width) <= options.width
+    {
+        WrapStrategy::Fits
+    } else {
+        WrapStrategy::Slow(initial_width)
+    }
+}
+
 fn inspect_line(line: &Line<'_>, width: usize) -> (bool, bool, usize, Option<char>) {
     let mut is_empty = true;
     let mut can_fast_path = width > 0;
@@ -442,6 +403,45 @@ fn wrap_line_slow(
             build_line(row_spans, line)
         })
         .collect()
+}
+
+/// Returns the hanging indent width in display columns for a rendered Markdown list item
+/// (`• `, `* `, `<n>. `, optional `[ ] ` / `[x] `) or its indented continuation paragraph,
+/// or `0` when the line has no hanging indent.
+fn list_hanging_indent_width(text: &str) -> usize {
+    let leading_spaces = text.bytes().take_while(|&b| b == b' ').count();
+    let after_spaces = &text[leading_spaces..];
+    if after_spaces.is_empty() {
+        return 0;
+    }
+
+    if let Some(after_marker) = strip_list_marker(after_spaces) {
+        let after_task = after_marker
+            .strip_prefix(TASK_CHECKED)
+            .or_else(|| after_marker.strip_prefix(TASK_UNCHECKED))
+            .unwrap_or(after_marker);
+        if after_task.is_empty() {
+            return 0;
+        }
+        let prefix_len = text.len() - after_task.len();
+        return text[..prefix_len].width();
+    }
+
+    leading_spaces
+}
+
+fn strip_list_marker(text: &str) -> Option<&str> {
+    if let Some(rest) = text
+        .strip_prefix(UNORDERED_BULLET)
+        .or_else(|| text.strip_prefix(ASCII_UNORDERED_BULLET))
+    {
+        return Some(rest);
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 {
+        return text[digits..].strip_prefix(". ");
+    }
+    None
 }
 
 // Keep `overflow_penalty` above the split cost so `OptimalFit` never prefers overflowing a line

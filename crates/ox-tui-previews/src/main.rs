@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use indoc::{formatdoc, indoc};
 use ox_tui_previews::animated::{self, AnimatedPreviews};
 use ox_tui_previews::preview_scenes::{self, StaticPreviews};
 
@@ -45,16 +46,18 @@ fn parse_only_arg(mut args: impl Iterator<Item = String>) -> Result<Option<Strin
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| "usage: ox-tui-previews [--only <preview-stem>]".to_owned())?
         } else {
-            return Err(format!(
-                "unexpected argument `{arg}`\nusage: ox-tui-previews [--only <preview-stem>]"
-            ));
+            return Err(formatdoc! {"
+                unexpected argument `{arg}`
+                usage: ox-tui-previews [--only <preview-stem>]"
+            });
         };
 
         if only.is_some() {
-            return Err(
-                "duplicate `--only` argument\nusage: ox-tui-previews [--only <preview-stem>]"
-                    .to_owned(),
-            );
+            return Err(indoc! {"
+                duplicate `--only` argument
+                usage: ox-tui-previews [--only <preview-stem>]"
+            }
+            .to_owned());
         }
         only = Some(value);
     }
@@ -85,9 +88,11 @@ fn export_previews_to(out_dir: &Path, only: Option<&str>) -> Result<(), String> 
                 )
             } else {
                 let available = available_preview_stems().join("\n  ");
-                return Err(format!(
-                    "unknown preview `{raw}`.\nAvailable previews:\n  {available}"
-                ));
+                return Err(formatdoc! {"
+                    unknown preview `{raw}`.
+                    Available previews:
+                      {available}"
+                });
             }
         }
         None => (

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
@@ -389,12 +389,19 @@ fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
         (
             "prompt_plural",
             MessagePrefix::simple("❯ "),
-            "step one\nstep two\nstep three",
+            indoc! {"
+                step one
+                step two
+                step three"
+            },
         ),
         (
             "accent_bar_singular",
             MessagePrefix::rail("▎ "),
-            "first line\nsecond line",
+            indoc! {"
+                first line
+                second line"
+            },
         ),
     ];
 
@@ -1303,24 +1310,31 @@ fn tier1_inline_disclosure_bounds_thinking_and_remaps_compaction_summary_code_hi
     assert!(thinking_view.contains("… 11 lines omitted"));
     assert!(thinking_view.contains("[Show all 25 lines]"));
 
-    let mut summary_parts = vec![
-        "```rs\nfn head_code() {}\n```".to_owned(),
-        String::new(),
-        "mid-01".to_owned(),
-        "mid-02".to_owned(),
-        "mid-03".to_owned(),
-        "mid-04".to_owned(),
-        "mid-05".to_owned(),
-        "mid-06".to_owned(),
-        "```rs\nfn omitted_middle() {}\n```".to_owned(),
-        String::new(),
-    ];
-    for i in 7..=16 {
-        summary_parts.push(format!("mid-{i:02}"));
-    }
-    summary_parts.push(String::new());
-    summary_parts.push("```rs\nfn tail_code() {}\n```".to_owned());
-    let summary_md = summary_parts.join("\n");
+    let mid_tail = (7..=16)
+        .map(|i| format!("mid-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let summary_md = formatdoc! {"
+        ```rs
+        fn head_code() {{}}
+        ```
+
+        mid-01
+        mid-02
+        mid-03
+        mid-04
+        mid-05
+        mid-06
+        ```rs
+        fn omitted_middle() {{}}
+        ```
+
+        {mid_tail}
+
+        ```rs
+        fn tail_code() {{}}
+        ```"
+    };
     let summary_meta = ox_core::compaction::CompactionMetadata {
         summary: summary_md,
         ..ox_core::compaction::CompactionMetadata::default()
@@ -1563,7 +1577,14 @@ fn seed_cached_transcript_app() -> crate::app::App {
     app.set_task_clock_override(Some(std::time::Instant::now()));
     app.submit_user_message("turn 1".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
-    app.apply_agent_event(AgentEvent::TextDelta("```rs\nfn cached() {}\n```".into()));
+    app.apply_agent_event(AgentEvent::TextDelta(
+        indoc! {"
+            ```rs
+            fn cached() {}
+            ```"
+        }
+        .into(),
+    ));
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
@@ -1743,13 +1764,21 @@ fn batched_subagent_notifications_render_expand_and_copy_with_headers() {
         Some(crate::app::FullscreenMode::EntryViewer(state)) => state.copy_text(),
         _ => None,
     };
+    let completed_detail = &completed.detail;
+    let failed_detail = &failed.detail;
     assert_eq!(
         batched_copied.as_deref(),
         Some(
-            format!(
-                "[researcher-1]\n{}\n\n[worker-2]\n{}\n\n[quiet-3]\nSummary fallback",
-                completed.detail, failed.detail
-            )
+            formatdoc! {"
+                [researcher-1]
+                {completed_detail}
+
+                [worker-2]
+                {failed_detail}
+
+                [quiet-3]
+                Summary fallback"
+            }
             .as_str()
         )
     );
@@ -1773,7 +1802,7 @@ fn subagent_notification_preserves_rewind_alignment_and_prompt_rejected_discard(
         detail: r#"API error 429: {"error":{"message":"Rate limit exceeded"}}"#.into(),
     };
 
-    // PromptRejected discards a pending BackgroundNotification turn instead of an earlier User turn.
+    // PromptRejected drops a pending BackgroundNotification turn before any earlier User turn.
     let mut rejected_app = test_app();
     rejected_app.submit_user_message("keep me".into(), Vec::new());
     rejected_app.apply_agent_event(AgentEvent::Done {
@@ -1993,15 +2022,27 @@ fn focus_view_collapses_completed_tools_expands_single_group_and_keeps_running_a
         collapsed.contains("command failed") && collapsed.contains("edit"),
         "failed and running tools must stay visible in Focus mode:\n{collapsed}"
     );
+    let collapsed_rows: Vec<&str> = collapsed.lines().map(str::trim_end).collect();
+    let row_of = |needle: &str| {
+        collapsed_rows
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("row `{needle}` missing:\n{collapsed}"))
+    };
+    let user_row = row_of("inspect repo");
+    let summary_row = row_of("▸ ✓ 6 tool calls");
+    let answer_row = row_of("Final answer");
+    assert_eq!(summary_row - user_row, 2, "collapsed:\n{collapsed}");
     assert!(
-        !collapsed.contains("\n\n\n"),
-        "collapsed members must not leave phantom blank lines:\n{collapsed}"
+        row_of("command failed") > summary_row
+            && row_of("edit") > row_of("command failed")
+            && answer_row > row_of("edit")
+            && !collapsed_rows[user_row..=answer_row]
+                .windows(2)
+                .any(|pair| pair[0].is_empty() && pair[1].is_empty()),
+        "collapsed members must not leave consecutive blank lines:\n{collapsed}"
     );
 
-    let summary_row = collapsed
-        .lines()
-        .position(|line| line.contains("▸ ✓ 6 tool calls"))
-        .expect("summary row present");
     let row = u16::try_from(summary_row).expect("row fits u16");
     click_at(&mut app, 2, row);
 
@@ -2084,6 +2125,42 @@ fn focus_view_formats_thinking_only_ascii_and_nonzero_duration() {
     assert!(
         with_duration.contains(&expected),
         "expected ASCII separator and aggregated duration `{expected}` in focus summary:\n{with_duration}"
+    );
+}
+
+#[test]
+fn focus_view_sanitizes_tool_names_before_categorizing_and_formatting() {
+    let cfg = TuiConfig {
+        transcript_view: TranscriptViewMode::Focus,
+        ..TuiConfig::default()
+    };
+    let mut app = test_app().with_tui_config(cfg);
+
+    app.submit_user_message("run tools".into(), Vec::new());
+    push_focus_tool_result(
+        &mut app,
+        "t1",
+        concat!("\x1b[31m", "bash", "\x1b[0m"),
+        "ok",
+        false,
+    );
+    push_focus_tool_result(&mut app, "t2", "bash", "ok", false);
+    push_focus_tool_result(
+        &mut app,
+        "t3",
+        "\x1b]52;c;ZGF0YQ==\x07mcp__docs__search",
+        "ok",
+        false,
+    );
+
+    let rendered = render_to_string(&app, 100, 16);
+    assert!(
+        rendered.contains("▸ ✓ 3 tool calls (bash ×2, MCP)"),
+        "expected sanitized and coalesced Focus summary:\n{rendered}"
+    );
+    assert!(
+        !rendered.chars().any(|ch| ch.is_control() && ch != '\n'),
+        "Focus summary must not contain escape or control characters:\n{rendered:?}"
     );
 }
 

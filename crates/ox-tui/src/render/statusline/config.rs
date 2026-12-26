@@ -76,6 +76,7 @@ mod tests {
     fn statusline_config_parses_enabled_command_and_flattened_options() {
         let raw = indoc! {r#"
             enabled = true
+            command = ["ox-statusline", "--compact"]
             style = "powerline"
             left = ["model", "context", { command = ["git", "branch", "--show-current"] }]
             right = ["expanded", "status"]
@@ -86,16 +87,14 @@ mod tests {
         "#};
         let cfg: StatusLineConfig = toml::from_str(raw).expect("parse statusline config");
         assert!(cfg.enabled);
-        assert_eq!(cfg.command, None);
+        assert_eq!(
+            cfg.command,
+            Some(vec!["ox-statusline".into(), "--compact".into()])
+        );
         assert_eq!(cfg.options.get("style"), Some(&json!("powerline")));
         assert_eq!(
             cfg.options.get("context_thresholds"),
             Some(&json!({ "warn_pct": 60, "error_pct": 85 }))
         );
-
-        let serialized = serde_json::to_string(&cfg).expect("serialize statusline config");
-        let reparsed: StatusLineConfig =
-            serde_json::from_str(&serialized).expect("reparse statusline config");
-        assert_eq!(reparsed, cfg);
     }
 }

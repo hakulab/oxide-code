@@ -128,6 +128,7 @@ fn row_span_in_buffer(
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use ratatui::buffer::Buffer;
     use ratatui::layout::{Position, Rect};
     use ratatui::style::{Modifier, Style};
@@ -195,6 +196,44 @@ mod tests {
             );
         }
         assert!(!buf[(10, 0)].modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn extract_and_highlight_clip_disjoint_and_partially_overlapping_regions() {
+        let mut buf = buffer_from_lines(&["row01a", "row02b"], 6);
+
+        let disjoint = SelectionRange::new(
+            Position::new(10, 5),
+            Position::new(14, 6),
+            Rect::new(10, 5, 5, 2),
+        )
+        .expect("non-empty disjoint region");
+        assert_eq!(extract_selected_text(&buf, disjoint), "");
+        apply_selection_highlight(&mut buf, disjoint);
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                assert!(!buf[(x, y)].modifier.contains(Modifier::REVERSED));
+            }
+        }
+
+        let partial_region = Rect::new(3, 0, 8, 4);
+        let partial = SelectionRange::new(Position::new(4, 0), Position::new(9, 3), partial_region)
+            .expect("non-empty partial region");
+        assert_eq!(
+            extract_selected_text(&buf, partial),
+            indoc! {"
+                1a
+                02b"
+            }
+        );
+        apply_selection_highlight(&mut buf, partial);
+        assert!(!buf[(3, 0)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(4, 0)].modifier.contains(Modifier::REVERSED));
+        assert!(buf[(5, 0)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(2, 1)].modifier.contains(Modifier::REVERSED));
+        for x in 3..=5 {
+            assert!(buf[(x, 1)].modifier.contains(Modifier::REVERSED));
+        }
     }
 
     fn buffer_from_lines(lines: &[&str], width: u16) -> Buffer {

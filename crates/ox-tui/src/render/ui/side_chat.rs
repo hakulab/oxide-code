@@ -9,17 +9,14 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::chrome::{build_side_chat_activity_parts, render_activity_indicator};
 use super::hint_bar::hint_separator;
-use super::input::{
-    CursorLayout, PromptInputStyles, build_prompted_input_lines, compute_input_cursor,
-    compute_vertical_scroll, count_prompted_visual_lines, place_input_cursor,
-};
+use super::input::{PromptedInput, count_prompted_visual_lines, render_prompted_input};
 use super::primitives::render_divider;
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use super::transcript::{EntriesView, render_entries};
 use crate::app::{App, SideChatState, SidePane};
 use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{truncate_to_width, wrap_lines};
+use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -175,9 +172,7 @@ fn render_side_header(
     let remaining = width.saturating_sub(prefix_w);
     let hint = |command, action| {
         app.keymap()
-            .chords_for(command)
-            .into_iter()
-            .next()
+            .compact_label(command)
             .map(|key| format!("{key} {action}"))
     };
     let separator = hint_separator(ascii);
@@ -270,53 +265,28 @@ fn render_side_composer(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let prompt = &config.input.prompt;
     let prompt_style = if focused {
         ctx.theme.message.user_prefix
     } else {
         ctx.theme.chrome.muted
     };
-    let prompt_width = u16::try_from(prompt.width()).unwrap_or(0);
-    let continuation_pad = " ".repeat(usize::from(prompt_width));
-
     let placeholder = if side.is_streaming() {
         "Working..."
     } else {
         "Ask a side question..."
     };
-    let raw_lines = build_prompted_input_lines(
-        side.input(),
-        prompt,
-        &continuation_pad,
-        placeholder,
-        &[],
-        PromptInputStyles::from_theme(ctx, prompt_style),
+    render_prompted_input(
+        PromptedInput {
+            input: side.input(),
+            raw_cursor: side.cursor(),
+            prompt: &config.input.prompt,
+            placeholder,
+            inline_tokens: &[],
+            prompt_style,
+            focused,
+        },
+        ctx,
+        frame,
+        area,
     );
-
-    let layout = CursorLayout {
-        input: side.input(),
-        raw_cursor: side.cursor(),
-        prompt,
-        continuation_pad: &continuation_pad,
-        prompt_width,
-        content_area: area,
-    };
-    let (cursor_row, cursor_col) = compute_input_cursor(&layout);
-    let scroll_y = if area.width > 0 && area.height > 0 {
-        compute_vertical_scroll(cursor_row, area.height)
-    } else {
-        0
-    };
-
-    let wrapped = wrap_lines(&raw_lines, usize::from(area.width));
-    let visible: Vec<Line<'static>> = wrapped
-        .into_iter()
-        .skip(scroll_y)
-        .take(usize::from(area.height))
-        .collect();
-    frame.render_widget(Paragraph::new(visible), area);
-
-    if focused && area.width > 0 && area.height > 0 {
-        place_input_cursor(area, cursor_row, cursor_col, scroll_y, frame);
-    }
 }

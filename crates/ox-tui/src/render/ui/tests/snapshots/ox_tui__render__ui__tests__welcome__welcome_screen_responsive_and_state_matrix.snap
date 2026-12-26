@@ -13,7 +13,7 @@ expression: matrix
           › Unify overlay search and confirm UI                                 2h ago
           › Collapse multi-line thinking blocks                                 1d ago
 
-          /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+          /help commands · /resume sessions · /model switch · Shift+Tab mode · !cmd shell
 
 
 
@@ -33,7 +33,7 @@ expression: matrix
           › Unify overlay search and confirm UI                                 2h ago
           › Collapse multi-line thinking blocks                                 1d ago
 
-          /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+          /help commands · /resume sessions · /model switch · Shift+Tab mode · !cmd shell
 
 
 ──────────────────────────────────────────────────────────────────────────────────────────── MANUAL
@@ -46,7 +46,7 @@ expression: matrix
           oxide-code v0.3.0 · test-model · ○ sandbox off
           ⣾ Loading plugins… · 2 skills
 
-          /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+          /help commands · /resume sessions · /model switch · Shift+Tab mode · !cmd shell
 
 
 
@@ -64,7 +64,7 @@ expression: matrix
           oxide-code v0.3.0 · test-model · ○ sandbox off
           1 plugin · 1 skill · 1 unavailable (/doctor · /plugin)
 
-          /help commands · /resume sessions · /model model · Shift+Tab mode · !cmd shell
+          /help commands · /resume sessions · /model switch · Shift+Tab mode · !cmd shell
 
 
 
@@ -80,7 +80,7 @@ expression: matrix
  oxide-code v0.3.0 · test-model (medium) · ● sandbox
  2 plugins · 3 skills
 
-
+ /help commands · /resume sessions · /model switch
 
 
 
@@ -94,7 +94,7 @@ expression: matrix
  oxide-code v0.3.0 · test-model (medium) · ● sandbox
  2 plugins · 3 skills
 
-
+ /help commands · /resume sessions · /model switch · Shift+Tab mode · !cmd shell
 
 
 
@@ -152,7 +152,7 @@ Type a prompt below and press Enter to begin (/help for commands).
           > Unify overlay search and confirm UI                                 2h ago
           > Collapse multi-line thinking blocks                                 1d ago
 
-          /help commands | /resume sessions | /model model | Shift+Tab mode | !cmd shell
+          /help commands | /resume sessions | /model switch | Shift+Tab mode | !cmd shell
 
 
 

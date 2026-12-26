@@ -40,6 +40,17 @@ impl App {
         self.overlay.as_ref().map(|active| &active.overlay)
     }
 
+    #[must_use]
+    pub(crate) const fn is_reverse_search_overlay(&self) -> bool {
+        matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::ReverseSearch { .. },
+                ..
+            })
+        )
+    }
+
     pub fn open_overlay(&mut self, overlay: Overlay) {
         self.open_overlay_with_kind(overlay, OverlayKind::Generic);
     }
@@ -290,11 +301,17 @@ impl App {
 
         let prefix = self.command_prefix();
         for spec in self.commands.specs() {
+            let name = &spec.name;
+            let target = if spec.usage.as_deref().is_some_and(usage_requires_args) {
+                PaletteTarget::Prefill(format!("{prefix}{name} "))
+            } else {
+                PaletteTarget::SlashCommand(spec.name.clone())
+            };
             entries.push(PaletteEntry {
-                name: format!("{prefix}{}", spec.name),
+                name: format!("{prefix}{name}"),
                 description: spec.description.clone(),
                 shortcut: None,
-                target: PaletteTarget::SlashCommand(spec.name.clone()),
+                target,
             });
         }
 
@@ -663,6 +680,11 @@ impl App {
 
         "Auto unavailable: no permission classifier active (enable [guard.auto_classifier] or a classifier plugin)".to_owned()
     }
+}
+
+fn usage_requires_args(usage: &str) -> bool {
+    let trimmed = usage.trim();
+    !trimmed.is_empty() && !trimmed.starts_with('[') && trimmed.contains('<')
 }
 
 fn format_skill_help_meta(skill: &Skill) -> Vec<String> {

@@ -183,9 +183,9 @@ impl App {
         if !self.has_active_permission_overlay() {
             self.close_fullscreen();
         }
-        let title = format!("Unfinished work ({summary}). Cancel and exit?");
+        let message = format!("Unfinished work ({summary}). Cancel and exit?");
         self.open_overlay_with_kind(
-            Overlay::select(title, vec!["Cancel & exit".to_owned(), "Stay".to_owned()]),
+            Overlay::confirm_with_labels("Quit?", message, true, "[y] Cancel & exit", "[n] Stay"),
             OverlayKind::QuitConfirm,
         );
         None

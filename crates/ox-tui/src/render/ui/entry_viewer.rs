@@ -1,24 +1,24 @@
 //! Fullscreen entry viewer for inspecting complete transcript entries.
 
-use ox_core::message::{BackgroundNotification, SubagentNotificationStatus};
+use ox_core::message::BackgroundNotification;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::disclosure::{ENTRY_VIEWER_MAX_LINES, push_capped_lines};
+use super::disclosure::{ENTRY_VIEWER_MAX_LINES, finalize_viewer_cap, push_capped_lines};
 use super::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
 use super::primitives::{
     ScrollSummary, render_divider, render_footer_with_scroll, render_fullscreen_notice_footer,
     render_scrolled_lines, render_split_header, split_fullscreen_content,
 };
 use super::tool_call::{
-    GutterCtx, ToolCallView, push_gutter_line, render_tool_call_full, sanitize_body_line,
+    GutterCtx, ToolCallView, push_gutter_line, push_gutter_markdown_line, render_tool_call_full,
     tool_call_title_target,
 };
 use super::transcript::{
-    NotificationBatchTone, background_notification_subheader, format_archive_pointer_hint,
-    notification_batch_tone, notification_group_label, notification_label, task_notification_lines,
+    NotificationBatchTone, format_archive_pointer_hint, notification_batch_tone,
+    notification_group_label, notification_label, push_background_notification_body,
 };
 use crate::app::{
     App, CachedEntryViewerLines, EntryViewerCacheKey, EntryViewerState, ToolCallStatus,
@@ -28,6 +28,7 @@ use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{EntryViewerFooterAction, HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{WrapOptions, wrap_owned_line};
+use crate::sanitize_body_line;
 use crate::style::config::TuiConfig;
 use crate::style::theme::{RenderCtx, Theme};
 
@@ -267,68 +268,36 @@ fn push_background_notification_viewer_lines(
     width: u16,
     ascii: bool,
 ) {
-    let is_batched = notifications.len() > 1;
     let gutter_ctx = GutterCtx::plain(theme, width, ascii);
-    for (idx, item) in notifications.iter().enumerate() {
-        if out.len() >= ENTRY_VIEWER_MAX_LINES {
-            break;
-        }
-        if idx > 0 {
-            out.push(Line::default());
-        }
-        if is_batched {
-            push_gutter_line(
-                out,
-                background_notification_subheader(item, theme),
-                &gutter_ctx,
-            );
-        }
-
-        match item {
-            BackgroundNotification::Subagent(subagent) => match subagent.status {
-                SubagentNotificationStatus::Completed => {
-                    let trimmed = subagent.detail.trim();
-                    if trimmed.is_empty() {
-                        out.push(Line::from(Span::styled(
-                            "(no text output)",
-                            theme.chrome.muted,
-                        )));
-                    } else {
-                        push_capped_markdown(out, trimmed, theme, width, ascii);
-                    }
+    let extra_omitted = push_background_notification_body(
+        out,
+        notifications,
+        &gutter_ctx,
+        Some(ENTRY_VIEWER_MAX_LINES),
+        |dst, trimmed| {
+            let md_opts = MarkdownOptions::new(theme).width(Some(width)).ascii(ascii);
+            let rendered = render_markdown(trimmed, &md_opts);
+            let total = rendered.len();
+            for (pos, line) in rendered.into_iter().enumerate() {
+                if dst.len() >= ENTRY_VIEWER_MAX_LINES {
+                    return total - pos;
                 }
-                SubagentNotificationStatus::Failed => {
-                    let text = crate::transcript::subagent_notification_body(subagent);
-                    if text.trim().is_empty() {
-                        out.push(Line::from(Span::styled(
-                            "(no error detail)",
-                            theme.chrome.muted,
-                        )));
-                    } else {
-                        push_capped_raw_lines(
-                            out,
-                            text.lines(),
-                            theme.tool.error,
-                            theme,
-                            width,
-                            ascii,
-                        );
-                    }
-                }
-            },
-            BackgroundNotification::Task(task) => push_capped_lines(
-                out,
-                task_notification_lines(task, theme),
-                ENTRY_VIEWER_MAX_LINES,
-                theme,
-                width,
-                ascii,
-                |dst, line| push_gutter_line(dst, line, &gutter_ctx),
-            ),
-        }
-    }
+                push_gutter_markdown_line(dst, line, &gutter_ctx);
+            }
+            0
+        },
+    );
     if out.is_empty() {
         out.push(Line::from(Span::styled("(empty)", theme.chrome.muted)));
+    } else {
+        finalize_viewer_cap(
+            out,
+            ENTRY_VIEWER_MAX_LINES,
+            extra_omitted,
+            theme,
+            width,
+            ascii,
+        );
     }
 }
 

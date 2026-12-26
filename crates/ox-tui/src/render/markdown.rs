@@ -597,6 +597,79 @@ impl<'a> MarkdownRenderer<'a> {
         }
     }
 
+    fn handle_text(&mut self, text: &str) {
+        if let Some(code_block) = self.code_block.as_mut() {
+            code_block.buffer.push_str(text);
+            return;
+        }
+
+        let clean = crate::sanitize_body_line(text);
+        let style = self.current_style();
+        if self.table.is_none() {
+            self.ensure_line_prefix();
+            self.line_has_content = true;
+        }
+        let target = self
+            .table
+            .as_mut()
+            .map_or(&mut self.current_spans, |table| &mut table.current_cell);
+        if self.in_link {
+            target.push(Span::styled(clean.into_owned(), style));
+        } else {
+            push_autolinked_spans(&clean, style, self.theme, target);
+        }
+    }
+
+    fn handle_inline_code(&mut self, code: &str) {
+        let clean = crate::sanitize_body_line(code);
+        let span = Span::styled(clean.into_owned(), self.theme.markdown.inline_code);
+        if let Some(table) = self.table.as_mut() {
+            table.current_cell.push(span);
+            return;
+        }
+
+        self.ensure_line_prefix();
+        self.current_spans.push(span);
+        self.line_has_content = true;
+    }
+
+    fn handle_break(&mut self) {
+        let style = self.current_style();
+        if let Some(table) = self.table.as_mut() {
+            table.current_cell.push(Span::styled(" ", style));
+            return;
+        }
+
+        self.flush_line();
+    }
+
+    fn handle_rule(&mut self, range: Range<usize>) {
+        self.flush_line();
+        self.maybe_insert_blank_line(range.start);
+        let rule = format_thematic_break(self.rule_width, self.ascii);
+        let mut spans = self.blockquote_prefix_spans();
+        spans.push(Span::styled(rule, self.theme.markdown.rule));
+        self.push_line(spans);
+        if self.block_depth == 0 {
+            self.record_top_block_end(range.end);
+        }
+    }
+
+    fn handle_task_list_marker(&mut self, checked: bool) {
+        self.ensure_line_prefix();
+        let marker = if checked {
+            TASK_CHECKED
+        } else {
+            TASK_UNCHECKED
+        };
+        if let Some(list) = self.list_stack.last_mut() {
+            list.item_indent += marker.width();
+        }
+        self.current_spans
+            .push(Span::styled(marker, self.theme.markdown.bullet));
+        self.line_has_content = true;
+    }
+
     fn maybe_insert_blank_line(&mut self, start: usize) {
         if self.block_depth == 0
             && let Some(prev_end) = self.last_top_block_end
@@ -740,79 +813,6 @@ impl<'a> MarkdownRenderer<'a> {
         self.last_top_block_end = Some(trimmed_end);
     }
 
-    fn handle_text(&mut self, text: &str) {
-        if let Some(code_block) = self.code_block.as_mut() {
-            code_block.buffer.push_str(text);
-            return;
-        }
-
-        let clean = crate::sanitize_body_line(text);
-        let style = self.current_style();
-        if self.table.is_none() {
-            self.ensure_line_prefix();
-            self.line_has_content = true;
-        }
-        let target = self
-            .table
-            .as_mut()
-            .map_or(&mut self.current_spans, |table| &mut table.current_cell);
-        if self.in_link {
-            target.push(Span::styled(clean.into_owned(), style));
-        } else {
-            push_autolinked_spans(&clean, style, self.theme, target);
-        }
-    }
-
-    fn handle_inline_code(&mut self, code: &str) {
-        let clean = crate::sanitize_body_line(code);
-        let span = Span::styled(clean.into_owned(), self.theme.markdown.inline_code);
-        if let Some(table) = self.table.as_mut() {
-            table.current_cell.push(span);
-            return;
-        }
-
-        self.ensure_line_prefix();
-        self.current_spans.push(span);
-        self.line_has_content = true;
-    }
-
-    fn handle_break(&mut self) {
-        let style = self.current_style();
-        if let Some(table) = self.table.as_mut() {
-            table.current_cell.push(Span::styled(" ", style));
-            return;
-        }
-
-        self.flush_line();
-    }
-
-    fn handle_rule(&mut self, range: Range<usize>) {
-        self.flush_line();
-        self.maybe_insert_blank_line(range.start);
-        let rule = format_thematic_break(self.rule_width, self.ascii);
-        let mut spans = self.blockquote_prefix_spans();
-        spans.push(Span::styled(rule, self.theme.markdown.rule));
-        self.push_line(spans);
-        if self.block_depth == 0 {
-            self.record_top_block_end(range.end);
-        }
-    }
-
-    fn handle_task_list_marker(&mut self, checked: bool) {
-        self.ensure_line_prefix();
-        let marker = if checked {
-            TASK_CHECKED
-        } else {
-            TASK_UNCHECKED
-        };
-        if let Some(list) = self.list_stack.last_mut() {
-            list.item_indent += marker.width();
-        }
-        self.current_spans
-            .push(Span::styled(marker, self.theme.markdown.bullet));
-        self.line_has_content = true;
-    }
-
     fn current_style(&self) -> Style {
         self.style_stack.last().copied().unwrap_or(self.base_style)
     }
@@ -843,7 +843,8 @@ impl<'a> MarkdownRenderer<'a> {
                     }
                 };
                 list.item_indent = bullet.width();
-                let marker = format!("{}{bullet}", " ".repeat(parent_indent));
+                let pad = " ".repeat(parent_indent);
+                let marker = format!("{pad}{bullet}");
                 self.current_spans
                     .push(Span::styled(marker, self.theme.markdown.bullet));
             } else {

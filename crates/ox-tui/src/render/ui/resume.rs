@@ -15,7 +15,8 @@ use super::primitives::{
     InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, disclosure_chevron,
     format_relative_age, list_item_prefix, place_line_cursor, render_divider,
     render_fullscreen_notice_footer, render_inline_draft_footer, render_notice_footer_message,
-    search_icon_prefix, slice_sanitized_input_window, split_fullscreen_content, visible_window,
+    render_scrolled_lines, search_icon_prefix, slice_sanitized_input_window,
+    split_fullscreen_content, visible_window,
 };
 use super::transcript::render_preview_entries;
 use crate::app::{App, ResumeRow, ResumeState};
@@ -104,11 +105,21 @@ pub(super) fn render_resume(
             ..
         })
     );
+    let selected_is_foldable = matches!(
+        selected_row,
+        Some(ResumeRow::Session {
+            expandable: true,
+            ..
+        })
+    );
     render_resume_footer(
         view,
         body_area.width,
-        selected_is_epoch,
-        selected_is_archived,
+        ResumeFooterSelection {
+            is_epoch: selected_is_epoch,
+            is_archived: selected_is_archived,
+            is_foldable: selected_is_foldable,
+        },
         frame,
         footer_area,
         hits,
@@ -262,129 +273,66 @@ fn fit_search_bar_content<'a>(
         }
     };
 
-    if SEARCH_CHIP_MIN_GAP + both_cluster_w + fit.min_query_w <= fit.after_icon {
-        let budget = fit.after_icon - SEARCH_CHIP_MIN_GAP - both_cluster_w;
-        let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit
-            .after_icon
-            .saturating_sub(fitted_query.width() + both_cluster_w);
-        push_search_badges(
-            SearchBarBadges {
-                area: fit.area,
-                icon_w: fit.icon_w,
-                fitted_query,
-                query_style: fit.query_style,
-                pad,
-                scope_badge: Some((fit.scope_badge, fit.scope_style)),
-                archive_badge: Some((fit.archive_badge, fit.archive_style)),
-                count_text: fit.count_text,
-            },
-            view,
-            spans,
-            hits,
-        );
-        rel_cursor
+    let tier = if SEARCH_CHIP_MIN_GAP + both_cluster_w + fit.min_query_w <= fit.after_icon {
+        Some((
+            SEARCH_CHIP_MIN_GAP,
+            both_cluster_w,
+            Some((fit.scope_badge, fit.scope_style)),
+            Some((fit.archive_badge, fit.archive_style)),
+        ))
     } else if SEARCH_CHIP_MIN_GAP + scope_cluster_w + 4 <= fit.after_icon {
-        let budget = fit.after_icon - SEARCH_CHIP_MIN_GAP - scope_cluster_w;
-        let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit
-            .after_icon
-            .saturating_sub(fitted_query.width() + scope_cluster_w);
-        push_search_badges(
-            SearchBarBadges {
-                area: fit.area,
-                icon_w: fit.icon_w,
-                fitted_query,
-                query_style: fit.query_style,
-                pad,
-                scope_badge: Some((fit.scope_badge, fit.scope_style)),
-                archive_badge: None,
-                count_text: fit.count_text,
-            },
-            view,
-            spans,
-            hits,
-        );
-        rel_cursor
+        Some((
+            SEARCH_CHIP_MIN_GAP,
+            scope_cluster_w,
+            Some((fit.scope_badge, fit.scope_style)),
+            None,
+        ))
     } else if SEARCH_COUNT_MIN_GAP + count_w + 4 <= fit.after_icon {
-        let budget = fit.after_icon - SEARCH_COUNT_MIN_GAP - count_w;
-        let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit
-            .after_icon
-            .saturating_sub(fitted_query.width() + count_w);
-        push_search_badges(
-            SearchBarBadges {
-                area: fit.area,
-                icon_w: fit.icon_w,
-                fitted_query,
-                query_style: fit.query_style,
-                pad,
-                scope_badge: None,
-                archive_badge: None,
-                count_text: fit.count_text,
-            },
-            view,
-            spans,
-            hits,
-        );
-        rel_cursor
+        Some((SEARCH_COUNT_MIN_GAP, count_w, None, None))
     } else {
+        None
+    };
+
+    let Some((gap, cluster_w, scope_badge, archive_badge)) = tier else {
         let (fitted_query, rel_cursor) = fit_query(fit.after_icon);
         spans.push(Span::styled(fitted_query, fit.query_style));
-        rel_cursor
-    }
-}
+        return rel_cursor;
+    };
 
-struct SearchBarBadges<'a> {
-    area: Rect,
-    icon_w: usize,
-    fitted_query: String,
-    query_style: Style,
-    pad: usize,
-    scope_badge: Option<(&'a str, Style)>,
-    archive_badge: Option<(&'a str, Style)>,
-    count_text: String,
-}
-
-fn push_search_badges<'a>(
-    badges: SearchBarBadges<'a>,
-    view: ResumeRenderCtx<'_>,
-    spans: &mut Vec<Span<'a>>,
-    hits: &mut HitMap,
-) {
-    let right_start = badges.icon_w + badges.fitted_query.width() + badges.pad;
-    spans.push(Span::styled(badges.fitted_query, badges.query_style));
-    spans.push(Span::styled(
-        " ".repeat(badges.pad),
-        view.render.theme.chrome.muted,
-    ));
-    if let Some((scope_badge, scope_style)) = badges.scope_badge {
+    let budget = fit.after_icon - gap - cluster_w;
+    let (fitted_query, rel_cursor) = fit_query(budget);
+    let pad = fit
+        .after_icon
+        .saturating_sub(fitted_query.width() + cluster_w);
+    let right_start = fit.icon_w + fitted_query.width() + pad;
+    let muted = view.render.theme.chrome.muted;
+    spans.push(Span::styled(fitted_query, fit.query_style));
+    spans.push(Span::styled(" ".repeat(pad), muted));
+    if let Some((scope_badge, scope_style)) = scope_badge {
         hits.push_row_span(
-            badges.area,
+            fit.area,
             0,
             right_start,
             scope_badge.width(),
             HitTarget::ResumeScopeToggle,
         );
         spans.push(Span::styled(scope_badge, scope_style));
-        if let Some((badge, style)) = badges.archive_badge {
+        if let Some((badge, style)) = archive_badge {
             let archive_col = right_start + scope_badge.width() + 1;
             hits.push_row_span(
-                badges.area,
+                fit.area,
                 0,
                 archive_col,
                 badge.width(),
                 HitTarget::ResumeArchiveToggle,
             );
-            spans.push(Span::styled(" ", view.render.theme.chrome.muted));
+            spans.push(Span::styled(" ", muted));
             spans.push(Span::styled(badge, style));
         }
-        spans.push(Span::styled(" ", view.render.theme.chrome.muted));
+        spans.push(Span::styled(" ", muted));
     }
-    spans.push(Span::styled(
-        badges.count_text,
-        view.render.theme.chrome.muted,
-    ));
+    spans.push(Span::styled(fit.count_text, muted));
+    rel_cursor
 }
 
 fn render_session_list(
@@ -669,26 +617,27 @@ fn build_session_meta_line(
     let ascii = view.config.glyphs.is_ascii();
     let sep = layout.sep;
     let age = format_relative_age(layout.now, summary.updated_at);
-    let msg_word = crate::pluralize(summary.message_count, "msg", "msgs");
-    let branches_part = if descendant_count > 0 {
-        let word = crate::pluralize(descendant_count, "branch", "branches");
-        format!("{sep}{descendant_count} {word}")
-    } else {
-        String::new()
-    };
-    let compactions_part = if summary.compaction_count > 0 {
-        let word = crate::pluralize(summary.compaction_count, "compaction", "compactions");
-        format!("{sep}{} {word}", summary.compaction_count)
-    } else {
-        String::new()
-    };
+    let msg_count = summary.message_count;
+    let msg_word = crate::pluralize(msg_count, "msg", "msgs");
     let model = crate::sanitize_body_line(&summary.model);
     let working_dir = crate::sanitize_body_line(&summary.working_dir);
     let short_dir = shorten_path(&working_dir, ascii);
-    let meta = format!(
-        "{}{tree_meta}{age}{sep}{model}{sep}{} {msg_word}{branches_part}{compactions_part}{sep}{short_dir}",
-        layout.meta_indent, summary.message_count
-    );
+
+    let mut parts = vec![age, model.into_owned(), format!("{msg_count} {msg_word}")];
+    if descendant_count > 0 {
+        let word = crate::pluralize(descendant_count, "branch", "branches");
+        parts.push(format!("{descendant_count} {word}"));
+    }
+    if summary.compaction_count > 0 {
+        let count = summary.compaction_count;
+        let word = crate::pluralize(count, "compaction", "compactions");
+        parts.push(format!("{count} {word}"));
+    }
+    parts.push(short_dir);
+
+    let indent = layout.meta_indent;
+    let joined = parts.join(sep);
+    let meta = format!("{indent}{tree_meta}{joined}");
     Line::from(Span::styled(
         truncate_to_width(&meta, layout.inner_width, ascii),
         view.render.theme.chrome.muted,
@@ -825,19 +774,20 @@ fn render_preview_pane(
         return;
     };
 
-    let mut lines = build_preview_header(view, row, ascii);
-
+    let mut header = build_preview_header(view, row, ascii);
     if view.state.preview_entries.is_empty() {
         let empty_text = match row {
             ResumeRow::Session { .. } => "No messages in this session yet.",
             ResumeRow::Epoch { .. } => "No messages in this epoch.",
         };
-        lines.push(Line::from(Span::styled(
+        header.push(Line::from(Span::styled(
             empty_text,
             view.render.theme.chrome.muted,
         )));
-    } else {
-        lines.extend(render_preview_entries(
+    }
+    let mut wrapped = wrap_markdown_lines(&header, usize::from(inner.width));
+    if !view.state.preview_entries.is_empty() {
+        wrapped.extend(render_preview_entries(
             &view.state.preview_entries,
             view.render,
             view.config,
@@ -846,15 +796,7 @@ fn render_preview_pane(
         ));
     }
 
-    let wrapped = wrap_markdown_lines(&lines, usize::from(inner.width));
-    let max_scroll = wrapped.len().saturating_sub(usize::from(inner.height));
-    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped = view
-        .state
-        .preview_scroll
-        .record_viewport(inner.height, max_scroll_u16);
-
-    frame.render_widget(Paragraph::new(wrapped).scroll((clamped, 0)), inner);
+    _ = render_scrolled_lines(&wrapped, &view.state.preview_scroll, frame, inner);
 }
 
 fn build_preview_header(
@@ -886,7 +828,7 @@ fn build_preview_header(
                 let word = crate::pluralize(summary.compaction_count, "epoch", "epochs");
                 let banner = if ascii {
                     format!(
-                        "^ {} compacted {word} (press -> to expand)",
+                        "^ {} compacted {word} (press Right to expand)",
                         summary.compaction_count
                     )
                 } else {
@@ -931,11 +873,17 @@ fn build_preview_header(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ResumeFooterSelection {
+    is_epoch: bool,
+    is_archived: bool,
+    is_foldable: bool,
+}
+
 fn render_resume_footer(
     view: ResumeRenderCtx<'_>,
     body_width: u16,
-    selected_is_epoch: bool,
-    selected_is_archived: bool,
+    selection: ResumeFooterSelection,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -982,15 +930,8 @@ fn render_resume_footer(
 
     let v_nav = nav_vertical_key(ascii);
     let h_nav = nav_horizontal_key(ascii);
-    let select_hint = format!("{v_nav} select");
     let fold_hint = format!("{h_nav} fold");
-    let items = build_resume_footer_hints(
-        body_width,
-        selected_is_epoch,
-        selected_is_archived,
-        &select_hint,
-        &fold_hint,
-    );
+    let items = build_resume_footer_hints(body_width, selection, v_nav, &fold_hint);
 
     render_interactive_hint_bar(
         None,
@@ -1005,26 +946,26 @@ fn render_resume_footer(
 
 fn build_resume_footer_hints<'a>(
     body_width: u16,
-    selected_is_epoch: bool,
-    selected_is_archived: bool,
+    selection: ResumeFooterSelection,
     select_hint: &'a str,
     fold_hint: &'a str,
 ) -> Vec<(HintItem<'a>, Option<HitTarget>)> {
+    let fold_priority = if selection.is_foldable { 4 } else { 10 };
     let mut items = vec![
         (HintItem::new(select_hint, 2), None),
-        (HintItem::new(fold_hint, 3), None),
+        (HintItem::new(fold_hint, fold_priority), None),
         (
-            HintItem::new("Tab scope", 4),
+            HintItem::new("Tab scope", 3),
             Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleScope)),
         ),
         (
-            HintItem::new("Shift+Tab archived", 10),
+            HintItem::new("Shift+Tab filter", 6),
             Some(HitTarget::ResumeAction(
                 ResumeFooterAction::CycleArchiveFilter,
             )),
         ),
     ];
-    let primary = if selected_is_epoch {
+    let primary = if selection.is_epoch {
         (
             HintItem::new("Enter/Ctrl+F fork", 0),
             Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
@@ -1038,31 +979,31 @@ fn build_resume_footer_hints<'a>(
     items.push(primary);
     if body_width < WIDE_SPLIT_MIN_WIDTH {
         items.push((
-            HintItem::new("Ctrl+E preview", 5),
+            HintItem::new("Ctrl+E preview", 3),
             Some(HitTarget::ResumeAction(ResumeFooterAction::TogglePreview)),
         ));
     }
-    if !selected_is_epoch {
-        let archive_label = if selected_is_archived {
+    if !selection.is_epoch {
+        let archive_label = if selection.is_archived {
             "Ctrl+A unarchive"
         } else {
             "Ctrl+A archive"
         };
         items.extend([
             (
-                HintItem::new("Ctrl+F fork", 6),
+                HintItem::new("Ctrl+F fork", 7),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
             ),
             (
-                HintItem::new("Ctrl+R rename", 7),
+                HintItem::new("Ctrl+R rename", 8),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Rename)),
             ),
             (
-                HintItem::new("Ctrl+D delete", 8),
+                HintItem::new("Ctrl+D delete", 5),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Delete)),
             ),
             (
-                HintItem::new(archive_label, 9),
+                HintItem::new(archive_label, 4),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleArchive)),
             ),
         ]);

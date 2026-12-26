@@ -297,21 +297,23 @@ async fn run_git_stdout(cwd: &Path, args: &[&str]) -> Result<String, String> {
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let trimmed = stderr.trim();
-        if trimmed
-            .to_ascii_lowercase()
-            .contains("not a git repository")
-        {
-            return Err("Not a git repository".to_owned());
-        }
-        return Err(if trimmed.is_empty() {
-            format!("git exited with status {}", output.status)
-        } else {
-            trimmed.lines().next().unwrap_or(trimmed).to_owned()
-        });
+        return Err(format_git_stderr(&stderr, output.status));
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn format_git_stderr(stderr: &str, status: std::process::ExitStatus) -> String {
+    let trimmed = stderr.trim();
+    let clean = crate::sanitize_body_line(trimmed);
+    if clean.to_ascii_lowercase().contains("not a git repository") {
+        return "Not a git repository".to_owned();
+    }
+    trimmed
+        .lines()
+        .map(|line| crate::sanitize_body_line(line).into_owned())
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_else(|| format!("git exited with status {status}"))
 }
 
 fn empty_untracked(rel_path: &str) -> DiffFile {
@@ -496,8 +498,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        DiffFileStatus, DiffScope, DiffSnapshot, clamp_utf8_output, load_diff_snapshot,
-        parse_unified_diff, unquote_git_path,
+        DiffFileStatus, DiffScope, DiffSnapshot, clamp_utf8_output, format_git_stderr,
+        load_diff_snapshot, parse_unified_diff, unquote_git_path,
     };
     use crate::test_support::run_git as git;
 
@@ -733,5 +735,39 @@ mod tests {
         assert_eq!(link.additions, 0);
         assert_eq!(link.deletions, 0);
         assert_eq!(link.patch, "");
+    }
+
+    #[test]
+    fn format_git_stderr_handles_ansi_wrapped_repo_error_blank_first_line_and_ansi_only() {
+        let status = std::process::Command::new("false")
+            .status()
+            .expect("run false for non-zero ExitStatus");
+
+        assert_eq!(
+            format_git_stderr(
+                concat!(
+                    "\x1b[31m",
+                    "fatal: not a git repository (or parent)\x1b[0m\n"
+                ),
+                status
+            ),
+            "Not a git repository"
+        );
+        assert_eq!(
+            format_git_stderr("\x1b[31m\x1b[0m\n\x1b[33m   \x1b[0m", status),
+            format!("git exited with status {status}")
+        );
+        assert_eq!(
+            format_git_stderr(
+                concat!(
+                    "\x1b[31m\x1b[0m\n",
+                    "\x1b[31m",
+                    "fatal: ambiguous argument 'HEAD'\x1b[0m\n",
+                    "second line"
+                ),
+                status
+            ),
+            "fatal: ambiguous argument 'HEAD'"
+        );
     }
 }

@@ -20,6 +20,7 @@ use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
 };
 use crate::input::dismiss::DismissPolicy;
+use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget, TaskPreviewFooterAction};
 use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
@@ -283,11 +284,16 @@ fn render_footer(
 
     let is_active = record.is_some_and(BackgroundTaskRecord::is_active);
     let can_message = record.is_some_and(|r| r.is_active() && r.is_subagent());
-    let expand_label = if view.state.expand.default_expanded() {
-        "Ctrl+O collapse"
+    let expand_verb = if view.state.expand.default_expanded() {
+        "collapse"
     } else {
-        "Ctrl+O expand"
+        "expand"
     };
+    let expand_label = view
+        .app
+        .keymap()
+        .compact_label(CommandId::ToggleExpand)
+        .map(|key| format!("{key} {expand_verb}"));
     let h_nav = nav_horizontal_key(ascii);
     let v_nav = nav_vertical_key(ascii);
     let switch_label = format!("{h_nav} switch");
@@ -303,12 +309,14 @@ fn render_footer(
         ));
     }
     items.push((HintItem::new(&scroll_label, 4), None));
-    items.push((
-        HintItem::new(expand_label, 3),
-        Some(HitTarget::TaskPreviewAction(
-            TaskPreviewFooterAction::ToggleExpand,
-        )),
-    ));
+    if let Some(label) = expand_label.as_deref() {
+        items.push((
+            HintItem::new(label, 3),
+            Some(HitTarget::TaskPreviewAction(
+                TaskPreviewFooterAction::ToggleExpand,
+            )),
+        ));
+    }
     if can_message {
         items.push((
             HintItem::new("m message", 2),

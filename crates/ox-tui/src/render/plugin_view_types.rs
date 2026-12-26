@@ -269,6 +269,18 @@ mod tests {
         let err = CachedPluginView::from_value(json!({ "title": "Empty" })).unwrap_err();
         assert!(err.to_string().contains("tabs"));
 
+        let invalid_tabs_err = CachedPluginView::from_value(json!({
+            "tabs": [
+                { "label": "   ", "lines": ["ignored"] },
+                { "label": "\x1b[31m\x1b[0m", "lines": ["also ignored"] },
+            ],
+        }))
+        .unwrap_err();
+        assert!(
+            invalid_tabs_err.to_string().contains("no valid tabs"),
+            "unexpected error: {invalid_tabs_err:#}"
+        );
+
         let oversized_line = "é".repeat(MAX_VIEW_LINE_BYTES);
         let parsed = CachedPluginView::from_value(json!({
             "title": "A".repeat(MAX_VIEW_LABEL_CHARS + 20),
@@ -278,6 +290,56 @@ mod tests {
         assert_eq!(parsed.title.chars().count(), MAX_VIEW_LABEL_CHARS);
         assert!(parsed.title.ends_with("..."));
         assert!(parsed.tabs[0].lines[0].to_string().len() <= MAX_VIEW_LINE_BYTES);
+
+        let many_filters: Vec<Value> = (0..=MAX_VIEW_FILTERS + 2)
+            .map(|i| json!({ "id": format!("f{i}"), "label": format!("F{i}"), "args": "" }))
+            .collect();
+        let many_tabs: Vec<Value> = (0..=MAX_VIEW_TABS + 2)
+            .map(|i| json!({ "label": format!("Tab {i}"), "lines": ["row"] }))
+            .collect();
+        let capped_tabs = CachedPluginView::from_value(json!({
+            "title": "Capped",
+            "filters": many_filters,
+            "tabs": many_tabs,
+        }))
+        .unwrap();
+        assert_eq!(capped_tabs.filters.len(), MAX_VIEW_FILTERS);
+        assert_eq!(capped_tabs.tabs.len(), MAX_VIEW_TABS);
+
+        let many_lines: Vec<String> = (0..MAX_VIEW_LINES_PER_TAB + 25)
+            .map(|i| format!("r{i}"))
+            .collect();
+        let capped_lines = CachedPluginView::from_value(json!({
+            "title": "Lines",
+            "lines": many_lines,
+        }))
+        .unwrap();
+        assert_eq!(capped_lines.tabs[0].lines.len(), MAX_VIEW_LINES_PER_TAB);
+
+        // Exercise MAX_VIEW_TOTAL_BYTES across lines and verify UTF-8 char-boundary truncation
+        // when the remaining byte budget is odd against 2-byte UTF-8 characters.
+        let chunk = "a".repeat(MAX_VIEW_LINE_BYTES);
+        let full_chunks = MAX_VIEW_TOTAL_BYTES / MAX_VIEW_LINE_BYTES;
+        let mut total_lines = vec![chunk; full_chunks - 1];
+        total_lines.push("b".repeat(MAX_VIEW_LINE_BYTES - 3));
+        total_lines.push("ééé".to_owned());
+        total_lines.push("dropped-after-budget".to_owned());
+        let capped_bytes = CachedPluginView::from_value(json!({
+            "title": "Bytes",
+            "lines": total_lines,
+        }))
+        .unwrap();
+        // Remaining budget before "ééé" is 3 bytes -> truncates to "é" (2 bytes), then 1 byte
+        // remains for the last line ("d").
+        assert_eq!(capped_bytes.tabs[0].lines.len(), full_chunks + 2);
+        assert_eq!(capped_bytes.tabs[0].lines[full_chunks].to_string(), "é");
+        assert_eq!(capped_bytes.tabs[0].lines[full_chunks + 1].to_string(), "d");
+        let total_rendered_bytes: usize = capped_bytes.tabs[0]
+            .lines
+            .iter()
+            .map(|line| line.to_string().len())
+            .sum();
+        assert!(total_rendered_bytes <= MAX_VIEW_TOTAL_BYTES);
     }
 
     #[test]

@@ -170,8 +170,8 @@ type AnimatedSceneBuilder = (&'static str, fn() -> AnimatedPreview);
 const ANIMATED_SCENES: &[AnimatedSceneBuilder] = &[
     ("demo/ox-demo", demo_frames::render_demo_preview),
     ("tui/compaction-card", build_compaction_card_preview),
-    ("tui/notice-bar", build_notice_bar_preview),
     ("tui/inspector", build_inspector_preview),
+    ("tui/notice-bar", build_notice_bar_preview),
     ("tui/task-strip", build_task_strip_preview),
 ];
 

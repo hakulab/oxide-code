@@ -240,34 +240,18 @@ fn render_narrow_fullscreen(
         .as_ref()
         .filter(|_| frame_area.height > used_sl_h.saturating_add(1));
 
-    match (notice, used_sl_h > 0) {
-        (Some(notice), true) => {
-            let [side_area, notice_area, sl_area] = Layout::vertical([
-                Constraint::Min(1),
-                Constraint::Length(1),
-                Constraint::Length(used_sl_h),
-            ])
-            .areas(frame_area);
-            render_pane_content(ctx, frame, side_area, hits);
-            render_notice_bar(notice, ctx.render, ascii, frame, notice_area, hits);
-            render_statusline_with_hits(ctx.app, frame, sl_area, hits);
-        }
-        (Some(notice), false) => {
-            let [side_area, notice_area] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame_area);
-            render_pane_content(ctx, frame, side_area, hits);
-            render_notice_bar(notice, ctx.render, ascii, frame, notice_area, hits);
-        }
-        (None, true) => {
-            let [side_area, sl_area] =
-                Layout::vertical([Constraint::Min(1), Constraint::Length(used_sl_h)])
-                    .areas(frame_area);
-            render_pane_content(ctx, frame, side_area, hits);
-            render_statusline_with_hits(ctx.app, frame, sl_area, hits);
-        }
-        (None, false) => {
-            render_pane_content(ctx, frame, frame_area, hits);
-        }
+    let [side_area, notice_area, sl_area] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(u16::from(notice.is_some())),
+        Constraint::Length(used_sl_h),
+    ])
+    .areas(frame_area);
+    render_pane_content(ctx, frame, side_area, hits);
+    if let Some(notice) = notice {
+        render_notice_bar(notice, ctx.render, ascii, frame, notice_area, hits);
+    }
+    if used_sl_h > 0 {
+        render_statusline_with_hits(ctx.app, frame, sl_area, hits);
     }
 }
 

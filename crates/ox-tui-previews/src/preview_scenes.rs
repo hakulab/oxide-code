@@ -20,7 +20,7 @@ use ox_plugin_stats::{
 use ox_plugin_statusline::git::GitInfo;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::preview_support::{
-    ActiveTrigger, CachedPluginView, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
+    ActiveTrigger, CachedPluginView, CommandId, DiffFile, DiffFileStatus, DiffScope, DiffSnapshot,
     HintContext, Overlay, TriggerCandidate, render, render_statusline,
 };
 use ox_tui::{App, StatusLineConfig, Theme, load_builtin_tui_preset, resolve_tui_config};
@@ -616,10 +616,17 @@ fn build_composer_chrome_svg() -> String {
 
 fn build_diff_pane_svg() -> String {
     let mut app = base_app(mocha_theme(), false);
+    let diff_key = app
+        .keymap()
+        .compact_label(CommandId::ToggleDiffPane)
+        .unwrap_or_else(|| "Ctrl+X Ctrl+D".to_owned());
+    let assistant_reply = format!(
+        "Wrapped `transport.request(req)` with `timeout(self.timeout, ...)` and added `timeout_returns_error` in `src/plugin/tests.rs`. Press `/diff` or `{diff_key}` to inspect changes."
+    );
     apply_completed_turn(
         &mut app,
         "Tighten the timeout error path in src/plugin.rs and add a unit test.",
-        "Wrapped `transport.request(req)` with `timeout(self.timeout, ...)` and added `timeout_returns_error` in `src/plugin/tests.rs`. Press `/diff` or `Alt+D` to inspect changes.",
+        &assistant_reply,
         CONTEXT_TOKENS_26_PCT,
     );
 

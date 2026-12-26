@@ -120,7 +120,7 @@ impl App {
             .filter(|&(idx, message)| is_rewindable_user_turn(idx, message, has_summary))
             .count();
         if turn_count == 0 {
-            self.push_system_message("no user turns to rewind to");
+            self.push_system_message("No user turns to rewind to.");
             return;
         }
 
@@ -180,7 +180,7 @@ impl App {
         let file_word = crate::pluralize(file_count, "file", "files");
         let title = format!("Rewind ({file_count} {file_word} modified)");
         self.open_overlay_with_kind(
-            Overlay::select_with_details(title, items, 0, details),
+            Overlay::select_non_filterable(title, items, 0, details),
             OverlayKind::RewindModeSelect {
                 turn_index,
                 prefill,
@@ -234,7 +234,7 @@ impl App {
         let file_word = crate::pluralize(conflict_count, "file", "files");
         let title = format!("External edits detected ({conflict_count} {file_word})");
         self.open_overlay_with_kind(
-            Overlay::select_with_details(title, items, 0, details),
+            Overlay::select_non_filterable(title, items, 0, details),
             OverlayKind::RewindConflictConfirm {
                 turn_index,
                 prefill,

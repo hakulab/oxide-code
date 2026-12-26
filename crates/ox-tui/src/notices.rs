@@ -28,6 +28,14 @@ impl NoticeAction {
             Self::OpenPluginStatus => "click or /plugin",
         }
     }
+
+    #[must_use]
+    pub fn default_hint_for_prefix(self, command_prefix: char) -> String {
+        match self {
+            Self::Dismiss => "click to dismiss".to_owned(),
+            Self::OpenPluginStatus => format!("click or {command_prefix}plugin"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +112,12 @@ impl Notice {
     #[must_use]
     pub fn with_default_action_hint(mut self) -> Self {
         self.action_hint = Some(self.action.default_hint().to_owned());
+        self
+    }
+
+    #[must_use]
+    pub fn with_default_action_hint_for_prefix(mut self, command_prefix: char) -> Self {
+        self.action_hint = Some(self.action.default_hint_for_prefix(command_prefix));
         self
     }
 

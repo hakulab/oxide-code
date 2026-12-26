@@ -215,7 +215,7 @@ async fn run_loop_handles_fork_ok_none_and_error() {
     ]);
 
     let mut raw_events = Vec::new();
-    for cmd in ["/fork 0", "/fork", "/fork"] {
+    for cmd in ["/fork 1", "/fork", "/fork"] {
         for ch in cmd.chars() {
             raw_events.push(Ok(Event::Key(key(ch))));
         }
@@ -1720,7 +1720,7 @@ fn queue_transition_commands(
         }
         SessionTransitionCase::Archive => send_input_line(tx, "/archive"),
         SessionTransitionCase::ResumeShorter => send_input_line(tx, "/resume s-short"),
-        SessionTransitionCase::ForkAtTurn => send_input_line(tx, "/fork 0"),
+        SessionTransitionCase::ForkAtTurn => send_input_line(tx, "/fork 1"),
         SessionTransitionCase::Compact => send_input_line(tx, "/compact"),
     }
 }

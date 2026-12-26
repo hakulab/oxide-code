@@ -36,33 +36,6 @@ use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
 use crate::test_support::{line_text, spawn_subagent_event, test_app};
 
-fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
-    StatusLineInput {
-        cwd: cwd.into(),
-        model: ModelInput {
-            id: "m".into(),
-            display_name: None,
-        },
-        reasoning_effort: None,
-        context: ContextInput {
-            used_tokens: 0,
-            window_size: None,
-        },
-        cost_usd: None,
-        output_tokens_per_sec: None,
-        status: "idle".into(),
-        session_mode: None,
-        active_tasks: None,
-        width: 80,
-        expanded: false,
-        transcript_view: None,
-        view_hints: None,
-        theme: ThemeInput::default(),
-        glyphs: GlyphsInput::default(),
-        config: Value::Object(serde_json::Map::new()),
-    }
-}
-
 #[test]
 fn statusline_input_from_app_captures_state_theme_glyphs_and_options() {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd preset");
@@ -211,6 +184,15 @@ async fn run_statusline_command_ignores_broken_pipe_and_reports_errors() {
         run_statusline_command(&["false".into()], &input, Duration::from_secs(5))
             .await
             .is_err()
+    );
+    assert!(
+        run_statusline_command(
+            &["__ox_nonexistent_statusline_binary__".into()],
+            &input,
+            Duration::from_secs(5),
+        )
+        .await
+        .is_err()
     );
 }
 
@@ -827,4 +809,31 @@ fn statusline_input_populates_compact_view_hints_from_keymap_and_honors_override
     unbound_keymap.unbind_command(CommandId::ToggleFocus);
     let unbound_app = test_app().with_keymap(unbound_keymap);
     assert_eq!(unbound_app.statusline_input(100).view_hints, None);
+}
+
+fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
+    StatusLineInput {
+        cwd: cwd.into(),
+        model: ModelInput {
+            id: "m".into(),
+            display_name: None,
+        },
+        reasoning_effort: None,
+        context: ContextInput {
+            used_tokens: 0,
+            window_size: None,
+        },
+        cost_usd: None,
+        output_tokens_per_sec: None,
+        status: "idle".into(),
+        session_mode: None,
+        active_tasks: None,
+        width: 80,
+        expanded: false,
+        transcript_view: None,
+        view_hints: None,
+        theme: ThemeInput::default(),
+        glyphs: GlyphsInput::default(),
+        config: Value::Object(serde_json::Map::new()),
+    }
 }

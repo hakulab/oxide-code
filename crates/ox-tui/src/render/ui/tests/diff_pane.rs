@@ -14,38 +14,6 @@ use crate::render::ui::side_pane::split_wide;
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::test_support::key;
 
-fn sample_snapshot(scope: DiffScope) -> DiffSnapshot {
-    let files = vec![
-        DiffFile {
-            path: "crates/ox-tui/src/render/ui.rs".into(),
-            status: DiffFileStatus::Modified,
-            additions: 2,
-            deletions: 1,
-            patch: indoc! {"
-                @@ -1,3 +1,4 @@
-                 fn render() {
-                -    old_line();
-                +    new_line();
-                +    extra_line();
-                 }
-            "}
-            .into(),
-        },
-        DiffFile {
-            path: "crates/ox-tui/src/diff.rs".into(),
-            status: DiffFileStatus::Added,
-            additions: 12,
-            deletions: 0,
-            patch: (0..12)
-                .map(|i| format!("+pub const LINE_{i}: usize = {i};"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        },
-    ];
-    let base = (scope == DiffScope::BranchVsMain).then(|| "main".to_owned());
-    DiffSnapshot::from_files("feat/diff-pane".into(), base, scope, files, false)
-}
-
 #[test]
 fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles() {
     let mut app = test_app().with_messages(vec![Message::user("main hello")]);
@@ -375,10 +343,11 @@ fn diff_pane_selected_stats_use_selected_style_and_footer_drops_trailing_hints()
         .split_once('│')
         .map_or(footer_row.as_str(), |(_, right)| right);
     assert!(
-        footer_pane.contains("Tab scope")
+        footer_pane.contains("Esc main")
+            && footer_pane.contains("q close")
             && !footer_pane.contains("...")
             && !footer_pane.contains("r refresh"),
-        "narrow diff footer should drop trailing hints cleanly without mid-word clipping, got: {footer_pane:?}"
+        "narrow diff footer should prioritize Esc main and q close without mid-word clipping, got: {footer_pane:?}"
     );
 }
 
@@ -497,8 +466,8 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
         .find(|line| line.contains("←/→ file"))
         .expect("wide diff footer");
     assert!(
-        wide_footer.contains("Tab scope") && wide_footer.contains("q close"),
-        "wide diff pane footer must show q close alongside core hints, got: {wide_footer:?}"
+        wide_footer.contains("Esc main") && wide_footer.contains("q close"),
+        "wide diff pane footer must show Esc main and q close at 34-col split, got: {wide_footer:?}"
     );
 
     let extra_wide = render_to_string(&app, 140, 20);
@@ -507,8 +476,10 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
         .find(|line| line.contains("←/→ file"))
         .expect("extra wide diff footer");
     assert!(
-        extra_wide_footer.contains("r refresh") && extra_wide_footer.contains("q close"),
-        "42+ col diff footer must fit r refresh and q close, got: {extra_wide_footer:?}"
+        extra_wide_footer.contains("Tab scope")
+            && extra_wide_footer.contains("Esc main")
+            && extra_wide_footer.contains("q close"),
+        "46-col diff footer must fit Tab scope, Esc main, and q close, got: {extra_wide_footer:?}"
     );
 
     let narrow = render_to_string(&app, 80, 20);
@@ -517,8 +488,11 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
         .find(|line| line.contains("←/→ file"))
         .expect("narrow diff footer");
     assert!(
-        narrow_footer.contains("Tab scope") && narrow_footer.contains("q close"),
-        "narrow diff pane footer must show q close, got: {narrow_footer:?}"
+        narrow_footer.contains("Tab scope")
+            && narrow_footer.contains("r refresh")
+            && narrow_footer.contains("Esc hide")
+            && narrow_footer.contains("q close"),
+        "narrow fullscreen diff footer must show all hints, got: {narrow_footer:?}"
     );
 }
 
@@ -548,6 +522,66 @@ fn wide_side_pane_split_leaves_one_column_gap_for_diff_and_chat() {
             "column {gap_x} row {y} should remain a clean 1-col gap beside the side pane border"
         );
     }
+}
+
+#[test]
+fn diff_pane_sanitizes_ansi_and_control_sequences_in_error_messages() {
+    let mut app = test_app().with_messages(vec![Message::user("hello")]);
+    let AppAction::RefreshDiff { generation, .. } = app.open_diff_pane(true) else {
+        panic!("expected RefreshDiff action");
+    };
+    app.apply_diff_refresh_result(
+        generation,
+        false,
+        Err(concat!(
+            "\x1b[31m",
+            "fatal:\x1b[0m \x1b]52;c;ZGF0YQ==\x07bad\tref\x07"
+        )
+        .into()),
+    );
+
+    let buf = render_buffer(&app, 120, 16);
+    let rendered = crate::test_support::buffer_text(&buf);
+    assert!(
+        rendered.contains("fatal: bad    ref"),
+        "expected sanitized git error text:\n{rendered}"
+    );
+    assert!(
+        !rendered.chars().any(|ch| ch.is_control() && ch != '\n'),
+        "diff pane error must not contain raw escape or control characters:\n{rendered:?}"
+    );
+}
+
+fn sample_snapshot(scope: DiffScope) -> DiffSnapshot {
+    let files = vec![
+        DiffFile {
+            path: "crates/ox-tui/src/render/ui.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 2,
+            deletions: 1,
+            patch: indoc! {"
+                @@ -1,3 +1,4 @@
+                 fn render() {
+                -    old_line();
+                +    new_line();
+                +    extra_line();
+                 }
+            "}
+            .into(),
+        },
+        DiffFile {
+            path: "crates/ox-tui/src/diff.rs".into(),
+            status: DiffFileStatus::Added,
+            additions: 12,
+            deletions: 0,
+            patch: (0..12)
+                .map(|i| format!("+pub const LINE_{i}: usize = {i};"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+    ];
+    let base = (scope == DiffScope::BranchVsMain).then(|| "main".to_owned());
+    DiffSnapshot::from_files("feat/diff-pane".into(), base, scope, files, false)
 }
 
 fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {

@@ -170,6 +170,7 @@ impl App {
             PluginLoadKind::Startup => "Loading plugins",
             PluginLoadKind::Reload => "Reloading plugins",
         };
+        let prefix = self.command_prefix();
         let notice = if self.pending_submit.is_some() {
             Notice::new(
                 PLUGINS_LOADING_NOTICE_KEY,
@@ -187,7 +188,7 @@ impl App {
             )
             .with_spinner(true)
             .with_action(NoticeAction::OpenPluginStatus)
-            .with_default_action_hint()
+            .with_default_action_hint_for_prefix(prefix)
         };
         self.upsert_notice(notice);
     }
@@ -442,11 +443,12 @@ impl App {
                 let key = format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}");
                 let message =
                     format!("Restarting plugin {plugin} (attempt {attempt}/{max_attempts})...");
+                let prefix = self.command_prefix();
                 self.upsert_notice(
                     Notice::new(key, NoticeSeverity::Warn, message)
                         .with_spinner(true)
                         .with_action(NoticeAction::OpenPluginStatus)
-                        .with_default_action_hint(),
+                        .with_default_action_hint_for_prefix(prefix),
                 );
             }
 
@@ -500,6 +502,7 @@ impl App {
             return;
         }
         let noun = crate::pluralize(count, "plugin", "plugins");
+        let prefix = self.command_prefix();
         self.upsert_notice(
             Notice::new(
                 PLUGIN_UNAVAILABLE_NOTICE_KEY,
@@ -507,13 +510,14 @@ impl App {
                 format!("{count} {noun} unavailable"),
             )
             .with_action(NoticeAction::OpenPluginStatus)
-            .with_default_action_hint()
+            .with_default_action_hint_for_prefix(prefix)
             .queued(),
         );
     }
 
     fn sync_plugin_service_notices(&mut self) {
         self.remove_notice_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
+        let prefix = self.command_prefix();
         let mut pending = Vec::new();
         for client in &self.session.plugins {
             if self.is_client_unavailable(client) {
@@ -549,7 +553,7 @@ impl App {
                 pending.push(
                     Notice::new(key, severity, message)
                         .with_action(NoticeAction::OpenPluginStatus)
-                        .with_default_action_hint()
+                        .with_default_action_hint_for_prefix(prefix)
                         .queued(),
                 );
             }

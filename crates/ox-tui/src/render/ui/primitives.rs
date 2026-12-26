@@ -1,3 +1,5 @@
+//! Shared layout, border, cursor, scrolling, and footer primitives for TUI views.
+
 use std::ops::Range;
 
 use ox_core::permissions::SessionMode;
@@ -52,6 +54,21 @@ pub(super) fn place_line_cursor(area: Rect, col_offset: usize, frame: &mut Frame
     frame.set_cursor_position(Position::new(cursor_x, area.y));
 }
 
+/// Sanitizes `value` for single-line rendering and slices a cursor-relative horizontal window
+/// fitting within `max_width` display columns.
+pub(super) fn slice_sanitized_input_window(
+    value: &str,
+    cursor: usize,
+    max_width: usize,
+) -> (String, usize) {
+    let clean = crate::sanitize_body_line(value);
+    let cursor_byte = value.floor_char_boundary(cursor.min(value.len()));
+    let clean_cursor = crate::sanitize_body_line(&value[..cursor_byte])
+        .len()
+        .min(clean.len());
+    slice_horizontal_input_window(&clean, clean_cursor, max_width)
+}
+
 /// Computes a horizontal window of `value` keeping the byte `cursor` visible within `max_width`
 /// display columns, returning `(visible_slice, cursor_col_offset)`.
 fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -> (String, usize) {
@@ -86,21 +103,6 @@ fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -
 
     let rel_cursor = start_col.map_or(0, |origin| cursor_col.saturating_sub(origin));
     (visible, rel_cursor)
-}
-
-/// Sanitizes `value` for single-line rendering and slices a cursor-relative horizontal window
-/// fitting within `max_width` display columns.
-pub(super) fn slice_sanitized_input_window(
-    value: &str,
-    cursor: usize,
-    max_width: usize,
-) -> (String, usize) {
-    let clean = crate::sanitize_body_line(value);
-    let cursor_byte = value.floor_char_boundary(cursor.min(value.len()));
-    let clean_cursor = crate::sanitize_body_line(&value[..cursor_byte])
-        .len()
-        .min(clean.len());
-    slice_horizontal_input_window(&clean, clean_cursor, max_width)
 }
 
 pub(super) fn disclosure_chevron(glyphs: &TuiGlyphsConfig, expanded: bool) -> String {
@@ -264,7 +266,7 @@ pub(super) fn inset_left(area: Rect, cols: u16) -> Rect {
     }
 }
 
-pub(super) fn inset_x(area: Rect, pad: u16) -> Rect {
+pub(crate) fn inset_x(area: Rect, pad: u16) -> Rect {
     let pad = pad.min(area.width / 2);
     Rect::new(
         area.x.saturating_add(pad),
@@ -274,7 +276,11 @@ pub(super) fn inset_x(area: Rect, pad: u16) -> Rect {
     )
 }
 
-pub(super) fn split_fullscreen_content(
+pub(crate) fn split_fullscreen_frame(area: Rect) -> [Rect; 2] {
+    Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area)
+}
+
+pub(crate) fn split_fullscreen_content(
     content_area: Rect,
 ) -> (Rect, Option<Rect>, Rect, Option<Rect>) {
     if content_area.height >= 4 {
@@ -490,11 +496,14 @@ pub(super) fn format_relative_age(now_ms: i64, updated_at_ms: i64) -> String {
     if diff_secs < 60 {
         "just now".to_owned()
     } else if diff_secs < 3_600 {
-        format!("{}m ago", diff_secs / 60)
+        let mins = diff_secs / 60;
+        format!("{mins}m ago")
     } else if diff_secs < 86_400 {
-        format!("{}h ago", diff_secs / 3_600)
+        let hours = diff_secs / 3_600;
+        format!("{hours}h ago")
     } else {
-        format!("{}d ago", diff_secs / 86_400)
+        let days = diff_secs / 86_400;
+        format!("{days}d ago")
     }
 }
 

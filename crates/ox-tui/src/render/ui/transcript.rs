@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use ox_core::message::{
-    BackgroundNotification, BackgroundTaskNotification, SubagentNotification,
-    SubagentNotificationStatus,
+    BackgroundNotification, BackgroundTaskNotification, SubagentNotificationStatus,
 };
 use ox_core::plugin::TaskFinalState;
 use ox_protocol::tui::TranscriptViewMode;
@@ -19,9 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::disclosure::{
-    BoundedBodySpec, RenderedActionHit, bound_inline_body_lines, slice_inline_head_tail,
-};
+use super::disclosure::{BoundedBodySpec, bound_inline_body_lines, slice_inline_head_tail};
 use super::tool_call::format_duration;
 use crate::app::{
     App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, ToolCallStatus,
@@ -42,8 +39,6 @@ use crate::render::wrapping::{
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::{RenderCtx, Theme};
 
-pub(super) const EMPTY_TRANSCRIPT_PROMPT: &str =
-    "Type a prompt below and press Enter to begin (/help for commands).";
 const SHELL_COLLAPSED_LINES: usize = 3;
 const THINKING_PREVIEW_MAX_COLS: usize = 60;
 
@@ -60,14 +55,6 @@ struct TranscriptCtx<'a> {
     copied_block: Option<CodeBlockId>,
     now: Instant,
     show_expand_hint: bool,
-}
-
-pub(super) struct RawCodeBlockHit {
-    pub(super) raw_line: usize,
-    pub(super) col_offset: usize,
-    pub(super) width: usize,
-    pub(super) id: CodeBlockId,
-    pub(super) code: String,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +94,10 @@ struct CachedSurfaceSpec<'a> {
     highlight_user_turn: Option<usize>,
     rewind_file_counts: &'a [usize],
     now: Instant,
+}
+
+pub(super) fn empty_transcript_prompt(command_prefix: char) -> String {
+    format!("Type a prompt below and press Enter to begin ({command_prefix}help for commands).")
 }
 
 pub(super) fn render_entries(
@@ -440,7 +431,7 @@ fn build_focus_summary_lines(
 
     let mut tool_count = 0usize;
     let mut thinking_count = 0usize;
-    let mut categories: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut categories: BTreeMap<Cow<'_, str>, usize> = BTreeMap::new();
     let mut total_duration = Duration::ZERO;
 
     for entry in run {
@@ -448,10 +439,11 @@ fn build_focus_summary_lines(
             TranscriptEntry::Thinking(_) => thinking_count += 1,
             TranscriptEntry::ToolCall { name, duration, .. } => {
                 tool_count += 1;
-                let category = if name.starts_with("mcp__") {
-                    "MCP"
+                let clean_name = crate::sanitize_body_line(name);
+                let category = if clean_name.starts_with("mcp__") {
+                    Cow::Borrowed("MCP")
                 } else {
-                    name.as_str()
+                    clean_name
                 };
                 *categories.entry(category).or_insert(0) += 1;
                 if let Some(dur) = duration {
@@ -464,16 +456,20 @@ fn build_focus_summary_lines(
 
     let muted = ctx.render.theme.chrome.muted;
     let line = if tool_count > 0 {
-        let mut ranked: Vec<(&str, usize)> = categories.into_iter().collect();
-        ranked.sort_by_key(|&(name, count)| (Reverse(count), name));
+        let mut ranked: Vec<(Cow<'_, str>, usize)> = categories.into_iter().collect();
+        ranked.sort_by(|(name_a, count_a), (name_b, count_b)| {
+            Reverse(*count_a)
+                .cmp(&Reverse(*count_b))
+                .then_with(|| name_a.cmp(name_b))
+        });
         let mut breakdown_parts: Vec<String> = ranked
             .iter()
             .take(MAX_BREAKDOWN_CATEGORIES)
-            .map(|&(name, count)| {
-                if count > 1 {
+            .map(|(name, count)| {
+                if *count > 1 {
                     format!("{name} {times}{count}")
                 } else {
-                    name.to_owned()
+                    name.as_ref().to_owned()
                 }
             })
             .collect();
@@ -515,7 +511,10 @@ fn build_focus_summary_lines(
         ))
     };
 
-    wrap_owned_lines_with_offsets(vec![line], usize::from(ctx.inner_width)).0
+    wrap_owned_line(
+        line,
+        &WrapOptions::new(usize::from(ctx.inner_width)).hanging_indent(true),
+    )
 }
 
 pub(super) fn render_preview_entries(
@@ -547,18 +546,19 @@ pub(super) fn render_preview_entries(
     };
     let mut lines = Vec::new();
     let mut code_hits = Vec::new();
-    let mut caches: Vec<MarkdownCache> = (0..entries.len()).map(|_| MarkdownCache::new()).collect();
+    let mut cache = MarkdownCache::new();
     for (idx, entry) in entries.iter().enumerate() {
         if idx > 0 {
             push_entry_separator(&mut lines, ctx);
         }
+        cache.clear();
         _ = render_transcript_entry(
             &mut lines,
             &mut code_hits,
             entry,
             idx,
             false,
-            &mut caches[idx],
+            &mut cache,
             ctx,
         );
     }
@@ -572,14 +572,20 @@ fn build_preamble_lines(
 ) -> Vec<Line<'static>> {
     let mut raw_lines = Vec::new();
     if entries_empty && hidden_turns == 0 {
+        let prompt = empty_transcript_prompt(ctx.config.input.triggers.command);
         raw_lines.push(Line::from(Span::styled(
-            EMPTY_TRANSCRIPT_PROMPT,
+            prompt,
             ctx.render.theme.chrome.muted,
         )));
     } else {
         push_hidden_turns_banner(&mut raw_lines, hidden_turns, !entries_empty, ctx);
     }
-    wrap_owned_lines_with_offsets(raw_lines, usize::from(ctx.inner_width)).0
+    let options = WrapOptions::new(usize::from(ctx.inner_width)).hanging_indent(true);
+    let mut wrapped = Vec::with_capacity(raw_lines.len());
+    for line in raw_lines {
+        wrapped.extend(wrap_owned_line(line, &options));
+    }
+    wrapped
 }
 
 fn render_entry_for_cache(
@@ -598,11 +604,11 @@ fn render_entry_for_cache(
         },
         ..base_ctx
     };
-    let mut raw_lines = Vec::new();
-    let mut raw_code_hits = Vec::new();
-    let (toggleable, raw_show_all) = render_transcript_entry(
-        &mut raw_lines,
-        &mut raw_code_hits,
+    let mut lines = Vec::new();
+    let mut code_hits = Vec::new();
+    let (toggleable, show_all_hit) = render_transcript_entry(
+        &mut lines,
+        &mut code_hits,
         entry,
         abs_idx,
         selected,
@@ -610,7 +616,7 @@ fn render_entry_for_cache(
         entry_ctx,
     );
     if rewind_file_count > 0
-        && let Some(tail_line) = raw_lines.last_mut()
+        && let Some(mut tail_line) = lines.pop()
     {
         let file_word = crate::pluralize(rewind_file_count, "file", "files");
         let badge_style = if selected {
@@ -622,24 +628,9 @@ fn render_entry_for_cache(
             format!(" [{rewind_file_count} {file_word}]"),
             badge_style,
         ));
+        let options = WrapOptions::new(usize::from(base_ctx.inner_width)).hanging_indent(true);
+        lines.extend(wrap_owned_line(tail_line, &options));
     }
-    let (lines, raw_to_wrapped) =
-        wrap_owned_lines_with_offsets(raw_lines, usize::from(base_ctx.inner_width));
-    let code_hits = raw_code_hits
-        .into_iter()
-        .map(|hit| CachedCodeBlockHit {
-            row: raw_to_wrapped[hit.raw_line],
-            col_offset: hit.col_offset,
-            width: hit.width,
-            id: hit.id,
-            code: hit.code,
-        })
-        .collect();
-    let show_all_hit = raw_show_all.map(|hit| CachedActionHit {
-        row: raw_to_wrapped[hit.raw_line],
-        col_offset: hit.col_offset,
-        width: hit.width,
-    });
     RenderedCachedEntry {
         lines,
         code_hits,
@@ -648,30 +639,15 @@ fn render_entry_for_cache(
     }
 }
 
-fn wrap_owned_lines_with_offsets(
-    raw_lines: Vec<Line<'static>>,
-    width: usize,
-) -> (Vec<Line<'static>>, Vec<usize>) {
-    let options = WrapOptions::new(width).hanging_indent(true);
-    let mut wrapped = Vec::with_capacity(raw_lines.len());
-    let mut offsets = Vec::with_capacity(raw_lines.len() + 1);
-    for line in raw_lines {
-        offsets.push(wrapped.len());
-        wrapped.extend(wrap_owned_line(line, &options));
-    }
-    offsets.push(wrapped.len());
-    (wrapped, offsets)
-}
-
 fn render_transcript_entry(
     lines: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
     entry: &TranscriptEntry,
     entry_idx: usize,
     is_selected: bool,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
-) -> (bool, Option<RenderedActionHit>) {
+) -> (bool, Option<CachedActionHit>) {
     match entry {
         TranscriptEntry::User(text) => {
             render_user_entry(lines, text, is_selected, ctx);
@@ -819,7 +795,7 @@ fn render_thinking_entry(
     out: &mut Vec<Line<'static>>,
     text: &str,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let trimmed = text.trim_end();
     if trimmed.is_empty() {
         return None;
@@ -999,7 +975,7 @@ fn render_entry_markdown_with_offset(
 
 fn render_assistant_entry(
     out: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
     text: &str,
     entry_idx: usize,
     cache: &mut MarkdownCache,
@@ -1059,7 +1035,7 @@ fn render_shell_entry(
     injected: bool,
     selected: bool,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let glyphs = &ctx.config.glyphs;
     let theme = ctx.render.theme;
     let ok = exit_code == Some(0);
@@ -1135,7 +1111,7 @@ fn render_shell_entry(
     } else {
         let mut lines = output.lines();
         for line in lines.by_ref().take(SHELL_COLLAPSED_LINES) {
-            let clean = super::tool_call::sanitize_body_line(line);
+            let clean = crate::sanitize_body_line(line);
             super::tool_call::push_gutter_line(
                 out,
                 Line::from(Span::styled(clean.into_owned(), body_style)),
@@ -1156,11 +1132,11 @@ fn render_expanded_shell_body(
     body_style: Style,
     gutter_ctx: super::tool_call::GutterCtx<'_>,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let (selected, pre_omitted) = slice_inline_head_tail(output.lines(), true);
     let mut body_lines = Vec::new();
     for (_, line) in selected {
-        let clean = super::tool_call::sanitize_body_line(line);
+        let clean = crate::sanitize_body_line(line);
         super::tool_call::push_gutter_line(
             &mut body_lines,
             Line::from(Span::styled(clean.into_owned(), body_style)),
@@ -1193,12 +1169,12 @@ struct CompactionSummaryView<'a> {
 
 fn render_compaction_summary_entry(
     out: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
     view: CompactionSummaryView<'_>,
     entry_idx: usize,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let CompactionSummaryView {
         summary,
         archived_session_id,
@@ -1217,7 +1193,7 @@ fn render_compaction_summary_entry(
                 .lines()
                 .map(str::trim)
                 .find(|line| !line.is_empty())
-                .map(|line| super::tool_call::sanitize_body_line(line).into_owned())
+                .map(|line| crate::sanitize_body_line(line).into_owned())
         })
         .flatten();
     let badge_text = archived_seq_range.map(|(start, end)| format!("seq {start}..={end}"));
@@ -1272,13 +1248,13 @@ fn render_compaction_summary_entry(
 
 fn render_expanded_compaction_body(
     out: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
     view: CompactionSummaryView<'_>,
     entry_idx: usize,
     cache: &mut MarkdownCache,
     gutter_ctx: super::tool_call::GutterCtx<'_>,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let mut body_lines = Vec::new();
     let mut body_code_hits = Vec::new();
     let trimmed = view.summary.trim();
@@ -1329,12 +1305,12 @@ fn render_expanded_compaction_body(
 
 fn render_background_notification_entry(
     out: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
     notifications: &[BackgroundNotification],
     entry_idx: usize,
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let glyphs = &ctx.config.glyphs;
     let theme = ctx.render.theme;
     let marker = if ctx.render.expanded {
@@ -1444,14 +1420,14 @@ fn notification_header(
 ) -> (String, Option<String>, String, Option<String>) {
     match notifications {
         [BackgroundNotification::Subagent(single)] => {
-            let name = super::tool_call::sanitize_body_line(&single.agent_name).into_owned();
+            let name = crate::sanitize_body_line(&single.agent_name).into_owned();
             let raw_target = if single.summary.trim().is_empty() {
                 single.description.as_str()
             } else {
                 single.summary.as_str()
             };
             let target = (!raw_target.trim().is_empty())
-                .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
+                .then(|| crate::sanitize_body_line(raw_target).into_owned());
             let badge = single.status.as_str().to_owned();
             (name, target, badge, None)
         }
@@ -1461,10 +1437,10 @@ fn notification_header(
             } else {
                 single.kind.as_str()
             };
-            let name = super::tool_call::sanitize_body_line(raw_name).into_owned();
+            let name = crate::sanitize_body_line(raw_name).into_owned();
             let raw_target = crate::transcript::task_notification_label(single);
             let target = (!raw_target.trim().is_empty())
-                .then(|| super::tool_call::sanitize_body_line(raw_target).into_owned());
+                .then(|| crate::sanitize_body_line(raw_target).into_owned());
             let badge = single.status_label();
             let duration = single
                 .duration_ms
@@ -1514,71 +1490,71 @@ pub(super) fn notification_group_label(items: &[BackgroundNotification]) -> &'st
 fn notification_short_name(item: &BackgroundNotification) -> String {
     match item {
         BackgroundNotification::Subagent(n) => {
-            super::tool_call::sanitize_body_line(&n.agent_name).into_owned()
+            crate::sanitize_body_line(&n.agent_name).into_owned()
         }
         BackgroundNotification::Task(t) => {
             let raw = crate::transcript::task_notification_label(t);
-            super::tool_call::sanitize_body_line(raw).into_owned()
+            crate::sanitize_body_line(raw).into_owned()
         }
     }
 }
 
 fn render_expanded_background_notifications(
     out: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
     notifications: &[BackgroundNotification],
     entry_idx: usize,
     cache: &mut MarkdownCache,
     gutter_ctx: super::tool_call::GutterCtx<'_>,
     ctx: TranscriptCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let theme = ctx.render.theme;
     let mut body_lines = Vec::new();
     let mut body_code_hits = Vec::new();
     let mut code_block_offset = 0usize;
     let is_batched = notifications.len() > 1;
+    let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
+    let mut item_cache = MarkdownCache::new();
 
-    for (idx, item) in notifications.iter().enumerate() {
-        if idx > 0 {
-            body_lines.push(Line::from(gutter_ctx.gutter.clone()));
-        }
-        if is_batched {
-            super::tool_call::push_gutter_line(
-                &mut body_lines,
-                background_notification_subheader(item, theme),
-                &gutter_ctx,
+    _ = push_background_notification_body(
+        &mut body_lines,
+        notifications,
+        &gutter_ctx,
+        None,
+        |dst, trimmed| {
+            let active_cache = if is_batched {
+                item_cache.clear();
+                &mut item_cache
+            } else {
+                &mut *cache
+            };
+            let rendered = render_entry_markdown_with_offset(
+                trimmed,
+                (body_width > 0).then_some(body_width),
+                entry_idx,
+                code_block_offset,
+                active_cache,
+                ctx,
             );
-        }
-
-        let mut item_cache = MarkdownCache::new();
-        let active_cache = if is_batched {
-            &mut item_cache
-        } else {
-            &mut *cache
-        };
-        let mut sink = SubagentBodySink {
-            lines: &mut body_lines,
-            code_hits: &mut body_code_hits,
-            code_block_offset: &mut code_block_offset,
-        };
-        match item {
-            BackgroundNotification::Subagent(subagent) => {
-                push_subagent_notification_body(
-                    subagent,
-                    entry_idx,
-                    active_cache,
-                    &gutter_ctx,
-                    ctx,
-                    &mut sink,
-                );
-            }
-            BackgroundNotification::Task(task) => {
-                for line in task_notification_lines(task, theme) {
-                    super::tool_call::push_gutter_line(sink.lines, line, &gutter_ctx);
-                }
-            }
-        }
-    }
+            let block_count = rendered
+                .copy_anchors
+                .iter()
+                .map(|anchor| anchor.block_idx + 1)
+                .max()
+                .unwrap_or(0);
+            push_gutter_markdown_lines_with_offset(
+                dst,
+                rendered,
+                &gutter_ctx,
+                ctx.surface,
+                entry_idx,
+                code_block_offset,
+                &mut body_code_hits,
+            );
+            code_block_offset += block_count;
+            0
+        },
+    );
 
     let prefix_width = gutter_ctx.gutter.content.width();
     let action = bound_inline_body_lines(
@@ -1597,6 +1573,129 @@ fn render_expanded_background_notifications(
     );
     code_hits.extend(body_code_hits);
     action
+}
+
+/// Renders a batch of background notifications into `out`, stopping emission once `max_lines` is
+/// reached and returning the count of omitted lines across all remaining items.
+pub(super) fn push_background_notification_body(
+    out: &mut Vec<Line<'static>>,
+    notifications: &[BackgroundNotification],
+    gutter_ctx: &super::tool_call::GutterCtx<'_>,
+    max_lines: Option<usize>,
+    mut push_markdown: impl FnMut(&mut Vec<Line<'static>>, &str) -> usize,
+) -> usize {
+    let theme = gutter_ctx.theme;
+    let is_batched = notifications.len() > 1;
+    let mut omitted = 0usize;
+
+    for (idx, item) in notifications.iter().enumerate() {
+        if let Some(limit) = max_lines
+            && out.len() >= limit
+        {
+            omitted = omitted.saturating_add(estimate_notification_lines(item, theme));
+            continue;
+        }
+        if idx > 0 {
+            if gutter_ctx.gutter.content.is_empty() {
+                out.push(Line::default());
+            } else {
+                out.push(Line::from(gutter_ctx.gutter.clone()));
+            }
+        }
+        if is_batched {
+            if let Some(limit) = max_lines
+                && out.len() >= limit
+            {
+                omitted = omitted.saturating_add(estimate_notification_lines(item, theme));
+                continue;
+            }
+            super::tool_call::push_gutter_line(
+                out,
+                background_notification_subheader(item, theme),
+                gutter_ctx,
+            );
+        }
+
+        match item {
+            BackgroundNotification::Subagent(subagent) => match subagent.status {
+                SubagentNotificationStatus::Completed => {
+                    let trimmed = subagent.detail.trim();
+                    if trimmed.is_empty() {
+                        if max_lines.is_some_and(|limit| out.len() >= limit) {
+                            omitted = omitted.saturating_add(1);
+                        } else {
+                            super::tool_call::push_gutter_line(
+                                out,
+                                Line::from(Span::styled("(no text output)", theme.chrome.muted)),
+                                gutter_ctx,
+                            );
+                        }
+                    } else {
+                        omitted = omitted.saturating_add(push_markdown(out, trimmed));
+                    }
+                }
+                SubagentNotificationStatus::Failed => {
+                    let text = crate::transcript::subagent_notification_body(subagent);
+                    if text.trim().is_empty() {
+                        if max_lines.is_some_and(|limit| out.len() >= limit) {
+                            omitted = omitted.saturating_add(1);
+                        } else {
+                            super::tool_call::push_gutter_line(
+                                out,
+                                Line::from(Span::styled("(no error detail)", theme.chrome.muted)),
+                                gutter_ctx,
+                            );
+                        }
+                    } else {
+                        let mut lines = text.lines();
+                        for raw_line in lines.by_ref() {
+                            if let Some(limit) = max_lines
+                                && out.len() >= limit
+                            {
+                                omitted = omitted.saturating_add(1 + lines.count());
+                                break;
+                            }
+                            let clean = crate::sanitize_body_line(raw_line);
+                            super::tool_call::push_gutter_line(
+                                out,
+                                Line::from(Span::styled(clean.into_owned(), theme.tool.error)),
+                                gutter_ctx,
+                            );
+                        }
+                    }
+                }
+            },
+            BackgroundNotification::Task(task) => {
+                let mut lines = task_notification_lines(task, theme);
+                for line in lines.by_ref() {
+                    if let Some(limit) = max_lines
+                        && out.len() >= limit
+                    {
+                        omitted = omitted.saturating_add(1 + lines.count());
+                        break;
+                    }
+                    super::tool_call::push_gutter_line(out, line, gutter_ctx);
+                }
+            }
+        }
+    }
+
+    omitted
+}
+
+fn estimate_notification_lines(item: &BackgroundNotification, theme: &Theme) -> usize {
+    match item {
+        BackgroundNotification::Subagent(subagent) => match subagent.status {
+            SubagentNotificationStatus::Completed => subagent.detail.trim().lines().count().max(1),
+            SubagentNotificationStatus::Failed => {
+                crate::transcript::subagent_notification_body(subagent)
+                    .lines()
+                    .count()
+                    .max(1)
+            }
+        },
+        BackgroundNotification::Task(task) => task_notification_lines(task, theme).count().max(1),
+    }
 }
 
 pub(super) fn background_notification_subheader(
@@ -1635,7 +1734,7 @@ pub(super) fn task_notification_lines<'a>(
     let detail = task.detail.trim_end();
     let path = crate::transcript::task_notification_output_path(task);
     let footer = if let Some(path) = path {
-        let clean = super::tool_call::sanitize_body_line(path);
+        let clean = crate::sanitize_body_line(path);
         Some(format!("Output log: {clean}"))
     } else if detail.is_empty() {
         Some(
@@ -1653,90 +1752,15 @@ pub(super) fn task_notification_lines<'a>(
     detail
         .lines()
         .map(move |line| {
-            let clean = super::tool_call::sanitize_body_line(line);
+            let clean = crate::sanitize_body_line(line);
             Line::from(Span::styled(clean.into_owned(), style))
         })
         .chain(footer)
 }
 
-struct SubagentBodySink<'a> {
-    lines: &'a mut Vec<Line<'static>>,
-    code_hits: &'a mut Vec<RawCodeBlockHit>,
-    code_block_offset: &'a mut usize,
-}
-
-fn push_subagent_notification_body(
-    item: &SubagentNotification,
-    entry_idx: usize,
-    cache: &mut MarkdownCache,
-    gutter_ctx: &super::tool_call::GutterCtx<'_>,
-    ctx: TranscriptCtx<'_>,
-    sink: &mut SubagentBodySink<'_>,
-) {
-    let theme = ctx.render.theme;
-    let body_width = u16::try_from(gutter_ctx.body_width).unwrap_or(u16::MAX);
-    match item.status {
-        SubagentNotificationStatus::Completed => {
-            let trimmed = item.detail.trim();
-            if trimmed.is_empty() {
-                super::tool_call::push_gutter_line(
-                    sink.lines,
-                    Line::from(Span::styled("(no text output)", theme.chrome.muted)),
-                    gutter_ctx,
-                );
-            } else {
-                let offset = *sink.code_block_offset;
-                let rendered = render_entry_markdown_with_offset(
-                    trimmed,
-                    (body_width > 0).then_some(body_width),
-                    entry_idx,
-                    offset,
-                    cache,
-                    ctx,
-                );
-                let block_count = rendered
-                    .copy_anchors
-                    .iter()
-                    .map(|anchor| anchor.block_idx + 1)
-                    .max()
-                    .unwrap_or(0);
-                push_gutter_markdown_lines_with_offset(
-                    sink.lines,
-                    rendered,
-                    gutter_ctx,
-                    ctx.surface,
-                    entry_idx,
-                    offset,
-                    sink.code_hits,
-                );
-                *sink.code_block_offset += block_count;
-            }
-        }
-        SubagentNotificationStatus::Failed => {
-            let text = crate::transcript::subagent_notification_body(item);
-            if text.trim().is_empty() {
-                super::tool_call::push_gutter_line(
-                    sink.lines,
-                    Line::from(Span::styled("(no error detail)", theme.chrome.muted)),
-                    gutter_ctx,
-                );
-            } else {
-                for raw_line in text.lines() {
-                    let clean = super::tool_call::sanitize_body_line(raw_line);
-                    super::tool_call::push_gutter_line(
-                        sink.lines,
-                        Line::from(Span::styled(clean.into_owned(), theme.tool.error)),
-                        gutter_ctx,
-                    );
-                }
-            }
-        }
-    }
-}
-
 fn render_recap_card_entry(
     out: &mut Vec<Line<'static>>,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
     content: &str,
     entry_idx: usize,
     cache: &mut MarkdownCache,
@@ -1803,7 +1827,7 @@ fn push_gutter_markdown_lines(
     gutter_ctx: &super::tool_call::GutterCtx<'_>,
     surface: CodeBlockSurface,
     entry_idx: usize,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
 ) {
     push_gutter_markdown_lines_with_offset(
         out, rendered, gutter_ctx, surface, entry_idx, 0, code_hits,
@@ -1817,18 +1841,18 @@ fn push_gutter_markdown_lines_with_offset(
     surface: CodeBlockSurface,
     entry_idx: usize,
     block_idx_offset: usize,
-    code_hits: &mut Vec<RawCodeBlockHit>,
+    code_hits: &mut Vec<CachedCodeBlockHit>,
 ) {
     let gutter_w = gutter_ctx.gutter.content.width();
     let mut anchor_idx = 0usize;
     for (idx, line) in rendered.lines.into_iter().enumerate() {
-        let raw_line = out.len();
+        let row = out.len();
         while let Some(anchor) = rendered.copy_anchors.get(anchor_idx) {
             if anchor.line_idx != idx {
                 break;
             }
-            code_hits.push(RawCodeBlockHit {
-                raw_line,
+            code_hits.push(CachedCodeBlockHit {
+                row,
                 col_offset: gutter_w + anchor.col_offset,
                 width: anchor.width,
                 id: CodeBlockId {
@@ -1848,7 +1872,7 @@ pub(super) fn format_archive_pointer_hint(
     session_id: &str,
     archived_seq_range: Option<(i64, i64)>,
 ) -> String {
-    let clean_id = super::tool_call::sanitize_body_line(session_id);
+    let clean_id = crate::sanitize_body_line(session_id);
     match archived_seq_range {
         Some((start, end)) => {
             format!("Archived seq {start}..={end}: ox sessions show {clean_id} --full")
@@ -1885,7 +1909,7 @@ type PrefixedAnchorSink<'a> = (
     &'a [CodeBlockCopyAnchor],
     CodeBlockSurface,
     usize,
-    &'a mut Vec<RawCodeBlockHit>,
+    &'a mut Vec<CachedCodeBlockHit>,
 );
 
 fn push_prefixed_wrapped_lines<'a>(
@@ -1924,15 +1948,15 @@ fn push_prefixed_wrapped_lines<'a>(
 
     let mut anchor_idx = 0usize;
     for (idx, line) in lines.into_iter().enumerate() {
-        let raw_line = out.len();
+        let row = out.len();
         if let Some((copy_anchors, surface, entry_idx, code_hits)) = anchors.as_mut() {
             let indent_w = if idx == 0 { first_width } else { cont_width };
             while let Some(anchor) = copy_anchors.get(anchor_idx) {
                 if anchor.line_idx != idx {
                     break;
                 }
-                code_hits.push(RawCodeBlockHit {
-                    raw_line,
+                code_hits.push(CachedCodeBlockHit {
+                    row,
                     col_offset: indent_w + anchor.col_offset,
                     width: anchor.width,
                     id: CodeBlockId {

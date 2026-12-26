@@ -12,7 +12,7 @@ expression: matrix
           › Unify overlay search and confirm UI                                 2h ago
           › Collapse multi-line thinking blocks                                 1d ago
 
-          /help commands · /resume sessions · /model model · Alt+P mode · !cmd shell
+          /help commands · /resume sessions · /model switch · Alt+P mode · !cmd shell
 
 
 
@@ -30,7 +30,7 @@ expression: matrix
           › Unify overlay search and confirm UI                                 2h ago
           › Collapse multi-line thinking blocks                                 1d ago
 
-          /help commands · /resume sessions · /model model · !cmd shell
+          /help commands · /resume sessions · /model switch · !cmd shell
 
 
 

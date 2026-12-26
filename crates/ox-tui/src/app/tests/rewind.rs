@@ -104,7 +104,7 @@ fn rewind_command_reports_notice_when_history_is_empty() {
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System(
-            "no user turns to rewind to".into()
+            "No user turns to rewind to.".into()
         ))
     );
 }
@@ -699,7 +699,9 @@ fn rewind_conflict_overlay_dispatches_skip_overwrite_and_cancel() {
     );
 
     app.open_rewind_mode_overlay(0, true, conflict_plan.clone());
+    assert_non_filterable_select(&mut app);
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_non_filterable_select(&mut app);
     match app.overlay() {
         Some(Overlay::Select {
             title,
@@ -870,4 +872,19 @@ fn rewind_picker_shows_file_badges_and_footer_count_when_snapshots_exist() {
         rendered.contains("Rewind [turn 1/2, 2 files to restore]"),
         "expected cumulative footer count: {rendered}"
     );
+}
+
+fn assert_non_filterable_select(app: &mut App) {
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Select {
+            filterable: false,
+            ..
+        })
+    ));
+    assert_eq!(app.handle_key(key('x')), None);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Select { list, .. }) if list.query.is_empty()
+    ));
 }
