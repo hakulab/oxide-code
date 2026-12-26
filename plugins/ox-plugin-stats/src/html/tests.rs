@@ -362,6 +362,7 @@ fn sample_report() -> StatsReport {
             output_tps: Some(45.2),
             cost_micros: Some(1_250_000),
             priced_turns: 12,
+            active_duration_ms: 22_200,
             by_model: vec![ModelUsageSummary {
                 model: "test-model".to_owned(),
                 turns: 12,
@@ -430,5 +431,6 @@ fn sample_report() -> StatsReport {
             avg_output_bytes: Some(2_048.0),
             output_bytes_samples: 6,
         }],
+        ..StatsReport::default()
     }
 }

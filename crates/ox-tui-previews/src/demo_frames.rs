@@ -374,7 +374,7 @@ fn record_scene_4_summary_and_command(
     open_preview_stats(app, (COLS, ROWS));
     recorder.capture(app, 3_600);
 
-    _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE));
     recorder.capture(app, 3_800);
 }
 

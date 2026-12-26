@@ -283,7 +283,7 @@ fn build_stats_command_svg() -> String {
 fn build_stats_context_svg() -> String {
     let mut app = base_app(mocha_theme(), false);
     open_preview_stats(&mut app, (PREVIEW_COLS, 22));
-    _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('7'), KeyModifiers::NONE));
 
     render_app_svg(
         &mut app,
@@ -335,6 +335,7 @@ fn preview_stats_report() -> StatsReport {
             output_tps: Some(104.2),
             cost_micros: Some(241_500_000),
             priced_turns: 1_840,
+            active_duration_ms: 5_888_000,
             by_model: vec![
                 ModelUsageSummary {
                     model: google.clone(),
@@ -393,6 +394,7 @@ fn preview_stats_report() -> StatsReport {
         longest_streak_days: 19,
         peak_day: Some(("2026-11-18".to_owned(), 14_820_000)),
         favorite_model: Some((google, 53.9)),
+        ..StatsReport::default()
     }
 }
 
@@ -1125,4 +1127,30 @@ pub(crate) fn apply_completed_turn(
         turns: 1,
         messages,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_plugin_view_accepts_all_seven_stats_tabs_and_six_calendar_filters_without_clamping() {
+        let app = base_app(mocha_theme(), true);
+        let report = preview_stats_report();
+        let snapshot = preview_stats_context_snapshot(&app);
+        let cmd_ctx = app.plugin_command_context(Some((120, 40)));
+        let render_ctx = RenderContext::from_value(cmd_ctx.render.as_ref());
+
+        let calendar_range = StatsRange::CalendarMonth {
+            year: 2026,
+            month: 3,
+        };
+        let stats_view = build_stats_view(calendar_range, &report, Some(&snapshot), &render_ctx);
+        let raw = serde_json::to_value(stats_view).expect("serialize stats view");
+        let cached = CachedPluginView::from_value(raw).expect("parse cached stats view");
+
+        assert_eq!(cached.tabs.len(), 7);
+        assert_eq!(cached.filters.len(), 6);
+        assert_eq!(cached.active_filter.as_deref(), Some("2026-03"));
+    }
 }

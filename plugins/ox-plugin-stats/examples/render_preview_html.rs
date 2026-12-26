@@ -78,6 +78,7 @@ fn preview_report() -> StatsReport {
             cache_write_tokens,
             cost_micros,
             priced_turns,
+            active_duration_ms: 413_000,
             avg_duration_ms: Some(1_750.0),
             avg_ttft_ms: Some(306.0),
             output_tps: Some(48.6),
@@ -91,6 +92,7 @@ fn preview_report() -> StatsReport {
         peak_day: Some(("2025-12-08".to_owned(), 264_200)),
         favorite_model: Some(("claude-sonnet-4-6".to_owned(), 53.0)),
         tools,
+        ..StatsReport::default()
     }
 }
 
