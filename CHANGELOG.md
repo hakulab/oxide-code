@@ -25,8 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - _(sandbox)_ Add OS-level sandboxing (`[sandbox]`, enabled by default) across `bash` and file tools:
 
-  - Enforce workspace write containment and sensitive-path read protection via macOS Seatbelt and Linux `bwrap` / Landlock / seccomp backends with `linux_backend = "auto" | "landlock" | "bwrap"`, an `ox --sandbox-exec` trampoline, and bundled Linux `bubblewrap` in the Nix runtime wrapper ([#1786](https://github.com/hakulab/oxide-code/pull/1786), [#1852](https://github.com/hakulab/oxide-code/pull/1852), [#1932](https://github.com/hakulab/oxide-code/pull/1932))
-  - Add ancestor-rename protection for read-only and denied paths, `$XDG_*_HOME` path expansion, home-redacted denial diagnostics on foreground and background `bash` failures, and `ox doctor` backend checks ([#1894](https://github.com/hakulab/oxide-code/pull/1894), [#1935](https://github.com/hakulab/oxide-code/pull/1935), [#1956](https://github.com/hakulab/oxide-code/pull/1956), [#2000](https://github.com/hakulab/oxide-code/pull/2000))
+  - Enforce workspace write containment and sensitive-path read protection via macOS Seatbelt and Linux `bwrap` / Landlock / seccomp backends with `linux_backend = "auto" | "landlock" | "bwrap"`, an `ox --sandbox-exec` trampoline, `ox doctor` backend checks, and bundled Linux `bubblewrap` in the Nix runtime wrapper ([#1786](https://github.com/hakulab/oxide-code/pull/1786), [#1852](https://github.com/hakulab/oxide-code/pull/1852), [#1858](https://github.com/hakulab/oxide-code/pull/1858), [#1932](https://github.com/hakulab/oxide-code/pull/1932))
+  - Add ancestor-rename protection for read-only and denied paths, `$XDG_*_HOME` path expansion, and home-redacted denial diagnostics on foreground and background `bash` failures ([#1894](https://github.com/hakulab/oxide-code/pull/1894), [#1935](https://github.com/hakulab/oxide-code/pull/1935), [#1956](https://github.com/hakulab/oxide-code/pull/1956), [#2000](https://github.com/hakulab/oxide-code/pull/2000))
   - Escalate unsandboxed `bash` calls (`sandbox: false`, requiring a `reason`) through permission prompts with separate session-cache keys ([#1858](https://github.com/hakulab/oxide-code/pull/1858))
 
 - _(daemon,acp)_ Add an opt-in local session host daemon via `ox daemon start|stop|status|restart`, `ox attach <session-id> [--observer]`, `ox run --daemon`, `ox acp --daemon`, and `[daemon]` config:
@@ -36,9 +36,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - _(permissions,guard)_ Expand permission evaluation and `ox-plugin-guard` execution:
 
-  - Split `PermissionRequest` evaluation into `Policy` and `Classifier` stages around the session permission cache, let `Auto`-mode classifiers evaluate unsandboxed `bash` calls against `reason`, and honor configured initial session modes ([#1892](https://github.com/hakulab/oxide-code/pull/1892), [#1937](https://github.com/hakulab/oxide-code/pull/1937))
+  - Split `PermissionRequest` evaluation into `Policy` and `Classifier` stages around the session permission cache, let `Auto`-mode classifiers evaluate unsandboxed `bash` calls against `reason`, and honor configured initial session modes ([#1937](https://github.com/hakulab/oxide-code/pull/1937), [#1959](https://github.com/hakulab/oxide-code/pull/1959))
   - Forward the latest user-authored turn as `prompt` with `<user_intent>` and declarative `[auto_classifier]` `environment`, `allow`, and `soft_deny` lists with `"$defaults"` expansion ([#1963](https://github.com/hakulab/oxide-code/pull/1963))
-  - Add host-side `host/complete` `timeout_ms` deadlines with bidirectional cancellation, concurrent `hook/invoke` dispatch, and per-rule, per-session circuit breaking ([#1959](https://github.com/hakulab/oxide-code/pull/1959))
+  - Add host-side `host/complete` `timeout_ms` deadlines with bidirectional cancellation, concurrent `hook/invoke` dispatch, and per-rule, per-session circuit breaking ([#1892](https://github.com/hakulab/oxide-code/pull/1892), [#1959](https://github.com/hakulab/oxide-code/pull/1959))
 
 #### Interactive TUI and Statusline
 
@@ -56,8 +56,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - _(tui,core,acp)_ Add persistent prompt history and unified attachment chips:
 
-  - Persist per-project prompt history in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`) with multiline `Ctrl+R` reverse search (`Tab` to toggle current-project vs all-projects scope) and `/history [clear [--all]]` ([#1840](https://github.com/hakulab/oxide-code/pull/1840), [#2010](https://github.com/hakulab/oxide-code/pull/2010))
-  - Unify large pastes into `text/plain` `ContentBlock::Attachment` chips inserted inline at the cursor and apply unified 1-based `#1` chip formatting and styling across the composer, transcript, `/resume` preview, entry viewer, rewind view, and pending steering rows ([#1851](https://github.com/hakulab/oxide-code/pull/1851), [#2013](https://github.com/hakulab/oxide-code/pull/2013))
+  - Persist per-project prompt history in `$XDG_STATE_HOME/ox/history.jsonl` (`0600`) with multiline `Ctrl+R` reverse search (`Tab` to toggle current-project vs all-projects scope) and `/history [clear [--all]]` ([#1851](https://github.com/hakulab/oxide-code/pull/1851), [#2010](https://github.com/hakulab/oxide-code/pull/2010))
+  - Unify large pastes into `text/plain` `ContentBlock::Attachment` chips inserted inline at the cursor and apply unified 1-based `#1` chip formatting and styling across the composer, transcript, `/resume` preview, entry viewer, rewind view, and pending steering rows ([#1840](https://github.com/hakulab/oxide-code/pull/1840), [#1851](https://github.com/hakulab/oxide-code/pull/1851), [#2013](https://github.com/hakulab/oxide-code/pull/2013))
 
 - _(tui)_ Add selection copy, composer modes, and transcript controls:
 
