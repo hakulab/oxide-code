@@ -150,14 +150,19 @@ pub(super) struct ActiveSideTurn {
 }
 
 impl ActiveSideTurn {
+    pub(super) fn clear(&mut self) {
+        self.stream = None;
+        self.cancel = None;
+        self.session_id = None;
+        self.prefix_len = 0;
+        self.compacted = false;
+    }
+
     pub(super) fn cancel_and_clear(&mut self) {
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
         }
-        self.stream = None;
-        self.session_id = None;
-        self.prefix_len = 0;
-        self.compacted = false;
+        self.clear();
     }
 }
 
