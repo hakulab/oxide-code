@@ -33,7 +33,7 @@ def main []: nothing -> nothing {
       expected: "/nix/store/omp/bin/omp"
     }
     {
-      name: "composite --flag=\"val\" token"
+      name: 'composite --flag="val" token'
       line: 'exec /usr/bin/omp --config="/path/with spaces/a.yml" "$@"'
       expected: "/usr/bin/omp"
     }

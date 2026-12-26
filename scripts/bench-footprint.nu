@@ -224,14 +224,6 @@ def measure-cli [
   }
 }
 
-def is-generic-runtime [target: path]: nothing -> bool {
-  let name = ($target | path basename)
-  (
-    $name in ["node" "bun" "deno" "sh" "bash" "dash" "zsh" "env"]
-    or ($name | str starts-with "python")
-  )
-}
-
 # Split a shell command line into raw and unquoted tokens, returning null on unclosed quotes or
 # unquoted shell control operators.
 def split-shell-words [
@@ -265,7 +257,7 @@ def split-shell-words [
 
     if $quote == '"' {
       $raw = $"($raw)($ch)"
-      if $ch == "\\" {
+      if $ch == '\' {
         $escaped = true
       } else if $ch == '"' {
         $quote = ""
@@ -295,7 +287,7 @@ def split-shell-words [
       return null
     }
 
-    if $ch == "\\" {
+    if $ch == '\' {
       $raw = $"($raw)($ch)"
       $in_token = true
       $escaped = true
@@ -398,6 +390,14 @@ export def parse-exec-target [line: string]: nothing -> oneof<string, nothing> {
   }
 
   $target
+}
+
+def is-generic-runtime [target: path]: nothing -> bool {
+  let name = ($target | path basename)
+  (
+    $name in ["node" "bun" "deno" "sh" "bash" "dash" "zsh" "env"]
+    or ($name | str starts-with "python")
+  )
 }
 
 # Resolve a binary on PATH, following symlinks and up to 6 shell wrapper scripts.
