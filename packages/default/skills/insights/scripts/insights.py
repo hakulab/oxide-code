@@ -13,15 +13,15 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-import statistics
 import sys
 import tempfile
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import quote
 
 SCHEMA_VERSION = 1
 MS_PER_DAY = 86_400_000
 MIN_USER_TURNS = 2
+SQLITE_IN_CHUNK_SIZE = 500
 
 MAX_USER_TEXT_CHARS = 1200
 MAX_ASSISTANT_TEXT_CHARS = 800
@@ -29,6 +29,8 @@ MAX_TOOL_ARGS_CHARS = 240
 MAX_TOOL_RESULT_CHARS = 300
 MAX_TOOL_ERROR_CHARS = 500
 MAX_TRANSCRIPT_CHARS = 12_000
+
+REPORT_CSS_PATH = Path(__file__).with_name("report.css")
 
 NARRATIVE_SECTIONS: tuple[tuple[str, str], ...] = (
     ("project_areas_and_outcomes", "Project Areas & Outcomes"),
@@ -69,16 +71,18 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"\b(?:AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16})\b"),
         "[REDACTED]",
     ),
-    # Generic secret assignments such as api_key=... or token: "...".
+    # Generic secret assignments, env vars (OPENAI_API_KEY=...), and JSON fields.
     (
         re.compile(
-            r"(?i)\b(api[_-]?key|access[_-]?token|auth[_-]?token|"
-            r"secret[_-]?key|client[_-]?secret|password)\s*([:=])\s*"
-            r"(['\"]?)([A-Za-z0-9._\-+/]{12,})\3"
+            r"(?i)(['\"]?)([A-Za-z0-9_-]*(?:api[_-]?key|(?:access|auth|api|refresh|session)"
+            r"[_-]?token|secret[_-]?key|client[_-]?secret|password))\1\s*([:=])\s*"
+            r"(['\"]?)([A-Za-z0-9._\-+/=]{12,})\4"
         ),
-        r"\1\2\3[REDACTED]\3",
+        r"\1\2\1\3\4[REDACTED]\4",
     ),
 )
+
+T = TypeVar("T")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -156,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
             "--sessions-db",
             type=str,
             default=None,
-            help="Override sessions.db path (default: $OX_SESSION_DB or XDG state path).",
+            help="Override sessions.db path (default: $OX_SESSION_DB or XDG data path).",
         )
         sub.add_argument(
             "--stats-db",
@@ -220,36 +224,35 @@ def run_preflight(
         include_transcripts=True,
     )
 
-    cached_count = 0
+    sessions_by_id = {s["session_id"]: s for s in scan["sessions"]}
+    valid_facets_by_id, _, _ = load_session_facets(facets_dir, sessions_by_id)
+
     uncached_sessions: list[dict[str, Any]] = []
     for session in scan["sessions"]:
-        facet_path = safe_facet_path(facets_dir, session["session_id"])
-        cached = load_valid_facet(facet_path, session["session_id"], session["updated_at"])
-        if cached is not None:
-            cached_count += 1
-        else:
-            uncached_sessions.append(
-                {
-                    "session_id": session["session_id"],
-                    "session_updated_at": session["updated_at"],
-                    "title": session["title"],
-                    "model": session["model"],
-                    "working_dir": session["working_dir"],
-                    "created_at": session["created_at"],
-                    "duration_ms": session["duration_ms"],
-                    "user_turns": session["user_turns"],
-                    "assistant_turns": session["assistant_turns"],
-                    "tool_calls": session["tool_calls"],
-                    "tool_errors": session["tool_errors"],
-                    "compactions": session["compactions"],
-                    "skills_loaded": session["skills_loaded"],
-                    "transcript": session["transcript"],
-                }
-            )
+        if session["session_id"] in valid_facets_by_id:
+            continue
+        uncached_sessions.append(
+            {
+                "session_id": session["session_id"],
+                "session_updated_at": session["updated_at"],
+                "title": session["title"],
+                "model": session["model"],
+                "working_dir": session["working_dir"],
+                "created_at": session["created_at"],
+                "duration_ms": session["duration_ms"],
+                "user_turns": session["user_turns"],
+                "assistant_turns": session["assistant_turns"],
+                "tool_calls": session["tool_calls"],
+                "tool_errors": session["tool_errors"],
+                "compactions": session["compactions"],
+                "skills_loaded": session["skills_loaded"],
+                "transcript": session["transcript"],
+            }
+        )
 
     metrics = build_corpus_metrics(
         scan=scan,
-        cached_sessions=cached_count,
+        cached_sessions=len(valid_facets_by_id),
         uncached_sessions=len(uncached_sessions),
     )
     return {
@@ -292,39 +295,10 @@ def run_aggregate(
     )
 
     sessions_by_id = {s["session_id"]: s for s in scan["sessions"]}
-    valid_facets: list[dict[str, Any]] = []
-    stale_facets = 0
-    malformed_facets = 0
-    seen_facet_ids: set[str] = set()
+    valid_by_id, stale_facets, malformed_facets = load_session_facets(facets_dir, sessions_by_id)
+    valid_facets = [valid_by_id[s["session_id"]] for s in scan["sessions"] if s["session_id"] in valid_by_id]
+    missing_facets = len(sessions_by_id) - len(valid_by_id)
 
-    if facets_dir.is_dir():
-        for path in sorted(facets_dir.glob("*.json")):
-            facet = try_read_json(path)
-            if not isinstance(facet, dict):
-                malformed_facets += 1
-                continue
-
-            if facet.get("schema_version") != SCHEMA_VERSION:
-                stale_facets += 1
-                continue
-
-            sid = facet.get("session_id")
-            updated_at = facet.get("session_updated_at")
-            if not isinstance(sid, str) or not isinstance(updated_at, int):
-                malformed_facets += 1
-                continue
-
-            session = sessions_by_id.get(sid)
-            if session is None:
-                continue
-            if updated_at != session["updated_at"]:
-                stale_facets += 1
-                continue
-
-            seen_facet_ids.add(sid)
-            valid_facets.append(facet)
-
-    missing_facets = len(sessions_by_id) - len(seen_facet_ids)
     metrics = build_corpus_metrics(
         scan=scan,
         cached_sessions=len(valid_facets),
@@ -374,7 +348,7 @@ def run_render(
 
 
 # ------------------------------------------------------------------------------
-# Database Scanning & Deterministic Metrics
+# Session Scanning
 # ------------------------------------------------------------------------------
 
 
@@ -409,7 +383,7 @@ def scan_sessions(
         rows = conn.execute(
             f"""
             SELECT id, title, model, working_dir, parent_session_id,
-                   created_at, updated_at, archived_at, {cost_expr}
+                   created_at, updated_at, {cost_expr}
             FROM sessions
             ORDER BY updated_at DESC, id ASC
             """
@@ -447,7 +421,7 @@ def scan_sessions(
 
             msg_rows = conn.execute(
                 f"""
-                SELECT seq, role, content, {loaded_skills_expr}, {display_expr}, created_at
+                SELECT role, content, {loaded_skills_expr}, {display_expr}
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY seq ASC
@@ -494,11 +468,9 @@ def scan_sessions(
     stats_data = load_stats_for_sessions(stats_db, {s["session_id"] for s in eligible})
     for session in eligible:
         sid = session["session_id"]
-        usage = stats_data["usage_by_session"].get(sid)
-        if usage is not None:
-            if session["cost_micros"] is None and usage["cost_micros"] is not None:
-                session["cost_micros"] = usage["cost_micros"]
-            session["stats_usage"] = usage
+        stats_cost = stats_data["cost_by_session"].get(sid)
+        if session["cost_micros"] is None and stats_cost is not None:
+            session["cost_micros"] = stats_cost
 
     return {
         "total_scanned": total_scanned,
@@ -529,14 +501,14 @@ def analyze_messages(
 
     for row in rows:
         role = str(row["role"])
-        blocks = parse_json_list(row["content"])
-        loaded = parse_json_list(row["loaded_skills"])
+        blocks = parse_json(row["content"], list, [])
+        loaded = parse_json(row["loaded_skills"], list, [])
         for skill in loaded:
             if isinstance(skill, str) and skill:
                 skills_loaded.add(skill)
 
-        display = parse_json_dict(row["display"])
-        display_kind = display.get("kind") if display else None
+        display = parse_json(row["display"], dict, {})
+        display_kind = display.get("kind")
 
         if role == "user":
             if is_user_prompt_turn(blocks, display_kind):
@@ -609,7 +581,7 @@ def analyze_messages(
 
 
 def is_user_prompt_turn(blocks: list[Any], display_kind: Any) -> bool:
-    if display_kind == "background_notifications":
+    if display_kind in ("background_notifications", "subagent_notifications"):
         return False
     if display_kind == "user_prompt":
         return True
@@ -664,7 +636,7 @@ def format_compact_transcript(entries: list[str]) -> str:
 def load_stats_for_sessions(stats_db: Path, session_ids: set[str]) -> dict[str, Any]:
     empty: dict[str, Any] = {
         "available": False,
-        "usage_by_session": {},
+        "cost_by_session": {},
         "turn_durations_ms": [],
         "turn_ttft_ms": [],
     }
@@ -680,58 +652,35 @@ def load_stats_for_sessions(stats_db: Path, session_ids: set[str]) -> dict[str, 
         if not has_table(conn, "usage_events"):
             return empty
 
-        usage_cols = table_columns(conn, "usage_events")
-        subagent_expr = "is_subagent" if "is_subagent" in usage_cols else "0 AS is_subagent"
-        placeholders = ",".join("?" for _ in session_ids)
-        params = tuple(sorted(session_ids))
-
-        usage_by_session: dict[str, dict[str, Any]] = {}
+        ordered_ids = sorted(session_ids)
+        cost_by_session: dict[str, int] = {}
         turn_durations: list[int] = []
         turn_ttft: list[int] = []
 
-        rows = conn.execute(
-            f"""
-            SELECT session_id, input_tokens, output_tokens, cache_read_tokens,
-                   cache_write_tokens, cost_micros, duration_ms, ttft_ms,
-                   is_error, {subagent_expr}
-            FROM usage_events
-            WHERE session_id IN ({placeholders})
-            """,
-            params,
-        ).fetchall()
+        for offset in range(0, len(ordered_ids), SQLITE_IN_CHUNK_SIZE):
+            chunk = ordered_ids[offset : offset + SQLITE_IN_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT session_id, cost_micros, duration_ms, ttft_ms
+                FROM usage_events
+                WHERE session_id IN ({placeholders})
+                """,
+                chunk,
+            ).fetchall()
 
-        for row in rows:
-            sid = str(row["session_id"])
-            acc = usage_by_session.setdefault(
-                sid,
-                {
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "cache_read_tokens": 0,
-                    "cache_write_tokens": 0,
-                    "cost_micros": None,
-                    "usage_errors": 0,
-                    "subagent_turns": 0,
-                },
-            )
-            acc["input_tokens"] += int(row["input_tokens"] or 0)
-            acc["output_tokens"] += int(row["output_tokens"] or 0)
-            acc["cache_read_tokens"] += int(row["cache_read_tokens"] or 0)
-            acc["cache_write_tokens"] += int(row["cache_write_tokens"] or 0)
-            if row["cost_micros"] is not None:
-                acc["cost_micros"] = (acc["cost_micros"] or 0) + int(row["cost_micros"])
-            if row["is_error"]:
-                acc["usage_errors"] += 1
-            if row["is_subagent"]:
-                acc["subagent_turns"] += 1
-            if row["duration_ms"] is not None:
-                turn_durations.append(int(row["duration_ms"]))
-            if row["ttft_ms"] is not None:
-                turn_ttft.append(int(row["ttft_ms"]))
+            for row in rows:
+                sid = str(row["session_id"])
+                if row["cost_micros"] is not None:
+                    cost_by_session[sid] = cost_by_session.get(sid, 0) + int(row["cost_micros"])
+                if row["duration_ms"] is not None:
+                    turn_durations.append(int(row["duration_ms"]))
+                if row["ttft_ms"] is not None:
+                    turn_ttft.append(int(row["ttft_ms"]))
 
         return {
             "available": True,
-            "usage_by_session": usage_by_session,
+            "cost_by_session": cost_by_session,
             "turn_durations_ms": turn_durations,
             "turn_ttft_ms": turn_ttft,
         }
@@ -753,7 +702,7 @@ def build_corpus_metrics(
     total_tool_calls = sum(s["tool_calls"] for s in sessions)
     total_tool_errors = sum(s["tool_errors"] for s in sessions)
     total_compactions = sum(s["compactions"] for s in sessions)
-    durations = [s["duration_ms"] for s in sessions]
+    durations = sorted(s["duration_ms"] for s in sessions)
 
     models: Counter[str] = Counter()
     projects: Counter[str] = Counter()
@@ -802,7 +751,7 @@ def build_corpus_metrics(
         "tool_error_rate_pct": round_pct(total_tool_errors, total_tool_calls),
         "total_compactions": total_compactions,
         "total_duration_ms": sum(durations),
-        "median_duration_ms": int(statistics.median(durations)) if durations else 0,
+        "median_duration_ms": int(percentile(durations, 50)) if durations else 0,
         "multi_session_overlap": {
             "overlapping_pairs": overlap_pairs,
             "max_concurrent_sessions": max_concurrent,
@@ -834,41 +783,82 @@ def build_corpus_metrics(
 
 
 def compute_session_overlap(sessions: list[dict[str, Any]]) -> tuple[int, int]:
-    intervals: list[tuple[int, int]] = []
+    events: list[tuple[int, int]] = []
     for s in sessions:
         start = int(s["created_at"])
         end = max(start, int(s["updated_at"]))
         if end > start:
-            intervals.append((start, end))
+            events.append((start, 1))
+            events.append((end, -1))
 
-    if not intervals:
+    if not events:
         return (0, 1 if sessions else 0)
 
-    intervals.sort()
-    overlapping_pairs = 0
-    for i, (_, end_i) in enumerate(intervals):
-        for j in range(i + 1, len(intervals)):
-            start_j, _ = intervals[j]
-            if start_j < end_i:
-                overlapping_pairs += 1
-            else:
-                break
-
-    events: list[tuple[int, int]] = []
-    for start, end in intervals:
-        events.append((start, 1))
-        events.append((end, -1))
     # Process session ends (-1) before starts (+1) at identical timestamps.
     events.sort(key=lambda item: (item[0], item[1]))
 
     active = 0
     max_concurrent = 0
+    overlapping_pairs = 0
     for _, delta in events:
+        if delta == 1:
+            overlapping_pairs += active
         active += delta
         if active > max_concurrent:
             max_concurrent = active
 
     return (overlapping_pairs, max(max_concurrent, 1))
+
+
+# ------------------------------------------------------------------------------
+# Facet Aggregation
+# ------------------------------------------------------------------------------
+
+
+def load_session_facets(
+    facets_dir: Path,
+    sessions_by_id: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], int, int]:
+    """Load and deduplicate valid cached facets for eligible sessions."""
+    valid_by_id: dict[str, dict[str, Any]] = {}
+    stale_facets = 0
+    malformed_facets = 0
+
+    if not facets_dir.is_dir():
+        return (valid_by_id, stale_facets, malformed_facets)
+
+    for path in sorted(facets_dir.glob("*.json")):
+        facet = try_read_json(path)
+        if not isinstance(facet, dict):
+            malformed_facets += 1
+            continue
+
+        if facet.get("schema_version") != SCHEMA_VERSION:
+            stale_facets += 1
+            continue
+
+        sid = facet.get("session_id")
+        updated_at = facet.get("session_updated_at")
+        if (
+            not isinstance(sid, str)
+            or not sid
+            or not isinstance(updated_at, int)
+            or isinstance(updated_at, bool)
+        ):
+            malformed_facets += 1
+            continue
+
+        session = sessions_by_id.get(sid)
+        if session is None:
+            continue
+        if updated_at != session["updated_at"]:
+            stale_facets += 1
+            continue
+
+        if sid not in valid_by_id or path.name == f"{sid}.json":
+            valid_by_id[sid] = facet
+
+    return (valid_by_id, stale_facets, malformed_facets)
 
 
 def summarize_facets(
@@ -910,7 +900,12 @@ def summarize_facets(
         f_counts = facet.get("friction_counts")
         if isinstance(f_counts, dict):
             for category, count in f_counts.items():
-                if isinstance(category, str) and isinstance(count, int) and count > 0:
+                if (
+                    isinstance(category, str)
+                    and isinstance(count, int)
+                    and not isinstance(count, bool)
+                    and count > 0
+                ):
                     friction_counts[category] += count
 
         examples = facet.get("friction_examples")
@@ -948,7 +943,7 @@ def summarize_facets(
 
 
 # ------------------------------------------------------------------------------
-# Report Rendering (Self-Contained HTML & Markdown)
+# Report Rendering
 # ------------------------------------------------------------------------------
 
 
@@ -958,6 +953,7 @@ def render_html_report(aggregate: dict[str, Any], narrative: dict[str, Any]) -> 
     coverage = aggregate.get("facet_coverage", {})
     generated = format_timestamp_utc(aggregate.get("generated_at_ms"))
     filters = aggregate.get("filters", {})
+    report_css = REPORT_CSS_PATH.read_text(encoding="utf-8")
 
     filter_badges: list[str] = []
     if filters.get("days") is not None:
@@ -967,7 +963,9 @@ def render_html_report(aggregate: dict[str, Any], narrative: dict[str, Any]) -> 
     if filters.get("project"):
         filter_badges.append(f"Project: {filters['project']}")
 
-    badges_html = "".join(f'<span class="badge">{esc(b)}</span>' for b in filter_badges)
+    badges_html = "".join(
+        f'<span class="badge">{html.escape(b, quote=True)}</span>' for b in filter_badges
+    )
 
     cost_dist = metrics.get("cost_distribution", {})
     latency_dist = metrics.get("latency_distribution", {})
@@ -1012,9 +1010,9 @@ def render_html_report(aggregate: dict[str, Any], narrative: dict[str, Any]) -> 
     kpi_html = "".join(
         f"""
         <div class="kpi-card">
-          <div class="kpi-label">{esc(label)}</div>
-          <div class="kpi-value">{esc(value)}</div>
-          <div class="kpi-sub">{esc(sub)}</div>
+          <div class="kpi-label">{html.escape(label, quote=True)}</div>
+          <div class="kpi-value">{html.escape(value, quote=True)}</div>
+          <div class="kpi-sub">{html.escape(sub, quote=True)}</div>
         </div>
         """
         for label, value, sub in kpis
@@ -1029,9 +1027,11 @@ def render_html_report(aggregate: dict[str, Any], narrative: dict[str, Any]) -> 
         ]
     )
 
-    tools_table = render_tools_table(metrics.get("top_tools", []))
     models_table = render_kv_table("Models", "Model", "Sessions", metrics.get("models", {}))
-    projects_table = render_kv_table("Projects", "Working Dir", "Sessions", metrics.get("projects", {}))
+    projects_table = render_kv_table(
+        "Projects", "Working Dir", "Sessions", metrics.get("projects", {})
+    )
+    tools_table = render_tools_table(metrics.get("top_tools", []))
 
     narrative_html = "".join(
         render_narrative_section_html(title, narrative.get(key))
@@ -1045,14 +1045,14 @@ def render_html_report(aggregate: dict[str, Any], narrative: dict[str, Any]) -> 
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">
   <title>oxide-code Session Insights</title>
-  <style>{REPORT_CSS}</style>
+  <style>{report_css}</style>
 </head>
 <body>
   <main class="container">
     <header class="header">
       <div>
-        <h1>oxide-code session insights</h1>
-        <p class="meta">Generated {esc(generated)}</p>
+        <h1>oxide-code Session Insights</h1>
+        <p class="meta">Generated {html.escape(generated, quote=True)}</p>
       </div>
       <div class="badges">{badges_html}</div>
     </header>
@@ -1099,14 +1099,14 @@ def render_bar_panel(title: str, counts: dict[str, int]) -> str:
             rows.append(
                 f"""
                 <div class="bar-row">
-                  <div class="bar-label">{esc(label)}</div>
+                  <div class="bar-label">{html.escape(label, quote=True)}</div>
                   <div class="bar-track"><div class="bar-fill" style="width: {pct:.1f}%"></div></div>
                   <div class="bar-count">{value}</div>
                 </div>
                 """
             )
         body = "".join(rows)
-    return f'<div class="panel"><h2>{esc(title)}</h2>{body}</div>'
+    return f'<div class="panel"><h2>{html.escape(title, quote=True)}</h2>{body}</div>'
 
 
 def render_kv_table(title: str, key_label: str, val_label: str, mapping: dict[str, int]) -> str:
@@ -1114,15 +1114,15 @@ def render_kv_table(title: str, key_label: str, val_label: str, mapping: dict[st
         body = '<p class="empty">No data recorded.</p>'
     else:
         rows = "".join(
-            f"<tr><td><code>{esc(k)}</code></td><td class=\"num\">{v}</td></tr>"
+            f'<tr><td><code>{html.escape(k, quote=True)}</code></td><td class="num">{v}</td></tr>'
             for k, v in mapping.items()
         )
         body = (
-            f"<table><thead><tr><th>{esc(key_label)}</th>"
-            f'<th class="num">{esc(val_label)}</th></tr></thead>'
+            f"<table><thead><tr><th>{html.escape(key_label, quote=True)}</th>"
+            f'<th class="num">{html.escape(val_label, quote=True)}</th></tr></thead>'
             f"<tbody>{rows}</tbody></table>"
         )
-    return f'<div class="panel"><h2>{esc(title)}</h2>{body}</div>'
+    return f'<div class="panel"><h2>{html.escape(title, quote=True)}</h2>{body}</div>'
 
 
 def render_tools_table(tools: list[dict[str, Any]]) -> str:
@@ -1131,7 +1131,7 @@ def render_tools_table(tools: list[dict[str, Any]]) -> str:
     rows = "".join(
         f"""
         <tr>
-          <td><code>{esc(str(t['tool_name']))}</code></td>
+          <td><code>{html.escape(str(t['tool_name']), quote=True)}</code></td>
           <td class="num">{t['calls']}</td>
           <td class="num">{t['errors']}</td>
           <td class="num">{t['error_rate_pct']:.1f}%</td>
@@ -1140,7 +1140,7 @@ def render_tools_table(tools: list[dict[str, Any]]) -> str:
         for t in tools
     )
     return (
-        "<table><thead><tr><th>Tool</th><th class=\"num\">Calls</th>"
+        '<table><thead><tr><th>Tool</th><th class="num">Calls</th>'
         '<th class="num">Errors</th><th class="num">Error Rate</th></tr></thead>'
         f"<tbody>{rows}</tbody></table>"
     )
@@ -1148,18 +1148,19 @@ def render_tools_table(tools: list[dict[str, Any]]) -> str:
 
 def render_narrative_section_html(title: str, section: Any) -> str:
     summary, items = normalize_narrative_section(section)
-    parts = [f"<h2>{esc(title)}</h2>"]
+    parts = [f"<h2>{html.escape(title, quote=True)}</h2>"]
     if summary:
-        parts.append(f"<p>{esc(summary)}</p>")
+        parts.append(f"<p>{html.escape(summary, quote=True)}</p>")
     if items:
         list_items = []
         for item in items:
             if item["title"]:
                 list_items.append(
-                    f"<li><strong>{esc(item['title'])}</strong>: {esc(item['detail'])}</li>"
+                    f"<li><strong>{html.escape(item['title'], quote=True)}</strong>: "
+                    f"{html.escape(item['detail'], quote=True)}</li>"
                 )
             else:
-                list_items.append(f"<li>{esc(item['detail'])}</li>")
+                list_items.append(f"<li>{html.escape(item['detail'], quote=True)}</li>")
         parts.append("<ul>" + "".join(list_items) + "</ul>")
     if not summary and not items:
         parts.append('<p class="empty">No observations recorded.</p>')
@@ -1237,7 +1238,9 @@ def normalize_narrative_section(section: Any) -> tuple[str, list[dict[str, str]]
 
     summary = str(section.get("summary", "")).strip()
     raw_items = section.get("items", [])
-    items = [normalize_item(item) for item in raw_items if item] if isinstance(raw_items, list) else []
+    items = (
+        [normalize_item(item) for item in raw_items if item] if isinstance(raw_items, list) else []
+    )
     return (summary, items)
 
 
@@ -1260,7 +1263,7 @@ def resolve_sessions_db(override: str | None) -> Path:
     env_path = os.environ.get("OX_SESSION_DB")
     if env_path:
         return Path(env_path).expanduser()
-    return xdg_state_home() / "ox" / "sessions.db"
+    return xdg_data_home() / "ox" / "sessions.db"
 
 
 def resolve_stats_db(override: str | None) -> Path:
@@ -1275,16 +1278,24 @@ def resolve_stats_db(override: str | None) -> Path:
 def resolve_cache_dir(override: str | None) -> Path:
     if override:
         return Path(override).expanduser()
-    xdg_cache = os.environ.get("XDG_CACHE_HOME")
-    base = Path(xdg_cache).expanduser() if xdg_cache else Path.home() / ".cache"
-    return base / "ox" / "insights"
+    return xdg_dir("XDG_CACHE_HOME", Path(".cache")) / "ox" / "insights"
+
+
+def xdg_data_home() -> Path:
+    return xdg_dir("XDG_DATA_HOME", Path(".local") / "share")
 
 
 def xdg_state_home() -> Path:
-    xdg_state = os.environ.get("XDG_STATE_HOME")
-    if xdg_state:
-        return Path(xdg_state).expanduser()
-    return Path.home() / ".local" / "state"
+    return xdg_dir("XDG_STATE_HOME", Path(".local") / "state")
+
+
+def xdg_dir(env_name: str, fallback_rel: Path) -> Path:
+    raw = os.environ.get(env_name)
+    if raw:
+        candidate = Path(raw)
+        if candidate.is_absolute():
+            return candidate
+    return Path.home() / fallback_rel
 
 
 def connect_readonly(db_path: Path) -> sqlite3.Connection:
@@ -1313,31 +1324,6 @@ def matches_project(working_dir: str, project_root: Path) -> bool:
     except OSError:
         return False
     return wd == project_root or project_root in wd.parents
-
-
-def safe_facet_path(facets_dir: Path, session_id: str) -> Path | None:
-    if not session_id or "/" in session_id or "\\" in session_id or ".." in session_id:
-        return None
-    return facets_dir / f"{session_id}.json"
-
-
-def load_valid_facet(
-    path: Path | None,
-    session_id: str,
-    session_updated_at: int,
-) -> dict[str, Any] | None:
-    if path is None or not path.is_file():
-        return None
-    facet = try_read_json(path)
-    if not isinstance(facet, dict):
-        return None
-    if facet.get("schema_version") != SCHEMA_VERSION:
-        return None
-    if facet.get("session_id") != session_id:
-        return None
-    if facet.get("session_updated_at") != session_updated_at:
-        return None
-    return facet
 
 
 def try_read_json(path: Path) -> Any:
@@ -1387,24 +1373,14 @@ def redact_text(text: str, home_prefixes: list[str]) -> str:
     return result
 
 
-def parse_json_list(raw: Any) -> list[Any]:
+def parse_json(raw: Any, expected_type: type[T], default: T) -> T:
     if not isinstance(raw, str) or not raw:
-        return []
+        return default
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError:
-        return []
-    return parsed if isinstance(parsed, list) else []
-
-
-def parse_json_dict(raw: Any) -> dict[str, Any] | None:
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
+        return default
+    return parsed if isinstance(parsed, expected_type) else default
 
 
 def compact_json(value: Any) -> str:
@@ -1478,10 +1454,6 @@ def format_usd(amount: Any) -> str:
     return f"${amount:.2f}"
 
 
-def esc(value: str) -> str:
-    return html.escape(value, quote=True)
-
-
 def ensure_private_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o700)
@@ -1491,11 +1463,9 @@ def write_private_file(path: Path, content: str) -> None:
     ensure_private_dir(path.parent)
     fd, tmp_name = tempfile.mkstemp(prefix=".insights-", dir=path.parent)
     try:
-        os.chmod(tmp_name, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
         os.replace(tmp_name, path)
-        os.chmod(path, 0o600)
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -1511,232 +1481,6 @@ def emit_json(payload: dict[str, Any], output_path: str | None) -> None:
     else:
         sys.stdout.write(serialized)
 
-
-REPORT_CSS = """
-:root {
-  --bg: #f8f9fb;
-  --surface: #ffffff;
-  --border: #e2e8f0;
-  --text: #0f172a;
-  --muted: #475569;
-  --accent: #2563eb;
-  --accent-soft: #dbeafe;
-  --font-sans: 'Sarasa Gothic SC', 'Sarasa UI SC', 'Sarasa Gothic', ui-sans-serif, system-ui,
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'Maple Mono NF CN', 'Maple Mono NF', 'Maple Mono', 'Sarasa Mono SC', ui-monospace,
-    'SFMono-Regular', Menlo, Consolas, monospace;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b1120;
-    --surface: #111827;
-    --border: #1f2937;
-    --text: #f1f5f9;
-    --muted: #94a3b8;
-    --accent: #60a5fa;
-    --accent-soft: #1e3a8a;
-  }
-}
-
-* { box-sizing: border-box; }
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-sans);
-  line-height: 1.55;
-}
-
-code {
-  font-family: var(--font-mono);
-  font-size: 0.9em;
-}
-
-.container {
-  max-width: 1080px;
-  margin: 0 auto;
-  padding: 2rem 1.25rem 3rem;
-}
-
-.header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-end;
-  gap: 1rem;
-  margin-bottom: 1.5rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid var(--border);
-}
-
-.header h1 {
-  margin: 0;
-  font-size: 1.6rem;
-  letter-spacing: -0.02em;
-}
-
-.meta {
-  margin: 0.25rem 0 0;
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.badge {
-  display: inline-block;
-  padding: 0.2rem 0.65rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--text);
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 0.9rem;
-  margin-bottom: 1.5rem;
-}
-
-.kpi-card, .panel {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 0.6rem;
-  padding: 1rem 1.15rem;
-}
-
-.kpi-label {
-  color: var(--muted);
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.kpi-value {
-  font-size: 1.35rem;
-  font-weight: 700;
-  margin-top: 0.25rem;
-  font-family: var(--font-mono);
-}
-
-.kpi-sub {
-  color: var(--muted);
-  font-size: 0.82rem;
-  margin-top: 0.25rem;
-}
-
-.panel-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 1rem;
-  margin-bottom: 1.25rem;
-}
-
-.panel h2 {
-  margin: 0 0 0.75rem;
-  font-size: 1.05rem;
-}
-
-.bar-row {
-  display: grid;
-  grid-template-columns: minmax(110px, 1fr) 2fr auto;
-  align-items: center;
-  gap: 0.6rem;
-  margin-bottom: 0.45rem;
-  font-size: 0.88rem;
-}
-
-.bar-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bar-track {
-  height: 0.55rem;
-  border-radius: 999px;
-  background: var(--border);
-  overflow: hidden;
-}
-
-.bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-}
-
-.bar-count {
-  font-family: var(--font-mono);
-  color: var(--muted);
-  min-width: 2rem;
-  text-align: right;
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.9rem;
-}
-
-th, td {
-  padding: 0.45rem 0.5rem;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-}
-
-th {
-  color: var(--muted);
-  font-weight: 600;
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-
-.num {
-  text-align: right;
-  font-family: var(--font-mono);
-}
-
-.narrative {
-  display: grid;
-  gap: 1rem;
-  margin-top: 1.25rem;
-}
-
-.narrative-card p {
-  margin: 0 0 0.6rem;
-}
-
-.narrative-card ul {
-  margin: 0;
-  padding-left: 1.25rem;
-}
-
-.narrative-card li {
-  margin-bottom: 0.35rem;
-}
-
-.empty {
-  color: var(--muted);
-  font-size: 0.9rem;
-  margin: 0;
-}
-
-.footer {
-  margin-top: 2rem;
-  text-align: center;
-  color: var(--muted);
-  font-size: 0.82rem;
-}
-"""
 
 if __name__ == "__main__":
     raise SystemExit(main())

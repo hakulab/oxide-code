@@ -11,7 +11,7 @@ user-invocable: true
 
 Analyze local `ox` sessions incrementally using the bundled deterministic helper script and produce self-contained HTML and Markdown reports under `$XDG_CACHE_HOME/ox/insights/`.
 
-Locate the helper script at `<skill-dir>/scripts/insights.py`, where `<skill-dir>` is the directory containing this `SKILL.md`. Keep all generated artifacts private (`0700` directory, `0600` files) and never read or include `config.toml`, API keys, or raw secrets.
+Locate the bundled helper script at `$XDG_DATA_HOME/ox/packages/default/skills/insights/scripts/insights.py`, at `share/ox/packages/default/skills/insights/scripts/insights.py` beside the `ox` binary, or under the corresponding `scripts/insights.py` path when this skill is overridden in a user or project skill root. Refer to its directory as `<skill-dir>` below. Keep all generated artifacts private (`0700` directory, `0600` files) and never read or include `config.toml`, API keys, or raw secrets.
 
 ## Workflow
 
@@ -29,7 +29,7 @@ Locate the helper script at `<skill-dir>/scripts/insights.py`, where `<skill-dir
    - `--project <path>`: limit analysis to sessions whose working directory matches `<path>` or a subdirectory of it
    - `--cache-dir <dir>`: override the default cache directory (`${XDG_CACHE_HOME:-~/.cache}/ox/insights`)
 
-   If `eligible_sessions` is `0`, inform the user and stop. If `uncached_sessions` is empty, skip step 2 and proceed directly to step 3.
+   If `metrics.eligible_sessions` is `0`, inform the user and stop. If `uncached_sessions` is empty, skip step 2 and proceed directly to step 3.
 
 2. **Extract structured facets for uncached sessions.**
 
@@ -71,8 +71,7 @@ Locate the helper script at `<skill-dir>/scripts/insights.py`, where `<skill-dir
    Run `aggregate` with the same filter flags used in step 1 to merge deterministic metrics and all valid cached facet files into one compact JSON summary:
 
    ```bash
-   python3 <skill-dir>/scripts/insights.py aggregate \
-     --output <cache-dir>/aggregate.json
+   python3 <skill-dir>/scripts/insights.py aggregate --output <cache-dir>/aggregate.json
    ```
 
    Read `<cache-dir>/aggregate.json` and synthesize a narrative JSON object covering these sections:
@@ -115,12 +114,13 @@ Locate the helper script at `<skill-dir>/scripts/insights.py`, where `<skill-dir
    }
    ```
 
-   Write the narrative JSON to `<cache-dir>/narrative.json` (`0600`) and render both `report.html` and `report.md`:
+   Write the narrative JSON to `<cache-dir>/narrative.json` (`0600`) and render both `report.html` and `report.md` (passing `--cache-dir <cache-dir>` when overridden in step 1):
 
    ```bash
    python3 <skill-dir>/scripts/insights.py render \
      --aggregate <cache-dir>/aggregate.json \
-     --narrative <cache-dir>/narrative.json
+     --narrative <cache-dir>/narrative.json \
+     --cache-dir <cache-dir>
    ```
 
    Finally, share a concise terminal summary of the top findings and print the output paths for `report.html` and `report.md`.
