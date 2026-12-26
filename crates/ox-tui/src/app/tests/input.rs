@@ -2530,7 +2530,7 @@ fn reverse_search_flattens_multiline_previews_restores_raw_and_toggles_scope_wit
     app.handle_key(ctrl('r'));
     match app.overlay() {
         Some(Overlay::Select { title, list, .. }) => {
-            assert_eq!(title, "Reverse search");
+            assert_eq!(title, "Reverse search (this project)");
             assert_eq!(list.items, vec!["line one ↵ line two"]);
         }
         other => panic!("expected ReverseSearch Select overlay, got {other:?}"),
@@ -2548,7 +2548,7 @@ fn reverse_search_flattens_multiline_previews_restores_raw_and_toggles_scope_wit
     app.handle_key(key(KeyCode::Tab));
     match app.overlay() {
         Some(Overlay::Select { title, list, .. }) => {
-            assert_eq!(title, "Reverse search");
+            assert_eq!(title, "Reverse search (this project)");
             assert_eq!(list.items, vec!["line one ↵ line two"]);
         }
         other => panic!("expected project Select overlay, got {other:?}"),
@@ -3077,15 +3077,26 @@ fn exit_guard_protects_unfinished_work_across_quit_ctrl_d_fullscreen_and_active_
     assert_eq!(busy_app.handle_key_at(key(KeyCode::Enter), now), None);
     assert!(!busy_app.should_quit());
     match busy_app.overlay() {
-        Some(Overlay::Select { title, list, .. }) => {
-            assert_eq!(title, "Unfinished work (an active turn). Cancel and exit?");
-            assert_eq!(list.items, vec!["Cancel & exit", "Stay"]);
+        Some(Overlay::Confirm {
+            title,
+            message,
+            confirm_label,
+            cancel_label,
+            ..
+        }) => {
+            assert_eq!(title, "Quit?");
+            assert_eq!(
+                message,
+                "Unfinished work (an active turn). Cancel and exit?"
+            );
+            assert_eq!(confirm_label, "[y] Cancel & exit");
+            assert_eq!(cancel_label, "[n] Stay");
         }
         other => panic!("expected quit confirmation overlay, got {other:?}"),
     }
 
     assert_eq!(
-        busy_app.handle_key_at(key(KeyCode::Down), now + Duration::from_millis(50)),
+        busy_app.handle_key_at(key(KeyCode::Right), now + Duration::from_millis(50)),
         None
     );
     assert_eq!(

@@ -153,7 +153,7 @@ fn render_fullscreen(
             if let Some(notice) = app.fullscreen_notice() {
                 render_fullscreen_notice_footer(notice, ctx, config, frame, footer_area);
             } else {
-                render_rewind_footer(state, ctx, config, frame, footer_area, hits);
+                render_rewind_footer(app, state, ctx, config, frame, footer_area, hits);
             }
         }
 
@@ -220,6 +220,7 @@ fn render_fullscreen(
 }
 
 fn render_rewind_footer(
+    app: &App,
     state: &RewindState,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
@@ -240,27 +241,37 @@ fn render_rewind_footer(
     let nav = nav_vertical_key(ascii);
     let turn_hint = format!("{nav} turn");
     let scroll_hint = format!("Shift+{nav} scroll");
+    let expand_verb = if state.expand.default_expanded() {
+        "collapse"
+    } else {
+        "expand"
+    };
+    let expand_hint = app
+        .keymap()
+        .compact_label(CommandId::ToggleExpand)
+        .map(|key| format!("{key} {expand_verb}"));
     let cancel_hint = DismissPolicy::EscOrQ.hint_label("cancel");
-    let items = [
-        (HintItem::new(&turn_hint, 2), None),
-        (HintItem::new(&scroll_hint, 4), None),
-        (
-            HintItem::new("Ctrl+O expand", 5),
+    let mut items = Vec::with_capacity(6);
+    items.push((HintItem::new(&turn_hint, 2), None));
+    items.push((HintItem::new(&scroll_hint, 4), None));
+    if let Some(hint) = expand_hint.as_deref() {
+        items.push((
+            HintItem::new(hint, 5),
             Some(HitTarget::RewindAction(RewindFooterAction::ToggleExpand)),
-        ),
-        (
-            HintItem::new("Enter rewind", 0),
-            Some(HitTarget::RewindAction(RewindFooterAction::Rewind)),
-        ),
-        (
-            HintItem::new("f fork", 3),
-            Some(HitTarget::RewindAction(RewindFooterAction::Fork)),
-        ),
-        (
-            HintItem::new(&cancel_hint, 1),
-            Some(HitTarget::RewindAction(RewindFooterAction::Cancel)),
-        ),
-    ];
+        ));
+    }
+    items.push((
+        HintItem::new("Enter rewind", 0),
+        Some(HitTarget::RewindAction(RewindFooterAction::Rewind)),
+    ));
+    items.push((
+        HintItem::new("f fork", 3),
+        Some(HitTarget::RewindAction(RewindFooterAction::Fork)),
+    ));
+    items.push((
+        HintItem::new(&cancel_hint, 1),
+        Some(HitTarget::RewindAction(RewindFooterAction::Cancel)),
+    ));
     render_interactive_hint_bar(
         Some((&prefix, ctx.theme.overlay.title)),
         &items,

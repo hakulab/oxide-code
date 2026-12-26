@@ -481,7 +481,7 @@ fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
         .expect("resolve ascii preset");
     app = app.with_tui_config(ascii_cfg);
     let ascii_frame = render_to_string(&app, 80, 10);
-    assert!(ascii_frame.contains("<-/-> switch"));
+    assert!(ascii_frame.contains("Left/Right switch"));
 }
 
 #[test]

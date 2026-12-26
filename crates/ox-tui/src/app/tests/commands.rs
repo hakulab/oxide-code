@@ -82,7 +82,7 @@ fn fork_command_emits_action() {
     let mut app =
         test_app().with_messages(vec![Message::user("hello"), Message::assistant("hi there")]);
 
-    type_text(&mut app, "/fork 0");
+    type_text(&mut app, "/fork 1");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Fork {
@@ -90,6 +90,13 @@ fn fork_command_emits_action() {
             prefill: None,
         })
     );
+
+    type_text(&mut app, "/fork 0");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("Invalid turn number for /fork: 0")
+    ));
 }
 
 #[test]
@@ -337,7 +344,7 @@ fn copy_command_copies_last_assistant_message_or_reports_empty() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
         app.entries().last(),
-        Some(&TranscriptEntry::System("Nothing to copy yet".into()))
+        Some(&TranscriptEntry::System("Nothing to copy yet.".into()))
     );
 
     app.apply_agent_event(AgentEvent::TextDelta("First answer".into()));
@@ -358,7 +365,7 @@ fn copy_code_copies_single_block_directly_and_falls_back_to_earlier_assistant() 
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
         app.entries().last(),
-        Some(&TranscriptEntry::System("No code blocks found".into()))
+        Some(&TranscriptEntry::System("No code blocks found.".into()))
     );
 
     app.apply_agent_event(AgentEvent::TextDelta(
@@ -409,7 +416,7 @@ fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System(
-            "Code block #9 not found (available: 1..=2)".into()
+            "Code block #9 not found (available: 1..=2).".into()
         ))
     );
 

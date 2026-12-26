@@ -9,7 +9,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::primitives::format_relative_age;
-use super::transcript::EMPTY_TRANSCRIPT_PROMPT;
+use super::transcript::empty_transcript_prompt;
 use crate::app::App;
 use crate::input::keymap::CommandId;
 use crate::render::hit_map::{HitMap, HitTarget, WelcomeAction};
@@ -49,7 +49,8 @@ pub(super) fn render_welcome(
     let muted = ctx.theme.chrome.muted;
 
     if area.width < COMPACT_MIN_WIDTH || area.height < COMPACT_MIN_HEIGHT {
-        let fitted = truncate_to_width(EMPTY_TRANSCRIPT_PROMPT, max_width, ascii);
+        let prompt = empty_transcript_prompt(config.input.triggers.command);
+        let fitted = truncate_to_width(&prompt, max_width, ascii);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fitted, muted))),
             area,
@@ -163,9 +164,25 @@ fn render_compact_welcome(
         ascii,
         muted,
     );
+    let mut lines = vec![identity_line, workspace_line];
     push_line_hits(hits, area, 0, identity_hits);
     push_line_hits(hits, area, 1, workspace_hits);
-    frame.render_widget(Paragraph::new(vec![identity_line, workspace_line]), area);
+
+    if area.height >= COMPACT_MIN_HEIGHT {
+        let (entry_line, entry_hits) = fit_welcome_line(
+            build_entry_points_spans(app, ctx, config),
+            COMPACT_LEFT_INSET,
+            max_width,
+            ascii,
+            muted,
+        );
+        lines.push(Line::default());
+        let entry_row = lines.len();
+        lines.push(entry_line);
+        push_line_hits(hits, area, entry_row, entry_hits);
+    }
+
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 struct WelcomeSpan {
@@ -420,7 +437,7 @@ fn build_entry_points_spans(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig) -
         WelcomeSpan::interactive(Span::styled(" sessions", muted), resume_hit),
         WelcomeSpan::plain(Span::styled(sep.to_owned(), muted)),
         WelcomeSpan::interactive(Span::styled(format!("{cmd}model"), accent), model_hit),
-        WelcomeSpan::interactive(Span::styled(" model", muted), model_hit),
+        WelcomeSpan::interactive(Span::styled(" switch", muted), model_hit),
     ];
 
     if let Some(seq) = app

@@ -28,6 +28,7 @@ pub struct CommandContext<'a> {
     pub cwd: Option<&'a Path>,
     /// Current Unix timestamp in seconds.
     pub now_secs: u64,
+    pub command_prefix: char,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,6 +356,7 @@ impl CommandRegistry {
             session_id: None,
             cwd: None,
             now_secs: 0,
+            command_prefix: '/',
         };
         self.dispatch(input, '/', &ctx)
     }

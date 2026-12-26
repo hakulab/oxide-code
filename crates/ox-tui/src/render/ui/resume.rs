@@ -818,7 +818,7 @@ fn build_preview_header(
                 let word = crate::pluralize(summary.compaction_count, "epoch", "epochs");
                 let banner = if ascii {
                     format!(
-                        "^ {} compacted {word} (press -> to expand)",
+                        "^ {} compacted {word} (press Right to expand)",
                         summary.compaction_count
                     )
                 } else {
@@ -914,13 +914,12 @@ fn render_resume_footer(
 
     let v_nav = nav_vertical_key(ascii);
     let h_nav = nav_horizontal_key(ascii);
-    let select_hint = format!("{v_nav} select");
     let fold_hint = format!("{h_nav} fold");
     let items = build_resume_footer_hints(
         body_width,
         selected_is_epoch,
         selected_is_archived,
-        &select_hint,
+        v_nav,
         &fold_hint,
     );
 
@@ -944,13 +943,13 @@ fn build_resume_footer_hints<'a>(
 ) -> Vec<(HintItem<'a>, Option<HitTarget>)> {
     let mut items = vec![
         (HintItem::new(select_hint, 2), None),
-        (HintItem::new(fold_hint, 3), None),
+        (HintItem::new(fold_hint, 10), None),
         (
-            HintItem::new("Tab scope", 4),
+            HintItem::new("Tab scope", 3),
             Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleScope)),
         ),
         (
-            HintItem::new("Shift+Tab archived", 10),
+            HintItem::new("S-Tab filter", 6),
             Some(HitTarget::ResumeAction(
                 ResumeFooterAction::CycleArchiveFilter,
             )),
@@ -970,7 +969,7 @@ fn build_resume_footer_hints<'a>(
     items.push(primary);
     if body_width < WIDE_SPLIT_MIN_WIDTH {
         items.push((
-            HintItem::new("Ctrl+E preview", 5),
+            HintItem::new("Ctrl+E preview", 3),
             Some(HitTarget::ResumeAction(ResumeFooterAction::TogglePreview)),
         ));
     }
@@ -982,7 +981,7 @@ fn build_resume_footer_hints<'a>(
         };
         items.extend([
             (
-                HintItem::new("Ctrl+F fork", 6),
+                HintItem::new("Ctrl+F fork", 8),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
             ),
             (
@@ -990,11 +989,11 @@ fn build_resume_footer_hints<'a>(
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Rename)),
             ),
             (
-                HintItem::new("Ctrl+D delete", 8),
+                HintItem::new("Ctrl+D delete", 5),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Delete)),
             ),
             (
-                HintItem::new(archive_label, 9),
+                HintItem::new(archive_label, 4),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleArchive)),
             ),
         ]);

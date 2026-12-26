@@ -6,4 +6,4 @@ expression: "render_snapshot(&app, 110, 5)"
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 ›  Short Viewport                                 │ Short Viewport  (s-short)
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
+↑/↓ · Tab scope · S-Tab filter · Enter resume · Ctrl+R rename · Ctrl+D delete · Ctrl+A archive · Esc close

@@ -62,6 +62,7 @@ enum PreparedOverlayKind<'a> {
         items: Vec<&'a str>,
         details: &'a [String],
         filterable: bool,
+        extra_hint: Option<&'static str>,
     },
     Confirm(PreparedConfirm<'a>),
     Permission(PreparedPermission<'a>),
@@ -106,6 +107,7 @@ impl PreparedOverlay<'_> {
                 items,
                 details,
                 filterable,
+                extra_hint,
             } => {
                 let view = ListView {
                     title,
@@ -116,7 +118,7 @@ impl PreparedOverlay<'_> {
                     details,
                     filterable,
                 };
-                render_select_overlay(view, ctx, chrome, frame, area, hits);
+                render_select_overlay(view, extra_hint, ctx, chrome, frame, area, hits);
             }
 
             PreparedOverlayKind::Confirm(confirm) => {
@@ -196,7 +198,7 @@ pub(super) fn prepare_overlay<'a>(
         | Overlay::Input { .. }
         | Overlay::Palette { .. }
         | Overlay::Help { .. } => {
-            prepare_list_or_input_overlay(overlay, ctx, content_width, max_height, ascii)
+            prepare_list_or_input_overlay(app, overlay, ctx, content_width, max_height, ascii)
         }
 
         Overlay::Confirm { .. } | Overlay::Permission { .. } => {
@@ -217,6 +219,7 @@ pub(super) fn prepare_overlay<'a>(
 }
 
 fn prepare_list_or_input_overlay<'a>(
+    app: &App,
     overlay: &'a Overlay,
     ctx: RenderCtx<'_>,
     content_width: u16,
@@ -243,6 +246,7 @@ fn prepare_list_or_input_overlay<'a>(
                     items,
                     details,
                     filterable: *filterable,
+                    extra_hint: app.is_reverse_search_overlay().then_some("Tab scope"),
                 },
             )
         }

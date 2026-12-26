@@ -104,7 +104,7 @@ fn rewind_command_reports_notice_when_history_is_empty() {
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System(
-            "no user turns to rewind to".into()
+            "No user turns to rewind to.".into()
         ))
     );
 }

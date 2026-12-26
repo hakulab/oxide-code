@@ -7,6 +7,7 @@ use ox_core::plugin::PluginHint;
 use ox_sys::{fs as ox_fs, xdg};
 use serde::{Deserialize, Serialize};
 
+use crate::input::keymap::{CommandId, Keymap};
 use crate::style::config::{TuiHintsConfig, TuiTriggerConfig};
 
 pub const TUI_HINTS_FILENAME: &str = "tui-hints.json";
@@ -175,8 +176,18 @@ impl HintEngine {
     /// Populated with the built-in hint catalog using configured trigger prefixes.
     #[must_use]
     pub fn with_triggers(config: TuiHintsConfig, triggers: TuiTriggerConfig) -> Self {
+        Self::with_triggers_and_keymap(config, triggers, &Keymap::default())
+    }
+
+    /// Populated with the built-in hint catalog using configured trigger prefixes and keymap.
+    #[must_use]
+    pub fn with_triggers_and_keymap(
+        config: TuiHintsConfig,
+        triggers: TuiTriggerConfig,
+        keymap: &Keymap,
+    ) -> Self {
         let mut engine = Self::with_empty_catalog(config);
-        for spec in builtin_hints(triggers) {
+        for spec in builtin_hints(triggers, keymap) {
             engine.register(spec);
         }
         engine
@@ -209,7 +220,12 @@ impl HintEngine {
 
     /// Updates built-in hint wording to match the configured trigger prefixes.
     pub fn set_triggers(&mut self, triggers: TuiTriggerConfig) {
-        for updated in builtin_hints(triggers) {
+        self.set_triggers_and_keymap(triggers, &Keymap::default());
+    }
+
+    /// Updates built-in hint wording to match the configured trigger prefixes and keymap.
+    pub fn set_triggers_and_keymap(&mut self, triggers: TuiTriggerConfig, keymap: &Keymap) {
+        for updated in builtin_hints(triggers, keymap) {
             if let Some(existing) = self.catalog.iter_mut().find(|spec| spec.id == updated.id) {
                 existing.text.clone_from(&updated.text);
             }
@@ -468,13 +484,19 @@ impl HintEngine {
     }
 }
 
-fn builtin_hints(triggers: TuiTriggerConfig) -> Vec<HintSpec> {
+fn builtin_hints(triggers: TuiTriggerConfig, keymap: &Keymap) -> Vec<HintSpec> {
     let command_prefix = triggers.command;
     let shell_prefix = triggers.shell;
+    let expand_key = keymap
+        .compact_label(CommandId::ToggleExpand)
+        .unwrap_or_else(|| "Ctrl+O".to_owned());
+    let editor_key = keymap
+        .compact_label(CommandId::OpenEditor)
+        .unwrap_or_else(|| "Ctrl+G".to_owned());
     vec![
         HintSpec {
             id: HINT_ID_COLLAPSED_TOOLS.to_owned(),
-            text: "Press Ctrl+O to expand or collapse tool output".to_owned(),
+            text: format!("Press {expand_key} to expand or collapse tool output"),
             priority: 30,
             trigger: HintTrigger::OnCollapsedTools,
         },
@@ -486,8 +508,9 @@ fn builtin_hints(triggers: TuiTriggerConfig) -> Vec<HintSpec> {
         },
         HintSpec {
             id: HINT_ID_LONG_INPUT.to_owned(),
-            text: "Long pastes fold into inline tokens automatically, or press Ctrl+G for $EDITOR"
-                .to_owned(),
+            text: format!(
+                "Long pastes fold into inline tokens automatically, or press {editor_key} for $EDITOR"
+            ),
             priority: 20,
             trigger: HintTrigger::OnLongInput,
         },

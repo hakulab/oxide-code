@@ -1,3 +1,5 @@
+//! Background task strip planning and rendering below the composer.
+
 use std::ops::Range;
 
 use ratatui::Frame;
@@ -108,6 +110,12 @@ pub(super) fn render_background_task_strip(
         row_y += 1;
     }
 
+    let focus_cue = (!focused && !plan.show_bottom_row).then_some(if ascii {
+        "Down focus"
+    } else {
+        "↓ focus"
+    });
+
     for item_idx in plan.range.clone() {
         let selected = selected_idx == Some(item_idx);
         let prefix = list_item_prefix(selected, 2, ascii);
@@ -116,6 +124,9 @@ pub(super) fn render_background_task_strip(
         } else {
             ctx.theme.chrome.muted
         };
+        let row_focus_cue = (item_idx == plan.range.start)
+            .then_some(focus_cue)
+            .flatten();
         let (mut row_spans, hit_target) = match items[item_idx] {
             TaskStripItem::Task(record_idx) => {
                 let task = &tasks[record_idx];
@@ -128,12 +139,13 @@ pub(super) fn render_background_task_strip(
                     now,
                     row_width: width,
                     ellipsis_style,
+                    focus_cue: row_focus_cue,
                     ascii,
                 });
                 (spans, HitTarget::TaskChip(record_idx))
             }
             TaskStripItem::FinishedGroup { expanded, counts } => {
-                let spans = build_finished_group_spans(
+                let mut spans = build_finished_group_spans(
                     &prefix,
                     &config.glyphs,
                     expanded,
@@ -141,6 +153,9 @@ pub(super) fn render_background_task_strip(
                     ctx,
                     ascii,
                 );
+                if let Some(cue) = row_focus_cue {
+                    append_right_aligned_if_fits(&mut spans, cue, width, ctx.theme.chrome.muted);
+                }
                 (spans, HitTarget::TaskFinishedToggle)
             }
         };
@@ -162,6 +177,7 @@ pub(super) fn render_background_task_strip(
         lines.push(build_task_strip_footer_line(
             focused,
             selected_item,
+            tasks,
             hidden_below,
             ctx,
             width,
@@ -185,6 +201,7 @@ struct TaskRowView<'a> {
     now: std::time::Instant,
     row_width: usize,
     ellipsis_style: ratatui::style::Style,
+    focus_cue: Option<&'static str>,
     ascii: bool,
 }
 
@@ -280,19 +297,59 @@ fn build_task_row_spans(view: TaskRowView<'_>) -> Vec<Span<'static>> {
     }
 
     let Some(elapsed) = elapsed_text else {
+        if let Some(cue) = view.focus_cue {
+            append_right_aligned_if_fits(&mut spans, cue, row_width, muted);
+        }
         return spans;
     };
-    if spans.iter().map(Span::width).sum::<usize>() + reserved > row_width {
-        if row_width < prefix.width() + MIN_LEFT_COLS_WITH_ELAPSED + reserved {
-            return spans;
-        }
-        spans = truncate_spans_to_width(spans, row_width - reserved, ascii, view.ellipsis_style);
-    }
-    let gap = row_width - spans.iter().map(Span::width).sum::<usize>() - elapsed.width();
-    spans.push(Span::styled(" ".repeat(gap), muted));
-    spans.push(Span::styled(elapsed, muted));
+    append_elapsed_and_cue(&mut spans, elapsed, view);
 
     spans
+}
+
+fn append_right_aligned_if_fits(
+    spans: &mut Vec<Span<'static>>,
+    text: &str,
+    row_width: usize,
+    style: ratatui::style::Style,
+) {
+    let used_w: usize = spans.iter().map(Span::width).sum();
+    if used_w + ELAPSED_MIN_GAP + text.width() <= row_width {
+        let gap = row_width - used_w - text.width();
+        spans.push(Span::styled(" ".repeat(gap), style));
+        spans.push(Span::styled(text.to_owned(), style));
+    }
+}
+
+fn append_elapsed_and_cue(spans: &mut Vec<Span<'static>>, elapsed: String, view: TaskRowView<'_>) {
+    let muted = view.ctx.theme.chrome.muted;
+    let left_w: usize = spans.iter().map(Span::width).sum();
+    let right_text = if let Some(cue) = view.focus_cue {
+        let cue_sep = hint_separator(view.ascii);
+        let combined = format!("{elapsed}{cue_sep}{cue}");
+        if left_w + ELAPSED_MIN_GAP + combined.width() <= view.row_width {
+            combined
+        } else {
+            elapsed
+        }
+    } else {
+        elapsed
+    };
+    let right_reserved = ELAPSED_MIN_GAP + right_text.width();
+    if left_w + right_reserved > view.row_width {
+        if view.row_width < view.prefix.width() + MIN_LEFT_COLS_WITH_ELAPSED + right_reserved {
+            return;
+        }
+        *spans = truncate_spans_to_width(
+            std::mem::take(spans),
+            view.row_width - right_reserved,
+            view.ascii,
+            view.ellipsis_style,
+        );
+    }
+    let gap = view.row_width - spans.iter().map(Span::width).sum::<usize>() - right_text.width();
+    spans.push(Span::styled(" ".repeat(gap), muted));
+    spans.push(Span::styled(right_text, muted));
 }
 
 fn build_finished_group_spans(
@@ -339,6 +396,7 @@ fn build_finished_group_spans(
 fn build_task_strip_footer_line(
     focused: bool,
     selected_item: Option<TaskStripItem>,
+    tasks: &[BackgroundTaskRecord],
     hidden_below: usize,
     ctx: RenderCtx<'_>,
     width: usize,
@@ -357,39 +415,40 @@ fn build_task_strip_footer_line(
     let nav = nav_vertical_key(ascii);
     let select_hint = format!("{nav} select");
     let back_hint = DismissPolicy::EscOrQ.hint_label("back");
-    let group_items;
-    let task_items;
-    let items: &[HintItem<'_>] =
-        if let Some(TaskStripItem::FinishedGroup { expanded, .. }) = selected_item {
-            let enter_hint = if expanded {
-                "Enter collapse"
-            } else {
-                "Enter expand"
-            };
-            group_items = [
-                HintItem::new(&select_hint, 2),
-                HintItem::new(enter_hint, 0),
-                HintItem::new("x dismiss all", 3),
-                HintItem::new(&back_hint, 1),
-            ];
-            &group_items
+    let mut items = Vec::with_capacity(5);
+    if let Some(TaskStripItem::FinishedGroup { expanded, .. }) = selected_item {
+        let enter_hint = if expanded {
+            "Enter collapse"
         } else {
-            task_items = [
-                HintItem::new(&select_hint, 2),
-                HintItem::new("Enter open", 0),
-                HintItem::new("k cancel", 3),
-                HintItem::new("x dismiss", 4),
-                HintItem::new(&back_hint, 1),
-            ];
-            &task_items
+            "Enter expand"
         };
+        items.extend([
+            HintItem::new(&select_hint, 2),
+            HintItem::new(enter_hint, 0),
+            HintItem::new("x dismiss all", 3),
+            HintItem::new(&back_hint, 1),
+        ]);
+    } else {
+        let selected_task_active = match selected_item {
+            Some(TaskStripItem::Task(idx)) => tasks.get(idx).map(BackgroundTaskRecord::is_active),
+            _ => None,
+        };
+        items.push(HintItem::new(&select_hint, 2));
+        items.push(HintItem::new("Enter open", 0));
+        match selected_task_active {
+            Some(true) => items.push(HintItem::new("k cancel", 3)),
+            Some(false) => items.push(HintItem::new("x dismiss", 3)),
+            None => {}
+        }
+        items.push(HintItem::new(&back_hint, 1));
+    }
     if hidden_below > 0 {
         let prefix = format!("  {down_arrow} {hidden_below} more");
-        fit_hint_bar(Some((&prefix, muted)), items, muted, width, ascii)
+        fit_hint_bar(Some((&prefix, muted)), &items, muted, width, ascii)
     } else if width <= 2 {
         Line::default()
     } else {
-        let inner = fit_hint_bar(None, items, muted, width - 2, ascii);
+        let inner = fit_hint_bar(None, &items, muted, width - 2, ascii);
         let mut spans = Vec::with_capacity(inner.spans.len() + 1);
         spans.push(Span::styled("  ", muted));
         spans.extend(inner.spans);

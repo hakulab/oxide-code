@@ -573,11 +573,12 @@ impl App {
 
     pub(crate) fn queue_pending_compact(&mut self, focus: Option<String>) {
         let already_queued = self.pending_compact.is_some();
+        let prefix = self.command_prefix();
         self.pending_compact = Some(PendingCompact { focus });
         let message = if already_queued {
-            "Updated queued /compact for after the current turn."
+            format!("Updated queued {prefix}compact for after the current turn.")
         } else {
-            "Queued /compact for after the current turn."
+            format!("Queued {prefix}compact for after the current turn.")
         };
         self.upsert_notice(
             Notice::new(COMPACT_QUEUED_NOTICE_KEY, NoticeSeverity::Info, message)
@@ -725,7 +726,8 @@ impl App {
 
     pub(super) fn apply_tui_config(&mut self, tui_config: TuiConfig) {
         self.hint_engine.set_config(tui_config.hints);
-        self.hint_engine.set_triggers(tui_config.input.triggers);
+        self.hint_engine
+            .set_triggers_and_keymap(tui_config.input.triggers, &self.keymap);
         *self.tui_config = tui_config;
     }
 
@@ -746,6 +748,8 @@ impl App {
 
     #[must_use]
     pub fn with_keymap(mut self, keymap: Keymap) -> Self {
+        self.hint_engine
+            .set_triggers_and_keymap(self.tui_config.input.triggers, &keymap);
         self.keymap = keymap;
         self
     }

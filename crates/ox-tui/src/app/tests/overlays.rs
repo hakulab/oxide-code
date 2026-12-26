@@ -1903,7 +1903,7 @@ fn doctor_overlay_renders_report_expands_details_and_copies() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(
         app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg == "usage: /doctor"
+        Some(TranscriptEntry::System(msg)) if msg == "Usage: /doctor"
     ));
 
     type_text(&mut app, "/doctor");
@@ -2185,6 +2185,31 @@ fn help_overlay_filters_deterministically_and_dispatches_actions() {
     app.open_help_overlay(Some("open-editor"));
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Help { .. })));
+}
+
+#[test]
+fn palette_prefills_required_arg_commands_and_read_only_overlays_copy_with_y() {
+    let mut app = test_app();
+    app.open_palette();
+    type_text(&mut app, "/btw");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.input(), "/btw ");
+
+    app.open_overlay(Overlay::info("Details", "copyable body", false));
+    assert_eq!(
+        app.handle_key(key('y')),
+        Some(AppAction::CopyToClipboard("copyable body".into()))
+    );
+
+    let mut insp_app = test_app();
+    insp_app.mark_plugin_unavailable("alpha");
+    insp_app.open_plugin_status_overlay();
+    let copied = insp_app.handle_key(key('y'));
+    assert!(
+        matches!(copied, Some(AppAction::CopyToClipboard(ref text)) if text.contains("alpha")),
+        "pressing y in inspector must copy selected item, got: {copied:?}"
+    );
 }
 
 fn review_skill_registry() -> (TempDir, Arc<SkillRegistry>) {

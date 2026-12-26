@@ -447,9 +447,9 @@ fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Fr
     let esc_hint = if view.wide { "Esc main" } else { "Esc hide" };
     let items = [
         HintItem::new(&file_hint, 0),
-        HintItem::new("Tab scope", 1),
-        HintItem::new("r refresh", 3),
-        HintItem::new(esc_hint, 4),
+        HintItem::new("Tab scope", 3),
+        HintItem::new("r refresh", 4),
+        HintItem::new(esc_hint, 1),
         HintItem::new("q close", 2),
     ];
     let line = fit_hint_bar(

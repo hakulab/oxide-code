@@ -48,7 +48,7 @@ fn with_builtins_dispatches_overlay_and_session_commands() {
         (
             "/rewind --bad",
             Some(CommandEffect::system_message(
-                "unknown option for /rewind: --bad (usage: /rewind [--no-prefill])",
+                "Unknown option for /rewind: --bad (usage: /rewind [--no-prefill])",
             )),
         ),
         ("/quit", Some(CommandEffect::Quit)),
@@ -80,7 +80,7 @@ fn with_builtins_dispatches_conversation_and_error_commands() {
     let cases = [
         (
             "/btw",
-            Some(CommandEffect::system_message("usage: /btw <question>")),
+            Some(CommandEffect::system_message("Usage: /btw <question>")),
         ),
         (
             "/btw   why does this borrow fail?  ",
@@ -94,7 +94,7 @@ fn with_builtins_dispatches_conversation_and_error_commands() {
         (
             "/clear-screen nope",
             Some(CommandEffect::system_message(
-                "invalid turn count for /clear-screen: nope",
+                "Invalid turn count for /clear-screen: nope (usage: /clear-screen [turns])",
             )),
         ),
         ("/compact", Some(CommandEffect::Compact(None))),
@@ -106,11 +106,18 @@ fn with_builtins_dispatches_conversation_and_error_commands() {
         ),
         ("/recap", Some(CommandEffect::Recap)),
         ("/fork", Some(CommandEffect::Fork(None))),
-        ("/fork 1", Some(CommandEffect::Fork(Some(1)))),
+        ("/fork 1", Some(CommandEffect::Fork(Some(0)))),
+        ("/fork 2", Some(CommandEffect::Fork(Some(1)))),
+        (
+            "/fork 0",
+            Some(CommandEffect::system_message(
+                "Invalid turn number for /fork: 0 (expected a positive integer, usage: /fork [turn])",
+            )),
+        ),
         (
             "/fork nope",
             Some(CommandEffect::system_message(
-                "invalid turn index for /fork: nope",
+                "Invalid turn number for /fork: nope (expected a positive integer, usage: /fork [turn])",
             )),
         ),
         (
@@ -183,13 +190,13 @@ fn mouse_command_parses_toggle_on_off_case_insensitively_and_rejects_invalid_arg
         (
             "/mouse bogus",
             Some(CommandEffect::system_message(
-                "invalid arguments for /mouse: bogus (usage: /mouse [on | off | toggle])",
+                "Invalid arguments for /mouse: bogus (usage: /mouse [on | off | toggle])",
             )),
         ),
         (
             "/mouse on extra",
             Some(CommandEffect::system_message(
-                "invalid arguments for /mouse: on extra (usage: /mouse [on | off | toggle])",
+                "Invalid arguments for /mouse: on extra (usage: /mouse [on | off | toggle])",
             )),
         ),
     ];
@@ -381,6 +388,7 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
         session_id: None,
         cwd: None,
         now_secs: 0,
+        command_prefix: '/',
     };
 
     assert!(matches!(
@@ -397,7 +405,7 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
     );
     assert!(matches!(
         registry.dispatch("/copy code 0", '/', &ctx),
-        Some(CommandEffect::Local(LocalEffect::SystemMessage(msg))) if msg.contains("invalid code block index")
+        Some(CommandEffect::Local(LocalEffect::SystemMessage(msg))) if msg.contains("Invalid code block index")
     ));
     assert!(matches!(
         registry.dispatch("/copy invalid", '/', &ctx),
@@ -414,10 +422,11 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
         session_id: None,
         cwd: None,
         now_secs: 1_700_000_000,
+        command_prefix: '/',
     };
     assert_eq!(
         registry.dispatch("/export", '/', &empty_ctx),
-        Some(CommandEffect::system_message("Nothing to export yet"))
+        Some(CommandEffect::system_message("Nothing to export yet."))
     );
 
     let entries = vec![
@@ -430,6 +439,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
         session_id: Some("session-1234567890"),
         cwd: Some(Path::new("/work")),
         now_secs: 1_700_000_000,
+        command_prefix: '/',
     };
 
     let Some(CommandEffect::WriteFile { path, content }) = registry.dispatch("/export", '/', &ctx)
@@ -713,7 +723,7 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
     for invalid in ["/plugin status", "/plugin reload extra"] {
         assert_eq!(
             registry.dispatch_stateless(invalid),
-            Some(CommandEffect::system_message("usage: /plugin [reload]")),
+            Some(CommandEffect::system_message("Usage: /plugin [reload]")),
             "input: {invalid}"
         );
     }

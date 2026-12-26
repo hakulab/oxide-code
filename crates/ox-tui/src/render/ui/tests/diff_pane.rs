@@ -375,10 +375,11 @@ fn diff_pane_selected_stats_use_selected_style_and_footer_drops_trailing_hints()
         .split_once('│')
         .map_or(footer_row.as_str(), |(_, right)| right);
     assert!(
-        footer_pane.contains("Tab scope")
+        footer_pane.contains("Esc main")
+            && footer_pane.contains("q close")
             && !footer_pane.contains("...")
             && !footer_pane.contains("r refresh"),
-        "narrow diff footer should drop trailing hints cleanly without mid-word clipping, got: {footer_pane:?}"
+        "narrow diff footer should prioritize Esc main and q close without mid-word clipping, got: {footer_pane:?}"
     );
 }
 
@@ -497,8 +498,8 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
         .find(|line| line.contains("←/→ file"))
         .expect("wide diff footer");
     assert!(
-        wide_footer.contains("Tab scope") && wide_footer.contains("q close"),
-        "wide diff pane footer must show q close alongside core hints, got: {wide_footer:?}"
+        wide_footer.contains("Esc main") && wide_footer.contains("q close"),
+        "wide diff pane footer must show Esc main and q close at 34-col split, got: {wide_footer:?}"
     );
 
     let extra_wide = render_to_string(&app, 140, 20);
@@ -507,8 +508,10 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
         .find(|line| line.contains("←/→ file"))
         .expect("extra wide diff footer");
     assert!(
-        extra_wide_footer.contains("r refresh") && extra_wide_footer.contains("q close"),
-        "42+ col diff footer must fit r refresh and q close, got: {extra_wide_footer:?}"
+        extra_wide_footer.contains("Tab scope")
+            && extra_wide_footer.contains("Esc main")
+            && extra_wide_footer.contains("q close"),
+        "46-col diff footer must fit Tab scope, Esc main, and q close, got: {extra_wide_footer:?}"
     );
 
     let narrow = render_to_string(&app, 80, 20);
@@ -517,8 +520,11 @@ fn diff_pane_footer_shows_q_close_on_wide_and_narrow_panes() {
         .find(|line| line.contains("←/→ file"))
         .expect("narrow diff footer");
     assert!(
-        narrow_footer.contains("Tab scope") && narrow_footer.contains("q close"),
-        "narrow diff pane footer must show q close, got: {narrow_footer:?}"
+        narrow_footer.contains("Tab scope")
+            && narrow_footer.contains("r refresh")
+            && narrow_footer.contains("Esc hide")
+            && narrow_footer.contains("q close"),
+        "narrow fullscreen diff footer must show all hints, got: {narrow_footer:?}"
     );
 }
 

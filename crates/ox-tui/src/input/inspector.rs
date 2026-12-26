@@ -372,6 +372,19 @@ impl InspectorState {
             return Some(OverlayOutcome::InspectorAction(action.kind.clone()));
         }
 
+        if matches!(
+            (key.code, key.modifiers),
+            (KeyCode::Char('y'), KeyModifiers::NONE)
+        ) && self
+            .global_actions
+            .iter()
+            .any(|action| matches!(action.kind, InspectorActionKind::CopySelected))
+        {
+            return Some(OverlayOutcome::InspectorAction(
+                InspectorActionKind::CopySelected,
+            ));
+        }
+
         None
     }
 }

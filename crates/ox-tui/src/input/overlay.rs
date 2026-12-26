@@ -20,6 +20,8 @@ use crate::input::text_input::TextCursor;
 pub enum PaletteTarget {
     /// Canonical command name without the leading `/`.
     SlashCommand(String),
+    /// Text inserted into the composer without executing immediately.
+    Prefill(String),
     KeyAction(CommandId),
 }
 
@@ -1030,7 +1032,7 @@ fn handle_info_key(body: &str, scroll: &TopScrollState, key: KeyEvent) -> Option
         return None;
     }
     match (key.code, key.modifiers) {
-        (KeyCode::Char('c'), KeyModifiers::NONE) => {
+        (KeyCode::Char('c' | 'y'), KeyModifiers::NONE) => {
             (!body.is_empty()).then(|| OverlayOutcome::Copied(body.to_owned()))
         }
 

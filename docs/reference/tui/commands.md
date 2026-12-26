@@ -22,7 +22,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/doctor`                                | Run offline environment, configuration, and plugin diagnostics in a read-only inline inspector overlay (see [`ox doctor`][cli-doctor])                       |
 | `/effort [level]`                        | Select or set the session [reasoning effort][Models] level (clamped to the active model's supported levels)                                                  |
 | `/export [path]`                         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                           |
-| `/fork [turn]`                           | [Fork][Sessions] the active session, optionally up to a zero-based user turn index                                                                           |
+| `/fork [turn]`                           | [Fork][Sessions] the active session, optionally up to a 1-based user turn number                                                                             |
 | `/help [query]`                          | Open the searchable inline help overlay covering slash commands, skills, and keybindings (optionally prefilled with `query`)                                 |
 | `/history [clear [--all]]`               | Open reverse history search (`Tab` toggles current project / all projects), or clear history for the current project or all projects                         |
 | `/mode [auto \| plan \| manual \| yolo]` | Switch [session mode][Permissions] directly or open the interactive mode selector with Auto-mode classifier status (use `/doctor` for hooks and guard rules) |

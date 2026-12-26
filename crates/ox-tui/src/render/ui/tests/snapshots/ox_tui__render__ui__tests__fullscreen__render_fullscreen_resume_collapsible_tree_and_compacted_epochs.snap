@@ -16,7 +16,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
                                                   │ active reply
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
+↑/↓ · Tab scope · S-Tab filter · Enter resume · Ctrl+R rename · Ctrl+D delete · Ctrl+A archive · Esc close
 
 === expanded ===
 ⌕  Search sessions by title, id, model, or path...                              Current Folder   Active  (2/2)
@@ -32,7 +32,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
+↑/↓ · Tab scope · S-Tab filter · Enter resume · Ctrl+R rename · Ctrl+D delete · Ctrl+A archive · Esc close
 
 === epoch_selected ===
 ⌕  Search sessions by title, id, model, or path...                              Current Folder   Active  (2/2)
@@ -48,4 +48,4 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Shift+Tab archived · Enter/Ctrl+F fork · Esc close
+↑/↓ · ←/→ fold · Tab scope · S-Tab filter · Enter/Ctrl+F fork · Esc close

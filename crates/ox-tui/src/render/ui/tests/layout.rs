@@ -986,8 +986,8 @@ fn task_strip_three_tier_contrast_right_aligned_elapsed_and_narrow_degradation()
         );
         let row_line = screen.lines().nth(usize::from(row)).expect("task row");
         assert!(
-            row_line.ends_with("  0s"),
-            "theme {theme_name}: elapsed should be right-aligned with >= 2-space gap: {row_line:?}"
+            row_line.ends_with("  0s · ↓ focus"),
+            "theme {theme_name}: elapsed and focus cue should be right-aligned with >= 2-space gap: {row_line:?}"
         );
 
         let narrow_20 = render_to_string(&app, 20, 12);
@@ -1034,9 +1034,8 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
         "expected selected first row in:\n{focused_top}"
     );
     assert!(
-        focused_top
-            .contains("  ↓ 2 more · ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
-        "expected focused task strip footer hints:\n{focused_top}"
+        focused_top.contains("  ↓ 2 more · ↑/↓ select · Enter open · k cancel · Esc/q back"),
+        "expected focused active task strip footer hints without x dismiss:\n{focused_top}"
     );
 
     app.handle_key(key(KeyCode::Down));
@@ -1076,8 +1075,8 @@ fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
     );
     assert!(!focused_bottom.contains("  ↓ "), "{focused_bottom}");
     assert!(
-        focused_bottom.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc/q back"),
-        "expected focused task strip footer hints:\n{focused_bottom}"
+        focused_bottom.contains("  ↑/↓ select · Enter open · k cancel · Esc/q back"),
+        "expected focused active task strip footer hints without x dismiss:\n{focused_bottom}"
     );
 }
 
@@ -1108,7 +1107,7 @@ fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals(
     assert!(focused.contains("  ^ 1 more"), "{focused}");
     assert!(focused.contains("> "), "{focused}");
     assert!(
-        focused.contains("Up/Down select | Enter open | k cancel | x dismiss | Esc/q back"),
+        focused.contains("Up/Down select | Enter open | k cancel | Esc/q back"),
         "{focused}"
     );
 

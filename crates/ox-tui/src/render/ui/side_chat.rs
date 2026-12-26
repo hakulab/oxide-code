@@ -172,9 +172,7 @@ fn render_side_header(
     let remaining = width.saturating_sub(prefix_w);
     let hint = |command, action| {
         app.keymap()
-            .chords_for(command)
-            .into_iter()
-            .next()
+            .compact_label(command)
             .map(|key| format!("{key} {action}"))
     };
     let separator = hint_separator(ascii);

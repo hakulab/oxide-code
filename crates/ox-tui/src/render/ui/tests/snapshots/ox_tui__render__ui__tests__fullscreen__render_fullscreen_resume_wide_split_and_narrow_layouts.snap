@@ -18,7 +18,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
+↑/↓ · Tab scope · S-Tab filter · Enter resume · Ctrl+R rename · Ctrl+D delete · Ctrl+A archive · Esc close
 
 === narrow_list ===
 ⌕  Search...                                      Current Folder   Active  (1/1)
@@ -36,7 +36,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
 
 
 ────────────────────────────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+E preview · Esc close
+↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close
 
 === narrow_preview ===
 ⌕  Search...                                      Current Folder   Active  (1/1)
@@ -54,4 +54,4 @@ preview reply
 
 
 ────────────────────────────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+E preview · Esc close
+↑/↓ · Tab scope · Enter resume · Ctrl+E preview · Ctrl+A archive · Esc close

@@ -798,6 +798,49 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
     );
 }
 
+#[test]
+fn empty_select_and_palette_omit_enter_hint_and_prefill_shows_enter_prefill() {
+    let app = App::new(TEST_MODEL);
+    let theme = Theme::default();
+    let ctx = RenderCtx {
+        width: 60,
+        theme: &theme,
+        expanded: false,
+    };
+
+    let empty_select = Overlay::select("Pick", Vec::new());
+    let select_h = overlay_height(&app, &empty_select, ctx, 12, false);
+    let select_text = draw_overlay_text(&app, &empty_select, ctx, 60, select_h);
+    assert!(
+        !select_text.contains("Enter confirm"),
+        "empty Select overlay must omit Enter confirm:\n{select_text}"
+    );
+
+    let empty_palette = Overlay::palette("Command Palette", Vec::new());
+    let palette_h = overlay_height(&app, &empty_palette, ctx, 12, false);
+    let palette_text = draw_overlay_text(&app, &empty_palette, ctx, 60, palette_h);
+    assert!(
+        !palette_text.contains("Enter "),
+        "empty Palette overlay must omit Enter hint:\n{palette_text}"
+    );
+
+    let prefill_palette = Overlay::palette(
+        "Command Palette",
+        vec![PaletteEntry {
+            name: "/btw".into(),
+            description: "Ask side question".into(),
+            shortcut: None,
+            target: PaletteTarget::Prefill("/btw ".into()),
+        }],
+    );
+    let prefill_h = overlay_height(&app, &prefill_palette, ctx, 12, false);
+    let prefill_text = draw_overlay_text(&app, &prefill_palette, ctx, 60, prefill_h);
+    assert!(
+        prefill_text.contains("Enter prefill"),
+        "prefill Palette entry must show Enter prefill:\n{prefill_text}"
+    );
+}
+
 fn overlay_height(
     app: &App,
     overlay: &Overlay,

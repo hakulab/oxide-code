@@ -49,7 +49,7 @@ fn register_transcript_builtins(registry: &mut CommandRegistry) {
         "Redraw screen and hide earlier turns (keeps history)",
         Some("[turns]"),
         CommandExecution::Immediate,
-        |args, _| handle_clear_screen_command(args),
+        handle_clear_screen_command,
     );
     register_builtin_meta(registry, BUILTIN_COMPACT, |args, _| {
         handle_compact_command(args)
@@ -116,10 +116,10 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
         "fork",
-        "Fork the active session (optionally up to a user turn index)",
+        "Fork the active session (optionally up to a 1-based user turn)",
         Some("[turn]"),
         CommandExecution::Queued,
-        |args, _| handle_fork_command(args),
+        handle_fork_command,
     );
     register_builtin_meta_with_description(
         registry,
@@ -147,7 +147,7 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "Rewind conversation to an earlier user turn",
         Some("[--no-prefill]"),
         CommandExecution::Queued,
-        |args, _| handle_rewind_command(args),
+        handle_rewind_command,
     );
     register_spec(
         registry,
@@ -271,21 +271,25 @@ fn register_spec<F>(
     );
 }
 
-fn handle_btw_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+fn handle_btw_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     if args.is_empty() {
-        CommandEffect::system_message("usage: /btw <question>")
+        CommandEffect::system_message(format!("Usage: {prefix}btw <question>"))
     } else {
         CommandEffect::AskSideQuestion(args.to_owned())
     }
 }
 
-fn handle_clear_screen_command(args: &str) -> CommandEffect {
+fn handle_clear_screen_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     if args.is_empty() {
         CommandEffect::ClearScreen(None)
     } else if let Ok(keep) = args.parse::<usize>() {
         CommandEffect::ClearScreen(Some(keep))
     } else {
-        CommandEffect::system_message(format!("invalid turn count for /clear-screen: {args}"))
+        CommandEffect::system_message(format!(
+            "Invalid turn count for {prefix}clear-screen: {args} (usage: {prefix}clear-screen [turns])"
+        ))
     }
 }
 
@@ -295,11 +299,12 @@ fn handle_compact_command(args: &str) -> CommandEffect {
 }
 
 fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     let mut parts = args.split_whitespace();
     match (parts.next(), parts.next(), parts.next()) {
         (None, _, _) => match last_assistant_message(ctx.entries) {
             Some(text) => CommandEffect::CopyToClipboard(text.to_owned()),
-            None => CommandEffect::system_message("Nothing to copy yet"),
+            None => CommandEffect::system_message("Nothing to copy yet."),
         },
 
         (Some("code"), None, _) => resolve_copy_code_block(ctx.entries, None),
@@ -307,26 +312,26 @@ fn handle_copy_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
         (Some("code"), Some(num), None) => match num.parse::<usize>() {
             Ok(index) if index >= 1 => resolve_copy_code_block(ctx.entries, Some(index)),
             _ => CommandEffect::system_message(format!(
-                "invalid code block index for /copy code: {num} (expected a positive integer)"
+                "Invalid code block index for {prefix}copy code: {num} (expected a positive integer, usage: {prefix}copy [code [n]])"
             )),
         },
 
         _ => CommandEffect::system_message(format!(
-            "invalid arguments for /copy: {args} (usage: /copy [code [n]])"
+            "Invalid arguments for {prefix}copy: {args} (usage: {prefix}copy [code [n]])"
         )),
     }
 }
 
 fn resolve_copy_code_block(entries: &[TranscriptEntry], index: Option<usize>) -> CommandEffect {
     let Some(blocks) = latest_assistant_code_blocks(entries) else {
-        return CommandEffect::system_message("No code blocks found");
+        return CommandEffect::system_message("No code blocks found.");
     };
 
     if let Some(one_based) = index {
         return match one_based.checked_sub(1).and_then(|idx| blocks.get(idx)) {
             Some(block) => CommandEffect::CopyToClipboard(block.code.clone()),
             None => CommandEffect::system_message(format!(
-                "Code block #{one_based} not found (available: 1..={})",
+                "Code block #{one_based} not found (available: 1..={}).",
                 blocks.len()
             )),
         };
@@ -339,22 +344,24 @@ fn resolve_copy_code_block(entries: &[TranscriptEntry], index: Option<usize>) ->
     CommandEffect::Local(LocalEffect::OpenCodeBlockPicker(blocks))
 }
 
-fn handle_diff_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+fn handle_diff_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     match args.trim() {
         "" => CommandEffect::DiffPane(DiffPaneCmd::Toggle),
         "close" => CommandEffect::DiffPane(DiffPaneCmd::Close),
         "refresh" => CommandEffect::DiffPane(DiffPaneCmd::Refresh),
         other => CommandEffect::system_message(format!(
-            "invalid arguments for /diff: {other} (usage: /diff [close | refresh])"
+            "Invalid arguments for {prefix}diff: {other} (usage: {prefix}diff [close | refresh])"
         )),
     }
 }
 
-fn handle_doctor_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+fn handle_doctor_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
     if args.trim().is_empty() {
         CommandEffect::OpenDoctor
     } else {
-        CommandEffect::system_message(BUILTIN_DOCTOR.usage_error())
+        let prefix = ctx.command_prefix;
+        CommandEffect::system_message(format!("Usage: {prefix}doctor"))
     }
 }
 
@@ -374,7 +381,7 @@ fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
         session_id: ctx.session_id,
     };
     let Some(content) = format_transcript_markdown(ctx.entries, &meta) else {
-        return CommandEffect::system_message("Nothing to export yet");
+        return CommandEffect::system_message("Nothing to export yet.");
     };
 
     let raw_path = if args.is_empty() {
@@ -394,23 +401,29 @@ fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect 
     CommandEffect::WriteFile { path, content }
 }
 
-fn handle_fork_command(args: &str) -> CommandEffect {
+fn handle_fork_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     if args.is_empty() {
         CommandEffect::Fork(None)
-    } else if let Ok(turn) = args.parse::<usize>() {
-        CommandEffect::Fork(Some(turn))
+    } else if let Ok(turn) = args.parse::<usize>()
+        && turn >= 1
+    {
+        CommandEffect::Fork(Some(turn - 1))
     } else {
-        CommandEffect::system_message(format!("invalid turn index for /fork: {args}"))
+        CommandEffect::system_message(format!(
+            "Invalid turn number for {prefix}fork: {args} (expected a positive integer, usage: {prefix}fork [turn])"
+        ))
     }
 }
 
-fn handle_history_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+fn handle_history_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     let tokens: Vec<&str> = args.split_whitespace().collect();
     match tokens.as_slice() {
         [] => CommandEffect::Local(LocalEffect::History(HistoryCmd::Search)),
         ["clear"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearProject)),
         ["clear", "--all"] => CommandEffect::Local(LocalEffect::History(HistoryCmd::ClearAll)),
-        _ => CommandEffect::system_message("usage: /history [clear [--all]]"),
+        _ => CommandEffect::system_message(format!("Usage: {prefix}history [clear [--all]]")),
     }
 }
 
@@ -430,24 +443,26 @@ fn handle_model_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect 
     CommandEffect::Model(target)
 }
 
-fn handle_mouse_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+fn handle_mouse_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     let trimmed = args.trim();
     match trimmed.to_ascii_lowercase().as_str() {
         "" | "toggle" => CommandEffect::MouseCapture(MouseCaptureCmd::Toggle),
         "on" => CommandEffect::MouseCapture(MouseCaptureCmd::Enable),
         "off" => CommandEffect::MouseCapture(MouseCaptureCmd::Disable),
         _ => CommandEffect::system_message(format!(
-            "invalid arguments for /mouse: {trimmed} (usage: /mouse [on | off | toggle])"
+            "Invalid arguments for {prefix}mouse: {trimmed} (usage: {prefix}mouse [on | off | toggle])"
         )),
     }
 }
 
-fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+fn handle_plugin_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     let mut parts = args.split_whitespace();
     match (parts.next(), parts.next()) {
         (None, _) => CommandEffect::Plugin(PluginCmd::Status),
         (Some("reload"), None) => CommandEffect::Plugin(PluginCmd::Reload),
-        _ => CommandEffect::system_message("usage: /plugin [reload]"),
+        _ => CommandEffect::system_message(format!("Usage: {prefix}plugin [reload]")),
     }
 }
 
@@ -456,12 +471,13 @@ fn handle_resume_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect
     CommandEffect::OpenResume(id)
 }
 
-fn handle_rewind_command(args: &str) -> CommandEffect {
+fn handle_rewind_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
+    let prefix = ctx.command_prefix;
     match args {
         "" => CommandEffect::Local(LocalEffect::OpenRewind { prefill: true }),
         "--no-prefill" => CommandEffect::Local(LocalEffect::OpenRewind { prefill: false }),
         other => CommandEffect::system_message(format!(
-            "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
+            "Unknown option for {prefix}rewind: {other} (usage: {prefix}rewind [--no-prefill])"
         )),
     }
 }

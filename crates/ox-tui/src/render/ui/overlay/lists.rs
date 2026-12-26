@@ -11,7 +11,7 @@ use super::{
     OVERLAY_HORIZONTAL_CHROME, OverlayChrome, apply_overlay_footer, format_overlay_title,
     list_position_indicator, overlay_block, overlay_block_padded,
 };
-use crate::input::overlay::{HelpAction, HelpEntry, PaletteEntry};
+use crate::input::overlay::{HelpAction, HelpEntry, PaletteEntry, PaletteTarget};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::ui::hint_bar::{join_hints, nav_vertical_key};
 use crate::render::ui::primitives::{
@@ -78,6 +78,7 @@ pub(super) struct ListView<'a, T> {
 
 pub(super) fn render_select_overlay(
     view: ListView<'_, &str>,
+    extra_hint: Option<&str>,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
     frame: &mut Frame,
@@ -86,11 +87,18 @@ pub(super) fn render_select_overlay(
 ) {
     let cancel_hint = chrome.dismiss.hint_label("cancel");
     let nav_hint = format!("{} select", nav_vertical_key(chrome.ascii));
-    let hint = if view.items.len() > 1 {
-        join_hints(&[&nav_hint, "Enter confirm", &cancel_hint], chrome.ascii)
-    } else {
-        join_hints(&["Enter confirm", &cancel_hint], chrome.ascii)
-    };
+    let mut parts: Vec<&str> = Vec::with_capacity(4);
+    if view.items.len() > 1 {
+        parts.push(&nav_hint);
+    }
+    if !view.items.is_empty() {
+        parts.push("Enter confirm");
+    }
+    if let Some(extra) = extra_hint {
+        parts.push(extra);
+    }
+    parts.push(&cancel_hint);
+    let hint = join_hints(&parts, chrome.ascii);
     let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let details: Vec<Line<'static>> = view
         .details
@@ -194,11 +202,23 @@ pub(super) fn render_palette_overlay(
 ) {
     let cancel_hint = chrome.dismiss.hint_label("cancel");
     let nav_hint = format!("{} select", nav_vertical_key(chrome.ascii));
-    let hint = if view.items.len() > 1 {
-        join_hints(&[&nav_hint, "Enter run", &cancel_hint], chrome.ascii)
-    } else {
-        join_hints(&["Enter run", &cancel_hint], chrome.ascii)
-    };
+    let selected_entry = view
+        .items
+        .get(view.selected.min(view.items.len().saturating_sub(1)))
+        .copied();
+    let enter_hint = selected_entry.map(|entry| match &entry.target {
+        PaletteTarget::Prefill(_) => "Enter prefill",
+        PaletteTarget::SlashCommand(_) | PaletteTarget::KeyAction(_) => "Enter run",
+    });
+    let mut parts: Vec<&str> = Vec::with_capacity(3);
+    if view.items.len() > 1 {
+        parts.push(&nav_hint);
+    }
+    if let Some(enter) = enter_hint {
+        parts.push(enter);
+    }
+    parts.push(&cancel_hint);
+    let hint = join_hints(&parts, chrome.ascii);
     render_searchable_list_overlay(
         &SearchableListSpec {
             title: view.title,

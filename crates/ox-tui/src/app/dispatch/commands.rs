@@ -43,6 +43,7 @@ impl App {
             session_id: self.session.session_id.as_deref(),
             cwd: self.session.cwd.as_deref().map(Path::new),
             now_secs,
+            command_prefix: self.command_prefix(),
         }
     }
 

@@ -42,6 +42,7 @@ pub use style::theme::{Theme, default_themes_dir};
 pub mod preview_support {
     pub use crate::diff::{DiffFile, DiffFileStatus, DiffScope, DiffSnapshot};
     pub use crate::hints::HintContext;
+    pub use crate::input::keymap::CommandId;
     pub use crate::input::overlay::Overlay;
     pub use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
     pub use crate::notices::{Notice, NoticeAction, NoticeSeverity};

@@ -287,6 +287,19 @@ fn side_chat_header_shows_bound_shortcuts_for_the_current_focus() {
     let unbound = render_to_string(&app, 150, 24);
     assert!(unbound.contains("Alt+S switch · Esc main"));
     assert!(!unbound.contains("Ctrl+C hide"));
+
+    app.keymap_mut().unbind_command(CommandId::ToggleSideChat);
+    app.keymap_mut().bind(
+        "ctrl+x ctrl+s"
+            .parse::<crate::input::keymap::KeySequence>()
+            .expect("valid chord sequence"),
+        CommandId::ToggleSideChat,
+    );
+    let chord_header = render_to_string(&app, 150, 24);
+    assert!(
+        chord_header.contains("Ctrl+X Ctrl+S switch · Esc main"),
+        "side chat header must render multi-chord bindings via compact_label:\n{chord_header}"
+    );
 }
 
 #[test]
