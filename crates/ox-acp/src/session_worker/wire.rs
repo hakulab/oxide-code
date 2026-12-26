@@ -354,7 +354,11 @@ impl SessionWorker {
         self.write_warning_notice(&message, &message).await
     }
 
-    async fn write_compacting(&mut self, attempt: u32, max_attempts: u32) -> WriteStatus {
+    pub(super) async fn write_compacting(
+        &mut self,
+        attempt: u32,
+        max_attempts: u32,
+    ) -> WriteStatus {
         if self.client_session_caps.compaction {
             self.send_session_update(json!({
                 "sessionUpdate": "compaction_update",

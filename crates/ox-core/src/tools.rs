@@ -266,6 +266,20 @@ impl ToolRegistry {
         }
     }
 
+    /// Returns a read-only view of this registry containing only tools whose live
+    /// [`ToolSpec::read_only`] is `true`, enforcing `read_only_only` on subsequent lookups.
+    #[must_use]
+    pub fn filtered_read_only(&self) -> Self {
+        let mut filtered = Self::new_read_only();
+        filtered.include_subagent_only = self.include_subagent_only;
+        for tool in self.tools.values() {
+            if tool.spec().read_only {
+                filtered.register(Arc::clone(tool));
+            }
+        }
+        filtered
+    }
+
     /// Controls whether tools marked [`ToolSpec::subagent_only`] are visible in this registry.
     #[must_use]
     pub const fn with_subagent_only(mut self, include: bool) -> Self {

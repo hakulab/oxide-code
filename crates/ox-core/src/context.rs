@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use ox_protocol::plugin::{ContextUsageDelta, ReconciledSessionContext};
+use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
 use crate::client::Usage;
@@ -20,7 +21,8 @@ pub use ox_protocol::plugin::SessionContextSnapshot;
 
 /// Pre-turn static context metadata derived from an [`Agent`]'s prompt, tools, and compaction
 /// configuration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentContextMetadata {
     pub prompt_breakdown: PromptTokenBreakdown,
     pub tool_schema_tokens: u64,

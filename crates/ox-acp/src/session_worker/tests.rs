@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use futures_util::stream;
 use indoc::indoc;
 use ox_core::agent::{
-    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, PermissionHandler as _,
-    PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
+    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, DetachHandle,
+    PermissionHandler as _, PermissionRequest, SteeringMessage, SteeringMode, steering_channel,
 };
 use ox_core::client::{StopReason, Usage};
 use ox_core::commands::HeadlessCommandCatalog;
@@ -125,6 +125,7 @@ fn make_worker(
             notices: false,
             team: false,
         },
+        read_only: false,
         on_exit: None,
     };
     (
@@ -472,6 +473,7 @@ async fn drive_prompt_stream_denies_only_own_pending_permissions_on_stream_termi
                 agent_stream,
                 CancellationToken::new(),
                 steering_tx,
+                DetachHandle::new(),
             )
             .await;
 
@@ -520,7 +522,7 @@ async fn handle_in_flight_command_steer_rejects_unavailable_prompt() {
             tx
         });
         let control = worker
-            .handle_in_flight_command(cmd, None, closed_tx.as_ref())
+            .handle_in_flight_command(cmd, None, closed_tx.as_ref(), None)
             .await;
 
         assert!(control.is_none(), "case `{label}`");
@@ -623,6 +625,7 @@ async fn finish_compact_reports_retention_window_on_nothing_to_compact() {
             Some(json!(7)),
             &writer,
             Some(Err(CompactionError::NothingToCompact)),
+            true,
         )
         .await;
 
@@ -953,6 +956,7 @@ async fn in_flight_doctor_and_plugin_commands_do_not_block_active_prompt_stream(
                 agent_stream,
                 cancel_for_drive,
                 steering_tx,
+                DetachHandle::new(),
             )
             .await
     });
@@ -1124,6 +1128,7 @@ async fn cancel_request_cancels_targeted_in_flight_doctor_and_plugin_tasks() {
                 agent_stream,
                 CancellationToken::new(),
                 steering_tx,
+                DetachHandle::new(),
             )
             .await
     });
@@ -1474,6 +1479,7 @@ async fn prompt_completion_preserves_pending_permission_for_spawned_plugin_comma
                 agent_stream,
                 CancellationToken::new(),
                 steering_tx,
+                DetachHandle::new(),
             )
             .await;
         (worker, outcome)
@@ -1731,7 +1737,7 @@ async fn in_flight_plugin_command_with_manifest_dispatches_refresh_on_worker_loo
     );
     assert!(
         worker
-            .handle_in_flight_command(next_cmd, None, None)
+            .handle_in_flight_command(next_cmd, None, None, None)
             .await
             .is_none()
     );
@@ -2074,6 +2080,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
                 agent_stream_1,
                 CancellationToken::new(),
                 steering_tx_1,
+                DetachHandle::new(),
             )
             .await;
         (worker, outcome)
@@ -2130,6 +2137,7 @@ async fn write_usage_update_accumulates_cost_per_turn_across_model_switch() {
             agent_stream_2,
             CancellationToken::new(),
             steering_tx_2,
+            DetachHandle::new(),
         )
         .await;
 
@@ -2178,6 +2186,7 @@ async fn prompt_rejected_returns_error_and_skips_persistence_on_normal_and_cance
             agent_stream,
             CancellationToken::new(),
             steering_tx,
+            DetachHandle::new(),
         )
         .await;
     assert!(matches!(

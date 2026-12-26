@@ -60,7 +60,8 @@ pub struct PromptOverridesResult {
 }
 
 /// Per-source estimated token breakdown of a rendered [`SystemPromptBuilder`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PromptTokenBreakdown {
     /// Estimated tokens from instructions (`AGENTS.md`, base system prompt, and other general
     /// sections).
