@@ -48,15 +48,11 @@ struct PromptInputStyles {
 
 impl PromptInputStyles {
     fn from_theme(ctx: RenderCtx<'_>, prompt: Style) -> Self {
-        let mut attachment_token = ctx.theme.message.user_prefix;
-        if let Some(bg) = ctx.theme.markdown.inline_code.bg {
-            attachment_token = attachment_token.bg(bg);
-        }
         Self {
             prompt,
             body: ctx.theme.message.user_body,
             placeholder: ctx.theme.chrome.muted,
-            attachment_token,
+            attachment_token: ctx.theme.attachment_chip_style(),
         }
     }
 }

@@ -3,7 +3,7 @@
 use ox_core::attachments::{AttachmentLoadError, attachment_from_bytes};
 use ox_core::message::ContentBlock;
 
-use crate::style::config::{AttachmentKind, TuiGlyphsConfig};
+use crate::style::config::{TuiGlyphsConfig, format_attachment_chip};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InlineTokenSpan {
@@ -32,29 +32,13 @@ impl AttachmentStore {
     pub(crate) fn insert(&mut self, block: ContentBlock, glyphs: &TuiGlyphsConfig) -> String {
         self.next_id += 1;
         let id = self.next_id;
-        let (icon, kind_label, sanitized_name) = match &block {
+        let placeholder = match &block {
             ContentBlock::Attachment {
                 media_type,
                 filename,
                 ..
-            } => (
-                glyphs.attachment_icon(media_type),
-                AttachmentKind::from_media_type(media_type).label(),
-                filename
-                    .as_deref()
-                    .and_then(crate::sanitize_single_line_text),
-            ),
-            _ => (glyphs.attachment.trim(), "File", None),
-        };
-
-        let prefix = if icon.is_empty() {
-            format!("{kind_label} #{id}")
-        } else {
-            format!("{icon} {kind_label} #{id}")
-        };
-        let placeholder = match sanitized_name {
-            Some(name) => format!("[{prefix}: {name}]"),
-            None => format!("[{prefix}]"),
+            } => format_attachment_chip(media_type, filename.as_deref(), Some(id), Some(glyphs)),
+            _ => format_attachment_chip("", None, Some(id), Some(glyphs)),
         };
 
         self.entries.push(AttachmentEntry {

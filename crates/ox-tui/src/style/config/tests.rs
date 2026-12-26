@@ -4,8 +4,8 @@ use indoc::{formatdoc, indoc};
 
 use super::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TaskStripSegment, TuiConfig,
-    builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
-    load_tui_preset_from_toml, resolve_tui_config,
+    builtin_tui_preset_names, format_attachment_chip, load_builtin_tui_preset,
+    load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
 };
 
 #[test]
@@ -498,6 +498,76 @@ fn show_welcome_defaults_overrides_and_serializes_before_tables() {
     let disabled: toml::Table = toml::from_str("show_welcome = false\n").expect("parse override");
     let resolved = resolve_tui_config(None, None, &disabled).expect("resolve show_welcome = false");
     assert!(!resolved.show_welcome);
+}
+
+#[test]
+fn format_attachment_chip_covers_presets_indices_mime_types_and_sanitization() {
+    let default_glyphs = TuiConfig::default().glyphs;
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_glyphs = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
+        .expect("resolve ascii")
+        .glyphs;
+    let nerd_preset = load_builtin_tui_preset("nerd").expect("nerd preset");
+    let nerd_glyphs = resolve_tui_config(None, Some(&nerd_preset), &toml::Table::new())
+        .expect("resolve nerd")
+        .glyphs;
+
+    assert_eq!(
+        format_attachment_chip("image/png", Some("shot.png"), None, Some(&default_glyphs)),
+        "[◫ Image: shot.png]"
+    );
+    assert_eq!(
+        format_attachment_chip(
+            "image/png",
+            Some("shot.png"),
+            Some(2),
+            Some(&default_glyphs)
+        ),
+        "[◫ Image #2: shot.png]"
+    );
+    assert_eq!(
+        format_attachment_chip("image/png", Some("shot.png"), None, Some(&nerd_glyphs)),
+        "[\u{f03e} Image: shot.png]"
+    );
+    assert_eq!(
+        format_attachment_chip(
+            "application/pdf",
+            Some("spec.pdf"),
+            Some(1),
+            Some(&nerd_glyphs)
+        ),
+        "[\u{f1c1} PDF #1: spec.pdf]"
+    );
+    assert_eq!(
+        format_attachment_chip("image/png", Some("shot.png"), None, Some(&ascii_glyphs)),
+        "[Image: shot.png]"
+    );
+    assert_eq!(
+        format_attachment_chip("image/png", Some("shot.png"), Some(1), None),
+        "[Image #1: shot.png]"
+    );
+    assert_eq!(
+        format_attachment_chip(
+            "application/x-custom",
+            Some("blob.dat"),
+            None,
+            Some(&ascii_glyphs)
+        ),
+        "[File: blob.dat]"
+    );
+    assert_eq!(
+        format_attachment_chip(
+            "audio/mpeg",
+            Some(concat!("\x1b[31m", "clip\n\t1.mp3\x1b[0m")),
+            None,
+            Some(&ascii_glyphs),
+        ),
+        "[Audio: clip 1.mp3]"
+    );
+    assert_eq!(
+        format_attachment_chip("video/mp4", Some("  \x1b[32m\n\t "), None, None),
+        "[Video]"
+    );
 }
 
 fn write_base_preset(dir: &Path) -> PathBuf {
