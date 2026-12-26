@@ -7,7 +7,7 @@
 [![CI](https://github.com/hakulab/oxide-code/actions/workflows/ci.yml/badge.svg)][ci]
 [![Coverage](https://codecov.io/gh/hakulab/oxide-code/graph/badge.svg)][codecov]
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)][license]
-![WakaTime coding time for oxide-code](https://wakatime.com/badge/user/f4a35a1f-0e29-4093-a647-e66aad164737/project/12cf90d4-91c9-44ab-b8a9-57954dba9812.svg)
+![WakaTime coding time for oxide-code](https://wakapi.hakula.xyz/api/badge/Hakula/interval:any/project:oxide-code?label=wakatime)
 
 Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent harness (`ox`) with direct control over models, gateways, configuration, and extensions.
 
