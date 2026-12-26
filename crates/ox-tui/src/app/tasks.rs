@@ -17,6 +17,7 @@ use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls,
     non_empty_user_message_to_transcript_entry,
 };
+use super::session_view::active_session_mut_in;
 use super::{
     App, AppAction, ExpandState, FocusTarget, FullscreenMode, LocalNotice, NormalFocus,
     ScrollState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TrackedEntries,
@@ -971,7 +972,9 @@ impl App {
 
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
         if let TeamEvent::TurnCost { cost_micros, .. } = &event {
-            self.usage.add_cost_micros(*cost_micros);
+            self.active_session_mut()
+                .usage
+                .add_cost_micros(*cost_micros);
         }
         let replaced = self.tasks.apply_team_event_at(event, now);
         if self.tasks.records().is_empty() {
@@ -1004,9 +1007,9 @@ impl App {
         _ = self.tasks.select_record(index);
         self.unfocus_task_strip();
         self.clear_task_preview_caches();
+        let expanded = self.active_session().transcript.expand.default_expanded() || !is_subagent;
         self.set_fullscreen(FullscreenMode::TaskPreview(TaskPreviewState::new(
-            id,
-            self.transcript.expand.default_expanded() || !is_subagent,
+            id, expanded,
         )));
         self.last_click = None;
         true
@@ -1121,7 +1124,7 @@ impl App {
             self.close_task_preview();
             return;
         };
-        let expanded = self.transcript.expand.default_expanded() || !is_subagent;
+        let expanded = self.active_session().transcript.expand.default_expanded() || !is_subagent;
         if let Some(state) = self.task_preview_state_mut() {
             state.reset_for(&id, expanded);
         }
@@ -1368,7 +1371,9 @@ impl App {
             let TaskId::Subagent(to) = &state.task_id else {
                 return None;
             };
-            self.activity.clear_typing();
+            active_session_mut_in(&mut self.sessions, &self.focused)
+                .activity
+                .clear_typing();
             Some(AppAction::SendSubagentMessage {
                 to: to.clone(),
                 body,
@@ -1377,7 +1382,9 @@ impl App {
             if let Some(draft) = state.message_draft.as_mut()
                 && handle_text_cursor_key(draft, &mut state.message_cursor, key)
             {
-                self.activity.record_typing(now);
+                active_session_mut_in(&mut self.sessions, &self.focused)
+                    .activity
+                    .record_typing(now);
             }
             None
         }

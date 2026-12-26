@@ -14,6 +14,7 @@ use ox_core::session::{
 use ox_core::sqlite::now_millis;
 
 use super::events::messages_to_transcript_entries;
+use super::session_view::{active_session_in, active_session_mut_in};
 use super::{
     ARCHIVED_ANCESTOR_UNARCHIVE_WARN, App, AppAction, BUSY_COMMAND_NOTICE_KEY, FullscreenMode,
     LocalNotice, ResumePreviewTarget, ResumeState, TopScrollState, TranscriptEntry,
@@ -1226,11 +1227,12 @@ impl App {
         }
         self.clear_overlay();
         self.last_click = None;
-        self.composer.clear_trigger();
-        let cwd = self.session.cwd.as_deref();
-        let store = self.session.session_store.as_ref();
+        self.active_session_mut().composer.clear_trigger();
+        let meta = &self.active_session().meta;
+        let cwd = meta.cwd.as_deref();
+        let store = meta.session_store.as_ref();
         let mut state = ResumeState::new(sessions, cwd);
-        if let Some(active_id) = self.session.session_id.as_deref() {
+        if let Some(active_id) = meta.session_id.as_deref() {
             state.expand_ancestors(active_id, store);
         }
         state.refresh_preview(store);
@@ -1251,7 +1253,7 @@ impl App {
             );
             return;
         }
-        let Some(store) = self.session.session_store.as_ref() else {
+        let Some(store) = self.active_session().meta.session_store.as_ref() else {
             self.push_system_message(
                 "Session history is unavailable (no session store configured).",
             );
@@ -1269,14 +1271,16 @@ impl App {
         let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
             return None;
         };
-        let (outcome, typing) = state.handle_key(
-            key,
-            self.session.session_id.as_deref(),
-            self.session.session_store.as_ref(),
-        );
+        let meta = &active_session_in(&self.sessions, &self.focused).meta;
+        let (outcome, typing) =
+            state.handle_key(key, meta.session_id.as_deref(), meta.session_store.as_ref());
         match typing {
-            ResumeTyping::Typed => self.activity.record_typing(now),
-            ResumeTyping::Submitted => self.activity.clear_typing(),
+            ResumeTyping::Typed => active_session_mut_in(&mut self.sessions, &self.focused)
+                .activity
+                .record_typing(now),
+            ResumeTyping::Submitted => active_session_mut_in(&mut self.sessions, &self.focused)
+                .activity
+                .clear_typing(),
             ResumeTyping::None => {}
         }
         self.apply_resume_outcome(outcome)

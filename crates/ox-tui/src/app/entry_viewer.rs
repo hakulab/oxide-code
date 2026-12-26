@@ -152,16 +152,25 @@ fn notification_copy_text(notifications: &[BackgroundNotification]) -> Option<St
 
 impl App {
     pub fn open_entry_viewer(&mut self, source: EntryViewerSource, entry_idx: usize) -> bool {
-        if self.permissions.active.is_some() || !self.permissions.queued.is_empty() {
+        if self.pending_permission_for(&self.focused).is_some() {
             return false;
         }
         let entry = match source {
-            EntryViewerSource::Transcript => self.transcript.entries.get(entry_idx).cloned(),
+            EntryViewerSource::Transcript => self
+                .active_session()
+                .transcript
+                .entries
+                .get(entry_idx)
+                .cloned(),
             EntryViewerSource::Rewind => {
                 if !matches!(self.fullscreen, Some(FullscreenMode::Rewind(_))) {
                     return false;
                 }
-                self.transcript.entries.get(entry_idx).cloned()
+                self.active_session()
+                    .transcript
+                    .entries
+                    .get(entry_idx)
+                    .cloned()
             }
             EntryViewerSource::SideChat => self
                 .side_chat
@@ -195,7 +204,7 @@ impl App {
         };
 
         self.clear_overlay();
-        self.composer.clear_trigger();
+        self.active_session_mut().composer.clear_trigger();
         self.last_click = None;
         self.set_fullscreen(FullscreenMode::EntryViewer(EntryViewerState::new(
             source, entry_idx, entry, return_to,

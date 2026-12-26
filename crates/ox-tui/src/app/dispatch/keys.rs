@@ -115,7 +115,7 @@ impl App {
             FocusTarget::Normal(NormalFocus::Composer) => {}
         }
 
-        if self.composer.active_trigger.is_some() {
+        if self.active_session().composer.active_trigger.is_some() {
             self.clear_pending_chord_at(now);
             if self.handle_trigger_key(key, now) {
                 return None;
@@ -151,7 +151,7 @@ impl App {
             return (true, None);
         };
         if self.focus_target() != FocusTarget::Normal(NormalFocus::Composer)
-            || self.composer.active_trigger.is_some()
+            || self.active_session().composer.active_trigger.is_some()
         {
             return (true, None);
         }
@@ -236,8 +236,8 @@ impl App {
             FocusTarget::Normal(NormalFocus::Composer) => {}
         }
 
-        if self.composer.active_trigger.is_some() {
-            self.composer.clear_trigger();
+        if self.active_session().composer.active_trigger.is_some() {
+            self.active_session_mut().composer.clear_trigger();
             return None;
         }
 
@@ -250,8 +250,8 @@ impl App {
             return None;
         }
 
-        if !self.composer.is_empty() {
-            self.composer.clear_all();
+        if !self.active_session().composer.is_empty() {
+            self.active_session_mut().composer.clear_all();
             return None;
         }
 
@@ -278,7 +278,7 @@ impl App {
             FocusTarget::Normal(NormalFocus::DiffPane)
         ) || (self.focus_target()
             == FocusTarget::Normal(NormalFocus::Composer)
-            && self.composer.active_trigger.is_none());
+            && self.active_session().composer.active_trigger.is_none());
         if !consumes_chords {
             return false;
         }
@@ -447,9 +447,10 @@ impl App {
 
     fn insert_plain_char(&mut self, key: KeyEvent, now: Instant) {
         if let Some(ch) = plain_char(key) {
-            self.composer.input.insert_char(ch);
-            self.composer.reset_history_browsing();
-            self.activity.record_typing(now);
+            let session = self.active_session_mut();
+            session.composer.input.insert_char(ch);
+            session.composer.reset_history_browsing();
+            session.activity.record_typing(now);
             self.refresh_trigger();
         }
     }
@@ -523,10 +524,10 @@ impl App {
     }
 
     pub(in crate::app) fn cycle_session_mode(&mut self) -> AppAction {
-        let next = self
-            .session
+        let meta = &self.active_session().meta;
+        let next = meta
             .session_mode
-            .next_for_classifier(self.session.has_permission_classifier);
+            .next_for_classifier(meta.has_permission_classifier);
         self.select_session_mode(next)
     }
 
@@ -535,10 +536,11 @@ impl App {
         prior_quit: Option<PendingQuit>,
         now: Instant,
     ) -> Option<AppAction> {
-        if !self.composer.input.is_empty() {
-            self.composer.delete_at_cursor();
-            self.composer.reset_history_browsing();
-            self.activity.record_typing(now);
+        if !self.active_session().composer.input.is_empty() {
+            let session = self.active_session_mut();
+            session.composer.delete_at_cursor();
+            session.composer.reset_history_browsing();
+            session.activity.record_typing(now);
             return None;
         }
 
@@ -558,10 +560,13 @@ impl App {
             return DismissOutcome::Consumed(None);
         }
         if !self.is_busy()
-            && parse_shell_prefix(self.composer.input.as_str(), self.tui_config.input.triggers)
-                .is_some_and(|prefix| prefix.body.is_empty())
+            && parse_shell_prefix(
+                self.active_session().composer.input.as_str(),
+                self.tui_config.input.triggers,
+            )
+            .is_some_and(|prefix| prefix.body.is_empty())
         {
-            self.composer.clear_all();
+            self.active_session_mut().composer.clear_all();
             return DismissOutcome::Consumed(None);
         }
         _ = self.dismiss_active_hint();
@@ -605,7 +610,7 @@ impl App {
         if let Some(FullscreenMode::Rewind(state)) = &self.fullscreen {
             state.scroll_by(lines, up);
         } else {
-            self.transcript.scroll_by(lines, up);
+            self.active_session().transcript.scroll_by(lines, up);
         }
     }
 }

@@ -67,11 +67,12 @@ impl App {
             if self.is_busy() {
                 parts.push("an active turn".to_owned());
             }
-            if self.pending_compact.is_some() {
+            if self.active_session().pending_compact.is_some() {
                 parts.push("a queued compaction".to_owned());
             }
         }
-        let queued = self.pending_steering().len() + usize::from(self.pending_submit.is_some());
+        let queued = self.pending_steering().len()
+            + usize::from(self.active_session().pending_submit.is_some());
         if queued > 0 {
             let noun = crate::pluralize(queued, "message", "messages");
             parts.push(format!("{queued} queued {noun}"));

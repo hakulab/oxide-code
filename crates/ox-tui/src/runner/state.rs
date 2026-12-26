@@ -512,7 +512,7 @@ pub(super) struct PromptWaitTracker {
 }
 
 impl PromptWaitTracker {
-    pub(super) const fn new(app: &App) -> Self {
+    pub(super) fn new(app: &App) -> Self {
         Self {
             was_busy: app.is_busy(),
             last_permission_id: None,
