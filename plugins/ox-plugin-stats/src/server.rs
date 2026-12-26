@@ -22,9 +22,12 @@ use crate::db::{
     StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report_in_tz,
     query_stats_summary, resolve_db_path,
 };
-use crate::html::{render_html_report, report_filename, resolve_report_dir, write_html_report};
+use crate::export::{
+    ReportFormat, render_json_report, report_filename, resolve_report_dir, write_report_file,
+};
+use crate::html::render_html_report;
 use crate::open::{OsReportLauncher, ReportLauncher, file_uri_from_path};
-use crate::report::format_usage_markdown;
+use crate::report::{format_full_markdown, format_usage_markdown};
 use crate::view::{RenderContext, build_stats_view};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
@@ -38,8 +41,15 @@ struct PluginConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParsedStatsCommand {
-    View { range: StatsRange, plain: bool },
-    Report { range: StatsRange, open: bool },
+    View {
+        range: StatsRange,
+        plain: bool,
+    },
+    Report {
+        range: StatsRange,
+        format: ReportFormat,
+        open: bool,
+    },
 }
 
 impl ParsedStatsCommand {
@@ -152,7 +162,7 @@ fn plugin_manifest() -> PluginManifest {
         ],
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
-            text: "Run /stats [24h|7d|30d|90d|all|YYYY|YYYY-MM|start..end] [--plain] or /stats report [range] [--open] for analytics."
+            text: "Run /stats [range] [--plain] or /stats report [range] [--format html|json|md] [--open] for usage analytics."
                 .to_owned(),
             priority: 0,
         }],
@@ -169,7 +179,7 @@ fn stats_command() -> PluginCommand {
         arguments: vec![PluginCommandArg {
             name: "range".to_owned(),
             description: Some(
-                "Time window: 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD (default: 30d, supports --plain), or report [range] [--open]"
+                "Time window: 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD (default: 30d, supports --plain), or report [range] [--format html|json|md] [--open]"
                     .to_owned(),
             ),
             required: false,
@@ -231,24 +241,35 @@ async fn handle_command_invoke<L: ReportLauncher>(
             })
         }
 
-        ParsedStatsCommand::Report { range, open } => {
+        ParsedStatsCommand::Report {
+            range,
+            format,
+            open,
+        } => {
             let now_ms = now.timestamp().as_millisecond();
-            let html = render_html_report(range, &report, now_ms);
+            let rendered = match format {
+                ReportFormat::Html => render_html_report(range, &report, now_ms),
+                ReportFormat::Json => render_json_report(range, &report, now_ms),
+                ReportFormat::Markdown => format_full_markdown(range, &report, now_ms),
+            };
             let report_dir = resolve_report_dir(config.report_dir.as_deref()).ok_or_else(|| {
                 RpcError::internal_error("could not resolve stats report directory")
             })?;
-            let filename = report_filename(range, now_ms);
-            let abs_path = write_html_report(&report_dir, &filename, &html).map_err(|err| {
-                RpcError::internal_error(format!(
-                    "failed to write HTML report in {}: {err}",
-                    report_dir.display()
-                ))
-            })?;
+            let filename = report_filename(range, format, now_ms);
+            let format_name = format.display_name();
+            let abs_path =
+                write_report_file(&report_dir, &filename, rendered.as_bytes()).map_err(|err| {
+                    RpcError::internal_error(format!(
+                        "failed to write {format_name} report in {}: {err}",
+                        report_dir.display()
+                    ))
+                })?;
 
             let file_uri = file_uri_from_path(&abs_path);
             let range_label = range.label();
-            let mut content =
-                format!("HTML analytics report ({range_label}) written to:\n\n{file_uri}\n");
+            let mut content = format!(
+                "{format_name} analytics report ({range_label}) written to:\n\n{file_uri}\n"
+            );
 
             if open {
                 match launcher.open(&abs_path).await {
@@ -266,7 +287,7 @@ async fn handle_command_invoke<L: ReportLauncher>(
 
             Ok(PluginCommandOutput {
                 content,
-                description: Some(format!("HTML analytics report ({range_label})")),
+                description: Some(format!("{format_name} analytics report ({range_label})")),
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
                 manifest: None,
@@ -284,9 +305,10 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
     {
         _ = tokens.next();
         let mut range: Option<StatsRange> = None;
+        let mut format: Option<ReportFormat> = None;
         let mut open = false;
 
-        for token in tokens {
+        while let Some(token) = tokens.next() {
             if token.eq_ignore_ascii_case("--open") {
                 open = true;
                 continue;
@@ -294,16 +316,41 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
             if token.eq_ignore_ascii_case("--plain") {
                 return Err("--plain is not supported with /stats report".to_owned());
             }
+            if token.eq_ignore_ascii_case("--format") {
+                let value = tokens
+                    .next()
+                    .ok_or_else(|| "--format requires a value: html, json, or md".to_owned())?;
+                if format.is_some() {
+                    return Err("--format may only be specified once".to_owned());
+                }
+                format = Some(ReportFormat::parse(value)?);
+                continue;
+            }
+            if let Some((flag, value)) = token.split_once('=')
+                && flag.eq_ignore_ascii_case("--format")
+            {
+                if format.is_some() {
+                    return Err("--format may only be specified once".to_owned());
+                }
+                format = Some(ReportFormat::parse(value)?);
+                continue;
+            }
             if range.is_some() {
                 return Err(format!(
-                    "unexpected extra argument {token:?}: expected at most one range and optional --open"
+                    "unexpected extra argument {token:?}: expected at most one range and optional --format / --open"
                 ));
             }
             range = Some(StatsRange::parse(token)?);
         }
 
+        let format = format.unwrap_or(ReportFormat::Html);
+        if open && format != ReportFormat::Html {
+            return Err("--open is only supported with HTML reports (--format html)".to_owned());
+        }
+
         return Ok(ParsedStatsCommand::Report {
             range: range.unwrap_or(StatsRange::Month),
+            format,
             open,
         });
     }
@@ -318,6 +365,13 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsCommand, Stri
         }
         if token.eq_ignore_ascii_case("--open") {
             return Err("--open is only supported with /stats report".to_owned());
+        }
+        if token.eq_ignore_ascii_case("--format")
+            || token
+                .split_once('=')
+                .is_some_and(|(flag, _)| flag.eq_ignore_ascii_case("--format"))
+        {
+            return Err("--format is only supported with /stats report".to_owned());
         }
         if token.eq_ignore_ascii_case("report") {
             return Err(

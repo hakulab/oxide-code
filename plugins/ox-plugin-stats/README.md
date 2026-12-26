@@ -32,9 +32,9 @@ To regenerate the deterministic light and dark HTML report previews in `docs/ass
 
 ## Usage
 
-Run `/stats [24h|7d|30d|all] [--plain]` in the TUI to view usage for the last 24 hours, 7 days, 30 days (default), or all time. Range shortcuts (`day`, `today`, `1d`, `week`, `month`) are also accepted. Pass `--plain` to omit the interactive ANSI view and render only the Markdown summary table.
+Run `/stats [24h|7d|30d|90d|all|YYYY|YYYY-MM|YYYY-MM-DD..YYYY-MM-DD] [--plain]` in the TUI to view usage over rolling windows (24 hours, 7 days, 30 days by default, 90 days, or all time), calendar years, calendar months, or inclusive custom date ranges. Range shortcuts (`day`, `today`, `1d`, `week`, `month`, `quarter`) are also accepted. Pass `--plain` to omit the interactive ANSI view and render only the Markdown summary table.
 
-Run `/stats report [24h|7d|30d|all] [--open]` to generate a self-contained, offline HTML analytics report and return a clickable `file://` URI. Pass `--open` to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere). Launcher failures are reported as a non-fatal warning after the link.
+Run `/stats report [range] [--format html|json|md] [--open]` to export an offline analytics report (`html` by default, with `markdown` accepted as an alias for `md`) and return a clickable `file://` URI. Pass `--open` with HTML reports to open the generated file in the default browser (`open` on macOS, `xdg-open` elsewhere). Launcher failures are reported as a non-fatal warning after the link.
 
 Inside the fullscreen view:
 
@@ -44,14 +44,16 @@ Inside the fullscreen view:
 When `/stats` runs, `ox-plugin-stats`:
 
 - Opens its SQLite stats database in read-only mode, returning an empty report when the database file does not exist.
-- Summarizes usage and estimated cost, breaks down activity by model and tool, and shows a 24-week activity heatmap with streaks and peak day.
+- Summarizes usage, active time, and estimated cost, breaks down activity by model, provider, project, subagent profile, and tool, and shows a 24-week activity heatmap with streaks, peak day, and local activity rhythm.
 - Renders each tab as ANSI SGR lines using the host's viewport width, glyph capabilities, and theme slots. Non-interactive hosts can display the Markdown fallback table with per-model and total `Cache Hit` ratios.
 - Populates the `Context` tab from the active session's context breakdown with a context window meter showing the health status badge, auto-compaction threshold marker, and session prompt-cache hit ratio. Below the meter, it renders a token breakdown table covering system instructions, skills, the MCP index, and compaction summary details, along with an actionable compaction notice.
 
 When `/stats report` runs, `ox-plugin-stats`:
 
-- Writes a single-file, zero-CDN HTML document with inline CSS, inline JavaScript, inline SVG trend charts, a keyboard-navigable 24-week activity heatmap, error and latency highlights, and sortable model and tool tables.
-- Enforces private permissions (`0o700` report directory, `0o600` HTML file) via atomic writes.
+- For `--format html` (default), writes a single-file, zero-CDN HTML document with calendar-aware Wrapped (`YYYY`) and monthly (`YYYY-MM`) headers, inline CSS and JavaScript, inline SVG daily trend and local Activity Rhythm charts (hour of day and day of week), a keyboard-navigable 24-week activity heatmap, error and latency highlights, and sortable Model, Provider, Project, Subagent, and Tool tables.
+- For `--format json`, writes a pretty-printed JSON document (`schema_version = 1`) containing range metadata, summary KPIs, breakdowns, subagent attribution, activity rhythm buckets, daily trends, heatmap entries, and tool metrics.
+- For `--format md`, writes a GitHub Flavored Markdown report with Overview KPIs and Model, Provider, Project, Subagent, and Tool tables.
+- Enforces private permissions (`0o700` report directory, `0o600` report file) via atomic writes.
 
 ## Stats Database Resolution
 

@@ -20,6 +20,7 @@ use super::{
     ParsedStatsCommand, derive_project_root, parse_command_args, serve, serve_with_launcher,
 };
 use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis};
+use crate::export::ReportFormat;
 use crate::open::ReportLauncher;
 use crate::test_support::{AttributionRow, read_attribution_rows};
 
@@ -58,6 +59,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             "report",
             ParsedStatsCommand::Report {
                 range: StatsRange::Month,
+                format: ReportFormat::Html,
                 open: false,
             },
         ),
@@ -65,6 +67,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             "REPORT 7d",
             ParsedStatsCommand::Report {
                 range: StatsRange::Week,
+                format: ReportFormat::Html,
                 open: false,
             },
         ),
@@ -72,6 +75,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             "report --open",
             ParsedStatsCommand::Report {
                 range: StatsRange::Month,
+                format: ReportFormat::Html,
                 open: true,
             },
         ),
@@ -79,6 +83,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             "report 24h --open",
             ParsedStatsCommand::Report {
                 range: StatsRange::Day,
+                format: ReportFormat::Html,
                 open: true,
             },
         ),
@@ -86,6 +91,7 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
             "report --open all",
             ParsedStatsCommand::Report {
                 range: StatsRange::All,
+                format: ReportFormat::Html,
                 open: true,
             },
         ),
@@ -107,6 +113,82 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
         ),
         ("report 7d 30d", "unexpected extra argument"),
         ("report century", "invalid range"),
+    ] {
+        let err = parse_command_args(raw).expect_err(&format!("raw `{raw}` should fail"));
+        assert!(
+            err.contains(expected_substr),
+            "raw `{raw}` expected `{expected_substr}` in `{err}`"
+        );
+    }
+}
+
+#[test]
+fn parse_command_args_handles_report_format_flags_and_errors() {
+    let valid_cases = [
+        (
+            "report 2026-04 --format json",
+            ParsedStatsCommand::Report {
+                range: StatsRange::CalendarMonth {
+                    year: 2026,
+                    month: 4,
+                },
+                format: ReportFormat::Json,
+                open: false,
+            },
+        ),
+        (
+            "report 2026 --format=md",
+            ParsedStatsCommand::Report {
+                range: StatsRange::CalendarYear { year: 2026 },
+                format: ReportFormat::Markdown,
+                open: false,
+            },
+        ),
+        (
+            "report --format MARKDOWN 7d",
+            ParsedStatsCommand::Report {
+                range: StatsRange::Week,
+                format: ReportFormat::Markdown,
+                open: false,
+            },
+        ),
+        (
+            "report --FORMAT=HTML --open 30d",
+            ParsedStatsCommand::Report {
+                range: StatsRange::Month,
+                format: ReportFormat::Html,
+                open: true,
+            },
+        ),
+    ];
+
+    for (raw, expected) in valid_cases {
+        assert_eq!(parse_command_args(raw), Ok(expected), "raw `{raw}`");
+    }
+
+    for (raw, expected_substr) in [
+        (
+            "--format json",
+            "--format is only supported with /stats report",
+        ),
+        (
+            "7d --format=md",
+            "--format is only supported with /stats report",
+        ),
+        (
+            "report --format json --open",
+            "--open is only supported with HTML reports",
+        ),
+        (
+            "report --format=md --open",
+            "--open is only supported with HTML reports",
+        ),
+        ("report --format", "--format requires a value"),
+        ("report --format csv", "invalid report format"),
+        (
+            "report --format html --format json",
+            "--format may only be specified once",
+        ),
     ] {
         let err = parse_command_args(raw).expect_err(&format!("raw `{raw}` should fail"));
         assert!(
@@ -157,6 +239,7 @@ fn parse_command_args_handles_quarter_and_calendar_ranges() {
                     start: jiff::civil::date(2026, 1, 1),
                     end: jiff::civil::date(2026, 1, 31),
                 },
+                format: ReportFormat::Html,
                 open: true,
             },
         ),
@@ -652,6 +735,153 @@ async fn serve_report_command_writes_html_and_honors_open_flag() {
     assert!(html.contains("test-model-alt"));
 
     client.shutdown(4).await;
+}
+
+#[tokio::test]
+async fn serve_report_command_exports_json_md_and_html() {
+    let (dir, db_path) = seed_state_store();
+    let report_dir = dir.path().join("reports");
+    let launcher = RecordingLauncher::ok();
+    let mut client = StatsTestClient::spawn_with_launcher(Arc::clone(&launcher));
+
+    let init = client
+        .initialize_with_report_dir(&db_path, &report_dir)
+        .await;
+    assert!(init.error.is_none());
+
+    let json_resp = client
+        .rpc(
+            2,
+            "command/invoke",
+            json!({
+                "name": "stats",
+                "args": "report 2026-04 --format json",
+                "context": {}
+            }),
+        )
+        .await;
+    let json_out: PluginCommandOutput =
+        serde_json::from_value(json_resp.result.expect("json export should succeed"))
+            .expect("parse json export output");
+    assert_eq!(
+        json_out.description.as_deref(),
+        Some("JSON analytics report (April 2026)")
+    );
+    let json_uri = extract_file_uri(&json_out.content);
+    assert!(json_uri.contains("stats-report-2026-04-"));
+    assert_extension(json_uri, "json");
+    let json_path = json_uri.trim_start_matches("file://");
+    let parsed_json: Value =
+        serde_json::from_str(&fs::read_to_string(json_path).expect("read json report"))
+            .expect("valid json file");
+    assert_eq!(parsed_json["schema_version"], 1);
+    assert_eq!(parsed_json["range"]["id"], "2026-04");
+    assert_eq!(parsed_json["range"]["kind"], "calendar_month");
+
+    let md_resp = client
+        .rpc(
+            3,
+            "command/invoke",
+            json!({
+                "name": "stats",
+                "args": "report 2026 --format md",
+                "context": {}
+            }),
+        )
+        .await;
+    let md_out: PluginCommandOutput =
+        serde_json::from_value(md_resp.result.expect("md export should succeed"))
+            .expect("parse md export output");
+    assert_eq!(
+        md_out.description.as_deref(),
+        Some("Markdown analytics report (2026)")
+    );
+    let md_uri = extract_file_uri(&md_out.content);
+    assert!(md_uri.contains("stats-report-2026-"));
+    assert_extension(md_uri, "md");
+    let md_path = md_uri.trim_start_matches("file://");
+    let md_body = fs::read_to_string(md_path).expect("read md report");
+    assert!(md_body.starts_with("# oxide-code 2026 Wrapped\n"));
+    assert!(md_body.contains("## Overview"));
+    assert!(md_body.contains("## Models"));
+
+    let html_resp = client
+        .rpc(
+            4,
+            "command/invoke",
+            json!({
+                "name": "stats",
+                "args": "report 2026-04 --format html --open",
+                "context": {}
+            }),
+        )
+        .await;
+    let html_out: PluginCommandOutput =
+        serde_json::from_value(html_resp.result.expect("html export should succeed"))
+            .expect("parse html export output");
+    assert_eq!(
+        html_out.description.as_deref(),
+        Some("HTML analytics report (April 2026)")
+    );
+    assert!(html_out.content.contains("Opened in default browser."));
+    assert_eq!(launcher.opened_paths().len(), 1);
+    let html_body = fs::read_to_string(&launcher.opened_paths()[0]).expect("read html report");
+    assert!(html_body.contains("oxide-code April 2026 Summary"));
+
+    client.shutdown(5).await;
+}
+
+#[tokio::test]
+async fn serve_report_command_rejects_invalid_flag_combinations() {
+    let (dir, db_path) = seed_state_store();
+    let report_dir = dir.path().join("reports");
+    let launcher = RecordingLauncher::ok();
+    let mut client = StatsTestClient::spawn_with_launcher(launcher);
+
+    let init = client
+        .initialize_with_report_dir(&db_path, &report_dir)
+        .await;
+    assert!(init.error.is_none());
+
+    for (id, args) in [
+        (2, "report --format json --open"),
+        (3, "--format json"),
+        (4, "report --plain"),
+    ] {
+        let err_resp = client
+            .rpc(
+                id,
+                "command/invoke",
+                json!({ "name": "stats", "args": args, "context": {} }),
+            )
+            .await;
+        assert_eq!(
+            err_resp
+                .error
+                .unwrap_or_else(|| panic!("args `{args}` should fail"))
+                .code,
+            ox_jsonrpc::INVALID_PARAMS,
+            "args `{args}`"
+        );
+    }
+
+    client.shutdown(5).await;
+}
+
+fn extract_file_uri(content: &str) -> &str {
+    content
+        .lines()
+        .find(|line| line.starts_with("file://"))
+        .expect("report output should include file:// URI")
+}
+
+fn assert_extension(uri: &str, expected: &str) {
+    assert!(
+        Path::new(uri)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(expected)),
+        "expected `.{expected}` extension in `{uri}`"
+    );
 }
 
 #[tokio::test]

@@ -285,6 +285,14 @@
     @apply grid grid-cols-1 gap-4 lg:grid-cols-3;
   }
 
+  .rhythm-grid {
+    @apply grid grid-cols-1 gap-4 lg:grid-cols-2;
+  }
+
+  .subagent-strip {
+    @apply mb-4 grid grid-cols-1 gap-4 sm:grid-cols-2;
+  }
+
   .chart-card {
     @apply flex flex-col gap-3 rounded-lg border border-line bg-card p-4;
   }
@@ -439,7 +447,8 @@
     break-inside: avoid;
   }
 
-  .charts-grid {
+  .charts-grid,
+  .rhythm-grid {
     grid-template-columns: 1fr;
   }
 }

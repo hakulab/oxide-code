@@ -800,6 +800,31 @@
     }
   }
 
+  .rhythm-grid {
+    gap: calc(var(--spacing) * 4);
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+    display: grid;
+  }
+
+  @media (min-width: 64rem) {
+    .rhythm-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .subagent-strip {
+    margin-bottom: calc(var(--spacing) * 4);
+    gap: calc(var(--spacing) * 4);
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+    display: grid;
+  }
+
+  @media (min-width: 40rem) {
+    .subagent-strip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
   .chart-card {
     gap: calc(var(--spacing) * 3);
     border-radius: var(--radius-lg);
@@ -1171,7 +1196,8 @@
     break-inside: avoid;
   }
 
-  .charts-grid {
+  .charts-grid,
+  .rhythm-grid {
     grid-template-columns: 1fr;
   }
 }

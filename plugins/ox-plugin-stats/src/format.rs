@@ -239,6 +239,12 @@ pub(crate) fn format_display_timestamp(now_ms: i64) -> String {
         .to_string()
 }
 
+pub(crate) fn format_iso_timestamp(now_ms: i64) -> String {
+    timestamp_to_datetime(now_ms)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+}
+
 pub(crate) fn format_filename_timestamp(now_ms: i64) -> String {
     timestamp_to_datetime(now_ms)
         .strftime("%Y%m%d-%H%M%S")
@@ -255,8 +261,8 @@ mod tests {
     use super::{
         format_active_duration_ms, format_bytes, format_calls, format_cost_coverage,
         format_cost_usd, format_days, format_display_timestamp, format_duration_ms,
-        format_filename_timestamp, format_hour_range, format_int, format_opt, format_pct,
-        format_tokens, format_tps, format_tps_value, format_turns, format_weekday,
+        format_filename_timestamp, format_hour_range, format_int, format_iso_timestamp, format_opt,
+        format_pct, format_tokens, format_tps, format_tps_value, format_turns, format_weekday,
         shorten_project_labels,
     };
     use crate::db::CostCoverage;
@@ -414,10 +420,15 @@ mod tests {
         assert_eq!(format_cost_coverage(CostCoverage::Complete(0)), "$0.0000");
 
         assert_eq!(format_display_timestamp(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_iso_timestamp(0), "1970-01-01T00:00:00Z");
         assert_eq!(format_filename_timestamp(0), "19700101-000000");
         assert_eq!(
             format_display_timestamp(1_750_000_000_000),
             "2025-06-15 15:06:40 UTC"
+        );
+        assert_eq!(
+            format_iso_timestamp(1_750_000_000_000),
+            "2025-06-15T15:06:40Z"
         );
         assert_eq!(
             format_filename_timestamp(1_750_000_000_000),
@@ -427,6 +438,7 @@ mod tests {
             format_display_timestamp(i64::MAX),
             "1970-01-01 00:00:00 UTC"
         );
+        assert_eq!(format_iso_timestamp(i64::MAX), "1970-01-01T00:00:00Z");
         assert_eq!(format_filename_timestamp(i64::MAX), "19700101-000000");
     }
 }
