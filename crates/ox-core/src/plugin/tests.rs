@@ -1555,7 +1555,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
         task_detach: false,
         service_restart: false,
         permission_classifier: false,
-        stats_today: false,
+        stats_summary: false,
     };
     let reply_manifest = manifest.clone();
 
@@ -1588,7 +1588,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
                 task_detach: false,
                 service_restart: false,
                 permission_classifier: false,
-                stats_today: false,
+                stats_summary: false,
             },
         }
     );

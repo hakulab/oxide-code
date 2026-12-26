@@ -41,17 +41,18 @@ pub use ox_protocol::plugin::{
     HostCapabilities, HostCompleteParams, HostCompleteResult, HostEmitHintResult,
     HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams, HostListPeersResult,
     HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
-    InitializeParams, METHOD_SERVICE_RESTART, METHOD_STATS_TODAY, METHOD_TASK_CANCEL,
+    InitializeParams, METHOD_SERVICE_RESTART, METHOD_STATS_SUMMARY, METHOD_TASK_CANCEL,
     METHOD_TASK_DETACH, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
     NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand,
     PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
     PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest,
     PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED,
     ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, StatsTodayParams, StatsTodayResult, TaskCancelParams, TaskCancelResult,
-    TaskDetachParams, TaskDetachResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
-    WireAttachmentSource, WireContentBlock, WireMessage, WireRole, negotiate_protocol,
+    SessionContextSnapshot, StatsSummaryParams, StatsSummaryResult, StatsWindow, TaskCancelParams,
+    TaskCancelResult, TaskDetachParams, TaskDetachResult, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
+    ToolDefinition, WireAttachmentSource, WireContentBlock, WireMessage, WireRole,
+    negotiate_protocol,
 };
 
 pub use self::lifecycle::{
@@ -570,11 +571,14 @@ impl PluginClient {
         Ok(parsed)
     }
 
-    /// Queries cumulative estimated spend for the current local calendar day via `stats/today`.
-    pub async fn stats_today(&self) -> Result<StatsTodayResult, PluginError> {
-        let params = serde_json::to_value(StatsTodayParams::default())?;
+    /// Queries aggregated usage and spend totals via `stats/summary`.
+    pub async fn stats_summary(
+        &self,
+        params: &StatsSummaryParams,
+    ) -> Result<StatsSummaryResult, PluginError> {
+        let params = serde_json::to_value(params)?;
         let result = self
-            .request(METHOD_STATS_TODAY, params, CrashReplay::Allow)
+            .request(METHOD_STATS_SUMMARY, params, CrashReplay::Allow)
             .await?;
         Ok(serde_json::from_value(result)?)
     }

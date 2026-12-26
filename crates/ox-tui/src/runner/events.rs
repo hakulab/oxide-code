@@ -7,7 +7,9 @@ use crossterm::event::{Event, KeyEvent, KeyEventKind, MouseEventKind};
 use futures_util::{FutureExt as _, StreamExt as _};
 use ox_core::agent::{AgentEvent, AgentEventStream, SteeringOrigin};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
-use ox_core::plugin::{PluginError, PluginHint, PluginTaskEvent, RPC_METHOD_NOT_FOUND};
+use ox_core::plugin::{
+    PluginError, PluginHint, PluginTaskEvent, RPC_METHOD_NOT_FOUND, StatsSummaryParams,
+};
 use ox_core::subagent::{TeamEvent, TeammateState};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -1193,7 +1195,7 @@ pub(super) fn request_today_cost_refresh(app: &mut App, state: &mut LoopState) {
         return;
     }
 
-    let Some(client) = find_healthy_stats_today_plugin(app) else {
+    let Some(client) = find_healthy_stats_summary_plugin(app) else {
         clear_today_cost(app, tracker);
         return;
     };
@@ -1209,10 +1211,12 @@ pub(super) fn request_today_cost_refresh(app: &mut App, state: &mut LoopState) {
     let tx = state.background_tx.clone();
     tokio::spawn(async move {
         let timeout_ms = u64::try_from(TODAY_COST_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
-        let result = match tokio::time::timeout(TODAY_COST_TIMEOUT, client.stats_today()).await {
-            Ok(outcome) => outcome,
-            Err(_) => Err(PluginError::Timeout(timeout_ms)),
-        };
+        let params = StatsSummaryParams::default();
+        let result =
+            match tokio::time::timeout(TODAY_COST_TIMEOUT, client.stats_summary(&params)).await {
+                Ok(outcome) => outcome,
+                Err(_) => Err(PluginError::Timeout(timeout_ms)),
+            };
         _ = tx.send(BackgroundEvent::TodayCost(TodayCostOutcome {
             generation,
             result,
@@ -1228,7 +1232,7 @@ pub(super) fn handle_plugin_lifecycle_today_cost(
 ) {
     if is_restarted {
         request_today_cost_refresh(app, state);
-    } else if is_unavailable && find_healthy_stats_today_plugin(app).is_none() {
+    } else if is_unavailable && find_healthy_stats_summary_plugin(app).is_none() {
         clear_today_cost(app, &mut state.today_cost);
     }
 }
@@ -1269,7 +1273,7 @@ fn apply_today_cost_outcome(app: &mut App, state: &mut LoopState, outcome: Today
                 state.today_cost.resets_at_ms = None;
             }
             Err(err) => {
-                tracing::debug!(error = %err, "stats/today RPC failed, retaining previous spend");
+                tracing::debug!(error = %err, "stats/summary RPC failed, retaining previous spend");
             }
         }
     }
@@ -1285,13 +1289,13 @@ fn clear_today_cost(app: &mut App, tracker: &mut TodayCostTracker) {
     tracker.generation = tracker.generation.wrapping_add(1);
 }
 
-fn find_healthy_stats_today_plugin(
+fn find_healthy_stats_summary_plugin(
     app: &App,
 ) -> Option<std::sync::Arc<ox_core::plugin::PluginClient>> {
     app.plugins()
         .iter()
         .find(|client| {
-            client.manifest().capabilities.stats_today && !app.is_client_unavailable(client)
+            client.manifest().capabilities.stats_summary && !app.is_client_unavailable(client)
         })
         .cloned()
 }

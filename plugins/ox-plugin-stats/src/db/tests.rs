@@ -1,12 +1,14 @@
 use std::path::Path;
 
 use indoc::indoc;
+use ox_protocol::plugin::{StatsSummaryParams, StatsWindow};
 use tempfile::TempDir;
 
 use super::queries::{compute_streaks, format_days_to_ymd, parse_ymd, quantize_intensity};
 use super::{
     CURRENT_SCHEMA_VERSION, CostCoverage, HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange,
-    StatsReport, StatsStore, ToolEvent, UsageEvent, query_stats_report, resolve_db_path,
+    StatsReport, StatsStore, ToolEvent, UsageEvent, query_stats_report, query_stats_summary,
+    resolve_db_path,
 };
 use crate::test_support::{AttributionRow, read_attribution_rows};
 
@@ -547,7 +549,7 @@ fn civil_date_roundtrip_handles_leap_years_and_boundaries() {
 }
 
 #[test]
-fn query_today_spend_handles_missing_uninitialized_and_zero_turns_without_creating_db() {
+fn query_stats_summary_handles_missing_uninitialized_and_zero_turns_without_creating_db() {
     let dir = TempDir::new().expect("tempdir should be created");
     let missing_path = dir.path().join("missing.db");
     let tz = jiff::tz::TimeZone::UTC;
@@ -562,32 +564,51 @@ fn query_today_spend_handles_missing_uninitialized_and_zero_turns_without_creati
         .timestamp()
         .as_millisecond();
 
-    let missing = super::query_today_spend(&missing_path, &now).expect("query missing db");
-    assert_eq!(missing.date, "2026-04-12");
+    let today_params = StatsSummaryParams::default();
+    let missing = query_stats_summary(&missing_path, &today_params, &now).expect("query missing");
+    assert_eq!(missing.window, StatsWindow::Today);
+    assert_eq!(missing.date.as_deref(), Some("2026-04-12"));
+    assert_eq!(missing.turns, 0);
     assert_eq!(missing.cost_usd, Some(0.0));
+    assert_eq!(missing.input_tokens, 0);
+    assert_eq!(missing.output_tokens, 0);
     assert_eq!(missing.resets_at_ms, Some(expected_next_ms));
     assert!(
         !missing_path.exists(),
-        "query_today_spend must not create missing stats.db"
+        "query_stats_summary must not create missing stats.db"
     );
+
+    let week_params = StatsSummaryParams {
+        window: StatsWindow::Days7,
+        ..StatsSummaryParams::default()
+    };
+    let missing_week =
+        query_stats_summary(&missing_path, &week_params, &now).expect("query missing 7d");
+    assert_eq!(missing_week.window, StatsWindow::Days7);
+    assert_eq!(missing_week.date, None);
+    assert_eq!(missing_week.turns, 0);
+    assert_eq!(missing_week.cost_usd, Some(0.0));
+    assert_eq!(missing_week.resets_at_ms, None);
 
     let uninit_path = dir.path().join("uninit.db");
     let _conn = rusqlite::Connection::open(&uninit_path).expect("create empty sqlite");
-    let uninit = super::query_today_spend(&uninit_path, &now).expect("query uninit db");
-    assert_eq!(uninit.date, "2026-04-12");
+    let uninit = query_stats_summary(&uninit_path, &today_params, &now).expect("query uninit db");
+    assert_eq!(uninit.date.as_deref(), Some("2026-04-12"));
+    assert_eq!(uninit.turns, 0);
     assert_eq!(uninit.cost_usd, Some(0.0));
     assert_eq!(uninit.resets_at_ms, Some(expected_next_ms));
 
     let empty_path = dir.path().join("empty.db");
     let _store = StatsStore::open(&empty_path).expect("open empty store");
-    let empty = super::query_today_spend(&empty_path, &now).expect("query empty store");
-    assert_eq!(empty.date, "2026-04-12");
+    let empty = query_stats_summary(&empty_path, &today_params, &now).expect("query empty store");
+    assert_eq!(empty.date.as_deref(), Some("2026-04-12"));
+    assert_eq!(empty.turns, 0);
     assert_eq!(empty.cost_usd, Some(0.0));
     assert_eq!(empty.resets_at_ms, Some(expected_next_ms));
 }
 
 #[test]
-fn query_today_spend_sums_only_local_day_and_handles_unpriced_and_dst_bounds() {
+fn query_stats_summary_sums_only_local_day_and_handles_unpriced_and_dst_bounds() {
     let dir = TempDir::new().expect("tempdir should be created");
     let db_path = dir.path().join("today.db");
     let store = StatsStore::open(&db_path).expect("open store");
@@ -642,22 +663,202 @@ fn query_today_spend_sums_only_local_day_and_handles_unpriced_and_dst_bounds() {
     _ = store
         .record_usage(&make_event(start_ms, None))
         .expect("record unpriced today");
-    let unpriced = super::query_today_spend(&db_path, &now).expect("query unpriced today");
-    assert_eq!(unpriced.date, "2026-03-08");
+    let today_params = StatsSummaryParams::default();
+    let unpriced =
+        query_stats_summary(&db_path, &today_params, &now).expect("query unpriced today");
+    assert_eq!(unpriced.window, StatsWindow::Today);
+    assert_eq!(unpriced.date.as_deref(), Some("2026-03-08"));
+    assert_eq!(unpriced.turns, 1);
     assert_eq!(unpriced.cost_usd, None);
+    assert_eq!(unpriced.input_tokens, 100);
+    assert_eq!(unpriced.output_tokens, 50);
     assert_eq!(unpriced.resets_at_ms, Some(next_day_ms));
 
-    // Adding priced turns today sums them accurately.
+    // Adding priced turns today sums turns, tokens, and cost accurately.
     _ = store
         .record_usage(&make_event(start_ms + 3_600_000, Some(1_250_000)))
         .expect("record priced 1");
     _ = store
         .record_usage(&make_event(next_day_ms - 1, Some(750_000)))
         .expect("record priced 2");
-    let priced = super::query_today_spend(&db_path, &now).expect("query priced today");
-    assert_eq!(priced.date, "2026-03-08");
+    let priced = query_stats_summary(&db_path, &today_params, &now).expect("query priced today");
+    assert_eq!(priced.window, StatsWindow::Today);
+    assert_eq!(priced.date.as_deref(), Some("2026-03-08"));
+    assert_eq!(priced.turns, 3);
     assert_eq!(priced.cost_usd, Some(2.0));
+    assert_eq!(priced.input_tokens, 300);
+    assert_eq!(priced.output_tokens, 150);
     assert_eq!(priced.resets_at_ms, Some(next_day_ms));
+}
+
+#[test]
+fn query_stats_summary_supports_trailing_and_all_windows() {
+    let tz = jiff::tz::TimeZone::UTC;
+    let now = jiff::civil::date(2026, 4, 20)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("zoned now");
+    let (_dir, db_path) = seed_windowed_summary_store(now.timestamp().as_millisecond());
+
+    let days7 = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::Days7,
+            ..StatsSummaryParams::default()
+        },
+        &now,
+    )
+    .expect("query 7d");
+    assert_eq!(days7.window, StatsWindow::Days7);
+    assert_eq!(days7.date, None);
+    assert_eq!(days7.resets_at_ms, None);
+    assert_eq!(days7.turns, 2);
+    assert_eq!(days7.input_tokens, 300);
+    assert_eq!(days7.output_tokens, 120);
+    assert_eq!(days7.cost_usd, Some(0.35));
+
+    let days30 = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::Days30,
+            ..StatsSummaryParams::default()
+        },
+        &now,
+    )
+    .expect("query 30d");
+    assert_eq!(days30.window, StatsWindow::Days30);
+    assert_eq!(days30.date, None);
+    assert_eq!(days30.resets_at_ms, None);
+    assert_eq!(days30.turns, 3);
+    assert_eq!(days30.input_tokens, 700);
+    assert_eq!(days30.output_tokens, 280);
+    assert_eq!(days30.cost_usd, Some(0.85));
+
+    let all = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::All,
+            ..StatsSummaryParams::default()
+        },
+        &now,
+    )
+    .expect("query all");
+    assert_eq!(all.window, StatsWindow::All);
+    assert_eq!(all.date, None);
+    assert_eq!(all.resets_at_ms, None);
+    assert_eq!(all.turns, 4);
+    assert_eq!(all.input_tokens, 1_500);
+    assert_eq!(all.output_tokens, 600);
+    assert_eq!(all.cost_usd, Some(1.85));
+}
+
+#[test]
+fn query_stats_summary_filters_by_session_and_project_root() {
+    let tz = jiff::tz::TimeZone::UTC;
+    let now = jiff::civil::date(2026, 4, 20)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("zoned now");
+    let (_dir, db_path) = seed_windowed_summary_store(now.timestamp().as_millisecond());
+
+    let by_session = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::All,
+            session_id: Some("s1".to_owned()),
+            project_root: None,
+        },
+        &now,
+    )
+    .expect("query by session");
+    assert_eq!(by_session.turns, 2);
+    assert_eq!(by_session.input_tokens, 500);
+    assert_eq!(by_session.output_tokens, 200);
+    assert_eq!(by_session.cost_usd, Some(0.6));
+
+    let by_project = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::All,
+            session_id: None,
+            project_root: Some("/repo-a".to_owned()),
+        },
+        &now,
+    )
+    .expect("query by project");
+    assert_eq!(by_project.turns, 2);
+    assert_eq!(by_project.input_tokens, 300);
+    assert_eq!(by_project.output_tokens, 120);
+    assert_eq!(by_project.cost_usd, Some(0.35));
+
+    let by_both = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::All,
+            session_id: Some("s1".to_owned()),
+            project_root: Some("/repo-b".to_owned()),
+        },
+        &now,
+    )
+    .expect("query by session and project");
+    assert_eq!(by_both.turns, 1);
+    assert_eq!(by_both.input_tokens, 400);
+    assert_eq!(by_both.output_tokens, 160);
+    assert_eq!(by_both.cost_usd, Some(0.5));
+
+    let by_project_30d = query_stats_summary(
+        &db_path,
+        &StatsSummaryParams {
+            window: StatsWindow::Days30,
+            session_id: None,
+            project_root: Some("/repo-b".to_owned()),
+        },
+        &now,
+    )
+    .expect("query 30d by project");
+    assert_eq!(by_project_30d.turns, 1);
+    assert_eq!(by_project_30d.input_tokens, 400);
+    assert_eq!(by_project_30d.output_tokens, 160);
+    assert_eq!(by_project_30d.cost_usd, Some(0.5));
+}
+
+#[test]
+fn query_stats_summary_handles_legacy_v1_schema() {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let tz = jiff::tz::TimeZone::UTC;
+    let now = jiff::civil::date(2026, 4, 20)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("zoned now");
+    let legacy_path = dir.path().join("legacy-v1.db");
+    seed_legacy_v1_db(&legacy_path, now.timestamp().as_millisecond());
+
+    let legacy_all = query_stats_summary(
+        &legacy_path,
+        &StatsSummaryParams {
+            window: StatsWindow::All,
+            ..StatsSummaryParams::default()
+        },
+        &now,
+    )
+    .expect("query legacy v1 all");
+    assert_eq!(legacy_all.turns, 1);
+    assert_eq!(legacy_all.input_tokens, 300);
+    assert_eq!(legacy_all.output_tokens, 150);
+    assert_eq!(legacy_all.cost_usd, None);
+
+    let legacy_project = query_stats_summary(
+        &legacy_path,
+        &StatsSummaryParams {
+            window: StatsWindow::All,
+            session_id: None,
+            project_root: Some("/repo-a".to_owned()),
+        },
+        &now,
+    )
+    .expect("query legacy v1 by project");
+    assert_eq!(legacy_project.turns, 0);
+    assert_eq!(legacy_project.cost_usd, Some(0.0));
 }
 
 fn seed_legacy_v1_db(db_path: &Path, now_ms: i64) {
@@ -772,6 +973,49 @@ fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
                 output_bytes: Some(output_bytes),
             })
             .expect("tool event should record");
+    }
+
+    (dir, db_path)
+}
+
+fn seed_windowed_summary_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
+    let dir = TempDir::new().expect("tempdir should be created");
+    let db_path = dir.path().join("windows.db");
+    let store = StatsStore::open(&db_path).expect("open store");
+
+    for (ts_ms, session_id, project_root, input_tokens, output_tokens, cost_micros) in [
+        (now_ms - 1_000, "s1", "/repo-a", 100, 40, 100_000),
+        (now_ms - 3 * MS_PER_DAY, "s2", "/repo-a", 200, 80, 250_000),
+        (now_ms - 15 * MS_PER_DAY, "s1", "/repo-b", 400, 160, 500_000),
+        (
+            now_ms - 45 * MS_PER_DAY,
+            "s3",
+            "/repo-b",
+            800,
+            320,
+            1_000_000,
+        ),
+    ] {
+        _ = store
+            .record_usage(&UsageEvent {
+                ts_ms,
+                session_id: Some(session_id.to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
+                input_tokens,
+                output_tokens,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros: Some(cost_micros),
+                duration_ms: Some(500),
+                ttft_ms: Some(100),
+                is_error: false,
+                project_root: Some(project_root.to_owned()),
+                is_subagent: false,
+                agent_profile: None,
+            })
+            .expect("record windowed event");
     }
 
     (dir, db_path)

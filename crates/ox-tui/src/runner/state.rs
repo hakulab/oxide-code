@@ -9,7 +9,7 @@ use ox_core::doctor::DoctorReport;
 use ox_core::hooks::{HookInput, PromptWaitKind};
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginLifecycleEvent,
-    PluginTaskEvent, StatsTodayResult,
+    PluginTaskEvent, StatsSummaryResult,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::subagent::TeamEvent;
@@ -349,7 +349,7 @@ pub(super) struct TodayCostTracker {
 
 pub(super) struct TodayCostOutcome {
     pub(super) generation: u64,
-    pub(super) result: std::result::Result<StatsTodayResult, PluginError>,
+    pub(super) result: std::result::Result<StatsSummaryResult, PluginError>,
 }
 
 pub(super) enum BackgroundEvent {

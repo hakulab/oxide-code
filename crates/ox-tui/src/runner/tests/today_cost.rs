@@ -6,8 +6,8 @@ use std::time::Duration;
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::plugin::{
-    METHOD_STATS_TODAY, NoopHostCallback, PluginCapabilities, PluginClient, PluginError,
-    PluginLifecycleEvent, PluginManifest, RPC_METHOD_NOT_FOUND, StatsTodayResult,
+    METHOD_STATS_SUMMARY, NoopHostCallback, PluginCapabilities, PluginClient, PluginError,
+    PluginLifecycleEvent, PluginManifest, RPC_METHOD_NOT_FOUND, StatsSummaryResult, StatsWindow,
 };
 use ox_core::subagent::{TeamEvent, TeammateState};
 use ox_jsonrpc::{Response, RpcError, serve_ndjson};
@@ -31,19 +31,15 @@ use crate::test_support::test_app;
 #[tokio::test]
 async fn today_cost_skips_when_mode_is_session_and_fetches_when_enabled() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let plugin = mock_stats_today_plugin(
+    let plugin = mock_stats_summary_plugin(
         "ox-plugin-stats",
         Arc::clone(&calls),
         None,
-        vec![Ok(StatsTodayResult {
-            date: "2026-04-12".to_owned(),
-            cost_usd: Some(3.75),
-            resets_at_ms: Some(2_000_000),
-        })],
+        vec![Ok(today_summary("2026-04-12", Some(3.75), Some(2_000_000)))],
     )
     .await;
 
-    // Default session-only config does not query stats/today.
+    // Default session-only config does not query stats/summary.
     let mut session_app = test_app().with_plugins(vec![Arc::clone(&plugin)]);
     let host: TestHost<'_, TestBackend> = TestHost::default();
     let session_state = LoopState::new((80, 24), &mut session_app, &host);
@@ -76,21 +72,13 @@ async fn today_cost_skips_when_mode_is_session_and_fetches_when_enabled() {
 async fn today_cost_single_flight_coalesces_refreshes_and_handles_errors() {
     let calls = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(Notify::new());
-    let plugin = mock_stats_today_plugin(
+    let plugin = mock_stats_summary_plugin(
         "ox-plugin-stats",
         Arc::clone(&calls),
         Some(Arc::clone(&gate)),
         vec![
-            Ok(StatsTodayResult {
-                date: "2026-04-12".to_owned(),
-                cost_usd: Some(1.5),
-                resets_at_ms: Some(5_000_000),
-            }),
-            Ok(StatsTodayResult {
-                date: "2026-04-12".to_owned(),
-                cost_usd: Some(2.25),
-                resets_at_ms: Some(5_000_000),
-            }),
+            Ok(today_summary("2026-04-12", Some(1.5), Some(5_000_000))),
+            Ok(today_summary("2026-04-12", Some(2.25), Some(5_000_000))),
         ],
     )
     .await;
@@ -162,15 +150,11 @@ async fn today_cost_single_flight_coalesces_refreshes_and_handles_errors() {
 async fn today_cost_discards_stale_generation_after_mid_flight_unavailable() {
     let calls = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(Notify::new());
-    let plugin = mock_stats_today_plugin(
+    let plugin = mock_stats_summary_plugin(
         "ox-plugin-stats",
         Arc::clone(&calls),
         Some(Arc::clone(&gate)),
-        vec![Ok(StatsTodayResult {
-            date: "2026-04-12".to_owned(),
-            cost_usd: Some(8.5),
-            resets_at_ms: Some(9_000_000),
-        })],
+        vec![Ok(today_summary("2026-04-12", Some(8.5), Some(9_000_000)))],
     )
     .await;
 
@@ -210,21 +194,13 @@ async fn today_cost_discards_stale_generation_after_mid_flight_unavailable() {
 #[tokio::test]
 async fn today_cost_rollover_and_resets_at_bounds_prevent_tight_loops() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let plugin = mock_stats_today_plugin(
+    let plugin = mock_stats_summary_plugin(
         "ox-plugin-stats",
         Arc::clone(&calls),
         None,
         vec![
-            Ok(StatsTodayResult {
-                date: "2026-04-12".to_owned(),
-                cost_usd: Some(4.0),
-                resets_at_ms: Some(1_000_000),
-            }),
-            Ok(StatsTodayResult {
-                date: "2026-04-13".to_owned(),
-                cost_usd: Some(0.0),
-                resets_at_ms: Some(90_000_000),
-            }),
+            Ok(today_summary("2026-04-12", Some(4.0), Some(1_000_000))),
+            Ok(today_summary("2026-04-13", Some(0.0), Some(90_000_000))),
         ],
     )
     .await;
@@ -267,11 +243,7 @@ async fn today_cost_rollover_and_resets_at_bounds_prevent_tight_loops() {
     handle_background_event(
         BackgroundEvent::TodayCost(TodayCostOutcome {
             generation,
-            result: Ok(StatsTodayResult {
-                date: "2026-04-13".to_owned(),
-                cost_usd: Some(0.5),
-                resets_at_ms: Some(1_000_000),
-            }),
+            result: Ok(today_summary("2026-04-13", Some(0.5), Some(1_000_000))),
         }),
         &mut app,
         &mut state,
@@ -297,7 +269,7 @@ async fn today_cost_rollover_and_resets_at_bounds_prevent_tight_loops() {
     );
     assert_eq!(app.today_cost_usd(), Some(0.5));
 
-    // Lifecycle Unavailable for the sole stats_today plugin clears spend without looping.
+    // Lifecycle Unavailable for the sole stats_summary plugin clears spend without looping.
     handle_plugin_lifecycle_select(
         Some(PluginLifecycleEvent::Unavailable {
             plugin: "ox-plugin-stats".to_owned(),
@@ -358,7 +330,8 @@ fn today_cost_agent_event_trigger_rules() {
 #[tokio::test]
 async fn today_cost_side_team_and_restart_triggers() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let plugin = mock_stats_today_plugin("ox-plugin-stats", Arc::clone(&calls), None, vec![]).await;
+    let plugin =
+        mock_stats_summary_plugin("ox-plugin-stats", Arc::clone(&calls), None, vec![]).await;
     let mut app = test_app()
         .with_statusline(today_statusline_config())
         .with_plugins(vec![plugin]);
@@ -463,11 +436,11 @@ async fn today_cost_side_team_and_restart_triggers() {
     assert_eq!(calls.load(Ordering::SeqCst), 6);
 }
 
-async fn mock_stats_today_plugin(
+async fn mock_stats_summary_plugin(
     name: &str,
     calls: Arc<AtomicUsize>,
     gate: Option<Arc<Notify>>,
-    responses: Vec<Result<StatsTodayResult, RpcError>>,
+    responses: Vec<Result<StatsSummaryResult, RpcError>>,
 ) -> Arc<PluginClient> {
     let (client_read, server_write) = duplex(8192);
     let (server_read, client_write) = duplex(8192);
@@ -486,14 +459,15 @@ async fn mock_stats_today_plugin(
                     "initialize" => {
                         let manifest = PluginManifest {
                             capabilities: PluginCapabilities {
-                                stats_today: true,
+                                stats_summary: true,
                                 ..PluginCapabilities::default()
                             },
                             ..PluginManifest::new(plugin_name.clone(), "0.1.0")
                         };
                         ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &manifest))
                     }
-                    METHOD_STATS_TODAY => {
+                    METHOD_STATS_SUMMARY => {
+                        assert_eq!(req.params, Some(json!({ "window": "today" })));
                         calls.fetch_add(1, Ordering::SeqCst);
                         if let Some(gate) = &gate {
                             gate.notified().await;
@@ -502,13 +476,7 @@ async fn mock_stats_today_plugin(
                             .lock()
                             .expect("lock responses")
                             .pop_front()
-                            .unwrap_or_else(|| {
-                                Ok(StatsTodayResult {
-                                    date: "2026-04-12".to_owned(),
-                                    cost_usd: Some(0.0),
-                                    resets_at_ms: None,
-                                })
-                            });
+                            .unwrap_or_else(|| Ok(today_summary("2026-04-12", Some(0.0), None)));
                         match next {
                             Ok(res) => {
                                 ox_jsonrpc::DispatchAction::Reply(Response::ok_serialize(id, &res))
@@ -538,6 +506,22 @@ async fn mock_stats_today_plugin(
         .await
         .expect("initialize mock stats plugin"),
     )
+}
+
+fn today_summary(
+    date: &str,
+    cost_usd: Option<f64>,
+    resets_at_ms: Option<i64>,
+) -> StatsSummaryResult {
+    StatsSummaryResult {
+        window: StatsWindow::Today,
+        date: Some(date.to_owned()),
+        turns: 1,
+        cost_usd,
+        input_tokens: 100,
+        output_tokens: 50,
+        resets_at_ms,
+    }
 }
 
 fn today_statusline_config() -> StatusLineConfig {

@@ -83,13 +83,14 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-- **`initialize`**: Reads optional `config.db_path` and `config.report_dir`, then returns a plugin manifest advertising `capabilities.stats_today`, the `/stats` command, `TurnEnd` and `PostToolUse` hook subscriptions, and the `stats_command` TUI hint.
+- **`initialize`**: Reads optional `config.db_path` and `config.report_dir`, then returns a plugin manifest advertising `capabilities.stats_summary`, the `/stats` command, `TurnEnd` and `PostToolUse` hook subscriptions, and the `stats_command` TUI hint.
 - **`hook/invoke`**: Records turn usage on `TurnEnd` and tool execution data on `PostToolUse`.
 - **`command/list`**: Returns `{ commands }` listing `/stats`.
 - **`command/invoke`**: Parses `/stats` or `/stats report` arguments, resolves and queries the SQLite stats database, and returns `{ content, description, mode }` alongside an interactive `view` payload unless `--plain` or `report` is passed.
-- **`stats/today`**: Queries cumulative spend for the current local calendar day read-only and returns `{ date, cost_usd, resets_at_ms }` without creating missing or uninitialized database files.
+- **[`stats/summary`]**: Queries aggregated usage and spend read-only over the requested window and optional `session_id` / `project_root` filters without creating missing or uninitialized database files.
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/plugins/protocol.md
 [Plugin UI]: ../../docs/reference/plugins/ui.md
+[`stats/summary`]: ../../docs/reference/plugins/methods.md#statssummary

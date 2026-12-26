@@ -2526,8 +2526,8 @@
         "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
         "type": "boolean"
       },
-      "stats_today": {
-        "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
+      "stats_summary": {
+        "description": "Whether the plugin implements `stats/summary` queries for aggregated usage and spend.",
         "type": "boolean"
       },
       "task_detach": {
@@ -2965,8 +2965,8 @@
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
           },
-          "stats_today": {
-            "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
+          "stats_summary": {
+            "description": "Whether the plugin implements `stats/summary` queries for aggregated usage and spend.",
             "type": "boolean"
           },
           "task_detach": {
@@ -3748,8 +3748,8 @@
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
           },
-          "stats_today": {
-            "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
+          "stats_summary": {
+            "description": "Whether the plugin implements `stats/summary` queries for aggregated usage and spend.",
             "type": "boolean"
           },
           "task_detach": {
@@ -4950,8 +4950,8 @@
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
           },
-          "stats_today": {
-            "description": "Whether the plugin implements `stats/today` queries for current-day spend totals.",
+          "stats_summary": {
+            "description": "Whether the plugin implements `stats/summary` queries for aggregated usage and spend.",
             "type": "boolean"
           },
           "task_detach": {
@@ -5507,34 +5507,152 @@
     ],
     "title": "SessionMode"
   },
-  "StatsTodayParams": {
+  "StatsSummaryParams": {
+    "$defs": {
+      "StatsWindow": {
+        "description": "Aggregation window for `stats/summary` queries.",
+        "oneOf": [
+          {
+            "const": "today",
+            "description": "Current local calendar day (midnight to next local midnight).",
+            "type": "string"
+          },
+          {
+            "const": "7d",
+            "description": "Trailing 7 days.",
+            "type": "string"
+          },
+          {
+            "const": "30d",
+            "description": "Trailing 30 days.",
+            "type": "string"
+          },
+          {
+            "const": "all",
+            "description": "All recorded usage history.",
+            "type": "string"
+          }
+        ]
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Parameters sent to a plugin when querying current-day spend via `stats/today`.",
-    "title": "StatsTodayParams",
+    "description": "Parameters for the `stats/summary` host request.",
+    "properties": {
+      "project_root": {
+        "description": "Optional workspace or project root filter.",
+        "type": ["string", "null"]
+      },
+      "session_id": {
+        "description": "Optional session identifier filter.",
+        "type": ["string", "null"]
+      },
+      "window": {
+        "$ref": "#/$defs/StatsWindow",
+        "default": "today",
+        "description": "Time window to aggregate (`\"today\"` by default)."
+      }
+    },
+    "title": "StatsSummaryParams",
     "type": "object"
   },
-  "StatsTodayResult": {
+  "StatsSummaryResult": {
+    "$defs": {
+      "StatsWindow": {
+        "description": "Aggregation window for `stats/summary` queries.",
+        "oneOf": [
+          {
+            "const": "today",
+            "description": "Current local calendar day (midnight to next local midnight).",
+            "type": "string"
+          },
+          {
+            "const": "7d",
+            "description": "Trailing 7 days.",
+            "type": "string"
+          },
+          {
+            "const": "30d",
+            "description": "Trailing 30 days.",
+            "type": "string"
+          },
+          {
+            "const": "all",
+            "description": "All recorded usage history.",
+            "type": "string"
+          }
+        ]
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Result returned by a plugin in response to `stats/today`.",
+    "description": "Usage and spend summary returned by a plugin in response to `stats/summary`.",
     "properties": {
       "cost_usd": {
-        "description": "Cumulative estimated spend for `date` in USD, or `None` when recorded turns have no\npricing data.",
+        "description": "Cumulative estimated spend in USD, or `None` when matching turns have no pricing data.",
         "format": "double",
         "type": ["number", "null"]
       },
       "date": {
-        "description": "Local calendar date (`YYYY-MM-DD`) covered by this spend total.",
-        "type": "string"
+        "description": "Local calendar date (`YYYY-MM-DD`) when `window` is `today`.",
+        "type": ["string", "null"]
+      },
+      "input_tokens": {
+        "description": "Cumulative input tokens across matching turns.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "output_tokens": {
+        "description": "Cumulative output tokens across matching turns.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
       },
       "resets_at_ms": {
-        "description": "Next local midnight rollover timestamp in Unix epoch milliseconds, when known.",
+        "description": "Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is `today`.",
         "format": "int64",
         "type": ["integer", "null"]
+      },
+      "turns": {
+        "description": "Number of recorded turns matching the window and filters.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "window": {
+        "$ref": "#/$defs/StatsWindow",
+        "description": "Aggregation window covered by this summary."
       }
     },
-    "required": ["date"],
-    "title": "StatsTodayResult",
+    "required": ["window", "turns", "input_tokens", "output_tokens"],
+    "title": "StatsSummaryResult",
     "type": "object"
+  },
+  "StatsWindow": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Aggregation window for `stats/summary` queries.",
+    "oneOf": [
+      {
+        "const": "today",
+        "description": "Current local calendar day (midnight to next local midnight).",
+        "type": "string"
+      },
+      {
+        "const": "7d",
+        "description": "Trailing 7 days.",
+        "type": "string"
+      },
+      {
+        "const": "30d",
+        "description": "Trailing 30 days.",
+        "type": "string"
+      },
+      {
+        "const": "all",
+        "description": "All recorded usage history.",
+        "type": "string"
+      }
+    ],
+    "title": "StatsWindow"
   },
   "StatusLineInput": {
     "$defs": {

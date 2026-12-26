@@ -37,7 +37,7 @@ pub use self::host::{
 };
 pub use self::manifest::{
     DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_SERVICE_RESTART,
-    METHOD_STATS_TODAY, NegotiatedProtocol, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
+    METHOD_STATS_SUMMARY, NegotiatedProtocol, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
     PluginServiceState, PluginServiceStatus, ProtocolVersionMismatch, SUPPORTED_PROTOCOL_VERSIONS,
     ServiceRestartParams, ServiceRestartResult, negotiate_protocol,
 };
@@ -525,22 +525,59 @@ pub struct CompactionRpcResult {
     pub read_files: Vec<String>,
 }
 
-/// Parameters sent to a plugin when querying current-day spend via `stats/today`.
+/// Aggregation window for `stats/summary` queries.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum StatsWindow {
+    /// Current local calendar day (midnight to next local midnight).
+    #[default]
+    #[serde(rename = "today")]
+    Today,
+    /// Trailing 7 days.
+    #[serde(rename = "7d")]
+    Days7,
+    /// Trailing 30 days.
+    #[serde(rename = "30d")]
+    Days30,
+    /// All recorded usage history.
+    #[serde(rename = "all")]
+    All,
+}
+
+/// Parameters for the `stats/summary` host request.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct StatsTodayParams {}
+pub struct StatsSummaryParams {
+    /// Time window to aggregate (`"today"` by default).
+    #[serde(default)]
+    pub window: StatsWindow,
+    /// Optional session identifier filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Optional workspace or project root filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<String>,
+}
 
-/// Result returned by a plugin in response to `stats/today`.
+/// Usage and spend summary returned by a plugin in response to `stats/summary`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct StatsTodayResult {
-    /// Local calendar date (`YYYY-MM-DD`) covered by this spend total.
-    pub date: String,
-    /// Cumulative estimated spend for `date` in USD, or `None` when recorded turns have no
-    /// pricing data.
+pub struct StatsSummaryResult {
+    /// Aggregation window covered by this summary.
+    pub window: StatsWindow,
+    /// Local calendar date (`YYYY-MM-DD`) when `window` is `today`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// Number of recorded turns matching the window and filters.
+    pub turns: u64,
+    /// Cumulative estimated spend in USD, or `None` when matching turns have no pricing data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
-    /// Next local midnight rollover timestamp in Unix epoch milliseconds, when known.
+    /// Cumulative input tokens across matching turns.
+    pub input_tokens: u64,
+    /// Cumulative output tokens across matching turns.
+    pub output_tokens: u64,
+    /// Next local midnight rollover timestamp in Unix epoch milliseconds when `window` is `today`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at_ms: Option<i64>,
 }
