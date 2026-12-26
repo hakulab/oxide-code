@@ -16,7 +16,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use self::context::build_context_lines;
 use self::heatmap::{render_heatmap, render_heatmap_and_table};
-use self::table::{TableSpec, render_table_lines};
+use self::table::{TableCol, TableSpec, render_table_lines};
 use self::theme::{Breakpoint, DrawCtx, ViewGlyphs, fg_only};
 pub use self::theme::{RenderContext, StatsTheme};
 use crate::db::{
@@ -166,6 +166,14 @@ fn build_overview_tab(
     }
 }
 
+#[derive(Clone, Copy)]
+struct BreakdownTabMeta {
+    id: &'static str,
+    label: &'static str,
+    empty_prefix: &'static str,
+    bar_title: &'static str,
+}
+
 fn build_models_tab(range: StatsRange, usage: &UsageSummary, width: u16, ctx: DrawCtx) -> ViewTab {
     let items: Vec<BarItem> = usage
         .by_model
@@ -180,10 +188,12 @@ fn build_models_tab(range: StatsRange, usage: &UsageSummary, width: u16, ctx: Dr
         })
         .collect();
     build_breakdown_tab(
-        "models",
-        "Models",
-        "No model usage recorded",
-        "Token Share by Model",
+        BreakdownTabMeta {
+            id: "models",
+            label: "Models",
+            empty_prefix: "No model usage recorded",
+            bar_title: "Token Share by Model",
+        },
         range,
         &items,
         &build_models_table_spec(usage),
@@ -211,10 +221,12 @@ fn build_providers_tab(
         })
         .collect();
     build_breakdown_tab(
-        "providers",
-        "Providers",
-        "No provider usage recorded",
-        "Token Share by Provider",
+        BreakdownTabMeta {
+            id: "providers",
+            label: "Providers",
+            empty_prefix: "No provider usage recorded",
+            bar_title: "Token Share by Provider",
+        },
         range,
         &items,
         &build_providers_table_spec(usage, providers),
@@ -245,10 +257,12 @@ fn build_projects_tab(
         })
         .collect();
     build_breakdown_tab(
-        "projects",
-        "Projects",
-        "No project usage recorded",
-        "Token Share by Project",
+        BreakdownTabMeta {
+            id: "projects",
+            label: "Projects",
+            empty_prefix: "No project usage recorded",
+            bar_title: "Token Share by Project",
+        },
         range,
         &items,
         &build_projects_table_spec(usage, projects, &labels),
@@ -257,15 +271,8 @@ fn build_projects_tab(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared layout builder for token-share breakdown tabs"
-)]
 fn build_breakdown_tab(
-    id: &str,
-    label: &str,
-    empty_prefix: &str,
-    bar_title: &str,
+    meta: BreakdownTabMeta,
     range: StatsRange,
     items: &[BarItem],
     table: &TableSpec,
@@ -277,19 +284,19 @@ fn build_breakdown_tab(
         lines.extend(render_notice(
             ctx.glyphs.notice_info,
             ctx.theme.info,
-            &format!("{empty_prefix} for {}.", range.label()),
+            &format!("{} for {}.", meta.empty_prefix, range.label()),
             width,
             ctx,
         ));
     } else {
-        lines.extend(render_bar_list(bar_title, items, width, ctx));
+        lines.extend(render_bar_list(meta.bar_title, items, width, ctx));
         lines.push(String::new());
         lines.extend(render_table_lines(table, width, ctx));
     }
 
     ViewTab {
-        id: Some(id.to_owned()),
-        label: label.to_owned(),
+        id: Some(meta.id.to_owned()),
+        label: meta.label.to_owned(),
         scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
@@ -792,23 +799,58 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
     }
 }
 
+const fn usage_breakdown_columns(first_col: &'static str) -> [TableCol; 7] {
+    [
+        (first_col, Alignment::Left, 0),
+        ("Turns", Alignment::Right, 1),
+        ("In", Alignment::Right, 0),
+        ("Out", Alignment::Right, 0),
+        ("Cache %", Alignment::Right, 2),
+        ("TPS", Alignment::Right, 3),
+        ("Est. Cost", Alignment::Right, 2),
+    ]
+}
+
+const MODEL_COLUMNS: &[TableCol] = &usage_breakdown_columns("Model");
+const PROVIDER_COLUMNS: &[TableCol] = &usage_breakdown_columns("Provider");
+
+fn format_usage_breakdown_row(
+    label: String,
+    turns: u64,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_hit_pct: Option<f64>,
+    output_tps: Option<f64>,
+    cost: CostCoverage,
+) -> Vec<String> {
+    vec![
+        label,
+        turns.to_string(),
+        format_tokens(input_tokens),
+        format_tokens(output_tokens),
+        format_opt(cache_hit_pct, format_pct),
+        format_opt(output_tps, format_tps_value),
+        format_cost_coverage(cost),
+    ]
+}
+
 fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
     let rows = usage
         .by_model
         .iter()
         .map(|m| {
-            vec![
+            format_usage_breakdown_row(
                 m.model.clone(),
-                m.turns.to_string(),
-                format_tokens(m.input_tokens),
-                format_tokens(m.output_tokens),
-                format_opt(m.cache_hit_pct, format_pct),
-                format_opt(m.output_tps, format_tps_value),
-                format_cost_coverage(m.cost_coverage()),
-            ]
+                m.turns,
+                m.input_tokens,
+                m.output_tokens,
+                m.cache_hit_pct,
+                m.output_tps,
+                m.cost_coverage(),
+            )
         })
         .collect();
-    build_usage_breakdown_table_spec("Model Breakdown", "Model", usage, rows)
+    build_usage_breakdown_table_spec("Model Breakdown", MODEL_COLUMNS, usage, rows)
 }
 
 fn build_providers_table_spec(
@@ -818,49 +860,26 @@ fn build_providers_table_spec(
     let rows = providers
         .iter()
         .map(|p| {
-            vec![
+            format_usage_breakdown_row(
                 p.provider.clone(),
-                p.turns.to_string(),
-                format_tokens(p.input_tokens),
-                format_tokens(p.output_tokens),
-                format_opt(p.cache_hit_pct, format_pct),
-                format_opt(p.output_tps, format_tps_value),
-                format_cost_coverage(p.cost_coverage()),
-            ]
+                p.turns,
+                p.input_tokens,
+                p.output_tokens,
+                p.cache_hit_pct,
+                p.output_tps,
+                p.cost_coverage(),
+            )
         })
         .collect();
-    build_usage_breakdown_table_spec("Provider Breakdown", "Provider", usage, rows)
+    build_usage_breakdown_table_spec("Provider Breakdown", PROVIDER_COLUMNS, usage, rows)
 }
 
 fn build_usage_breakdown_table_spec(
     title: &'static str,
-    first_col: &'static str,
+    columns: &'static [TableCol],
     usage: &UsageSummary,
     rows: Vec<Vec<String>>,
 ) -> TableSpec {
-    const MODEL_COLUMNS: &[(&str, Alignment, u8)] = &[
-        ("Model", Alignment::Left, 0),
-        ("Turns", Alignment::Right, 1),
-        ("In", Alignment::Right, 0),
-        ("Out", Alignment::Right, 0),
-        ("Cache %", Alignment::Right, 2),
-        ("TPS", Alignment::Right, 3),
-        ("Est. Cost", Alignment::Right, 2),
-    ];
-    const PROVIDER_COLUMNS: &[(&str, Alignment, u8)] = &[
-        ("Provider", Alignment::Left, 0),
-        ("Turns", Alignment::Right, 1),
-        ("In", Alignment::Right, 0),
-        ("Out", Alignment::Right, 0),
-        ("Cache %", Alignment::Right, 2),
-        ("TPS", Alignment::Right, 3),
-        ("Est. Cost", Alignment::Right, 2),
-    ];
-    let columns = if first_col == "Provider" {
-        PROVIDER_COLUMNS
-    } else {
-        MODEL_COLUMNS
-    };
     TableSpec {
         title: Some(title),
         show_header: true,
@@ -868,15 +887,15 @@ fn build_usage_breakdown_table_spec(
         columns,
         rows,
         row_swatches: Vec::new(),
-        footer: Some(vec![
+        footer: Some(format_usage_breakdown_row(
             "Total".to_owned(),
-            usage.turns.to_string(),
-            format_tokens(usage.input_tokens),
-            format_tokens(usage.output_tokens),
-            format_opt(usage.cache_hit_pct, format_pct),
-            format_opt(usage.output_tps, format_tps_value),
-            format_cost_coverage(usage.cost_coverage()),
-        ]),
+            usage.turns,
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_hit_pct,
+            usage.output_tps,
+            usage.cost_coverage(),
+        )),
         post_footer_rows: Vec::new(),
     }
 }
