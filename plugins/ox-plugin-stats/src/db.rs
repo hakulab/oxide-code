@@ -2,6 +2,7 @@
 
 mod queries;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
 pub(crate) use self::queries::{compute_cache_hit_pct, u64_to_f64};
-pub use self::queries::{query_stats_report, query_stats_summary};
+pub use self::queries::{query_stats_report, query_stats_report_in_tz, query_stats_summary};
 use crate::resolve_override_path;
 
 const OX_STATS_DB_ENV: &str = "OX_STATS_DB";
@@ -311,6 +312,27 @@ pub enum StatsRange {
     Week,
     /// Last 30 days.
     Month,
+    /// Last 90 days.
+    Quarter,
+    /// Specific local calendar month (`YYYY-MM`).
+    CalendarMonth {
+        /// Four-digit calendar year (`1970..=9999`).
+        year: i16,
+        /// Month of year (`1..=12`).
+        month: i8,
+    },
+    /// Specific local calendar year (`YYYY`).
+    CalendarYear {
+        /// Four-digit calendar year (`1970..=9999`).
+        year: i16,
+    },
+    /// Inclusive local calendar date range (`YYYY-MM-DD..YYYY-MM-DD`).
+    Custom {
+        /// Inclusive start date.
+        start: jiff::civil::Date,
+        /// Inclusive end date.
+        end: jiff::civil::Date,
+    },
     /// All recorded usage events.
     All,
 }
@@ -319,44 +341,165 @@ impl StatsRange {
     /// Parses a `/stats` range token into a [`StatsRange`].
     ///
     /// An empty string defaults to [`StatsRange::Month`] (`30d`). Accepts `24h`, `7d`, `30d`,
-    /// `all`, and shortcuts (`day`, `today`, `1d`, `week`, `month`).
+    /// `90d`, `all`, shortcuts (`day`, `today`, `1d`, `week`, `month`, `quarter`), calendar
+    /// periods (`YYYY`, `YYYY-MM`), and inclusive custom date ranges (`YYYY-MM-DD..YYYY-MM-DD`).
     pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "day" | "today" | "1d" | "24h" => Ok(Self::Day),
-            "week" | "7d" => Ok(Self::Week),
-            "" | "month" | "30d" => Ok(Self::Month),
-            "all" => Ok(Self::All),
-            other => Err(format!(
-                "invalid range {other:?}: expected one of 24h, 7d, 30d, all (or day, today, 1d, week, month)"
-            )),
+        let trimmed = raw.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
+            "day" | "today" | "1d" | "24h" => return Ok(Self::Day),
+            "week" | "7d" => return Ok(Self::Week),
+            "" | "month" | "30d" => return Ok(Self::Month),
+            "quarter" | "90d" => return Ok(Self::Quarter),
+            "all" => return Ok(Self::All),
+            _ => {}
+        }
+
+        if let Some((start_raw, end_raw)) = trimmed.split_once("..") {
+            let start = parse_calendar_date(start_raw).map_err(|reason| {
+                format!("invalid custom range {trimmed:?}: start date {reason}")
+            })?;
+            let end = parse_calendar_date(end_raw)
+                .map_err(|reason| format!("invalid custom range {trimmed:?}: end date {reason}"))?;
+            if start > end {
+                return Err(format!(
+                    "invalid custom range {trimmed:?}: start date {start} must be on or before end date {end}"
+                ));
+            }
+            return Ok(Self::Custom { start, end });
+        }
+
+        if trimmed.len() == 4 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            let year: i16 = trimmed
+                .parse()
+                .map_err(|_| format!("invalid year {trimmed:?}: expected YYYY in 1970..=9999"))?;
+            if !(1970..=9999).contains(&year) {
+                return Err(format!(
+                    "invalid year {trimmed:?}: expected a year between 1970 and 9999"
+                ));
+            }
+            return Ok(Self::CalendarYear { year });
+        }
+
+        if let Some((year_raw, month_raw)) = trimmed.split_once('-')
+            && !month_raw.contains('-')
+            && year_raw.len() == 4
+            && year_raw.bytes().all(|b| b.is_ascii_digit())
+            && month_raw.len() == 2
+            && month_raw.bytes().all(|b| b.is_ascii_digit())
+        {
+            let year: i16 = year_raw.parse().map_err(|_| {
+                format!(
+                    "invalid calendar month {trimmed:?}: expected YYYY-MM with year 1970..=9999"
+                )
+            })?;
+            if !(1970..=9999).contains(&year) {
+                return Err(format!(
+                    "invalid calendar month {trimmed:?}: year must be between 1970 and 9999"
+                ));
+            }
+            let month: i8 = month_raw.parse().map_err(|_| {
+                format!("invalid calendar month {trimmed:?}: month must be between 01 and 12")
+            })?;
+            if !(1..=12).contains(&month) {
+                return Err(format!(
+                    "invalid calendar month {trimmed:?}: month must be between 01 and 12"
+                ));
+            }
+            return Ok(Self::CalendarMonth { year, month });
+        }
+
+        Err(format!(
+            "invalid range {trimmed:?}: expected 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD"
+        ))
+    }
+
+    pub(crate) fn label(self) -> Cow<'static, str> {
+        match self {
+            Self::Day => Cow::Borrowed("Last 24 Hours"),
+            Self::Week => Cow::Borrowed("Last 7 Days"),
+            Self::Month => Cow::Borrowed("Last 30 Days"),
+            Self::Quarter => Cow::Borrowed("Last 90 Days"),
+            Self::CalendarMonth { year, month } => {
+                Cow::Owned(format!("{} {year:04}", month_name(month)))
+            }
+            Self::CalendarYear { year } => Cow::Owned(format!("{year:04}")),
+            Self::Custom { start, end } => Cow::Owned(format!("{start}..{end}")),
+            Self::All => Cow::Borrowed("All Time"),
         }
     }
 
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn filter_id(self) -> Cow<'static, str> {
         match self {
-            Self::Day => "Last 24 Hours",
-            Self::Week => "Last 7 Days",
-            Self::Month => "Last 30 Days",
-            Self::All => "All Time",
+            Self::Day => Cow::Borrowed("24h"),
+            Self::Week => Cow::Borrowed("7d"),
+            Self::Month => Cow::Borrowed("30d"),
+            Self::Quarter => Cow::Borrowed("90d"),
+            Self::CalendarMonth { year, month } => Cow::Owned(format!("{year:04}-{month:02}")),
+            Self::CalendarYear { year } => Cow::Owned(format!("{year:04}")),
+            Self::Custom { start, end } => Cow::Owned(format!("{start}..{end}")),
+            Self::All => Cow::Borrowed("all"),
         }
     }
 
-    pub(crate) fn filter_id(self) -> &'static str {
+    pub(crate) fn filename_slug(self) -> Cow<'static, str> {
         match self {
-            Self::Day => "24h",
-            Self::Week => "7d",
-            Self::Month => "30d",
-            Self::All => "all",
+            Self::Custom { start, end } => Cow::Owned(format!("{start}_to_{end}")),
+            other => other.filter_id(),
         }
     }
 
-    pub(crate) fn since_ms(self, now_ms: i64) -> Option<i64> {
-        match self {
-            Self::Day => Some(now_ms.saturating_sub(MS_PER_DAY)),
-            Self::Week => Some(now_ms.saturating_sub(7 * MS_PER_DAY)),
-            Self::Month => Some(now_ms.saturating_sub(30 * MS_PER_DAY)),
-            Self::All => None,
-        }
+    pub(crate) fn is_calendar_period(self) -> bool {
+        matches!(
+            self,
+            Self::CalendarMonth { .. } | Self::CalendarYear { .. } | Self::Custom { .. }
+        )
+    }
+}
+
+fn parse_calendar_date(raw: &str) -> Result<jiff::civil::Date, String> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return Err(format!("{raw:?} must use YYYY-MM-DD format"));
+    }
+
+    let year: i16 = raw[..4]
+        .parse()
+        .map_err(|_| format!("{raw:?} has an invalid year"))?;
+    if !(1970..=9999).contains(&year) {
+        return Err(format!("{raw:?} year must be between 1970 and 9999"));
+    }
+    let month: i8 = raw[5..7]
+        .parse()
+        .map_err(|_| format!("{raw:?} has an invalid month"))?;
+    let day: i8 = raw[8..10]
+        .parse()
+        .map_err(|_| format!("{raw:?} has an invalid day"))?;
+
+    jiff::civil::Date::new(year, month, day)
+        .map_err(|_| format!("{raw:?} is not a valid calendar date"))
+}
+
+fn month_name(month: i8) -> &'static str {
+    match month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        12 => "December",
+        _ => "Unknown",
     }
 }
 
@@ -447,6 +590,8 @@ pub struct UsageSummary {
     pub cost_micros: Option<i64>,
     /// Number of recorded turns with a recorded cost.
     pub priced_turns: u64,
+    /// Sum of positive turn durations in milliseconds.
+    pub active_duration_ms: u64,
     /// Mean turn duration in milliseconds, when turn duration is recorded.
     pub avg_duration_ms: Option<f64>,
     /// Mean time to first token in milliseconds, when TTFT metrics are recorded.
@@ -570,13 +715,241 @@ pub struct ToolUsageSummary {
     pub output_bytes_samples: u64,
 }
 
+/// Aggregated usage statistics for a single provider.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProviderUsageSummary {
+    /// Provider name (for example `anthropic`, `google`, or `openai`).
+    pub provider: String,
+    /// Number of recorded turns.
+    pub turns: u64,
+    /// Number of recorded turns that ended in an error.
+    pub error_turns: u64,
+    /// Share of total tokens (or turns when tokens are zero) as a percentage (`0.0..=100.0`).
+    pub share_pct: f64,
+    /// Total input tokens consumed.
+    pub input_tokens: u64,
+    /// Total output tokens generated.
+    pub output_tokens: u64,
+    /// Total cache-read tokens.
+    pub cache_read_tokens: u64,
+    /// Total cache-write tokens.
+    pub cache_write_tokens: u64,
+    /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
+    pub cache_hit_pct: Option<f64>,
+    /// Output throughput in tokens per second across timed turns.
+    pub output_tps: Option<f64>,
+    /// Mean turn duration in milliseconds, when turn duration is recorded.
+    pub avg_duration_ms: Option<f64>,
+    /// Total estimated cost in microdollars, when at least one turn was priced.
+    pub cost_micros: Option<i64>,
+    /// Number of recorded turns with a recorded cost.
+    pub priced_turns: u64,
+}
+
+impl ProviderUsageSummary {
+    /// Returns total tokens across input, output, cache read, and cache write buckets.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+
+    /// Returns whether recorded costs cover none, part, or all of this provider's turns.
+    pub fn cost_coverage(&self) -> CostCoverage {
+        resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
+    }
+}
+
+/// Aggregated usage statistics for a single resolved project root (or unattributed turns).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectUsageSummary {
+    /// Resolved project root path, or `None` for unattributed turns.
+    pub project_root: Option<String>,
+    /// Distinct non-null sessions observed in this project.
+    pub sessions: u64,
+    /// Number of recorded turns.
+    pub turns: u64,
+    /// Number of recorded turns that ended in an error.
+    pub error_turns: u64,
+    /// Share of total tokens (or turns when tokens are zero) as a percentage (`0.0..=100.0`).
+    pub share_pct: f64,
+    /// Total input tokens consumed.
+    pub input_tokens: u64,
+    /// Total output tokens generated.
+    pub output_tokens: u64,
+    /// Total cache-read tokens.
+    pub cache_read_tokens: u64,
+    /// Total cache-write tokens.
+    pub cache_write_tokens: u64,
+    /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
+    pub cache_hit_pct: Option<f64>,
+    /// Sum of positive turn durations in milliseconds.
+    pub active_duration_ms: u64,
+    /// Total estimated cost in microdollars, when at least one turn was priced.
+    pub cost_micros: Option<i64>,
+    /// Number of recorded turns with a recorded cost.
+    pub priced_turns: u64,
+}
+
+impl ProjectUsageSummary {
+    /// Returns total tokens across input, output, cache read, and cache write buckets.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+
+    /// Returns whether recorded costs cover none, part, or all of this project's turns.
+    pub fn cost_coverage(&self) -> CostCoverage {
+        resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
+    }
+}
+
+/// Aggregated usage statistics for a single subagent profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentProfileUsageSummary {
+    /// Active agent profile name, or `None` when not recorded.
+    pub agent_profile: Option<String>,
+    /// Number of recorded turns.
+    pub turns: u64,
+    /// Number of recorded turns that ended in an error.
+    pub error_turns: u64,
+    /// Share of total subagent tokens (or turns when tokens are zero) as a percentage (`0.0..=100.0`).
+    pub share_pct: f64,
+    /// Total input tokens consumed.
+    pub input_tokens: u64,
+    /// Total output tokens generated.
+    pub output_tokens: u64,
+    /// Total cache-read tokens.
+    pub cache_read_tokens: u64,
+    /// Total cache-write tokens.
+    pub cache_write_tokens: u64,
+    /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
+    pub cache_hit_pct: Option<f64>,
+    /// Sum of positive turn durations in milliseconds.
+    pub active_duration_ms: u64,
+    /// Total estimated cost in microdollars, when at least one turn was priced.
+    pub cost_micros: Option<i64>,
+    /// Number of recorded turns with a recorded cost.
+    pub priced_turns: u64,
+}
+
+impl AgentProfileUsageSummary {
+    /// Returns total tokens across input, output, cache read, and cache write buckets.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+
+    /// Returns whether recorded costs cover none, part, or all of this profile's turns.
+    pub fn cost_coverage(&self) -> CostCoverage {
+        resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
+    }
+}
+
+/// Usage totals for either main-agent or subagent turns.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SubagentBucket {
+    /// Number of recorded turns.
+    pub turns: u64,
+    /// Number of recorded turns that ended in an error.
+    pub error_turns: u64,
+    /// Total input tokens consumed.
+    pub input_tokens: u64,
+    /// Total output tokens generated.
+    pub output_tokens: u64,
+    /// Total cache-read tokens.
+    pub cache_read_tokens: u64,
+    /// Total cache-write tokens.
+    pub cache_write_tokens: u64,
+    /// Sum of positive turn durations in milliseconds.
+    pub active_duration_ms: u64,
+    /// Total estimated cost in microdollars, when at least one turn was priced.
+    pub cost_micros: Option<i64>,
+    /// Number of recorded turns with a recorded cost.
+    pub priced_turns: u64,
+}
+
+impl SubagentBucket {
+    /// Returns total tokens across input, output, cache read, and cache write buckets.
+    pub fn total_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.output_tokens)
+            .saturating_add(self.cache_read_tokens)
+            .saturating_add(self.cache_write_tokens)
+    }
+
+    /// Returns whether recorded costs cover none, part, or all of this bucket's turns.
+    pub fn cost_coverage(&self) -> CostCoverage {
+        resolve_cost_coverage(self.cost_micros, self.priced_turns, self.turns)
+    }
+}
+
+/// Disjoint breakdown between main-agent and subagent turns, plus per-profile subagent rows.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct SubagentSummary {
+    /// Totals for main-agent turns (`is_subagent = 0`).
+    pub main: SubagentBucket,
+    /// Totals for subagent turns (`is_subagent != 0`).
+    pub subagent: SubagentBucket,
+    /// Per-profile breakdown for subagent turns (`is_subagent != 0`).
+    pub by_profile: Vec<AgentProfileUsageSummary>,
+}
+
+/// Aggregated activity for a single local hour of day (`0..=23`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HourlyActivity {
+    /// Hour of day in local time (`0..=23`).
+    pub hour: u8,
+    /// Number of recorded turns.
+    pub turns: u64,
+    /// Total tokens across input, output, cache read, and cache write buckets.
+    pub tokens: u64,
+}
+
+/// Aggregated activity for a single local day of week (`0 = Monday ..= 6 = Sunday`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeekdayActivity {
+    /// Day of week (`0 = Monday ..= 6 = Sunday`).
+    pub weekday: u8,
+    /// Number of recorded turns.
+    pub turns: u64,
+    /// Total tokens across input, output, cache read, and cache write buckets.
+    pub tokens: u64,
+}
+
+/// Time-of-day and day-of-week activity distribution in local time.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ActivityRhythm {
+    /// 24 hourly buckets ordered `0..=23`.
+    pub by_hour: Vec<HourlyActivity>,
+    /// 7 weekday buckets ordered `0 = Monday ..= 6 = Sunday`.
+    pub by_weekday: Vec<WeekdayActivity>,
+    /// Busiest local hour (`0..=23`) by tokens, breaking ties by turns then earlier hour.
+    pub peak_hour: Option<u8>,
+    /// Busiest local weekday (`0 = Monday ..= 6 = Sunday`) by tokens, breaking ties by turns then earlier weekday.
+    pub peak_weekday: Option<u8>,
+}
+
 /// SQLite query results used by the Markdown report, HTML report, and
 /// [`StatsView`](crate::view::StatsView).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct StatsReport {
     /// Overall and per-model usage aggregates for the selected timeframe.
     pub usage: UsageSummary,
-    /// Contiguous [`HEATMAP_DAYS`]-day (24-week) daily token activity ending on today's local date.
+    /// Per-provider breakdown ordered by total tokens descending, turns descending, and provider ascending.
+    pub by_provider: Vec<ProviderUsageSummary>,
+    /// Per-project breakdown ordered by total tokens descending, turns descending, and path ascending.
+    pub by_project: Vec<ProjectUsageSummary>,
+    /// Main-agent vs subagent usage breakdown and per-profile subagent rows.
+    pub subagents: SubagentSummary,
+    /// Local time-of-day and day-of-week activity distribution within the selected timeframe.
+    pub activity_rhythm: ActivityRhythm,
+    /// Contiguous [`HEATMAP_DAYS`]-day (24-week) daily token activity anchored on today or the calendar range end.
     pub heatmap: Vec<DailyActivity>,
     /// Daily token, cost, cache, and latency trend series within the selected timeframe.
     pub daily_trends: Vec<DailyTrendPoint>,

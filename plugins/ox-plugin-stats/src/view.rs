@@ -19,10 +19,14 @@ use self::heatmap::{render_heatmap, render_heatmap_and_table};
 use self::table::{TableSpec, render_table_lines};
 use self::theme::{Breakpoint, DrawCtx, ViewGlyphs, fg_only};
 pub use self::theme::{RenderContext, StatsTheme};
-use crate::db::{CostCoverage, StatsRange, StatsReport, ToolUsageSummary, UsageSummary};
+use crate::db::{
+    CostCoverage, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
+    SubagentSummary, ToolUsageSummary, UsageSummary, u64_to_f64,
+};
 use crate::format::{
-    format_bytes, format_calls, format_cost_coverage, format_days, format_duration_ms, format_opt,
-    format_pct, format_tokens, format_tps, format_tps_value, format_turns,
+    EMPTY_METRIC, format_active_duration_ms, format_bytes, format_calls, format_cost_coverage,
+    format_days, format_duration_ms, format_hour_range, format_opt, format_pct, format_tokens,
+    format_tps, format_tps_value, format_turns, format_weekday, shorten_project_labels,
 };
 use crate::metrics::summarize_tools;
 
@@ -44,22 +48,39 @@ pub fn build_stats_view(
         breakpoint: Breakpoint::from_width(render_ctx.width),
     };
     let width = render_ctx.width;
-    let filters = [("24h", "24h"), ("7d", "7d"), ("30d", "30d"), ("all", "All")]
-        .into_iter()
-        .map(|(id, label)| ViewFilter {
-            id: id.to_owned(),
-            label: label.to_owned(),
-            args: id.to_owned(),
-        })
-        .collect();
+    let mut filters: Vec<ViewFilter> = [
+        ("24h", "24h"),
+        ("7d", "7d"),
+        ("30d", "30d"),
+        ("90d", "90d"),
+        ("all", "All"),
+    ]
+    .into_iter()
+    .map(|(id, label)| ViewFilter {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        args: id.to_owned(),
+    })
+    .collect();
+    if range.is_calendar_period() {
+        let id = range.filter_id().into_owned();
+        filters.push(ViewFilter {
+            id: id.clone(),
+            label: range.label().into_owned(),
+            args: id,
+        });
+    }
 
     PluginViewPayload {
         title: "Stats".to_owned(),
         filters,
-        active_filter: Some(range.filter_id().to_owned()),
+        active_filter: Some(range.filter_id().into_owned()),
         tabs: Some(vec![
             build_overview_tab(range, report, width, ctx),
             build_models_tab(range, &report.usage, width, ctx),
+            build_providers_tab(range, &report.usage, &report.by_provider, width, ctx),
+            build_projects_tab(range, &report.usage, &report.by_project, width, ctx),
+            build_subagents_tab(range, &report.usage, &report.subagents, width, ctx),
             build_tools_tab(range, &report.tools, width, ctx),
             build_context_tab(session_context, width, ctx),
         ]),
@@ -139,7 +160,7 @@ fn build_overview_tab(
     ViewTab {
         id: Some("overview".to_owned()),
         label: "Overview".to_owned(),
-        scope_label: Some(range.label().to_owned()),
+        scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
     }
@@ -180,7 +201,161 @@ fn build_models_tab(range: StatsRange, usage: &UsageSummary, width: u16, ctx: Dr
     ViewTab {
         id: Some("models".to_owned()),
         label: "Models".to_owned(),
-        scope_label: Some(range.label().to_owned()),
+        scope_label: Some(range.label().into_owned()),
+        filterable: true,
+        lines,
+    }
+}
+
+fn build_providers_tab(
+    range: StatsRange,
+    usage: &UsageSummary,
+    providers: &[ProviderUsageSummary],
+    width: u16,
+    ctx: DrawCtx,
+) -> ViewTab {
+    let mut lines = Vec::new();
+    if providers.is_empty() {
+        lines.extend(render_notice(
+            ctx.glyphs.notice_info,
+            ctx.theme.info,
+            &format!("No provider usage recorded for {}.", range.label()),
+            width,
+            ctx,
+        ));
+    } else {
+        let items: Vec<BarItem> = providers
+            .iter()
+            .map(|p| {
+                (
+                    p.provider.clone(),
+                    format_tokens(p.total_tokens()),
+                    (p.share_pct / 100.0).clamp(0.0, 1.0),
+                    Some(format_pct(p.share_pct)),
+                )
+            })
+            .collect();
+        lines.extend(render_bar_list(
+            "Token Share by Provider",
+            &items,
+            width,
+            ctx,
+        ));
+        lines.push(String::new());
+        lines.extend(render_table_lines(
+            &build_providers_table_spec(usage, providers),
+            width,
+            ctx,
+        ));
+    }
+
+    ViewTab {
+        id: Some("providers".to_owned()),
+        label: "Providers".to_owned(),
+        scope_label: Some(range.label().into_owned()),
+        filterable: true,
+        lines,
+    }
+}
+
+fn build_projects_tab(
+    range: StatsRange,
+    usage: &UsageSummary,
+    projects: &[ProjectUsageSummary],
+    width: u16,
+    ctx: DrawCtx,
+) -> ViewTab {
+    let mut lines = Vec::new();
+    if projects.is_empty() {
+        lines.extend(render_notice(
+            ctx.glyphs.notice_info,
+            ctx.theme.info,
+            &format!("No project usage recorded for {}.", range.label()),
+            width,
+            ctx,
+        ));
+    } else {
+        let roots: Vec<Option<&str>> = projects.iter().map(|p| p.project_root.as_deref()).collect();
+        let labels = shorten_project_labels(&roots);
+        let items: Vec<BarItem> = projects
+            .iter()
+            .zip(&labels)
+            .map(|(p, label)| {
+                (
+                    label.clone(),
+                    format_tokens(p.total_tokens()),
+                    (p.share_pct / 100.0).clamp(0.0, 1.0),
+                    Some(format_pct(p.share_pct)),
+                )
+            })
+            .collect();
+        lines.extend(render_bar_list(
+            "Token Share by Project",
+            &items,
+            width,
+            ctx,
+        ));
+        lines.push(String::new());
+        lines.extend(render_table_lines(
+            &build_projects_table_spec(usage, projects, &labels),
+            width,
+            ctx,
+        ));
+    }
+
+    ViewTab {
+        id: Some("projects".to_owned()),
+        label: "Projects".to_owned(),
+        scope_label: Some(range.label().into_owned()),
+        filterable: true,
+        lines,
+    }
+}
+
+fn build_subagents_tab(
+    range: StatsRange,
+    usage: &UsageSummary,
+    subagents: &SubagentSummary,
+    width: u16,
+    ctx: DrawCtx,
+) -> ViewTab {
+    let mut lines = Vec::new();
+    if usage.turns == 0 {
+        lines.extend(render_notice(
+            ctx.glyphs.notice_info,
+            ctx.theme.info,
+            &format!("No agent usage recorded for {}.", range.label()),
+            width,
+            ctx,
+        ));
+    } else {
+        lines.extend(render_table_lines(
+            &build_subagents_summary_table_spec(usage, subagents),
+            width,
+            ctx,
+        ));
+        lines.push(String::new());
+        if subagents.by_profile.is_empty() {
+            lines.extend(render_notice(
+                ctx.glyphs.notice_info,
+                ctx.theme.info,
+                &format!("No subagent turns recorded for {}.", range.label()),
+                width,
+                ctx,
+            ));
+        } else {
+            lines.extend(render_table_lines(
+                &build_subagent_profiles_table_spec(subagents),
+                width,
+                ctx,
+            ));
+        }
+    }
+
+    ViewTab {
+        id: Some("subagents".to_owned()),
+        label: "Subagents".to_owned(),
+        scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
     }
@@ -259,7 +434,7 @@ fn build_tools_tab(
     ViewTab {
         id: Some("tools".to_owned()),
         label: "Tools".to_owned(),
-        scope_label: Some(range.label().to_owned()),
+        scope_label: Some(range.label().into_owned()),
         filterable: true,
         lines,
     }
@@ -605,6 +780,19 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
         };
         rows.push(vec!["Avg turn latency".to_owned(), value]);
     }
+    if report.usage.active_duration_ms > 0 {
+        rows.push(vec![
+            "Active time".to_owned(),
+            format_active_duration_ms(report.usage.active_duration_ms),
+        ]);
+    }
+    if let Some(hour) = report.activity_rhythm.peak_hour {
+        let value = match report.activity_rhythm.peak_weekday {
+            Some(weekday) => format!("{} ({})", format_hour_range(hour), format_weekday(weekday)),
+            None => format_hour_range(hour),
+        };
+        rows.push(vec!["Peak hour".to_owned(), value]);
+    }
     TableSpec {
         title: Some("Highlights"),
         show_header: false,
@@ -660,6 +848,210 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
             format_cost_coverage(usage.cost_coverage()),
         ]),
         post_footer_rows: Vec::new(),
+    }
+}
+
+fn build_providers_table_spec(
+    usage: &UsageSummary,
+    providers: &[ProviderUsageSummary],
+) -> TableSpec {
+    TableSpec {
+        title: Some("Provider Breakdown"),
+        show_header: true,
+        fill_width: false,
+        columns: &[
+            ("Provider", Alignment::Left, 0),
+            ("Turns", Alignment::Right, 1),
+            ("In", Alignment::Right, 0),
+            ("Out", Alignment::Right, 0),
+            ("Cache %", Alignment::Right, 2),
+            ("TPS", Alignment::Right, 3),
+            ("Est. Cost", Alignment::Right, 2),
+        ],
+        rows: providers
+            .iter()
+            .map(|p| {
+                vec![
+                    p.provider.clone(),
+                    p.turns.to_string(),
+                    format_tokens(p.input_tokens),
+                    format_tokens(p.output_tokens),
+                    format_opt(p.cache_hit_pct, format_pct),
+                    format_opt(p.output_tps, format_tps_value),
+                    format_cost_coverage(p.cost_coverage()),
+                ]
+            })
+            .collect(),
+        row_swatches: Vec::new(),
+        footer: Some(vec![
+            "Total".to_owned(),
+            usage.turns.to_string(),
+            format_tokens(usage.input_tokens),
+            format_tokens(usage.output_tokens),
+            format_opt(usage.cache_hit_pct, format_pct),
+            format_opt(usage.output_tps, format_tps_value),
+            format_cost_coverage(usage.cost_coverage()),
+        ]),
+        post_footer_rows: Vec::new(),
+    }
+}
+
+fn build_projects_table_spec(
+    usage: &UsageSummary,
+    projects: &[ProjectUsageSummary],
+    labels: &[String],
+) -> TableSpec {
+    TableSpec {
+        title: Some("Project Breakdown"),
+        show_header: true,
+        fill_width: false,
+        columns: &[
+            ("Project", Alignment::Left, 0),
+            ("Sessions", Alignment::Right, 2),
+            ("Turns", Alignment::Right, 1),
+            ("Tokens", Alignment::Right, 0),
+            ("Active", Alignment::Right, 3),
+            ("Est. Cost", Alignment::Right, 2),
+        ],
+        rows: projects
+            .iter()
+            .zip(labels)
+            .map(|(p, label)| {
+                vec![
+                    label.clone(),
+                    p.sessions.to_string(),
+                    p.turns.to_string(),
+                    format_tokens(p.total_tokens()),
+                    format_nonzero_active(p.active_duration_ms),
+                    format_cost_coverage(p.cost_coverage()),
+                ]
+            })
+            .collect(),
+        row_swatches: Vec::new(),
+        footer: Some(vec![
+            "Total".to_owned(),
+            usage.sessions.to_string(),
+            usage.turns.to_string(),
+            format_tokens(usage.total_tokens()),
+            format_nonzero_active(usage.active_duration_ms),
+            format_cost_coverage(usage.cost_coverage()),
+        ]),
+        post_footer_rows: Vec::new(),
+    }
+}
+
+fn build_subagents_summary_table_spec(
+    usage: &UsageSummary,
+    subagents: &SubagentSummary,
+) -> TableSpec {
+    let total_tokens = usage.total_tokens();
+    let total_turns = usage.turns;
+    let bucket_share = |tokens: u64, turns: u64| {
+        if total_tokens > 0 {
+            (u64_to_f64(tokens) / u64_to_f64(total_tokens)) * 100.0
+        } else if total_turns > 0 {
+            (u64_to_f64(turns) / u64_to_f64(total_turns)) * 100.0
+        } else {
+            0.0
+        }
+    };
+
+    TableSpec {
+        title: Some("Main vs Subagents"),
+        show_header: true,
+        fill_width: false,
+        columns: &[
+            ("Role", Alignment::Left, 0),
+            ("Turns", Alignment::Right, 1),
+            ("Tokens", Alignment::Right, 0),
+            ("Share", Alignment::Right, 1),
+            ("Active", Alignment::Right, 3),
+            ("Est. Cost", Alignment::Right, 2),
+        ],
+        rows: vec![
+            vec![
+                "Main".to_owned(),
+                subagents.main.turns.to_string(),
+                format_tokens(subagents.main.total_tokens()),
+                format_pct(bucket_share(
+                    subagents.main.total_tokens(),
+                    subagents.main.turns,
+                )),
+                format_nonzero_active(subagents.main.active_duration_ms),
+                format_cost_coverage(subagents.main.cost_coverage()),
+            ],
+            vec![
+                "Subagents".to_owned(),
+                subagents.subagent.turns.to_string(),
+                format_tokens(subagents.subagent.total_tokens()),
+                format_pct(bucket_share(
+                    subagents.subagent.total_tokens(),
+                    subagents.subagent.turns,
+                )),
+                format_nonzero_active(subagents.subagent.active_duration_ms),
+                format_cost_coverage(subagents.subagent.cost_coverage()),
+            ],
+        ],
+        row_swatches: Vec::new(),
+        footer: Some(vec![
+            "Total".to_owned(),
+            usage.turns.to_string(),
+            format_tokens(total_tokens),
+            format_pct(100.0),
+            format_nonzero_active(usage.active_duration_ms),
+            format_cost_coverage(usage.cost_coverage()),
+        ]),
+        post_footer_rows: Vec::new(),
+    }
+}
+
+fn build_subagent_profiles_table_spec(subagents: &SubagentSummary) -> TableSpec {
+    TableSpec {
+        title: Some("Subagent Profiles"),
+        show_header: true,
+        fill_width: false,
+        columns: &[
+            ("Profile", Alignment::Left, 0),
+            ("Turns", Alignment::Right, 1),
+            ("Tokens", Alignment::Right, 0),
+            ("Share", Alignment::Right, 1),
+            ("Active", Alignment::Right, 3),
+            ("Est. Cost", Alignment::Right, 2),
+        ],
+        rows: subagents
+            .by_profile
+            .iter()
+            .map(|p| {
+                vec![
+                    p.agent_profile
+                        .clone()
+                        .unwrap_or_else(|| "(unnamed)".to_owned()),
+                    p.turns.to_string(),
+                    format_tokens(p.total_tokens()),
+                    format_pct(p.share_pct),
+                    format_nonzero_active(p.active_duration_ms),
+                    format_cost_coverage(p.cost_coverage()),
+                ]
+            })
+            .collect(),
+        row_swatches: Vec::new(),
+        footer: Some(vec![
+            "Total".to_owned(),
+            subagents.subagent.turns.to_string(),
+            format_tokens(subagents.subagent.total_tokens()),
+            format_pct(100.0),
+            format_nonzero_active(subagents.subagent.active_duration_ms),
+            format_cost_coverage(subagents.subagent.cost_coverage()),
+        ]),
+        post_footer_rows: Vec::new(),
+    }
+}
+
+fn format_nonzero_active(ms: u64) -> String {
+    if ms == 0 {
+        EMPTY_METRIC.to_owned()
+    } else {
+        format_active_duration_ms(ms)
     }
 }
 

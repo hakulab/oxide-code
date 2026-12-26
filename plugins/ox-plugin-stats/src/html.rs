@@ -43,8 +43,8 @@ pub(crate) fn resolve_report_dir(config_report_dir: Option<&Path>) -> Option<Pat
 
 pub(crate) fn report_filename(range: StatsRange, now_ms: i64) -> String {
     let stamp = format_filename_timestamp(now_ms);
-    let filter_id = range.filter_id();
-    format!("stats-report-{filter_id}-{stamp}.html")
+    let slug = range.filename_slug();
+    format!("stats-report-{slug}-{stamp}.html")
 }
 
 pub(crate) fn write_html_report(

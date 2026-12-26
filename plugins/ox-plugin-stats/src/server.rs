@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::db::{
-    StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report,
+    StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report_in_tz,
     query_stats_summary, resolve_db_path,
 };
 use crate::html::{render_html_report, report_filename, resolve_report_dir, write_html_report};
@@ -144,7 +144,7 @@ fn plugin_manifest() -> PluginManifest {
         ],
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
-            text: "Run /stats [24h|7d|30d|all] [--plain] or /stats report [range] [--open] for usage, models, tools, and HTML reports."
+            text: "Run /stats [24h|7d|30d|90d|all|YYYY|YYYY-MM|start..end] [--plain] or /stats report [range] [--open] for analytics."
                 .to_owned(),
             priority: 0,
         }],
@@ -155,13 +155,13 @@ fn plugin_manifest() -> PluginManifest {
 fn stats_command() -> PluginCommand {
     PluginCommand {
         name: "stats".to_owned(),
-        description: "Show usage analytics, model and tool breakdowns, and session context"
+        description: "Show usage analytics, provider/project/subagent/model/tool breakdowns, and session context"
             .to_owned(),
         default_keybinding: None,
         arguments: vec![PluginCommandArg {
             name: "range".to_owned(),
             description: Some(
-                "Time window: 24h, 7d, 30d, or all (default: 30d, supports --plain), or report [range] [--open]"
+                "Time window: 24h, 7d, 30d, 90d, all, YYYY, YYYY-MM, or YYYY-MM-DD..YYYY-MM-DD (default: 30d, supports --plain), or report [range] [--open]"
                     .to_owned(),
             ),
             required: false,
@@ -189,7 +189,8 @@ async fn handle_command_invoke<L: ReportLauncher>(
 
     match parsed {
         ParsedStatsCommand::View { range, plain } => {
-            let report = query_stats_report(&db_path, range, now_millis()).map_err(|err| {
+            let now = jiff::ZonedDateTime::now();
+            let report = query_stats_report_in_tz(&db_path, range, &now).map_err(|err| {
                 RpcError::internal_error(format!(
                     "failed to query stats database {}: {err}",
                     db_path.display()
@@ -223,18 +224,19 @@ async fn handle_command_invoke<L: ReportLauncher>(
         }
 
         ParsedStatsCommand::Report { range, open } => {
-            let now = now_millis();
-            let report = query_stats_report(&db_path, range, now).map_err(|err| {
+            let now = jiff::ZonedDateTime::now();
+            let now_ms = now.timestamp().as_millisecond();
+            let report = query_stats_report_in_tz(&db_path, range, &now).map_err(|err| {
                 RpcError::internal_error(format!(
                     "failed to query stats database {}: {err}",
                     db_path.display()
                 ))
             })?;
-            let html = render_html_report(range, &report, now);
+            let html = render_html_report(range, &report, now_ms);
             let report_dir = resolve_report_dir(config.report_dir.as_deref()).ok_or_else(|| {
                 RpcError::internal_error("could not resolve stats report directory")
             })?;
-            let filename = report_filename(range, now);
+            let filename = report_filename(range, now_ms);
             let abs_path = write_html_report(&report_dir, &filename, &html).map_err(|err| {
                 RpcError::internal_error(format!(
                     "failed to write HTML report in {}: {err}",

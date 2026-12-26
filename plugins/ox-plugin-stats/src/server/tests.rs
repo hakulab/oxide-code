@@ -116,6 +116,68 @@ fn parse_command_args_handles_view_report_flags_and_errors() {
     }
 }
 
+#[test]
+fn parse_command_args_handles_quarter_and_calendar_ranges() {
+    let valid_cases = [
+        (
+            "90d",
+            ParsedStatsCommand::View {
+                range: StatsRange::Quarter,
+                plain: false,
+            },
+        ),
+        (
+            "quarter --plain",
+            ParsedStatsCommand::View {
+                range: StatsRange::Quarter,
+                plain: true,
+            },
+        ),
+        (
+            "2026-03",
+            ParsedStatsCommand::View {
+                range: StatsRange::CalendarMonth {
+                    year: 2026,
+                    month: 3,
+                },
+                plain: false,
+            },
+        ),
+        (
+            "2026",
+            ParsedStatsCommand::View {
+                range: StatsRange::CalendarYear { year: 2026 },
+                plain: false,
+            },
+        ),
+        (
+            "report 2026-01-01..2026-01-31 --open",
+            ParsedStatsCommand::Report {
+                range: StatsRange::Custom {
+                    start: jiff::civil::date(2026, 1, 1),
+                    end: jiff::civil::date(2026, 1, 31),
+                },
+                open: true,
+            },
+        ),
+    ];
+
+    for (raw, expected) in valid_cases {
+        assert_eq!(parse_command_args(raw), Ok(expected), "raw `{raw}`");
+    }
+
+    for (raw, expected_substr) in [
+        ("2026-02-30", "invalid"),
+        ("2026-03-10..2026-03-01", "must be on or before"),
+    ] {
+        let err = parse_command_args(raw).expect_err(&format!("raw `{raw}` should fail"));
+        assert!(
+            err.contains(expected_substr),
+            "raw `{raw}` expected `{expected_substr}` in `{err}`"
+        );
+    }
+}
+
 #[tokio::test]
 async fn serve_initialize_returns_manifest_and_command_list() {
     let (_dir, db_path) = seed_state_store();
@@ -218,7 +280,7 @@ async fn serve_command_invoke_renders_day_all_and_plain_outputs() {
     let day_view = day_out.view.expect("non-plain stats should include view");
     assert_eq!(day_view["title"], "Stats");
     assert_eq!(day_view["active_filter"], "24h");
-    assert_eq!(day_view["tabs"].as_array().map(Vec::len), Some(4));
+    assert_eq!(day_view["tabs"].as_array().map(Vec::len), Some(7));
 
     let snapshot = SessionContextSnapshot {
         model: "test-model".to_owned(),
@@ -265,14 +327,14 @@ async fn serve_command_invoke_renders_day_all_and_plain_outputs() {
     let all_view = all_out.view.expect("view should be populated");
     assert_eq!(all_view["active_filter"], "all");
     let tabs = all_view["tabs"].as_array().expect("tabs array");
-    assert_eq!(tabs.len(), 4);
+    assert_eq!(tabs.len(), 7);
     assert!(
-        tabs[2]["lines"]
+        tabs[5]["lines"]
             .as_array()
             .is_some_and(|lines| !lines.is_empty())
     );
     assert!(
-        tabs[3]["lines"]
+        tabs[6]["lines"]
             .as_array()
             .is_some_and(|lines| !lines.is_empty())
     );
@@ -969,4 +1031,76 @@ impl ReportLauncher for RecordingLauncher {
         };
         Box::pin(async move { result })
     }
+}
+
+#[tokio::test]
+async fn serve_command_invoke_handles_calendar_view_and_custom_report_slug() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("stats.db");
+    let report_dir = dir.path().join("reports");
+    let launcher = RecordingLauncher::ok();
+    let mut client = StatsTestClient::spawn_with_launcher(Arc::clone(&launcher));
+
+    let init = client
+        .initialize_with_report_dir(&db_path, &report_dir)
+        .await;
+    assert!(init.error.is_none());
+
+    let view_resp = client
+        .rpc(
+            2,
+            "command/invoke",
+            json!({
+                "name": "stats",
+                "args": "2026-03",
+                "context": {}
+            }),
+        )
+        .await;
+    assert!(view_resp.error.is_none(), "error: {:?}", view_resp.error);
+    let view_out: PluginCommandOutput =
+        serde_json::from_value(view_resp.result.expect("view result")).expect("parse view output");
+    assert_eq!(
+        view_out.description.as_deref(),
+        Some("Usage summary (March 2026)")
+    );
+    let view = view_out.view.expect("view payload");
+    assert_eq!(view["active_filter"], "2026-03");
+    assert_eq!(view["filters"].as_array().expect("filters").len(), 6);
+    assert_eq!(view["tabs"].as_array().expect("tabs").len(), 7);
+
+    let report_resp = client
+        .rpc(
+            3,
+            "command/invoke",
+            json!({
+                "name": "stats",
+                "args": "report 2026-01-01..2026-01-31",
+                "context": {}
+            }),
+        )
+        .await;
+    assert!(
+        report_resp.error.is_none(),
+        "error: {:?}",
+        report_resp.error
+    );
+    let report_out: PluginCommandOutput =
+        serde_json::from_value(report_resp.result.expect("report result"))
+            .expect("parse report output");
+    let file_uri_line = report_out
+        .content
+        .lines()
+        .find(|line| line.starts_with("file://"))
+        .expect("report output should contain file:// URI");
+    assert!(
+        file_uri_line.contains("stats-report-2026-01-01_to_2026-01-31-"),
+        "expected custom slug in report URI: {file_uri_line}"
+    );
+    assert!(
+        !file_uri_line.contains(".."),
+        "custom report filename must not contain `..`: {file_uri_line}"
+    );
+
+    client.shutdown(4).await;
 }
