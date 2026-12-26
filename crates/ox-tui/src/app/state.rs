@@ -27,10 +27,10 @@ use ox_protocol::tui::TranscriptViewMode;
 use tokio::sync::mpsc;
 
 use super::events::{
-    compaction_summary_entry, format_blocks_inline, is_rewindable_user_turn,
-    messages_to_transcript_entries,
+    compaction_summary_entry, is_rewindable_user_turn, messages_to_transcript_entries,
 };
 use super::theme_picker::TuiOverrideLayers;
+use super::types::{SpacedBlock, for_each_spaced_block};
 use super::{
     AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PluginLoadKind, PluginRestartStatus, TranscriptEntry,
 };
@@ -1198,9 +1198,15 @@ impl ComposerState {
         blocks: Vec<ContentBlock>,
         glyphs: &TuiGlyphsConfig,
     ) -> String {
-        format_blocks_inline(blocks, |block| {
-            Some(self.attachment_store.insert(block, glyphs))
-        })
+        let mut out = String::new();
+        for_each_spaced_block(blocks, |item| match item {
+            SpacedBlock::Text(text) => out.push_str(text),
+            SpacedBlock::Attachment(block) => {
+                let token = self.attachment_store.insert(block, glyphs);
+                out.push_str(&token);
+            }
+        });
+        out
     }
 
     fn snap_cursor_past_interior_token(&mut self) {

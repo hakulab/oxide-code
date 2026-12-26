@@ -356,7 +356,7 @@ fn render_main_layout(
                     &pending_steering,
                     steer_hint.as_deref(),
                     ctx,
-                    ascii,
+                    &config.glyphs,
                     frame,
                     area,
                 );

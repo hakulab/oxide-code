@@ -15,16 +15,18 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::hint_separator;
 use super::primitives::{CHROME_LEFT_RAIL, format_session_mode_badge, inset_left};
 use crate::app::{
-    App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, format_attachment_label,
-    format_elapsed_compact,
+    App, AppStatus, SideChatState, ToolCallStatus, TranscriptEntry, format_elapsed_compact,
 };
 use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{
-    WrapOptions, clamp_wrapped_lines, ellipsis_str, truncate_to_width, wrap_owned_line,
+    WrapOptions, clamp_wrapped_lines, ellipsis_str, truncate_spans_to_width, truncate_to_width,
+    wrap_owned_line,
 };
-use crate::style::config::{InputBorderStyle, LayoutSlot, TuiConfig};
+use crate::style::config::{
+    InputBorderStyle, LayoutSlot, TuiConfig, TuiGlyphsConfig, format_attachment_chip,
+};
 use crate::style::theme::RenderCtx;
 
 const MAX_HINT_ROWS: usize = 2;
@@ -557,7 +559,7 @@ pub(super) fn render_pending_steering(
     queued: &[SteeringMessage],
     steer_hint: Option<&str>,
     ctx: RenderCtx<'_>,
-    ascii: bool,
+    glyphs: &TuiGlyphsConfig,
     frame: &mut Frame,
     area: Rect,
 ) {
@@ -567,6 +569,7 @@ pub(super) fn render_pending_steering(
         return;
     }
 
+    let ascii = glyphs.is_ascii();
     let style = ctx.theme.chrome.muted;
     let visible_items = if queued.len() > MAX_PENDING_STEERING_ROWS {
         MAX_PENDING_STEERING_ROWS - 1
@@ -576,22 +579,20 @@ pub(super) fn render_pending_steering(
 
     let mut lines = Vec::with_capacity(queued.len().min(MAX_PENDING_STEERING_ROWS));
     for (idx, item) in queued[..visible_items].iter().enumerate() {
-        let row = format_pending_steering_row(item, ascii);
-        let row_w = row.width();
+        let mut row_spans = build_pending_steering_row(item, ctx, glyphs);
+        let row_w: usize = row_spans.iter().map(Span::width).sum();
         if idx == 0
             && let Some(hint) = steer_hint
             && !hint.is_empty()
             && row_w + 2 + hint.width() <= width
         {
             let gap = width - row_w - hint.width();
-            lines.push(Line::from(vec![
-                Span::styled(row, style),
-                Span::raw(" ".repeat(gap)),
-                Span::styled(hint.to_owned(), style),
-            ]));
+            row_spans.push(Span::raw(" ".repeat(gap)));
+            row_spans.push(Span::styled(hint.to_owned(), style));
+            lines.push(Line::from(row_spans));
         } else {
-            let fitted = truncate_to_width(&row, width, ascii);
-            lines.push(Line::from(Span::styled(fitted, style)));
+            let fitted = truncate_spans_to_width(row_spans, width, ascii, style);
+            lines.push(Line::from(fitted));
         }
     }
 
@@ -606,30 +607,55 @@ pub(super) fn render_pending_steering(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
-    let prefix = if ascii { "> Queued: " } else { "↳ Queued: " };
-    let mut parts = Vec::new();
+fn build_pending_steering_row(
+    msg: &SteeringMessage,
+    ctx: RenderCtx<'_>,
+    glyphs: &TuiGlyphsConfig,
+) -> Vec<Span<'static>> {
+    let prefix = if glyphs.is_ascii() {
+        "> Queued: "
+    } else {
+        "↳ Queued: "
+    };
+    let muted = ctx.theme.chrome.muted;
+    let chip_style = ctx.theme.attachment_chip_style();
+
+    let mut body_spans: Vec<Span<'static>> = Vec::new();
+    let mut att_idx = 0usize;
     for block in msg.display_content() {
         match block {
             ContentBlock::Text { text } => {
                 if let Some(collapsed) = crate::sanitize_single_line_text(text) {
-                    parts.push(collapsed);
+                    if !body_spans.is_empty() {
+                        body_spans.push(Span::styled(" ", muted));
+                    }
+                    body_spans.push(Span::styled(collapsed, muted));
                 }
             }
             ContentBlock::Attachment {
                 media_type,
                 filename,
                 ..
-            } => parts.push(format_attachment_label(media_type, filename.as_deref())),
+            } => {
+                att_idx += 1;
+                if !body_spans.is_empty() {
+                    body_spans.push(Span::styled(" ", muted));
+                }
+                let chip =
+                    format_attachment_chip(media_type, filename.as_deref(), att_idx, Some(glyphs));
+                body_spans.push(Span::styled(chip, chip_style));
+            }
             _ => {}
         }
     }
 
-    if parts.is_empty() {
-        prefix.trim_end().to_owned()
+    if body_spans.is_empty() {
+        vec![Span::styled(prefix.trim_end().to_owned(), muted)]
     } else {
-        let body = parts.join(" ");
-        format!("{prefix}{body}")
+        let mut spans = Vec::with_capacity(body_spans.len() + 1);
+        spans.push(Span::styled(prefix.to_owned(), muted));
+        spans.extend(body_spans);
+        spans
     }
 }
 

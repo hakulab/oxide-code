@@ -1,5 +1,6 @@
 //! Value types, enums, and internal state wrappers for [`super::App`].
 
+use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ use crate::notices::NoticeSeverity;
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::style::config::TuiConfig;
+use crate::style::config::{TuiConfig, TuiGlyphsConfig, format_attachment_chip};
 use crate::style::theme::{Theme, ThemeEntry};
 
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
@@ -69,8 +70,219 @@ pub enum ToolCallStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserMessagePart {
+    Text(String),
+    Attachment {
+        media_type: String,
+        filename: Option<String>,
+    },
+}
+
+impl UserMessagePart {
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Attachment {
+                media_type,
+                filename,
+            } => media_type.len() + filename.as_deref().map_or(0, str::len),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserMessage {
+    parts: Vec<UserMessagePart>,
+}
+
+impl UserMessage {
+    #[must_use]
+    pub fn from_text(text: String) -> Self {
+        if text.is_empty() {
+            Self::default()
+        } else {
+            Self {
+                parts: vec![UserMessagePart::Text(text)],
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn from_blocks(blocks: &[ContentBlock]) -> Self {
+        let mut parts: Vec<UserMessagePart> = Vec::new();
+        for_each_spaced_block(blocks, |item| match item {
+            SpacedBlock::Text(text) => match parts.last_mut() {
+                Some(UserMessagePart::Text(prev)) => prev.push_str(text),
+                _ => parts.push(UserMessagePart::Text(text.to_owned())),
+            },
+            SpacedBlock::Attachment(ContentBlock::Attachment {
+                media_type,
+                filename,
+                ..
+            }) => {
+                parts.push(UserMessagePart::Attachment {
+                    media_type: media_type.clone(),
+                    filename: filename.clone(),
+                });
+            }
+            SpacedBlock::Attachment(_) => {}
+        });
+        Self { parts }
+    }
+
+    #[must_use]
+    pub fn parts(&self) -> &[UserMessagePart] {
+        &self.parts
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        let mut out = String::new();
+        let mut att_idx = 0usize;
+        for part in &self.parts {
+            match part {
+                UserMessagePart::Text(text) => out.push_str(text),
+                UserMessagePart::Attachment {
+                    media_type,
+                    filename,
+                } => {
+                    att_idx += 1;
+                    let chip =
+                        format_attachment_chip(media_type, filename.as_deref(), att_idx, None);
+                    out.push_str(&chip);
+                }
+            }
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        self.parts.iter().map(UserMessagePart::byte_len).sum()
+    }
+
+    pub fn truncate_to_bytes(&mut self, max_bytes: usize) {
+        let total = self.byte_len();
+        if total <= max_bytes {
+            return;
+        }
+        let mut excess = total - max_bytes;
+        let mut drop_count = 0usize;
+        for part in &mut self.parts {
+            if excess == 0 {
+                break;
+            }
+            let len = part.byte_len();
+            if len <= excess {
+                excess -= len;
+                drop_count += 1;
+            } else {
+                match part {
+                    UserMessagePart::Text(text) => {
+                        let start = text.ceil_char_boundary(excess);
+                        text.drain(..start);
+                        excess = 0;
+                    }
+                    UserMessagePart::Attachment { .. } => {
+                        drop_count += 1;
+                        excess = 0;
+                    }
+                }
+            }
+        }
+        if drop_count > 0 {
+            self.parts.drain(..drop_count);
+        }
+        self.parts
+            .retain(|part| !matches!(part, UserMessagePart::Text(text) if text.is_empty()));
+    }
+}
+
+impl From<String> for UserMessage {
+    fn from(text: String) -> Self {
+        Self::from_text(text)
+    }
+}
+
+impl From<&str> for UserMessage {
+    fn from(text: &str) -> Self {
+        Self::from_text(text.to_owned())
+    }
+}
+
+pub(crate) enum SpacedBlock<'a, B> {
+    Text(&'a str),
+    Attachment(B),
+}
+
+pub(crate) fn for_each_spaced_block<B: Borrow<ContentBlock>>(
+    blocks: impl IntoIterator<Item = B>,
+    mut visit: impl FnMut(SpacedBlock<'_, B>),
+) {
+    #[derive(Clone, Copy)]
+    enum Prev {
+        None,
+        Text {
+            ends_newline: bool,
+            ends_whitespace: bool,
+        },
+        Attachment,
+    }
+
+    let mut prev = Prev::None;
+    for block in blocks {
+        match block.borrow() {
+            ContentBlock::Text { text } => {
+                if text.is_empty() {
+                    continue;
+                }
+                match prev {
+                    Prev::Text {
+                        ends_newline: false,
+                        ..
+                    } if !text.starts_with('\n') => visit(SpacedBlock::Text("\n")),
+                    Prev::Attachment if !text.chars().next().is_some_and(char::is_whitespace) => {
+                        visit(SpacedBlock::Text(" "));
+                    }
+                    _ => {}
+                }
+                let ends_newline = text.ends_with('\n');
+                let ends_whitespace = text.chars().next_back().is_some_and(char::is_whitespace);
+                visit(SpacedBlock::Text(text));
+                prev = Prev::Text {
+                    ends_newline,
+                    ends_whitespace,
+                };
+            }
+            ContentBlock::Attachment { .. } => {
+                match prev {
+                    Prev::Text {
+                        ends_whitespace: false,
+                        ..
+                    }
+                    | Prev::Attachment => visit(SpacedBlock::Text(" ")),
+                    Prev::None
+                    | Prev::Text {
+                        ends_whitespace: true,
+                        ..
+                    } => {}
+                }
+                visit(SpacedBlock::Attachment(block));
+                prev = Prev::Attachment;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptEntry {
-    User(String),
+    User(UserMessage),
     Thinking(String),
     Assistant(String),
     ToolCall {
@@ -512,7 +724,7 @@ pub enum EntryViewerSource {
 pub(crate) struct EntryViewerCacheKey {
     pub(crate) width: u16,
     pub(crate) theme: Theme,
-    pub(crate) ascii: bool,
+    pub(crate) glyphs: TuiGlyphsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -198,6 +198,15 @@ impl Theme {
         self.tui.as_ref()
     }
 
+    #[must_use]
+    pub fn attachment_chip_style(&self) -> Style {
+        let mut style = self.message.user_prefix;
+        if let Some(bg) = self.markdown.inline_code.bg {
+            style = style.bg(bg);
+        }
+        style
+    }
+
     pub const fn builtin_names() -> &'static [&'static str] {
         BUILTIN_THEME_NAMES
     }

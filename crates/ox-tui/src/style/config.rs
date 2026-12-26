@@ -449,6 +449,26 @@ impl AttachmentKind {
     }
 }
 
+#[must_use]
+pub(crate) fn format_attachment_chip(
+    media_type: &str,
+    filename: Option<&str>,
+    index: usize,
+    glyphs: Option<&TuiGlyphsConfig>,
+) -> String {
+    let icon = glyphs.map_or("", |g| g.attachment_icon(media_type));
+    let kind = AttachmentKind::from_media_type(media_type).label();
+    let head = if icon.is_empty() {
+        format!("{kind} #{index}")
+    } else {
+        format!("{icon} {kind} #{index}")
+    };
+    match filename.and_then(crate::sanitize_single_line_text) {
+        Some(clean) => format!("[{head}: {clean}]"),
+        None => format!("[{head}]"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsConfig {
@@ -573,7 +593,7 @@ impl TuiGlyphsConfig {
             .unwrap_or_else(|| self.spinner_frame(tick))
     }
 
-    /// Formatted label for the clickable code-block copy affordance (e.g. `"⧉ copy"` or `"copy"`).
+    /// Formatted label for the code-block copy affordance (e.g. `"⧉ copy"` or `"copy"`).
     #[must_use]
     pub fn code_copy_label(&self) -> Cow<'static, str> {
         let glyph = self.copy.trim();

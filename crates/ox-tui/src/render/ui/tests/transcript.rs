@@ -6,8 +6,8 @@ use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::{
-    BackgroundNotification, BackgroundTaskNotification, Message, MessageDisplay,
-    SubagentNotification, SubagentNotificationStatus,
+    AttachmentSource, BackgroundNotification, BackgroundTaskNotification, ContentBlock, Message,
+    MessageDisplay, SubagentNotification, SubagentNotificationStatus,
 };
 use ox_core::plugin::TaskFinalState;
 use ox_core::subagent::TeammateState;
@@ -15,8 +15,8 @@ use ox_protocol::tui::TranscriptViewMode;
 use ratatui::style::{Color, Modifier};
 
 use super::{
-    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
-    test_app, type_text,
+    assert_cell_style, buffer_text, ctrl, key, render_buffer, render_snapshot,
+    render_snapshot_matrix, render_to_string, row_text, test_app, type_text,
 };
 use crate::app::{App, AppAction};
 use crate::render::hit_map::HitTarget;
@@ -2267,6 +2267,141 @@ fn non_expandable_tool_calls_omit_toggle_hits_and_running_calls_toggle_across_vi
         in_expanded.contains("▾ ⣾ invoke_subagent")
             && in_expanded.contains(r#""prompt": "inspect workspace crates""#),
         "running tool call expands structured args in Expanded mode:\n{in_expanded}"
+    );
+}
+
+#[test]
+fn user_attachment_chips_render_with_preset_glyphs_indexing_styling_and_wrapping() {
+    let img = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("shot.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "AAAA".into(),
+        },
+    };
+    let custom = ContentBlock::Attachment {
+        media_type: "application/x-custom".into(),
+        filename: Some(concat!("\x1b[31m", "notes\n1.bin\x1b[0m").into()),
+        source: AttachmentSource::Base64 {
+            data: "BBBB".into(),
+        },
+    };
+
+    for (preset, single_expected, multi_expected) in [
+        (
+            "default",
+            "[◫ Image #1: shot.png]",
+            "[◫ Image #1: shot.png] [◫ File #2: notes 1.bin]",
+        ),
+        (
+            "nerd",
+            "[\u{f03e} Image #1: shot.png]",
+            "[\u{f03e} Image #1: shot.png] [\u{f0c6} File #2: notes 1.bin]",
+        ),
+        (
+            "ascii",
+            "[Image #1: shot.png]",
+            "[Image #1: shot.png] [File #2: notes 1.bin]",
+        ),
+    ] {
+        let preset_table = load_builtin_tui_preset(preset).expect("load preset");
+        let cfg =
+            resolve_tui_config(None, Some(&preset_table), &toml::Table::new()).expect("resolve");
+        let mut app = test_app().with_tui_config(cfg);
+        app.submit_user_blocks(vec![
+            ContentBlock::Text {
+                text: "See ".into(),
+            },
+            img.clone(),
+        ]);
+        app.submit_user_blocks(vec![img.clone(), custom.clone()]);
+
+        let buf = render_buffer(&app, 80, 14);
+        let screen = buffer_text(&buf);
+        assert!(
+            screen.contains(&format!("See {single_expected}")),
+            "preset={preset}: single attachment chip mismatch:\n{screen}"
+        );
+        assert!(
+            screen.contains(multi_expected),
+            "preset={preset}: multi-attachment chip mismatch:\n{screen}"
+        );
+        assert!(
+            !screen.contains("[31m"),
+            "preset={preset}: ANSI escape leaked into filename:\n{screen}"
+        );
+
+        let expected_chip_style = app.theme().attachment_chip_style();
+        let expected_body_style = app.theme().message.user_body;
+        let single_row = (0..buf.area.height)
+            .find(|&y| row_text(&buf, y).contains(single_expected))
+            .expect("single chip row");
+        let chip_col = (0..buf.area.width)
+            .find(|&x| buf[(x, single_row)].symbol() == "[")
+            .expect("chip opening bracket");
+        let body_col = (0..buf.area.width)
+            .find(|&x| buf[(x, single_row)].symbol() == "S")
+            .expect("body text start");
+        assert_cell_style(
+            &buf[(chip_col, single_row)],
+            expected_chip_style,
+            preset,
+            "chip cell",
+        );
+        assert_cell_style(
+            &buf[(body_col, single_row)],
+            expected_body_style,
+            preset,
+            "body cell",
+        );
+    }
+}
+
+#[test]
+fn user_attachment_chips_preserve_style_when_wrapped_narrow() {
+    let img = ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("shot.png".into()),
+        source: AttachmentSource::Base64 {
+            data: "AAAA".into(),
+        },
+    };
+    let custom = ContentBlock::Attachment {
+        media_type: "application/x-custom".into(),
+        filename: Some(concat!("\x1b[31m", "notes\n1.bin\x1b[0m").into()),
+        source: AttachmentSource::Base64 {
+            data: "BBBB".into(),
+        },
+    };
+
+    let mut narrow_app = test_app();
+    narrow_app.submit_user_blocks(vec![
+        ContentBlock::Text {
+            text: "Inspect ".into(),
+        },
+        img,
+        custom,
+    ]);
+    let narrow_buf = render_buffer(&narrow_app, 18, 16);
+    let narrow_screen = buffer_text(&narrow_buf);
+    assert!(
+        narrow_screen.contains("[◫ Image")
+            && narrow_screen.contains("#1: shot.png]")
+            && narrow_screen.contains("File #2: notes")
+            && narrow_screen.contains("1.bin]"),
+        "narrow wrapping must preserve both attachment chips:\n{narrow_screen}"
+    );
+    let wrapped_chip_row = (0..narrow_buf.area.height)
+        .find(|&y| row_text(&narrow_buf, y).contains("#1: shot.png]"))
+        .expect("wrapped chip continuation row");
+    let wrapped_chip_col = (0..narrow_buf.area.width)
+        .find(|&x| narrow_buf[(x, wrapped_chip_row)].symbol() == "#")
+        .expect("wrapped chip # cell");
+    assert_cell_style(
+        &narrow_buf[(wrapped_chip_col, wrapped_chip_row)],
+        narrow_app.theme().attachment_chip_style(),
+        "narrow",
+        "wrapped chip continuation",
     );
 }
 

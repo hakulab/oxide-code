@@ -1,6 +1,5 @@
 //! Agent event, message, shell, transcript, and hint state transitions for [`App`].
 
-use std::borrow::Borrow;
 use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
@@ -11,7 +10,7 @@ use ox_core::session::is_user_turn;
 use ox_protocol::display::{ToolDisplay, sanitize_single_line};
 
 use super::TrackedEntries;
-use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry};
+use super::{App, AppStatus, FullscreenMode, ToolCallStatus, TranscriptEntry, UserMessage};
 use crate::hints::{HINT_ID_CLEAR_INPUT, HintContext};
 use crate::input::keymap::CommandId;
 
@@ -705,14 +704,6 @@ fn finalize_running_tool_calls(entries: &mut TrackedEntries, now: Instant, reaso
     });
 }
 
-pub(crate) fn format_attachment_label(media_type: &str, filename: Option<&str>) -> String {
-    let media_type = crate::sanitize_body_line(media_type);
-    match filename.and_then(crate::sanitize_single_line_text) {
-        Some(clean) => format!("[{media_type}: {clean}]"),
-        None => format!("[{media_type}]"),
-    }
-}
-
 pub(super) fn is_rewindable_user_turn(
     index: usize,
     message: &Message,
@@ -746,14 +737,14 @@ pub(super) fn user_message_to_transcript_entry(message: &Message) -> TranscriptE
             notifications: notifications.clone(),
         };
     }
-    TranscriptEntry::User(message_text(message))
+    TranscriptEntry::User(UserMessage::from_blocks(message.display_content()))
 }
 
 pub(super) fn non_empty_user_message_to_transcript_entry(
     message: &Message,
 ) -> Option<TranscriptEntry> {
     let entry = user_message_to_transcript_entry(message);
-    (!matches!(&entry, TranscriptEntry::User(text) if text.is_empty())).then_some(entry)
+    (!matches!(&entry, TranscriptEntry::User(msg) if msg.is_empty())).then_some(entry)
 }
 
 pub(super) fn messages_to_transcript_entries(
@@ -784,51 +775,5 @@ pub(super) fn messages_to_transcript_entries(
 }
 
 pub(super) fn message_text(message: &Message) -> String {
-    format_blocks_inline(message.display_content(), |block| match block {
-        ContentBlock::Attachment {
-            media_type,
-            filename,
-            ..
-        } => Some(format_attachment_label(media_type, filename.as_deref())),
-        _ => None,
-    })
-}
-
-pub(super) fn format_blocks_inline<B: Borrow<ContentBlock>>(
-    blocks: impl IntoIterator<Item = B>,
-    mut format_attachment: impl FnMut(B) -> Option<String>,
-) -> String {
-    let mut out = String::new();
-    let mut prev_was_text: Option<bool> = None;
-    for block in blocks {
-        if let ContentBlock::Text { text } = block.borrow() {
-            if text.is_empty() {
-                continue;
-            }
-            match prev_was_text {
-                Some(true) if !out.ends_with('\n') && !text.starts_with('\n') => {
-                    out.push('\n');
-                }
-                Some(false) if !text.chars().next().is_some_and(char::is_whitespace) => {
-                    out.push(' ');
-                }
-                _ => {}
-            }
-            out.push_str(text);
-            prev_was_text = Some(true);
-        } else if matches!(block.borrow(), ContentBlock::Attachment { .. })
-            && let Some(token) = format_attachment(block)
-        {
-            match prev_was_text {
-                Some(true) if !out.chars().next_back().is_some_and(char::is_whitespace) => {
-                    out.push(' ');
-                }
-                Some(false) => out.push(' '),
-                _ => {}
-            }
-            out.push_str(&token);
-            prev_was_text = Some(false);
-        }
-    }
-    out
+    UserMessage::from_blocks(message.display_content()).plain_text()
 }

@@ -414,7 +414,8 @@ impl App {
             return None;
         }
         self.activity.clear_typing();
-        side.entries.push(TranscriptEntry::User(prompt.clone()));
+        side.entries
+            .push(TranscriptEntry::User(prompt.clone().into()));
         side.turn_started_at = Some(now);
         side.scroll.reset();
         Some(AppAction::SubmitSideChat { prompt })
