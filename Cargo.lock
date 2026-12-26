@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "ox"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "ox-acp"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2037,7 +2037,7 @@ dependencies = [
 
 [[package]]
 name = "ox-core"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "ox-daemon"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2092,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "ox-jsonrpc"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "indoc",
  "rustix",
@@ -2106,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "ox-plugin-compaction"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2122,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "ox-plugin-guard"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "ox-plugin-mcp"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2173,7 +2173,7 @@ dependencies = [
 
 [[package]]
 name = "ox-plugin-stats"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2197,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "ox-plugin-statusline"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anstyle",
  "anstyle-parse",
@@ -2216,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "ox-plugin-tools"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2241,7 +2241,7 @@ dependencies = [
 
 [[package]]
 name = "ox-protocol"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anstyle-parse",
  "indoc",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "ox-sys"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "indoc",
  "landlock",
@@ -2268,7 +2268,7 @@ dependencies = [
 
 [[package]]
 name = "ox-tui"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "ox-tui-ansi"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "anstyle",
  "ratatui",
@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "ox-tui-previews"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "indoc",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "ox-tui-svg"
-version = "0.3.0-alpha.3"
+version = "0.3.0"
 dependencies = [
  "indoc",
  "insta",
