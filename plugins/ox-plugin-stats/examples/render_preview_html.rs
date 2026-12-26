@@ -6,8 +6,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ox_plugin_stats::{
-    DailyActivity, DailyTrendPoint, ModelUsageSummary, StatsRange, StatsReport, ToolUsageSummary,
-    UsageSummary, render_html_report,
+    ActivityRhythm, AgentProfileUsageSummary, DailyActivity, DailyTrendPoint, HourlyActivity,
+    ModelUsageSummary, ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport,
+    SubagentBucket, SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity,
+    render_html_report,
 };
 
 const FIXED_NOW_MS: i64 = 1_766_394_000_000;
@@ -54,6 +56,10 @@ fn parse_output_path(
 
 fn preview_report() -> StatsReport {
     let by_model = preview_models();
+    let by_provider = preview_providers();
+    let by_project = preview_projects();
+    let subagents = preview_subagents();
+    let activity_rhythm = preview_rhythm();
     let tools = preview_tools();
     let daily_trends = preview_daily_trends();
     let heatmap = preview_heatmap();
@@ -85,21 +91,24 @@ fn preview_report() -> StatsReport {
             cache_hit_pct: Some(69.2),
             by_model,
         },
+        by_provider,
+        by_project,
+        subagents,
+        activity_rhythm,
         heatmap,
         daily_trends,
         current_streak_days: 15,
         longest_streak_days: 20,
         peak_day: Some(("2025-12-08".to_owned(), 264_200)),
-        favorite_model: Some(("claude-sonnet-4-6".to_owned(), 53.0)),
+        favorite_model: Some(("acme-pro-4".to_owned(), 53.0)),
         tools,
-        ..StatsReport::default()
     }
 }
 
 fn preview_models() -> Vec<ModelUsageSummary> {
     vec![
         ModelUsageSummary {
-            model: "claude-sonnet-4-6".to_owned(),
+            model: "acme-pro-4".to_owned(),
             turns: 112,
             error_turns: 1,
             share_pct: 53.0,
@@ -115,7 +124,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             priced_turns: 112,
         },
         ModelUsageSummary {
-            model: "gpt-5.4".to_owned(),
+            model: "acme-coder-5".to_owned(),
             turns: 68,
             error_turns: 2,
             share_pct: 27.2,
@@ -131,7 +140,7 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             priced_turns: 68,
         },
         ModelUsageSummary {
-            model: "gemini-3.1-pro".to_owned(),
+            model: "acme-fast-3".to_owned(),
             turns: 42,
             error_turns: 1,
             share_pct: 15.0,
@@ -163,6 +172,226 @@ fn preview_models() -> Vec<ModelUsageSummary> {
             priced_turns: 0,
         },
     ]
+}
+
+fn preview_providers() -> Vec<ProviderUsageSummary> {
+    vec![
+        ProviderUsageSummary {
+            provider: "acme-cloud".to_owned(),
+            turns: 180,
+            error_turns: 3,
+            share_pct: 80.2,
+            input_tokens: 651_000,
+            output_tokens: 200_000,
+            cache_read_tokens: 2_000_000,
+            cache_write_tokens: 239_000,
+            cache_hit_pct: Some(69.2),
+            output_tps: Some(50.3),
+            avg_duration_ms: Some(1_870.0),
+            cost_micros: Some(3_973_600),
+            priced_turns: 180,
+        },
+        ProviderUsageSummary {
+            provider: "synth-ai".to_owned(),
+            turns: 42,
+            error_turns: 1,
+            share_pct: 15.0,
+            input_tokens: 121_400,
+            output_tokens: 37_200,
+            cache_read_tokens: 374_000,
+            cache_write_tokens: 43_600,
+            cache_hit_pct: Some(68.6),
+            output_tps: Some(44.1),
+            avg_duration_ms: Some(1_590.0),
+            cost_micros: Some(690_800),
+            priced_turns: 42,
+        },
+        ProviderUsageSummary {
+            provider: "local-llama".to_owned(),
+            turns: 14,
+            error_turns: 0,
+            share_pct: 4.8,
+            input_tokens: 40_000,
+            output_tokens: 10_600,
+            cache_read_tokens: 116_000,
+            cache_write_tokens: 15_400,
+            cache_hit_pct: Some(67.7),
+            output_tps: None,
+            avg_duration_ms: None,
+            cost_micros: None,
+            priced_turns: 0,
+        },
+    ]
+}
+
+fn preview_projects() -> Vec<ProjectUsageSummary> {
+    vec![
+        ProjectUsageSummary {
+            project_root: Some("/workspace/work/oxide-code".to_owned()),
+            sessions: 24,
+            turns: 142,
+            error_turns: 2,
+            share_pct: 61.5,
+            input_tokens: 500_000,
+            output_tokens: 152_000,
+            cache_read_tokens: 1_530_000,
+            cache_write_tokens: 184_000,
+            cache_hit_pct: Some(69.1),
+            active_duration_ms: 256_000,
+            cost_micros: Some(2_890_000),
+            priced_turns: 136,
+        },
+        ProjectUsageSummary {
+            project_root: Some("/workspace/work/web-api".to_owned()),
+            sessions: 11,
+            turns: 64,
+            error_turns: 1,
+            share_pct: 27.1,
+            input_tokens: 220_000,
+            output_tokens: 68_000,
+            cache_read_tokens: 675_000,
+            cache_write_tokens: 80_000,
+            cache_hit_pct: Some(69.2),
+            active_duration_ms: 112_000,
+            cost_micros: Some(1_264_400),
+            priced_turns: 60,
+        },
+        ProjectUsageSummary {
+            project_root: Some("/workspace/personal/web-api".to_owned()),
+            sessions: 4,
+            turns: 20,
+            error_turns: 1,
+            share_pct: 7.9,
+            input_tokens: 64_400,
+            output_tokens: 19_800,
+            cache_read_tokens: 198_000,
+            cache_write_tokens: 23_000,
+            cache_hit_pct: Some(69.4),
+            active_duration_ms: 31_000,
+            cost_micros: Some(380_000),
+            priced_turns: 18,
+        },
+        ProjectUsageSummary {
+            project_root: None,
+            sessions: 2,
+            turns: 10,
+            error_turns: 0,
+            share_pct: 3.5,
+            input_tokens: 28_000,
+            output_tokens: 8_000,
+            cache_read_tokens: 87_000,
+            cache_write_tokens: 11_000,
+            cache_hit_pct: Some(69.0),
+            active_duration_ms: 14_000,
+            cost_micros: Some(130_000),
+            priced_turns: 8,
+        },
+    ]
+}
+
+fn preview_subagents() -> SubagentSummary {
+    SubagentSummary {
+        main: SubagentBucket {
+            turns: 174,
+            error_turns: 3,
+            input_tokens: 604_400,
+            output_tokens: 184_800,
+            cache_read_tokens: 1_852_000,
+            cache_write_tokens: 221_000,
+            active_duration_ms: 308_000,
+            cost_micros: Some(3_494_400),
+            priced_turns: 164,
+        },
+        subagent: SubagentBucket {
+            turns: 62,
+            error_turns: 1,
+            input_tokens: 208_000,
+            output_tokens: 63_000,
+            cache_read_tokens: 638_000,
+            cache_write_tokens: 77_000,
+            active_duration_ms: 105_000,
+            cost_micros: Some(1_170_000),
+            priced_turns: 58,
+        },
+        by_profile: vec![
+            AgentProfileUsageSummary {
+                agent_profile: Some("implementer".to_owned()),
+                turns: 32,
+                error_turns: 1,
+                share_pct: 52.8,
+                input_tokens: 110_000,
+                output_tokens: 33_500,
+                cache_read_tokens: 337_000,
+                cache_write_tokens: 40_500,
+                cache_hit_pct: Some(69.1),
+                active_duration_ms: 56_000,
+                cost_micros: Some(620_000),
+                priced_turns: 30,
+            },
+            AgentProfileUsageSummary {
+                agent_profile: Some("reviewer".to_owned()),
+                turns: 18,
+                error_turns: 0,
+                share_pct: 29.4,
+                input_tokens: 61_000,
+                output_tokens: 18_500,
+                cache_read_tokens: 188_000,
+                cache_write_tokens: 22_500,
+                cache_hit_pct: Some(69.2),
+                active_duration_ms: 30_000,
+                cost_micros: Some(345_000),
+                priced_turns: 18,
+            },
+            AgentProfileUsageSummary {
+                agent_profile: Some("explorer".to_owned()),
+                turns: 12,
+                error_turns: 0,
+                share_pct: 17.8,
+                input_tokens: 37_000,
+                output_tokens: 11_000,
+                cache_read_tokens: 113_000,
+                cache_write_tokens: 14_000,
+                cache_hit_pct: Some(68.9),
+                active_duration_ms: 19_000,
+                cost_micros: Some(205_000),
+                priced_turns: 10,
+            },
+        ],
+    }
+}
+
+fn preview_rhythm() -> ActivityRhythm {
+    const HOURLY_TOKENS: [u64; 24] = [
+        18_000, 12_000, 0, 0, 0, 0, 24_000, 62_000, 148_000, 236_000, 312_000, 288_000, 164_000,
+        245_000, 418_000, 392_000, 344_000, 276_000, 198_000, 152_000, 184_000, 162_000, 124_000,
+        89_200,
+    ];
+    const WEEKDAY_TOKENS: [u64; 7] = [
+        612_000, 684_000, 742_000, 698_000, 568_000, 294_000, 250_200,
+    ];
+
+    ActivityRhythm {
+        by_hour: HOURLY_TOKENS
+            .into_iter()
+            .enumerate()
+            .map(|(hour, tokens)| HourlyActivity {
+                hour: u8::try_from(hour).expect("0..24 fits in u8"),
+                turns: tokens / 16_000,
+                tokens,
+            })
+            .collect(),
+        by_weekday: WEEKDAY_TOKENS
+            .into_iter()
+            .enumerate()
+            .map(|(weekday, tokens)| WeekdayActivity {
+                weekday: u8::try_from(weekday).expect("0..7 fits in u8"),
+                turns: tokens / 16_000,
+                tokens,
+            })
+            .collect(),
+        peak_hour: Some(14),
+        peak_weekday: Some(2),
+    }
 }
 
 fn preview_tools() -> Vec<ToolUsageSummary> {

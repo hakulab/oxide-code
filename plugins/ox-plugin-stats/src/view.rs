@@ -24,9 +24,10 @@ use crate::db::{
     SubagentSummary, ToolUsageSummary, UsageSummary, compute_share_pct,
 };
 use crate::format::{
-    EMPTY_METRIC, format_active_duration_ms, format_bytes, format_calls, format_cost_coverage,
-    format_days, format_duration_ms, format_hour_range, format_opt, format_pct, format_tokens,
-    format_tps, format_tps_value, format_turns, format_weekday, shorten_project_labels,
+    format_active_duration_ms, format_bytes, format_calls, format_cost_coverage, format_days,
+    format_duration_ms, format_hour_range, format_nonzero_active_duration_ms, format_opt,
+    format_pct, format_tokens, format_tps, format_tps_value, format_turns, format_weekday,
+    shorten_project_labels,
 };
 use crate::metrics::summarize_tools;
 
@@ -926,7 +927,7 @@ fn build_projects_table_spec(
                     p.sessions.to_string(),
                     p.turns.to_string(),
                     format_tokens(p.total_tokens()),
-                    format_nonzero_active(p.active_duration_ms),
+                    format_nonzero_active_duration_ms(p.active_duration_ms),
                     format_cost_coverage(p.cost_coverage()),
                 ]
             })
@@ -937,7 +938,7 @@ fn build_projects_table_spec(
             usage.sessions.to_string(),
             usage.turns.to_string(),
             format_tokens(usage.total_tokens()),
-            format_nonzero_active(usage.active_duration_ms),
+            format_nonzero_active_duration_ms(usage.active_duration_ms),
             format_cost_coverage(usage.cost_coverage()),
         ]),
         post_footer_rows: Vec::new(),
@@ -966,7 +967,7 @@ fn build_subagents_summary_table_spec(
                 bucket.turns,
                 total_turns,
             )),
-            format_nonzero_active(bucket.active_duration_ms),
+            format_nonzero_active_duration_ms(bucket.active_duration_ms),
             format_cost_coverage(bucket.cost_coverage()),
         ]
     })
@@ -991,7 +992,7 @@ fn build_subagents_summary_table_spec(
             usage.turns.to_string(),
             format_tokens(total_tokens),
             format_pct(100.0),
-            format_nonzero_active(usage.active_duration_ms),
+            format_nonzero_active_duration_ms(usage.active_duration_ms),
             format_cost_coverage(usage.cost_coverage()),
         ]),
         post_footer_rows: Vec::new(),
@@ -1022,7 +1023,7 @@ fn build_subagent_profiles_table_spec(subagents: &SubagentSummary) -> TableSpec 
                     p.turns.to_string(),
                     format_tokens(p.total_tokens()),
                     format_pct(p.share_pct),
-                    format_nonzero_active(p.active_duration_ms),
+                    format_nonzero_active_duration_ms(p.active_duration_ms),
                     format_cost_coverage(p.cost_coverage()),
                 ]
             })
@@ -1033,18 +1034,10 @@ fn build_subagent_profiles_table_spec(subagents: &SubagentSummary) -> TableSpec 
             subagents.subagent.turns.to_string(),
             format_tokens(subagents.subagent.total_tokens()),
             format_pct(100.0),
-            format_nonzero_active(subagents.subagent.active_duration_ms),
+            format_nonzero_active_duration_ms(subagents.subagent.active_duration_ms),
             format_cost_coverage(subagents.subagent.cost_coverage()),
         ]),
         post_footer_rows: Vec::new(),
-    }
-}
-
-fn format_nonzero_active(ms: u64) -> String {
-    if ms == 0 {
-        EMPTY_METRIC.to_owned()
-    } else {
-        format_active_duration_ms(ms)
     }
 }
 

@@ -1,6 +1,6 @@
 //! Shared derived metrics and tool aggregates for TUI and HTML reports.
 
-use crate::db::{DailyActivity, ToolUsageSummary, u64_to_f64};
+use crate::db::{DailyActivity, DailyTrendPoint, ToolUsageSummary, u64_to_f64};
 
 pub(crate) fn ratio_pct(part: u64, total: u64) -> f64 {
     optional_ratio_pct(part, total).unwrap_or(0.0)
@@ -68,6 +68,10 @@ pub(crate) fn summarize_tools(tools: &[ToolUsageSummary]) -> ToolTotals {
 
 pub(crate) fn active_days_count(heatmap: &[DailyActivity]) -> u64 {
     u64::try_from(heatmap.iter().filter(|day| day.value > 0).count()).unwrap_or(u64::MAX)
+}
+
+pub(crate) fn range_active_days_count(daily_trends: &[DailyTrendPoint]) -> u64 {
+    u64::try_from(daily_trends.iter().filter(|day| day.turns > 0).count()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

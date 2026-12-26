@@ -43,11 +43,11 @@ struct TokenSeries {
 }
 
 #[derive(Clone, Copy)]
-struct PlotBounds {
-    left: f64,
-    right: f64,
-    top: f64,
-    height: f64,
+pub(super) struct PlotBounds {
+    pub(super) left: f64,
+    pub(super) right: f64,
+    pub(super) top: f64,
+    pub(super) height: f64,
 }
 
 struct LineChartConfig<'a> {
@@ -69,9 +69,9 @@ struct LinePoint<'a> {
     value: f64,
 }
 
-struct DisclosureHeader {
-    label: &'static str,
-    num: bool,
+pub(super) struct DisclosureHeader {
+    pub(super) label: &'static str,
+    pub(super) num: bool,
 }
 
 pub(super) fn render_trends(trends: &[DailyTrendPoint]) -> Html {
@@ -482,7 +482,7 @@ fn render_endpoint_pill(
     }
 }
 
-fn render_axis_baseline(bounds: PlotBounds, top_label: &str, zero_label: &str) -> Html {
+pub(super) fn render_axis_baseline(bounds: PlotBounds, top_label: &str, zero_label: &str) -> Html {
     let base_y = format!("{:.0}", bounds.top + bounds.height);
     let label_x = format!("{:.0}", bounds.left - 6.0);
 
@@ -509,7 +509,7 @@ fn render_axis_baseline(bounds: PlotBounds, top_label: &str, zero_label: &str) -
     }
 }
 
-fn render_data_disclosure(
+pub(super) fn render_data_disclosure(
     caption: &str,
     headers: &[DisclosureHeader],
     rows: &[Vec<String>],
@@ -579,6 +579,6 @@ fn format_pct_axis(value: f64) -> String {
     clippy::cast_precision_loss,
     reason = "chart series lengths fit comfortably within f64 exact integer range"
 )]
-fn usize_to_f64(value: usize) -> f64 {
+pub(super) fn usize_to_f64(value: usize) -> f64 {
     value as f64
 }

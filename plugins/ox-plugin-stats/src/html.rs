@@ -1,70 +1,35 @@
-//! Self-contained, zero-CDN HTML analytics report renderer and private file writer.
+//! Self-contained, zero-CDN HTML analytics report renderer.
 
 mod charts;
 mod heatmap;
 mod highlights;
+mod rhythm;
 mod tables;
 
-use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
-
 use maud::{DOCTYPE, Html, html};
-use ox_sys::{fs as ox_fs, xdg};
 
 use self::charts::render_trends;
 use self::heatmap::render_heatmap;
 use self::highlights::derive_highlights;
-use self::tables::{render_models_table, render_tools_table};
-use crate::db::{CostCoverage, StatsRange, StatsReport, UsageSummary};
-use crate::format::{
-    EMPTY_METRIC, format_cost_coverage, format_display_timestamp, format_duration_ms,
-    format_filename_timestamp, format_int, format_opt, format_pct, format_tokens, format_tps,
+use self::rhythm::render_rhythm;
+use self::tables::{
+    render_models_table, render_projects_table, render_providers_table, render_subagents_section,
+    render_tools_table,
 };
-use crate::metrics::optional_ratio_pct;
-use crate::resolve_override_path;
+use crate::db::{CostCoverage, StatsRange, StatsReport};
+use crate::format::{
+    EMPTY_METRIC, format_cost_coverage, format_days, format_display_timestamp, format_duration_ms,
+    format_int, format_nonzero_active_duration_ms, format_opt, format_pct, format_tokens,
+    format_tps,
+};
+use crate::metrics::{optional_ratio_pct, range_active_days_count};
 
-const OX_STATS_REPORT_DIR_ENV: &str = "OX_STATS_REPORT_DIR";
 const REPORT_CSS: &str = include_str!("../assets/report.css");
 const REPORT_JS: &str = include_str!("../assets/report.js");
 
-/// Returns the default directory for generated HTML reports (`$XDG_STATE_HOME/ox/reports`).
-pub fn default_report_dir() -> Option<PathBuf> {
-    xdg::state_home().map(|dir| dir.join("ox").join("reports"))
-}
-
-pub(crate) fn resolve_report_dir(config_report_dir: Option<&Path>) -> Option<PathBuf> {
-    resolve_override_path(
-        config_report_dir,
-        OX_STATS_REPORT_DIR_ENV,
-        default_report_dir,
-    )
-}
-
-pub(crate) fn report_filename(range: StatsRange, now_ms: i64) -> String {
-    let stamp = format_filename_timestamp(now_ms);
-    let slug = range.filename_slug();
-    format!("stats-report-{slug}-{stamp}.html")
-}
-
-pub(crate) fn write_html_report(
-    report_dir: &Path,
-    filename: &str,
-    html: &str,
-) -> io::Result<PathBuf> {
-    ox_fs::ensure_private_dir(report_dir)?;
-    let target = report_dir.join(filename);
-    ox_fs::atomic_write_private(&target, html.as_bytes())?;
-    match fs::canonicalize(&target) {
-        Ok(canonical) => Ok(canonical),
-        Err(_) if target.is_absolute() => Ok(target),
-        Err(_) => std::env::current_dir().map(|cwd| cwd.join(&target)),
-    }
-}
-
 /// Renders a self-contained single-file HTML analytics report for `report` over `range`.
 pub fn render_html_report(range: StatsRange, report: &StatsReport, now_ms: i64) -> String {
-    let title = format!("oxide-code Usage Analytics ({})", range.label());
+    let (doc_title, hero_heading, hero_badge) = hero_copy(range);
     let generated_at = format_display_timestamp(now_ms);
 
     html! {
@@ -75,18 +40,22 @@ pub fn render_html_report(range: StatsRange, report: &StatsReport, now_ms: i64) 
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 meta http-equiv="Content-Security-Policy"
                     content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;";
-                title { (title) }
+                title { (doc_title) }
                 style { (Html::from_already_escaped_const(REPORT_CSS)) }
             }
             body class="report-body" {
                 a class="skip-link" href="#app" { "Skip to report content" }
                 main id="app" tabindex="-1" class="report-main" {
-                    (render_header(range, &generated_at))
-                    (render_kpis(&report.usage))
+                    (render_header(&hero_heading, &hero_badge, &generated_at))
+                    (render_kpis(report))
                     (render_highlights(report))
                     (render_heatmap(report))
+                    (render_rhythm(&report.activity_rhythm))
                     (render_trends(&report.daily_trends))
                     (render_models_table(&report.usage))
+                    (render_providers_table(&report.by_provider, &report.usage))
+                    (render_projects_table(&report.by_project, &report.usage))
+                    (render_subagents_section(&report.subagents))
                     (render_tools_table(&report.tools))
                     (render_footer(range))
                 }
@@ -97,19 +66,44 @@ pub fn render_html_report(range: StatsRange, report: &StatsReport, now_ms: i64) 
     .into_string()
 }
 
-fn render_header(range: StatsRange, generated_at: &str) -> Html {
+fn hero_copy(range: StatsRange) -> (String, String, String) {
+    match range {
+        StatsRange::CalendarYear { year } => {
+            let title = format!("oxide-code {year:04} Wrapped");
+            let badge = format!("{year:04} Yearly Wrapped");
+            (title.clone(), title, badge)
+        }
+        StatsRange::CalendarMonth { .. } => {
+            let label = range.label();
+            let title = format!("oxide-code {label} Summary");
+            let badge = format!("{label} Monthly Summary");
+            (title.clone(), title, badge)
+        }
+        _ => {
+            let label = range.label();
+            (
+                format!("oxide-code Usage Analytics ({label})"),
+                "oxide-code usage analytics".to_owned(),
+                label.into_owned(),
+            )
+        }
+    }
+}
+
+fn render_header(heading: &str, badge: &str, generated_at: &str) -> Html {
     html! {
         header class="report-header" {
-            h1 class="report-title" { "oxide-code usage analytics" }
+            h1 class="report-title" { (heading) }
             div class="report-meta" {
-                span class="range-badge" { (range.label()) }
+                span class="range-badge" { (badge) }
                 span { "Generated " (generated_at) }
             }
         }
     }
 }
 
-fn render_kpis(usage: &UsageSummary) -> Html {
+fn render_kpis(report: &StatsReport) -> Html {
+    let usage = &report.usage;
     let error_rate_pct = optional_ratio_pct(usage.error_turns, usage.turns);
     let reliability_value = if usage.turns > 0 {
         format_pct(100.0 - error_rate_pct.unwrap_or(0.0))
@@ -144,6 +138,16 @@ fn render_kpis(usage: &UsageSummary) -> Html {
         CostCoverage::Complete(_) => "Recorded provider spend".to_owned(),
     };
 
+    let active_days = range_active_days_count(&report.daily_trends);
+    let active_time_value = format_nonzero_active_duration_ms(usage.active_duration_ms);
+    let active_time_sub = if usage.active_duration_ms > 0 && active_days > 0 {
+        format!("Across {}", format_days(active_days))
+    } else if usage.active_duration_ms > 0 {
+        "Sum of recorded turn durations".to_owned()
+    } else {
+        "No timed turns recorded".to_owned()
+    };
+
     let cards = [
         (
             "Sessions",
@@ -164,11 +168,12 @@ fn render_kpis(usage: &UsageSummary) -> Html {
             "Cache hit rate",
             format_opt(usage.cache_hit_pct, format_pct),
             format!(
-                "{} read / {} write",
+                "{} cached / {} write",
                 format_tokens(usage.cache_read_tokens),
                 format_tokens(usage.cache_write_tokens)
             ),
         ),
+        ("Active time", active_time_value, active_time_sub),
         (
             "Avg turn latency",
             format_opt(usage.avg_duration_ms, format_duration_ms),
