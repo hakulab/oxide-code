@@ -5,7 +5,8 @@ use super::{
     HINT_ID_CLEAR_INPUT, HINT_ID_COLLAPSED_TOOLS, HintContext, HintEngine, HintSpec, HintStore,
     HintTrigger, PLUGIN_HINT_MAX_CHARS, sanitize_plugin_hint_text,
 };
-use crate::style::config::TuiHintsConfig;
+use crate::input::keymap::{CommandId, KeySequence, Keymap};
+use crate::style::config::{TuiHintsConfig, TuiTriggerConfig};
 
 fn test_config() -> TuiHintsConfig {
     TuiHintsConfig {
@@ -649,10 +650,10 @@ fn try_activate_contextual_respects_config_active_cooldown_and_retirement() {
 
 #[test]
 fn with_triggers_and_set_triggers_update_builtin_and_active_hints() {
-    let mut triggers = crate::style::config::TuiTriggerConfig {
+    let mut triggers = TuiTriggerConfig {
         command: ':',
         shell: '$',
-        ..crate::style::config::TuiTriggerConfig::default()
+        ..TuiTriggerConfig::default()
     };
     let mut engine = HintEngine::with_triggers(test_config(), triggers);
 
@@ -668,7 +669,7 @@ fn with_triggers_and_set_triggers_update_builtin_and_active_hints() {
 
     triggers.command = ';';
     triggers.shell = '%';
-    engine.set_triggers(triggers);
+    engine.set_triggers_and_keymap(triggers, &Keymap::default());
     assert_eq!(
         engine.active().map(|hint| hint.text.as_str()),
         Some("Use ;rewind to roll back to an earlier turn")
@@ -686,6 +687,49 @@ fn with_triggers_and_set_triggers_update_builtin_and_active_hints() {
     assert_eq!(
         shell_hint.text,
         "Prefix a prompt with % to run a local shell command"
+    );
+
+    let mut custom_keymap = Keymap::default();
+    custom_keymap.unbind_command(CommandId::ToggleExpand);
+    custom_keymap.bind(
+        "ctrl+t".parse::<KeySequence>().expect("ctrl+t"),
+        CommandId::ToggleExpand,
+    );
+    custom_keymap.unbind_command(CommandId::OpenEditor);
+    custom_keymap.bind(
+        "ctrl+e".parse::<KeySequence>().expect("ctrl+e"),
+        CommandId::OpenEditor,
+    );
+    let mut keymap_engine =
+        HintEngine::with_triggers_and_keymap(test_config(), triggers, &custom_keymap);
+    let collapsed_ctx = HintContext {
+        has_collapsed_tools: true,
+        now_ms: 10_000,
+        ..HintContext::default()
+    };
+    let expand_hint = keymap_engine
+        .evaluate(&collapsed_ctx, None)
+        .expect("collapsed tool hint should activate");
+    assert!(
+        expand_hint.text.contains("Ctrl+T"),
+        "expected rebound ToggleExpand label in {:?}",
+        expand_hint.text
+    );
+
+    let mut editor_engine =
+        HintEngine::with_triggers_and_keymap(test_config(), triggers, &custom_keymap);
+    let multiline_ctx = HintContext {
+        has_long_input: true,
+        now_ms: 10_000,
+        ..HintContext::default()
+    };
+    let editor_hint = editor_engine
+        .evaluate(&multiline_ctx, None)
+        .expect("external editor hint should activate");
+    assert!(
+        editor_hint.text.contains("Ctrl+E"),
+        "expected rebound OpenEditor label in {:?}",
+        editor_hint.text
     );
 }
 

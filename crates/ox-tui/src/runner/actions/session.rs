@@ -603,13 +603,29 @@ fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
         }
 
         Err(err) => {
-            let notice = match source_id {
-                Some(source_id) => format!("failed to fork session {source_id}: {err}"),
-                None => format!("fork failed: {err}"),
-            };
-            app.push_system_message(notice);
+            app.push_system_message(format_fork_error(source_id, &err));
             None
         }
+    }
+}
+
+fn format_fork_error(source_id: Option<&str>, err: &anyhow::Error) -> String {
+    if let Some(SessionError::InvalidRewindTarget {
+        user_turn_index,
+        available_turns,
+        ..
+    }) = err.downcast_ref::<SessionError>()
+    {
+        return if *available_turns == 0 {
+            "No user turns available to fork.".to_owned()
+        } else {
+            let turn = user_turn_index + 1;
+            format!("Turn {turn} not found (available: 1..={available_turns}).")
+        };
+    }
+    match source_id {
+        Some(source_id) => format!("failed to fork session {source_id}: {err}"),
+        None => format!("fork failed: {err}"),
     }
 }
 
@@ -737,5 +753,43 @@ fn retry_unsaved_turn_before_transition<B: Backend, H: RunnerHost<B>>(
             );
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::anyhow;
+    use ox_core::session::SessionError;
+
+    use super::format_fork_error;
+
+    #[test]
+    fn format_fork_error_uses_one_based_turn_numbers_for_invalid_targets() {
+        let out_of_range = anyhow::Error::new(SessionError::InvalidRewindTarget {
+            session_id: "s-1".into(),
+            user_turn_index: 4,
+            available_turns: 2,
+        });
+        assert_eq!(
+            format_fork_error(None, &out_of_range),
+            "Turn 5 not found (available: 1..=2)."
+        );
+
+        let empty = anyhow::Error::new(SessionError::InvalidRewindTarget {
+            session_id: "s-1".into(),
+            user_turn_index: 0,
+            available_turns: 0,
+        });
+        assert_eq!(
+            format_fork_error(Some("s-1"), &empty),
+            "No user turns available to fork."
+        );
+
+        let generic = anyhow!("disk full");
+        assert_eq!(
+            format_fork_error(Some("s-1"), &generic),
+            "failed to fork session s-1: disk full"
+        );
+        assert_eq!(format_fork_error(None, &generic), "fork failed: disk full");
     }
 }

@@ -293,23 +293,20 @@ impl CommandRegistry {
         self.commands.values().map(|cmd| &cmd.spec).collect()
     }
 
-    /// Dispatches `input` if it starts with `prefix`, returning `None` for regular prompts.
+    /// Dispatches `input` if it starts with `ctx.command_prefix`, returning `None` for regular
+    /// prompts.
     ///
     /// Resolves exact commands and aliases first, then falls back to a unique plugin suffix
     /// (`<name>` after `:`), returning an ambiguity message if multiple plugins match.
-    pub fn dispatch(
-        &self,
-        input: &str,
-        prefix: char,
-        ctx: &CommandContext<'_>,
-    ) -> Option<CommandEffect> {
+    pub fn dispatch(&self, input: &str, ctx: &CommandContext<'_>) -> Option<CommandEffect> {
+        let prefix = ctx.command_prefix;
         let trimmed = input.trim();
         let rest = trimmed.strip_prefix(prefix)?;
         let (name, args) = rest
             .split_once(char::is_whitespace)
             .map_or((rest, ""), |(cmd, tail)| (cmd, tail.trim()));
 
-        if let Some(effect) = self.dispatch_with_prefix(name, args, prefix, ctx) {
+        if let Some(effect) = self.dispatch_by_name(name, args, ctx) {
             Some(effect)
         } else {
             Some(CommandEffect::system_message(format!(
@@ -324,16 +321,6 @@ impl CommandRegistry {
         args: &str,
         ctx: &CommandContext<'_>,
     ) -> Option<CommandEffect> {
-        self.dispatch_with_prefix(name, args, '/', ctx)
-    }
-
-    fn dispatch_with_prefix(
-        &self,
-        name: &str,
-        args: &str,
-        prefix: char,
-        ctx: &CommandContext<'_>,
-    ) -> Option<CommandEffect> {
         let canonical = self.aliases.get(name).map_or(name, String::as_str);
         if let Some(cmd) = self.commands.get(canonical) {
             return Some((cmd.handler)(args, ctx));
@@ -343,7 +330,7 @@ impl CommandRegistry {
             PluginSuffixMatch::Unique(single) => Some((single.handler)(args, ctx)),
             PluginSuffixMatch::None => None,
             PluginSuffixMatch::Ambiguous(matches) => Some(CommandEffect::system_message(
-                format_ambiguous_command_error(prefix, name, &matches),
+                format_ambiguous_command_error(ctx.command_prefix, name, &matches),
             )),
         }
     }
@@ -358,7 +345,7 @@ impl CommandRegistry {
             now_secs: 0,
             command_prefix: '/',
         };
-        self.dispatch(input, '/', &ctx)
+        self.dispatch(input, &ctx)
     }
 }
 

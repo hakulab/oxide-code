@@ -105,11 +105,21 @@ pub(super) fn render_resume(
             ..
         })
     );
+    let selected_is_foldable = matches!(
+        selected_row,
+        Some(ResumeRow::Session {
+            expandable: true,
+            ..
+        })
+    );
     render_resume_footer(
         view,
         body_area.width,
-        selected_is_epoch,
-        selected_is_archived,
+        ResumeFooterSelection {
+            is_epoch: selected_is_epoch,
+            is_archived: selected_is_archived,
+            is_foldable: selected_is_foldable,
+        },
         frame,
         footer_area,
         hits,
@@ -863,11 +873,17 @@ fn build_preview_header(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ResumeFooterSelection {
+    is_epoch: bool,
+    is_archived: bool,
+    is_foldable: bool,
+}
+
 fn render_resume_footer(
     view: ResumeRenderCtx<'_>,
     body_width: u16,
-    selected_is_epoch: bool,
-    selected_is_archived: bool,
+    selection: ResumeFooterSelection,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -915,13 +931,7 @@ fn render_resume_footer(
     let v_nav = nav_vertical_key(ascii);
     let h_nav = nav_horizontal_key(ascii);
     let fold_hint = format!("{h_nav} fold");
-    let items = build_resume_footer_hints(
-        body_width,
-        selected_is_epoch,
-        selected_is_archived,
-        v_nav,
-        &fold_hint,
-    );
+    let items = build_resume_footer_hints(body_width, selection, v_nav, &fold_hint);
 
     render_interactive_hint_bar(
         None,
@@ -936,26 +946,26 @@ fn render_resume_footer(
 
 fn build_resume_footer_hints<'a>(
     body_width: u16,
-    selected_is_epoch: bool,
-    selected_is_archived: bool,
+    selection: ResumeFooterSelection,
     select_hint: &'a str,
     fold_hint: &'a str,
 ) -> Vec<(HintItem<'a>, Option<HitTarget>)> {
+    let fold_priority = if selection.is_foldable { 4 } else { 10 };
     let mut items = vec![
         (HintItem::new(select_hint, 2), None),
-        (HintItem::new(fold_hint, 10), None),
+        (HintItem::new(fold_hint, fold_priority), None),
         (
             HintItem::new("Tab scope", 3),
             Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleScope)),
         ),
         (
-            HintItem::new("S-Tab filter", 6),
+            HintItem::new("Shift+Tab filter", 6),
             Some(HitTarget::ResumeAction(
                 ResumeFooterAction::CycleArchiveFilter,
             )),
         ),
     ];
-    let primary = if selected_is_epoch {
+    let primary = if selection.is_epoch {
         (
             HintItem::new("Enter/Ctrl+F fork", 0),
             Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
@@ -973,19 +983,19 @@ fn build_resume_footer_hints<'a>(
             Some(HitTarget::ResumeAction(ResumeFooterAction::TogglePreview)),
         ));
     }
-    if !selected_is_epoch {
-        let archive_label = if selected_is_archived {
+    if !selection.is_epoch {
+        let archive_label = if selection.is_archived {
             "Ctrl+A unarchive"
         } else {
             "Ctrl+A archive"
         };
         items.extend([
             (
-                HintItem::new("Ctrl+F fork", 8),
+                HintItem::new("Ctrl+F fork", 7),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
             ),
             (
-                HintItem::new("Ctrl+R rename", 7),
+                HintItem::new("Ctrl+R rename", 8),
                 Some(HitTarget::ResumeAction(ResumeFooterAction::Rename)),
             ),
             (

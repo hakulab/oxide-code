@@ -1802,8 +1802,7 @@ fn subagent_notification_preserves_rewind_alignment_and_prompt_rejected_discard(
         detail: r#"API error 429: {"error":{"message":"Rate limit exceeded"}}"#.into(),
     };
 
-    // PromptRejected discards a pending BackgroundNotification turn instead of an earlier User
-    // turn.
+    // PromptRejected drops a pending BackgroundNotification turn before any earlier User turn.
     let mut rejected_app = test_app();
     rejected_app.submit_user_message("keep me".into(), Vec::new());
     rejected_app.apply_agent_event(AgentEvent::Done {

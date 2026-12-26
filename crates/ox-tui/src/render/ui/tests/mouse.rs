@@ -1717,7 +1717,7 @@ fn resume_footer_clicks_toggle_preview_start_rename_and_inspector_clicks_row() {
     assert_eq!(app.click(left_click(preview_col, preview_row)), None);
     assert_eq!(resume_state(&app).show_preview, !was_preview);
 
-    let buf2 = render_buffer(&app, 110, 24);
+    let buf2 = render_buffer(&app, 126, 24);
     let (rename_col, rename_row) = find_text(&buf2, "Ctrl+R rename");
     assert_eq!(app.click(left_click(rename_col, rename_row)), None);
     assert!(resume_state(&app).renaming.is_some());

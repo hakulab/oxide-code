@@ -1265,6 +1265,10 @@ fn render_markdown_incremental_matches_full_rendering_for_container_fenced_code_
                 Outside.
             "},
         ),
+        (
+            "list marker with tab indent before fence",
+            "-\t```\n    code\n  ```\n\nafter\n",
+        ),
     ];
 
     let theme = Theme::default();

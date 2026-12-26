@@ -42,7 +42,7 @@ impl App {
 
         let trimmed_start = self.composer.input.as_str().trim_start();
         if trimmed_start.starts_with(triggers.command) {
-            return self.handle_command_submit(triggers.command);
+            return self.handle_command_submit();
         }
 
         let submission = self.take_composer_submission();
@@ -82,10 +82,10 @@ impl App {
         AppAction::RunShell { command, inject }
     }
 
-    fn handle_command_submit(&mut self, command_prefix: char) -> Option<AppAction> {
+    fn handle_command_submit(&mut self) -> Option<AppAction> {
         self.activity.clear_typing();
         let text = self.composer.take_input();
-        let effect = self.dispatch_command(&text, command_prefix);
+        let effect = self.dispatch_command(&text);
         if !matches!(effect, Some(CommandEffect::Local(LocalEffect::History(_)))) {
             self.record_prompt_history(&text, text.starts_with(' '));
         }

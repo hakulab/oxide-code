@@ -392,23 +392,23 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
     };
 
     assert!(matches!(
-        registry.dispatch("/copy", '/', &ctx),
+        registry.dispatch("/copy", &ctx),
         Some(CommandEffect::CopyToClipboard(text)) if text.contains("fn one()")
     ));
     assert!(matches!(
-        registry.dispatch("/copy code", '/', &ctx),
+        registry.dispatch("/copy code", &ctx),
         Some(CommandEffect::Local(LocalEffect::OpenCodeBlockPicker(blocks))) if blocks.len() == 2
     ));
     assert_eq!(
-        registry.dispatch("/copy code 2", '/', &ctx),
+        registry.dispatch("/copy code 2", &ctx),
         Some(CommandEffect::CopyToClipboard("def two(): pass\n".into()))
     );
     assert!(matches!(
-        registry.dispatch("/copy code 0", '/', &ctx),
+        registry.dispatch("/copy code 0", &ctx),
         Some(CommandEffect::Local(LocalEffect::SystemMessage(msg))) if msg.contains("Invalid code block index")
     ));
     assert!(matches!(
-        registry.dispatch("/copy invalid", '/', &ctx),
+        registry.dispatch("/copy invalid", &ctx),
         Some(CommandEffect::Local(LocalEffect::SystemMessage(msg))) if msg.contains("usage: /copy [code [n]]")
     ));
 }
@@ -425,7 +425,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
         command_prefix: '/',
     };
     assert_eq!(
-        registry.dispatch("/export", '/', &empty_ctx),
+        registry.dispatch("/export", &empty_ctx),
         Some(CommandEffect::system_message("Nothing to export yet."))
     );
 
@@ -442,7 +442,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
         command_prefix: '/',
     };
 
-    let Some(CommandEffect::WriteFile { path, content }) = registry.dispatch("/export", '/', &ctx)
+    let Some(CommandEffect::WriteFile { path, content }) = registry.dispatch("/export", &ctx)
     else {
         panic!("expected WriteFile effect");
     };
@@ -451,18 +451,61 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
     assert!(content.contains("## Assistant\n\nworld"));
 
     let Some(CommandEffect::WriteFile { path, .. }) =
-        registry.dispatch("/export out/chat.md", '/', &ctx)
+        registry.dispatch("/export out/chat.md", &ctx)
     else {
         panic!("expected WriteFile effect for relative path");
     };
     assert_eq!(path, PathBuf::from("/work/out/chat.md"));
 
     let Some(CommandEffect::WriteFile { path, .. }) =
-        registry.dispatch("/export /tmp/chat.md", '/', &ctx)
+        registry.dispatch("/export /tmp/chat.md", &ctx)
     else {
         panic!("expected WriteFile effect for absolute path");
     };
     assert_eq!(path, PathBuf::from("/tmp/chat.md"));
+}
+
+#[test]
+fn builtin_command_usage_and_errors_honor_custom_command_prefix() {
+    let registry = CommandRegistry::with_builtins();
+    let ctx = CommandContext {
+        entries: &[],
+        model: TEST_MODEL,
+        session_id: None,
+        cwd: None,
+        now_secs: 0,
+        command_prefix: ':',
+    };
+
+    let cases = [
+        (":btw", "Usage: :btw <question>"),
+        (":clear-screen bogus", "usage: :clear-screen [turns]"),
+        (":copy bad", "usage: :copy [code [n]]"),
+        (":copy code 0", "usage: :copy [code [n]]"),
+        (":diff bogus", "usage: :diff [close | refresh]"),
+        (":doctor extra", "Usage: :doctor"),
+        (":fork 0", "usage: :fork [turn]"),
+        (":history bogus", "Usage: :history [clear [--all]]"),
+        (":mouse bogus", "usage: :mouse [on | off | toggle]"),
+        (":plugin bogus", "Usage: :plugin [reload]"),
+        (":rewind bogus", "usage: :rewind [--no-prefill]"),
+        (
+            ":does-not-exist",
+            "unknown command: :does-not-exist (try :help)",
+        ),
+    ];
+
+    for (input, expected) in cases {
+        let Some(CommandEffect::Local(LocalEffect::SystemMessage(msg))) =
+            registry.dispatch(input, &ctx)
+        else {
+            panic!("expected system message for {input:?}");
+        };
+        assert!(
+            msg.contains(expected),
+            "input {input:?}: expected {expected:?} in {msg:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -146,16 +146,18 @@ fn resolves_named_ansi_and_indexed_colors() {
     let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
     for (idx, &(color, _)) in cases.iter().enumerate() {
         let col = u16::try_from(idx).expect("index fits in u16");
-        buf.set_string(col, 0, "x", Style::default().fg(color));
+        let label = char::from(b'a' + u8::try_from(idx).expect("color index fits in u8"));
+        buf.set_string(col, 0, label.to_string(), Style::default().fg(color));
     }
 
     let svg = render(&buf, "colors");
 
-    for (color, hex) in cases {
-        let needle = format!(r#"fill="{hex}""#);
+    for (idx, &(color, hex)) in cases.iter().enumerate() {
+        let label = char::from(b'a' + u8::try_from(idx).expect("color index fits in u8"));
+        let needle = format!(r#"fill="{hex}">{label}</tspan>"#);
         assert!(
             svg.contains(&needle),
-            "expected {color:?} to resolve to {hex} in:\n{svg}"
+            "expected {color:?} (`{label}`) to resolve to {hex} in:\n{svg}"
         );
     }
 }

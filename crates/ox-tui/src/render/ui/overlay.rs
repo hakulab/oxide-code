@@ -26,10 +26,10 @@ use self::scrollable::{
     render_inspector_overlay, scrollable_overlay_height,
 };
 use super::primitives::{ScrollSummary, bordered_block};
-use crate::app::App;
+use crate::app::{App, TopScrollState};
 use crate::input::dismiss::DismissPolicy;
 use crate::input::inspector::InspectorState;
-use crate::input::overlay::{HelpEntry, Overlay, PaletteEntry};
+use crate::input::overlay::{FilterableList, HelpEntry, Overlay, PaletteEntry, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::truncate_to_width;
 use crate::style::theme::RenderCtx;
@@ -183,6 +183,15 @@ impl PreparedOverlay<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct OverlayPrepareCtx<'a> {
+    app: &'a App,
+    ctx: RenderCtx<'a>,
+    chrome: OverlayChrome<'a>,
+    content_width: u16,
+    max_height: u16,
+}
+
 pub(super) fn prepare_overlay<'a>(
     app: &'a App,
     overlay: &'a Overlay,
@@ -190,66 +199,28 @@ pub(super) fn prepare_overlay<'a>(
     chrome: OverlayChrome<'a>,
     max_height: u16,
 ) -> PreparedOverlay<'a> {
-    let ascii = chrome.ascii;
-    let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-
-    let (height, kind) = match overlay {
-        Overlay::Select { .. }
-        | Overlay::Input { .. }
-        | Overlay::Palette { .. }
-        | Overlay::Help { .. } => {
-            prepare_list_or_input_overlay(app, overlay, ctx, content_width, max_height, ascii)
-        }
-
-        Overlay::Confirm { .. } | Overlay::Permission { .. } => {
-            prepare_prompt_overlay(app, overlay, ctx, content_width, max_height, ascii)
-        }
-
-        Overlay::Info { .. } | Overlay::Inspector(_) => {
-            prepare_scrollable_overlay(app, overlay, ctx, chrome, content_width, max_height)
-        }
-    };
-
-    PreparedOverlay {
-        height,
+    let prep = OverlayPrepareCtx {
+        app,
         ctx,
         chrome,
-        kind,
-    }
-}
+        content_width: ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
+        max_height,
+    };
 
-fn prepare_list_or_input_overlay<'a>(
-    app: &App,
-    overlay: &'a Overlay,
-    ctx: RenderCtx<'_>,
-    content_width: u16,
-    max_height: u16,
-    ascii: bool,
-) -> (u16, PreparedOverlayKind<'a>) {
-    match overlay {
+    let (height, kind) = match overlay {
         Overlay::Select {
             title,
             list,
             details,
             filterable,
-        } => {
-            let items = overlay.filtered_items();
-            let height =
-                searchable_list_height(items.len(), details.len(), *filterable, max_height);
-            (
-                height,
-                PreparedOverlayKind::Select {
-                    title,
-                    query: &list.query,
-                    cursor: list.cursor,
-                    selected: list.selected,
-                    items,
-                    details,
-                    filterable: *filterable,
-                    extra_hint: app.is_reverse_search_overlay().then_some("Tab scope"),
-                },
-            )
-        }
+        } => prepare_select_overlay(
+            prep,
+            title,
+            list,
+            overlay.filtered_items(),
+            details,
+            *filterable,
+        ),
 
         Overlay::Input {
             title,
@@ -265,102 +236,13 @@ fn prepare_list_or_input_overlay<'a>(
         ),
 
         Overlay::Palette { title, list } => {
-            let items = overlay.filtered_palette_entries();
-            let height = searchable_list_height(items.len(), 0, true, max_height);
-            (
-                height,
-                PreparedOverlayKind::Palette {
-                    title,
-                    query: &list.query,
-                    cursor: list.cursor,
-                    selected: list.selected,
-                    items,
-                },
-            )
+            prepare_palette_overlay(prep, title, list, overlay.filtered_palette_entries())
         }
 
         Overlay::Help { title, list, .. } => {
-            let items = overlay.filtered_help_entries();
-            let details = items
-                .get(list.selected.min(items.len().saturating_sub(1)))
-                .copied()
-                .map(|entry| help_detail_lines(entry, usize::from(content_width), ctx, ascii))
-                .unwrap_or_default();
-            let height = searchable_list_height(items.len(), details.len(), true, max_height);
-            (
-                height,
-                PreparedOverlayKind::Help {
-                    title,
-                    query: &list.query,
-                    cursor: list.cursor,
-                    selected: list.selected,
-                    items,
-                    details,
-                },
-            )
+            prepare_help_overlay(prep, title, list, overlay.filtered_help_entries())
         }
 
-        _ => unreachable!("prepare_list_or_input_overlay only handles list and input overlays"),
-    }
-}
-
-fn prepare_scrollable_overlay<'a>(
-    app: &App,
-    overlay: &'a Overlay,
-    ctx: RenderCtx<'_>,
-    chrome: OverlayChrome<'_>,
-    content_width: u16,
-    max_height: u16,
-) -> (u16, PreparedOverlayKind<'a>) {
-    match overlay {
-        Overlay::Info {
-            title,
-            body,
-            streaming,
-            scroll,
-        } => {
-            let lines = info_body_lines(
-                body,
-                *streaming,
-                chrome.spinner,
-                content_width,
-                ctx,
-                chrome.ascii,
-            );
-            let height = scrollable_overlay_height(lines.len(), max_height);
-            (
-                height,
-                PreparedOverlayKind::Info(PreparedInfo {
-                    title,
-                    body_empty: body.is_empty(),
-                    streaming: *streaming,
-                    scroll,
-                    lines,
-                }),
-            )
-        }
-
-        Overlay::Inspector(state) => {
-            let rendered =
-                build_inspector_lines(app, state, ctx, chrome.spinner, chrome.ascii, content_width);
-            let height = scrollable_overlay_height(rendered.lines.len(), max_height);
-            (height, PreparedOverlayKind::Inspector { state, rendered })
-        }
-
-        _ => unreachable!("prepare_scrollable_overlay only handles Info and Inspector"),
-    }
-}
-
-fn prepare_prompt_overlay<'a>(
-    app: &App,
-    overlay: &'a Overlay,
-    ctx: RenderCtx<'_>,
-    content_width: u16,
-    max_height: u16,
-    ascii: bool,
-) -> (u16, PreparedOverlayKind<'a>) {
-    let guarded = app.is_permission_guard_active(app.task_clock_now());
-    match overlay {
         Overlay::Confirm {
             title,
             message,
@@ -368,32 +250,14 @@ fn prepare_prompt_overlay<'a>(
             confirm_label,
             cancel_label,
             scroll,
-        } => {
-            let button_rows = confirm_button_rows(confirm_label, cancel_label, content_width);
-            let button_row_count = u16::try_from(button_rows.len()).unwrap_or(1);
-            let fixed_rows = 3_u16.saturating_add(button_row_count);
-            let max_body = prompt_max_body_rows(fixed_rows, max_height);
-            let message_lines = confirm_message_lines(
-                message,
-                None,
-                content_width,
-                usize::from(max_body),
-                ctx,
-                ascii,
-            );
-            let height = prompt_overlay_height(message_lines.len(), fixed_rows, max_height);
-            (
-                height,
-                PreparedOverlayKind::Confirm(PreparedConfirm {
-                    title,
-                    message_lines,
-                    selected: *selected,
-                    button_rows,
-                    scroll,
-                    guarded,
-                }),
-            )
-        }
+        } => prepare_confirm_overlay(
+            prep,
+            title,
+            message,
+            *selected,
+            (confirm_label, cancel_label),
+            scroll,
+        ),
 
         Overlay::Permission {
             title,
@@ -403,38 +267,229 @@ fn prepare_prompt_overlay<'a>(
             allow_session,
             selected,
             scroll,
-        } => {
-            let rule_rows: u16 = if session_rule.is_some() { 2 } else { 0 };
-            let button_rows = permission_button_rows(*allow_session, content_width);
-            let button_row_count = u16::try_from(button_rows.len()).unwrap_or(1);
-            let fixed_rows = rule_rows.saturating_add(3).saturating_add(button_row_count);
-            let max_body = prompt_max_body_rows(fixed_rows, max_height);
-            let message_lines = confirm_message_lines(
-                message,
-                arguments.as_deref(),
-                content_width,
-                usize::from(max_body),
-                ctx,
-                ascii,
-            );
-            let height = prompt_overlay_height(message_lines.len(), fixed_rows, max_height);
-            (
-                height,
-                PreparedOverlayKind::Permission(PreparedPermission {
-                    title,
-                    message_lines,
-                    session_rule: session_rule.as_deref(),
-                    allow_session: *allow_session,
-                    selected: *selected,
-                    button_rows,
-                    scroll,
-                    guarded,
-                }),
-            )
-        }
+        } => prepare_permission_overlay(
+            prep,
+            title,
+            (message, arguments.as_deref()),
+            (session_rule.as_deref(), *allow_session),
+            *selected,
+            scroll,
+        ),
 
-        _ => unreachable!("prepare_prompt_overlay only handles Confirm and Permission"),
+        Overlay::Info {
+            title,
+            body,
+            streaming,
+            scroll,
+        } => prepare_info_overlay(prep, title, body, *streaming, scroll),
+
+        Overlay::Inspector(state) => prepare_inspector_overlay(prep, state),
+    };
+
+    PreparedOverlay {
+        height,
+        ctx,
+        chrome,
+        kind,
     }
+}
+
+fn prepare_select_overlay<'a>(
+    prep: OverlayPrepareCtx<'_>,
+    title: &'a str,
+    list: &'a FilterableList<String>,
+    items: Vec<&'a str>,
+    details: &'a [String],
+    filterable: bool,
+) -> (u16, PreparedOverlayKind<'a>) {
+    let height = searchable_list_height(items.len(), details.len(), filterable, prep.max_height);
+    (
+        height,
+        PreparedOverlayKind::Select {
+            title,
+            query: &list.query,
+            cursor: list.cursor,
+            selected: list.selected,
+            items,
+            details,
+            filterable,
+            extra_hint: prep.app.is_reverse_search_overlay().then_some("Tab scope"),
+        },
+    )
+}
+
+fn prepare_palette_overlay<'a>(
+    prep: OverlayPrepareCtx<'_>,
+    title: &'a str,
+    list: &'a FilterableList<PaletteEntry>,
+    items: Vec<&'a PaletteEntry>,
+) -> (u16, PreparedOverlayKind<'a>) {
+    let height = searchable_list_height(items.len(), 0, true, prep.max_height);
+    (
+        height,
+        PreparedOverlayKind::Palette {
+            title,
+            query: &list.query,
+            cursor: list.cursor,
+            selected: list.selected,
+            items,
+        },
+    )
+}
+
+fn prepare_help_overlay<'a>(
+    prep: OverlayPrepareCtx<'_>,
+    title: &'a str,
+    list: &'a FilterableList<HelpEntry>,
+    items: Vec<&'a HelpEntry>,
+) -> (u16, PreparedOverlayKind<'a>) {
+    let details = items
+        .get(list.selected.min(items.len().saturating_sub(1)))
+        .copied()
+        .map(|entry| {
+            help_detail_lines(
+                entry,
+                usize::from(prep.content_width),
+                prep.ctx,
+                prep.chrome.ascii,
+            )
+        })
+        .unwrap_or_default();
+    let height = searchable_list_height(items.len(), details.len(), true, prep.max_height);
+    (
+        height,
+        PreparedOverlayKind::Help {
+            title,
+            query: &list.query,
+            cursor: list.cursor,
+            selected: list.selected,
+            items,
+            details,
+        },
+    )
+}
+
+fn prepare_confirm_overlay<'a>(
+    prep: OverlayPrepareCtx<'_>,
+    title: &'a str,
+    message: &str,
+    selected: bool,
+    labels: (&str, &str),
+    scroll: &'a TopScrollState,
+) -> (u16, PreparedOverlayKind<'a>) {
+    let guarded = prep
+        .app
+        .is_permission_guard_active(prep.app.task_clock_now());
+    let button_rows = confirm_button_rows(labels.0, labels.1, prep.content_width);
+    let button_row_count = u16::try_from(button_rows.len()).unwrap_or(1);
+    let fixed_rows = 3_u16.saturating_add(button_row_count);
+    let max_body = prompt_max_body_rows(fixed_rows, prep.max_height);
+    let message_lines = confirm_message_lines(
+        message,
+        None,
+        prep.content_width,
+        usize::from(max_body),
+        prep.ctx,
+        prep.chrome.ascii,
+    );
+    let height = prompt_overlay_height(message_lines.len(), fixed_rows, prep.max_height);
+    (
+        height,
+        PreparedOverlayKind::Confirm(PreparedConfirm {
+            title,
+            message_lines,
+            selected,
+            button_rows,
+            scroll,
+            guarded,
+        }),
+    )
+}
+
+fn prepare_permission_overlay<'a>(
+    prep: OverlayPrepareCtx<'_>,
+    title: &'a str,
+    body: (&str, Option<&str>),
+    session: (Option<&'a str>, bool),
+    selected: PermissionChoice,
+    scroll: &'a TopScrollState,
+) -> (u16, PreparedOverlayKind<'a>) {
+    let (message, arguments) = body;
+    let (session_rule, allow_session) = session;
+    let guarded = prep
+        .app
+        .is_permission_guard_active(prep.app.task_clock_now());
+    let rule_rows: u16 = if session_rule.is_some() { 2 } else { 0 };
+    let button_rows = permission_button_rows(allow_session, prep.content_width);
+    let button_row_count = u16::try_from(button_rows.len()).unwrap_or(1);
+    let fixed_rows = rule_rows.saturating_add(3).saturating_add(button_row_count);
+    let max_body = prompt_max_body_rows(fixed_rows, prep.max_height);
+    let message_lines = confirm_message_lines(
+        message,
+        arguments,
+        prep.content_width,
+        usize::from(max_body),
+        prep.ctx,
+        prep.chrome.ascii,
+    );
+    let height = prompt_overlay_height(message_lines.len(), fixed_rows, prep.max_height);
+    (
+        height,
+        PreparedOverlayKind::Permission(PreparedPermission {
+            title,
+            message_lines,
+            session_rule,
+            allow_session,
+            selected,
+            button_rows,
+            scroll,
+            guarded,
+        }),
+    )
+}
+
+fn prepare_info_overlay<'a>(
+    prep: OverlayPrepareCtx<'_>,
+    title: &'a str,
+    body: &str,
+    streaming: bool,
+    scroll: &'a TopScrollState,
+) -> (u16, PreparedOverlayKind<'a>) {
+    let lines = info_body_lines(
+        body,
+        streaming,
+        prep.chrome.spinner,
+        prep.content_width,
+        prep.ctx,
+        prep.chrome.ascii,
+    );
+    let height = scrollable_overlay_height(lines.len(), prep.max_height);
+    (
+        height,
+        PreparedOverlayKind::Info(PreparedInfo {
+            title,
+            body_empty: body.is_empty(),
+            streaming,
+            scroll,
+            lines,
+        }),
+    )
+}
+
+fn prepare_inspector_overlay<'a>(
+    prep: OverlayPrepareCtx<'_>,
+    state: &'a InspectorState,
+) -> (u16, PreparedOverlayKind<'a>) {
+    let rendered = build_inspector_lines(
+        prep.app,
+        state,
+        prep.ctx,
+        prep.chrome.spinner,
+        prep.chrome.ascii,
+        prep.content_width,
+    );
+    let height = scrollable_overlay_height(rendered.lines.len(), prep.max_height);
+    (height, PreparedOverlayKind::Inspector { state, rendered })
 }
 
 fn prompt_overlay_height(message_lines: usize, fixed_rows: u16, max_height: u16) -> u16 {

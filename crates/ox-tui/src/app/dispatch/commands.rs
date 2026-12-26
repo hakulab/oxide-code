@@ -26,13 +26,9 @@ use crate::render::wrapping::truncate_to_width;
 const CODE_PREVIEW_MAX_WIDTH: usize = 50;
 
 impl App {
-    pub(in crate::app) fn dispatch_command(
-        &self,
-        input: &str,
-        prefix: char,
-    ) -> Option<CommandEffect> {
+    pub(in crate::app) fn dispatch_command(&self, input: &str) -> Option<CommandEffect> {
         let ctx = self.command_context();
-        self.commands.dispatch(input, prefix, &ctx)
+        self.commands.dispatch(input, &ctx)
     }
 
     pub(super) fn command_context(&self) -> CommandContext<'_> {

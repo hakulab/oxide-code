@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use insta::assert_snapshot;
-use ox_core::agent::AgentEvent;
+use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
 use ox_core::subagent::{TeamEvent, TeammateState};
@@ -17,8 +18,9 @@ use crate::app::{
     App, EntryViewerSource, FullscreenMode, MAX_TASK_PREVIEW_ENTRIES, ResumeState, TaskId,
     ToolCallStatus, TranscriptEntry, entry_viewer_copy_text,
 };
+use crate::input::keymap::{CommandId, KeySequence, Keymap};
 use crate::render::ui::entry_viewer::build_entry_viewer_lines;
-use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
+use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
 use crate::test_support::{
     TEST_WALL_CLOCK_MS, enqueue_bash_permission, find_text, line_text, spawn_subagent_event,
@@ -1147,4 +1149,130 @@ fn entry_viewer_preemption_wrapping_task_preview_clears_preview_cache() {
         0,
         "preempting EntryViewer wrapping TaskPreview must clear preview render cache"
     );
+}
+
+#[test]
+fn custom_command_prefix_updates_empty_prompt_plugin_notice_and_queued_compact() {
+    let mut cfg = TuiConfig::default();
+    cfg.input.triggers.command = ':';
+    cfg.show_welcome = false;
+
+    let mut app = test_app();
+    app.apply_tui_config(cfg);
+
+    let empty_screen = render_to_string(&app, 80, 12);
+    assert!(
+        empty_screen.contains("(:help for commands)"),
+        "empty transcript prompt must honor custom prefix:\n{empty_screen}"
+    );
+
+    app.mark_plugin_unavailable("alpha");
+    let notice = app
+        .notices()
+        .primary()
+        .expect("unavailable plugin notice active");
+    assert_eq!(notice.action_hint.as_deref(), Some("click or :plugin"));
+
+    app.submit_user_message("turn 1".into(), Vec::new());
+    app.queue_pending_compact(None);
+    let compact_notice = app
+        .notices()
+        .get("compact.queued")
+        .expect("queued compact notice");
+    assert!(
+        compact_notice.message.contains("Queued :compact"),
+        "queued compact notice must honor custom prefix: {:?}",
+        compact_notice.message
+    );
+}
+
+#[test]
+fn dynamic_toggle_expand_keybind_updates_hints_rewind_and_task_preview_footers() {
+    let mut rebound = Keymap::default();
+    rebound.unbind_command(CommandId::ToggleExpand);
+    rebound.bind(
+        "ctrl+t".parse::<KeySequence>().expect("ctrl+t"),
+        CommandId::ToggleExpand,
+    );
+
+    let mut cfg = TuiConfig::default();
+    cfg.hints.enabled = true;
+    cfg.hints.cooldown_secs = 0;
+
+    let mut app = test_app().with_keymap(rebound);
+    app.apply_tui_config(cfg);
+    app.submit_user_message("turn 1".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ToolCallStart {
+        id: "t1".into(),
+        name: "read".into(),
+        arguments: serde_json::json!({}),
+        summary: None,
+    });
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "t1".into(),
+        name: "read".into(),
+        content: "ok".into(),
+        is_error: false,
+        display: None,
+    });
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("turn 1")],
+    });
+    app.evaluate_hints();
+    let active_hint = app
+        .hint_engine_mut()
+        .active()
+        .expect("collapsed tools hint should activate after apply_tui_config");
+    assert!(
+        active_hint.text.contains("Ctrl+T"),
+        "App::with_keymap + apply_tui_config must reflect rebound ToggleExpand: {:?}",
+        active_hint.text
+    );
+
+    // Rewind footer: rebound `Ctrl+T expand` flips to `Ctrl+T collapse` when expanded.
+    type_text(&mut app, "/rewind");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(render_to_string(&app, 110, 16).contains("Ctrl+T expand"));
+    app.handle_key(ctrl('t'));
+    assert!(render_to_string(&app, 110, 16).contains("Ctrl+T collapse"));
+    app.handle_key(key(KeyCode::Esc));
+
+    // Task preview footer: rebound `Ctrl+T expand` flips to `Ctrl+T collapse`.
+    app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "checking",
+        TeammateState::Running,
+    ));
+    assert!(app.open_task_preview(0));
+    assert!(render_to_string(&app, 110, 16).contains("Ctrl+T expand"));
+    app.handle_key(ctrl('t'));
+    assert!(render_to_string(&app, 110, 16).contains("Ctrl+T collapse"));
+    app.handle_key(key(KeyCode::Esc));
+
+    // Unbound ToggleExpand omits the expand/collapse hint in both Rewind and TaskPreview.
+    let mut unbound = Keymap::default();
+    unbound.unbind_command(CommandId::ToggleExpand);
+    let mut unbound_app = test_app().with_keymap(unbound);
+    unbound_app.submit_user_message("turn 1".into(), Vec::new());
+    unbound_app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("turn 1")],
+    });
+    type_text(&mut unbound_app, "/rewind");
+    assert_eq!(unbound_app.handle_key(key(KeyCode::Enter)), None);
+    let unbound_rewind = render_to_string(&unbound_app, 110, 16);
+    assert!(!unbound_rewind.contains("expand") && !unbound_rewind.contains("collapse"));
+    unbound_app.handle_key(key(KeyCode::Esc));
+
+    unbound_app.apply_team_event(spawn_subagent_event(
+        "worker",
+        "checking",
+        TeammateState::Running,
+    ));
+    assert!(unbound_app.open_task_preview(0));
+    let unbound_preview = render_to_string(&unbound_app, 110, 16);
+    assert!(!unbound_preview.contains("expand") && !unbound_preview.contains("collapse"));
 }

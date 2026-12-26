@@ -1106,7 +1106,8 @@ fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals(
     let narrow = render_to_string(&app, 30, 12);
     assert!(narrow.contains("Enter open"), "{narrow}");
     assert!(narrow.contains("Esc/q back"), "{narrow}");
-    assert!(!narrow.contains("x dismiss"), "{narrow}");
+    assert!(!narrow.contains("k cancel"), "{narrow}");
+    assert!(!narrow.contains("Up/Down select"), "{narrow}");
 
     for tiny in [0_u16, 1, 2, 5, 10] {
         _ = render_to_string(&app, tiny, 12);
@@ -1257,6 +1258,15 @@ fn background_task_strip_renders_finished_group_summary_ascii_and_adapted_footer
     );
     assert!(focused_expanded.contains("failed-1"), "{focused_expanded}");
     assert!(focused_expanded.contains("done-1"), "{focused_expanded}");
+
+    // Selecting an individual finished task must offer `x dismiss` and omit `k cancel`.
+    app.handle_key(key(KeyCode::Down));
+    let selected_finished = render_to_string(&app, 80, 16);
+    assert!(
+        selected_finished.contains("x dismiss") && !selected_finished.contains("k cancel"),
+        "finished task footer must show x dismiss without k cancel:\n{selected_finished}"
+    );
+    app.handle_key(key(KeyCode::Up));
 
     let hits = app.take_hit_map();
     let group_row = focused_expanded

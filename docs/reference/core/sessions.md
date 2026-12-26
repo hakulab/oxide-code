@@ -101,7 +101,7 @@ Mutating `edit` and `write` calls record pre-edit bytes (up to 10 MiB) into `blo
 
 ## Rewind Semantics
 
-A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. In the TUI, `/rewind` and `/fork <turn>` use 1-based turn numbers starting from the first user turn after the latest compaction boundary, while `ox-core`'s internal `ForkPoint` uses zero-based turn indices. The summary itself has no turn number.
+A message counts as a user turn only when its `role` is `"user"` and its `content` contains at least one non-tool-result block. In the TUI, `/rewind` and `/fork <turn>` use 1-based turn numbers starting from the first user turn after the latest compaction boundary, while `ox-core`'s `RewindTarget` and `ForkPoint` use zero-based turn indices. The summary itself has no turn number.
 
 - **Atomic SQLite transaction**: Rewinding runs in a single atomic SQLite transaction that bumps `sessions.updated_at`, validates the session and target, deletes later message rows, prunes any superseded compaction records, and deletes superseded `file_snapshots` rows. Rewind targets can address:
 

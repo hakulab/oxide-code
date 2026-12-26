@@ -121,73 +121,26 @@ struct DiffPaneSlots {
 }
 
 fn resolve_diff_pane_slots(inner: Rect, file_rows: u16, show_footer: bool) -> DiffPaneSlots {
-    if file_rows == 0 {
-        if show_footer {
-            let [header, top_div, body, bottom_div, footer] = Layout::vertical([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .areas(inner);
-            return DiffPaneSlots {
-                header,
-                top_div: Some(top_div),
-                files: None,
-                mid_div: None,
-                body,
-                bottom_div: Some(bottom_div),
-                footer: Some(footer),
-            };
-        }
-    } else if show_footer && inner.height >= file_rows + 6 {
-        let [header, top_div, files, mid_div, body, bottom_div, footer] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(file_rows),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .areas(inner);
-        return DiffPaneSlots {
-            header,
-            top_div: Some(top_div),
-            files: Some(files),
-            mid_div: Some(mid_div),
-            body,
-            bottom_div: Some(bottom_div),
-            footer: Some(footer),
-        };
-    } else if inner.height >= file_rows + 2 {
-        let [header, files, body] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(file_rows),
-            Constraint::Min(1),
-        ])
-        .areas(inner);
-        return DiffPaneSlots {
-            header,
-            top_div: None,
-            files: Some(files),
-            mid_div: None,
-            body,
-            bottom_div: None,
-            footer: None,
-        };
-    }
-
-    let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    let with_chrome = show_footer && (file_rows == 0 || inner.height >= file_rows + 6);
+    let with_files = file_rows > 0 && (with_chrome || inner.height >= file_rows + 2);
+    let [header, top_div, files, mid_div, body, bottom_div, footer] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(u16::from(with_chrome)),
+        Constraint::Length(if with_files { file_rows } else { 0 }),
+        Constraint::Length(u16::from(with_chrome && with_files)),
+        Constraint::Min(1),
+        Constraint::Length(u16::from(with_chrome)),
+        Constraint::Length(u16::from(with_chrome)),
+    ])
+    .areas(inner);
     DiffPaneSlots {
         header,
-        top_div: None,
-        files: None,
-        mid_div: None,
+        top_div: with_chrome.then_some(top_div),
+        files: with_files.then_some(files),
+        mid_div: (with_chrome && with_files).then_some(mid_div),
         body,
-        bottom_div: None,
-        footer: None,
+        bottom_div: with_chrome.then_some(bottom_div),
+        footer: with_chrome.then_some(footer),
     }
 }
 

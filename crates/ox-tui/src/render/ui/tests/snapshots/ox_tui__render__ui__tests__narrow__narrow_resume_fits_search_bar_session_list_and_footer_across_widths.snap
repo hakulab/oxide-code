@@ -14,7 +14,7 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
                                              │
                                              │
 ─────────────────────────────────────────────┴──────────────────────────────────────────────────────
-↑/↓ · Tab scope · S-Tab filter · Enter resume · Ctrl+D delete · Ctrl+A archive · Esc close
+↑/↓ · Tab scope · Shift+Tab filter · Enter resume · Ctrl+D delete · Ctrl+A archive · Esc close
 
 === width 80 ===
 ⌕  Search...                                      Current Folder   Active  (1/1)

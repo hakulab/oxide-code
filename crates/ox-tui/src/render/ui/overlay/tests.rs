@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::plugin::{PluginClient, PluginLifecycleEvent, PluginManifest, ToolDefinition};
 use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
@@ -843,6 +844,27 @@ fn empty_select_and_palette_omit_enter_hint_and_prefill_shows_enter_prefill() {
     assert!(
         prefill_text.contains("Enter prefill"),
         "prefill Palette entry must show Enter prefill:\n{prefill_text}"
+    );
+
+    let generic_select = Overlay::select("Pick item", vec!["one".into()]);
+    let generic_h = overlay_height(&app, &generic_select, ctx, 12, false);
+    let generic_text = draw_overlay_text(&app, &generic_select, ctx, 60, generic_h);
+    assert!(
+        !generic_text.contains("Tab scope"),
+        "generic Select overlay must omit Tab scope:\n{generic_text}"
+    );
+
+    let mut reverse_app = App::new(TEST_MODEL);
+    reverse_app.set_input("cargo test".into());
+    _ = reverse_app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    _ = reverse_app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL));
+    let reverse_overlay = reverse_app.overlay().expect("reverse search overlay");
+    let reverse_h = overlay_height(&reverse_app, reverse_overlay, ctx, 12, false);
+    let reverse_text = draw_overlay_text(&reverse_app, reverse_overlay, ctx, 60, reverse_h);
+    assert!(
+        reverse_text.contains("Tab scope")
+            && reverse_text.contains("Reverse search (this project)"),
+        "ReverseSearch overlay must show Tab scope and project scope title:\n{reverse_text}"
     );
 }
 

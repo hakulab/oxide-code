@@ -218,11 +218,6 @@ impl HintEngine {
         }
     }
 
-    /// Updates built-in hint wording to match the configured trigger prefixes.
-    pub fn set_triggers(&mut self, triggers: TuiTriggerConfig) {
-        self.set_triggers_and_keymap(triggers, &Keymap::default());
-    }
-
     /// Updates built-in hint wording to match the configured trigger prefixes and keymap.
     pub fn set_triggers_and_keymap(&mut self, triggers: TuiTriggerConfig, keymap: &Keymap) {
         for updated in builtin_hints(triggers, keymap) {

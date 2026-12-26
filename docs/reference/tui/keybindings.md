@@ -100,13 +100,13 @@ Overflowing completion lists scroll with a top-border position indicator.
 
 ### Command Palette
 
-| Key              | Description                                      |
-| ---------------- | ------------------------------------------------ |
-| `Up`, `Ctrl+P`   | Move to the previous entry                       |
-| `Down`, `Ctrl+N` | Move to the next entry                           |
-| `Enter`          | Execute the selected command                     |
-| _(typing)_       | Filter entries by name, description, or shortcut |
-| `Esc`            | Dismiss the command palette                      |
+| Key              | Description                                                                               |
+| ---------------- | ----------------------------------------------------------------------------------------- |
+| `Up`, `Ctrl+P`   | Move to the previous entry                                                                |
+| `Down`, `Ctrl+N` | Move to the next entry                                                                    |
+| `Enter`          | Execute the selected command, or prefill the composer for commands that require arguments |
+| _(typing)_       | Filter entries by name, description, or shortcut                                          |
+| `Esc`            | Dismiss the command palette                                                               |
 
 ### Help Overlay (`/help`)
 
@@ -169,7 +169,7 @@ When a permission prompt opens while you are actively typing in the composer, si
 | `Left`, `h`      | Collapse the selected row, or jump to its parent                                               |
 | `r`              | Restart the selected plugin or service when idle (`/plugin`)                                   |
 | `R`              | Reload all configured plugins when idle (`/plugin`) or rerun all diagnostic checks (`/doctor`) |
-| `c`              | Copy the selected item's details to the clipboard                                              |
+| `c`, `y`         | Copy the selected item's details to the clipboard                                              |
 | `Esc`, `q`       | Close the inspector overlay                                                                    |
 
 ## Background Task Strip

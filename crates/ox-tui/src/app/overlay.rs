@@ -301,13 +301,14 @@ impl App {
 
         let prefix = self.command_prefix();
         for spec in self.commands.specs() {
+            let name = &spec.name;
             let target = if spec.usage.as_deref().is_some_and(usage_requires_args) {
-                PaletteTarget::Prefill(format!("{prefix}{} ", spec.name))
+                PaletteTarget::Prefill(format!("{prefix}{name} "))
             } else {
                 PaletteTarget::SlashCommand(spec.name.clone())
             };
             entries.push(PaletteEntry {
-                name: format!("{prefix}{}", spec.name),
+                name: format!("{prefix}{name}"),
                 description: spec.description.clone(),
                 shortcut: None,
                 target,
@@ -681,6 +682,11 @@ impl App {
     }
 }
 
+fn usage_requires_args(usage: &str) -> bool {
+    let trimmed = usage.trim();
+    !trimmed.is_empty() && !trimmed.starts_with('[') && trimmed.contains('<')
+}
+
 fn format_skill_help_meta(skill: &Skill) -> Vec<String> {
     let mut meta = Vec::new();
     let activation = match skill.activation {
@@ -707,11 +713,6 @@ fn format_skill_help_meta(skill: &Skill) -> Vec<String> {
         meta.push(format!("Match mode: {mode}"));
     }
     meta
-}
-
-fn usage_requires_args(usage: &str) -> bool {
-    let trimmed = usage.trim();
-    !trimmed.is_empty() && !trimmed.starts_with('[') && trimmed.contains('<')
 }
 
 fn is_classifier_plugin_name(name: &str) -> bool {

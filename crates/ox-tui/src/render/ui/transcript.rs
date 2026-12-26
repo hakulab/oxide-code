@@ -39,9 +39,6 @@ use crate::render::wrapping::{
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::{RenderCtx, Theme};
 
-pub(super) fn empty_transcript_prompt(command_prefix: char) -> String {
-    format!("Type a prompt below and press Enter to begin ({command_prefix}help for commands).")
-}
 const SHELL_COLLAPSED_LINES: usize = 3;
 const THINKING_PREVIEW_MAX_COLS: usize = 60;
 
@@ -97,6 +94,10 @@ struct CachedSurfaceSpec<'a> {
     highlight_user_turn: Option<usize>,
     rewind_file_counts: &'a [usize],
     now: Instant,
+}
+
+pub(super) fn empty_transcript_prompt(command_prefix: char) -> String {
+    format!("Type a prompt below and press Enter to begin ({command_prefix}help for commands).")
 }
 
 pub(super) fn render_entries(

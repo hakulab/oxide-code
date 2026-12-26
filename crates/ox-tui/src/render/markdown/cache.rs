@@ -313,7 +313,7 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
         if let Some(close_at) = pending_blank_close {
             if has_newline {
                 let continues_list = list_indent.is_some()
-                    && (starts_indented(line) || strip_list_marker(0, line).is_some());
+                    && (starts_indented(line) || strip_list_marker(0, 0, line).is_some());
                 let continues_indented = in_indented_code && is_indented_code_line(line);
                 if !continues_list && !continues_indented {
                     last_closed = close_at;
@@ -346,7 +346,7 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
             continue;
         }
 
-        if let Some((indent, _, _)) = strip_list_marker(0, line) {
+        if let Some((indent, _, _, _)) = strip_list_marker(0, 0, line) {
             if !in_indented_code {
                 list_indent = Some(indent);
             }
@@ -362,13 +362,17 @@ pub(super) fn complete_blocks_len(text: &str) -> usize {
 
 fn match_open_fence_containers<'a>(line: &'a str, containers: &[ContainerMarker]) -> FenceLine<'a> {
     let mut rest = line;
+    let mut col = 0usize;
     let mut extra_spaces = 0usize;
     for (idx, &marker) in containers.iter().enumerate() {
         match marker {
             ContainerMarker::Blockquote => {
-                let Some((next_extra, after)) = strip_blockquote_marker(extra_spaces, rest) else {
+                let Some((next_col, next_extra, after)) =
+                    strip_blockquote_marker(col, extra_spaces, rest)
+                else {
                     return FenceLine::ClosedByContainer;
                 };
+                col = next_col;
                 extra_spaces = next_extra;
                 rest = after;
             }
@@ -385,9 +389,10 @@ fn match_open_fence_containers<'a>(line: &'a str, containers: &[ContainerMarker]
                 }
                 let needed = indent.saturating_sub(extra_spaces);
                 let carried = extra_spaces.saturating_sub(indent);
-                let Some((next_extra, after)) = strip_indent(rest, needed) else {
+                let Some((next_col, next_extra, after)) = strip_indent(col, rest, needed) else {
                     return FenceLine::ClosedByContainer;
                 };
+                col = next_col;
                 extra_spaces = carried + next_extra;
                 rest = after;
             }
@@ -402,29 +407,24 @@ fn detect_container_fence_open(
 ) -> Option<(OpenFence, Option<usize>)> {
     let mut containers = Vec::new();
     let mut rest = line;
+    let mut col = 0usize;
     let mut extra_spaces = 0usize;
-    let mut top_list_indent = None;
 
-    consume_container_markers(
-        &mut containers,
-        &mut extra_spaces,
-        &mut rest,
-        &mut top_list_indent,
-    );
+    consume_container_markers(&mut containers, &mut col, &mut extra_spaces, &mut rest);
 
     if containers.is_empty()
         && let Some(list_indent) = active_list_indent
-        && let Some((next_extra, after)) = strip_indent(rest, list_indent)
+        && let Some((next_col, next_extra, after)) = strip_indent(0, rest, list_indent)
     {
         let mut nested_containers = vec![ContainerMarker::ListIndent(list_indent)];
+        let mut nested_col = next_col;
         let mut nested_extra = next_extra;
         let mut nested_rest = after;
-        let mut unused_top = None;
         consume_container_markers(
             &mut nested_containers,
+            &mut nested_col,
             &mut nested_extra,
             &mut nested_rest,
-            &mut unused_top,
         );
         if let Some((ch, len)) = detect_fence_open(nested_extra, nested_rest) {
             return Some((
@@ -439,6 +439,10 @@ fn detect_container_fence_open(
     }
 
     let (ch, len) = detect_fence_open(extra_spaces, rest)?;
+    let top_list_indent = match containers.first() {
+        Some(&ContainerMarker::ListIndent(indent)) => Some(indent),
+        _ => None,
+    };
     Some((
         OpenFence {
             ch,
@@ -451,22 +455,25 @@ fn detect_container_fence_open(
 
 fn consume_container_markers(
     containers: &mut Vec<ContainerMarker>,
+    col: &mut usize,
     extra_spaces: &mut usize,
     rest: &mut &str,
-    top_list_indent: &mut Option<usize>,
 ) {
     loop {
-        if let Some((next_extra, after)) = strip_blockquote_marker(*extra_spaces, rest) {
+        if let Some((next_col, next_extra, after)) =
+            strip_blockquote_marker(*col, *extra_spaces, rest)
+        {
             containers.push(ContainerMarker::Blockquote);
+            *col = next_col;
             *extra_spaces = next_extra;
             *rest = after;
             continue;
         }
-        if let Some((indent, next_extra, after)) = strip_list_marker(*extra_spaces, rest) {
-            if containers.is_empty() {
-                *top_list_indent = Some(indent);
-            }
+        if let Some((indent, next_col, next_extra, after)) =
+            strip_list_marker(*col, *extra_spaces, rest)
+        {
             containers.push(ContainerMarker::ListIndent(indent));
+            *col = next_col;
             *extra_spaces = next_extra;
             *rest = after;
             continue;
@@ -475,22 +482,32 @@ fn consume_container_markers(
     }
 }
 
-fn strip_blockquote_marker(extra_spaces: usize, line: &str) -> Option<(usize, &str)> {
+fn strip_blockquote_marker(
+    col: usize,
+    extra_spaces: usize,
+    line: &str,
+) -> Option<(usize, usize, &str)> {
     let spaces = line.bytes().take_while(|&b| b == b' ').count();
     if extra_spaces + spaces > 3 || line.as_bytes().get(spaces) != Some(&b'>') {
         return None;
     }
+    let after_gt_col = col + spaces + 1;
     let after = &line[spaces + 1..];
     if let Some(rest) = after.strip_prefix(' ') {
-        Some((0, rest))
+        Some((after_gt_col + 1, 0, rest))
     } else if let Some(rest) = after.strip_prefix('\t') {
-        Some((2, rest))
+        let tab_w = 4 - (after_gt_col % 4);
+        Some((after_gt_col + tab_w, tab_w - 1, rest))
     } else {
-        Some((0, after))
+        Some((after_gt_col, 0, after))
     }
 }
 
-fn strip_list_marker(extra_spaces: usize, line: &str) -> Option<(usize, usize, &str)> {
+fn strip_list_marker(
+    col: usize,
+    extra_spaces: usize,
+    line: &str,
+) -> Option<(usize, usize, usize, &str)> {
     let spaces = line.bytes().take_while(|&b| b == b' ').count();
     let lead = extra_spaces + spaces;
     if lead > 3 || line.as_bytes().get(spaces) == Some(&b'\t') {
@@ -511,46 +528,60 @@ fn strip_list_marker(extra_spaces: usize, line: &str) -> Option<(usize, usize, &
         }
     };
 
+    let after_marker_col = col + spaces + marker_len;
     match bytes.get(marker_len) {
-        None => Some((lead + marker_len + 1, 0, "")),
-        Some(b' ') => {
-            let after_spaces = bytes[marker_len..]
-                .iter()
-                .take_while(|&&b| b == b' ')
-                .count();
-            let rest_after = &after_lead[marker_len + after_spaces..];
-            if rest_after.is_empty() || after_spaces > 4 {
-                Some((lead + marker_len + 1, 0, &after_lead[marker_len + 1..]))
+        None => Some((lead + marker_len + 1, after_marker_col, 0, "")),
+        Some(b' ' | b'\t') => {
+            let mut ws_end = marker_len;
+            let mut c = after_marker_col;
+            while ws_end < bytes.len() {
+                match bytes[ws_end] {
+                    b' ' => {
+                        c += 1;
+                        ws_end += 1;
+                    }
+                    b'\t' => {
+                        c += 4 - (c % 4);
+                        ws_end += 1;
+                    }
+                    _ => break,
+                }
+            }
+            let ws_cols = c - after_marker_col;
+            let rest_after = &after_lead[ws_end..];
+            if rest_after.is_empty() {
+                Some((lead + marker_len + 1, c, 0, ""))
+            } else if ws_cols > 4 {
+                Some((lead + marker_len + 1, c, ws_cols - 1, rest_after))
             } else {
-                Some((lead + marker_len + after_spaces, 0, rest_after))
+                Some((lead + marker_len + ws_cols, c, 0, rest_after))
             }
         }
-        Some(b'\t') => Some((lead + marker_len + 1, 0, &after_lead[marker_len + 1..])),
         Some(_) => None,
     }
 }
 
-fn strip_indent(line: &str, min_indent: usize) -> Option<(usize, &str)> {
-    let mut col = 0usize;
+fn strip_indent(col: usize, line: &str, min_indent: usize) -> Option<(usize, usize, &str)> {
+    let mut consumed = 0usize;
     let bytes = line.as_bytes();
     let mut idx = 0usize;
-    while idx < bytes.len() && col < min_indent {
+    while idx < bytes.len() && consumed < min_indent {
         match bytes[idx] {
             b' ' => {
-                col += 1;
+                consumed += 1;
                 idx += 1;
             }
             b'\t' => {
-                col += 4 - (col % 4);
+                consumed += 4 - ((col + consumed) % 4);
                 idx += 1;
             }
             _ => return None,
         }
     }
-    if col < min_indent {
+    if consumed < min_indent {
         return None;
     }
-    Some((col - min_indent, &line[idx..]))
+    Some((col + consumed, consumed - min_indent, &line[idx..]))
 }
 
 fn is_fence_close(extra_spaces: usize, line: &str, fence_char: u8, fence_len: usize) -> bool {

@@ -18,7 +18,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ · Tab scope · S-Tab filter · Enter resume · Ctrl+R rename · Ctrl+D delete · Ctrl+A archive · Esc close
+↑/↓ · Tab scope · Shift+Tab filter · Enter resume · Ctrl+F fork · Ctrl+D delete · Ctrl+A archive · Esc close
 
 === narrow_list ===
 ⌕  Search...                                      Current Folder   Active  (1/1)

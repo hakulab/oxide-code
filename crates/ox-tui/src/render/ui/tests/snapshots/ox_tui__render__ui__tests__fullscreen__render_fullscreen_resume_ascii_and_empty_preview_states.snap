@@ -18,7 +18,7 @@ expression: "render_snapshot_matrix([(\"wide\", wide),\n(\"empty_preview_wide\",
                                                   |
                                                   |
 --------------------------------------------------+-----------------------------------------------------------
-Up/Down | Tab scope | S-Tab filter | Enter resume | Ctrl+R rename | Ctrl+D delete | Ctrl+A archive | Esc close
+Up/Down | Left/Right fold | Tab scope | Enter resume | Ctrl+D delete | Ctrl+A archive | Esc close
 
 === empty_preview_wide ===
 ? s-empty                                                                      [Current Folder] [Active] (1/3)
@@ -36,7 +36,7 @@ Up/Down | Tab scope | S-Tab filter | Enter resume | Ctrl+R rename | Ctrl+D delet
                                                   |
                                                   |
 --------------------------------------------------+-----------------------------------------------------------
-Up/Down | Tab scope | S-Tab filter | Enter resume | Ctrl+R rename | Ctrl+D delete | Ctrl+A archive | Esc close
+Up/Down | Tab scope | Shift+Tab filter | Enter resume | Ctrl+D delete | Ctrl+A archive | Esc close
 
 === empty_preview_narrow ===
 ? s-empty                                        [Current Folder] [Active] (1/3)
@@ -72,4 +72,4 @@ Press Tab to search all projects.                 |
                                                   |
                                                   |
 --------------------------------------------------+-----------------------------------------------------------
-Up/Down | Tab scope | S-Tab filter | Enter resume | Ctrl+R rename | Ctrl+D delete | Ctrl+A archive | Esc close
+Up/Down | Tab scope | Shift+Tab filter | Enter resume | Ctrl+D delete | Ctrl+A archive | Esc close
