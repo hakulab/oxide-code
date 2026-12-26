@@ -27,26 +27,9 @@ pub fn query_stats_report(
     range: StatsRange,
     now_ms: i64,
 ) -> Result<StatsReport, StatsDbError> {
-    if !db_path.exists() {
+    let Some(conn) = open_readonly_db(db_path)? else {
         return Ok(StatsReport::default());
-    }
-
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-
-    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version == 0 {
-        return Ok(StatsReport::default());
-    }
-    if version > CURRENT_SCHEMA_VERSION {
-        return Err(StatsDbError::UnsupportedSchemaVersion {
-            version,
-            max_supported: CURRENT_SCHEMA_VERSION,
-        });
-    }
+    };
 
     let since_ms = range.since_ms(now_ms);
     let usage = query_usage_summary(&conn, since_ms)?;
@@ -100,34 +83,13 @@ pub fn query_today_spend(
         .map(|z| z.timestamp().as_millisecond())
         .ok();
 
-    if !db_path.exists() {
+    let Some(conn) = open_readonly_db(db_path)? else {
         return Ok(StatsTodayResult {
             date,
             cost_usd: Some(0.0),
             resets_at_ms: next_day_ms,
         });
-    }
-
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-
-    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version == 0 {
-        return Ok(StatsTodayResult {
-            date,
-            cost_usd: Some(0.0),
-            resets_at_ms: next_day_ms,
-        });
-    }
-    if version > CURRENT_SCHEMA_VERSION {
-        return Err(StatsDbError::UnsupportedSchemaVersion {
-            version,
-            max_supported: CURRENT_SCHEMA_VERSION,
-        });
-    }
+    };
 
     let end_ms = next_day_ms.unwrap_or(i64::MAX);
     let (turns, cost_micros): (u64, Option<i64>) = conn.query_row(
@@ -151,6 +113,31 @@ pub fn query_today_spend(
         cost_usd,
         resets_at_ms: next_day_ms,
     })
+}
+
+fn open_readonly_db(db_path: &Path) -> Result<Option<Connection>, StatsDbError> {
+    if !db_path.exists() {
+        return Ok(None);
+    }
+
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 0 {
+        return Ok(None);
+    }
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StatsDbError::UnsupportedSchemaVersion {
+            version,
+            max_supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    Ok(Some(conn))
 }
 
 pub(crate) fn compute_cache_hit_pct(

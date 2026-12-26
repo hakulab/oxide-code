@@ -613,8 +613,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        DirConfig, DirStyle, GitConfig, StatusLineConfig, StatusLineRow, StatusLineStyle,
-        StatusSegment, default_single_row_left, default_single_row_right,
+        CostConfig, CostDisplayMode, DirConfig, DirStyle, GitConfig, StatusLineConfig,
+        StatusLineRow, StatusLineStyle, StatusSegment, default_single_row_left,
+        default_single_row_right,
     };
     use crate::protocol::ThemeStyle;
 
@@ -879,6 +880,31 @@ mod tests {
         }))
         .expect("parse show_worktree=false");
         assert!(!disabled.git.show_worktree);
+    }
+
+    #[test]
+    fn cost_config_mode_roundtrips_and_defaults_to_session() {
+        let default_cfg: StatusLineConfig =
+            serde_json::from_value(json!({})).expect("parse empty statusline config");
+        assert_eq!(default_cfg.cost, CostConfig::default());
+        assert_eq!(default_cfg.cost.mode, CostDisplayMode::Session);
+
+        for (wire_mode, expected) in [
+            ("session", CostDisplayMode::Session),
+            ("today", CostDisplayMode::Today),
+            ("session_and_today", CostDisplayMode::SessionAndToday),
+        ] {
+            let parsed: StatusLineConfig =
+                serde_json::from_value(json!({ "cost": { "mode": wire_mode } }))
+                    .expect("parse cost mode");
+            assert_eq!(parsed.cost.mode, expected);
+
+            let serialized = serde_json::to_value(&parsed).expect("serialize cost mode");
+            assert_eq!(serialized["cost"]["mode"], json!(wire_mode));
+            let reparsed: StatusLineConfig =
+                serde_json::from_value(serialized).expect("reparse cost mode");
+            assert_eq!(reparsed, parsed);
+        }
     }
 
     #[test]

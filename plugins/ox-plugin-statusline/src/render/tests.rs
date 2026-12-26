@@ -1442,7 +1442,8 @@ fn session_and_today_cost_degrades_to_compact_session_label_before_ellipsis() {
             mode: CostDisplayMode::SessionAndToday,
         };
 
-        // Width 12 cannot fit "$1.23 · Today: $12.34" (21 cols) but fits compact "$1.23" (5 cols + overhead <= 3).
+        // Width 12 cannot fit "$1.23 · Today: $12.34" (21 cols) but fits compact "$1.23"
+        // (5 cols + overhead ≤ 3).
         let mut narrow = sample_input();
         narrow.cost_usd = Some(1.23);
         narrow.today_cost_usd = Some(12.34);

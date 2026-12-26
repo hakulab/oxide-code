@@ -545,7 +545,7 @@ pub struct StatusLineInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     /// Cumulative estimated spend for the current local calendar day in USD, when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub today_cost_usd: Option<f64>,
     /// Output token throughput (tokens / s) of the latest completed turn, when available.
     #[serde(skip_serializing_if = "Option::is_none")]

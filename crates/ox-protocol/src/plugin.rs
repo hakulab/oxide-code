@@ -538,10 +538,10 @@ pub struct StatsTodayResult {
     pub date: String,
     /// Cumulative estimated spend for `date` in USD, or `None` when recorded turns have no
     /// pricing data.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     /// Next local midnight rollover timestamp in Unix epoch milliseconds, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at_ms: Option<i64>,
 }
 

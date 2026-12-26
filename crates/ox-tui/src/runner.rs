@@ -345,9 +345,10 @@ fn handle_plugin_lifecycle_select<B, H>(
         state.plugin_lifecycle_rx = None;
         return;
     };
-    let lifecycle_for_cost = event.clone();
+    let is_restarted = matches!(event, PluginLifecycleEvent::Restarted { .. });
+    let is_unavailable = matches!(event, PluginLifecycleEvent::Unavailable { .. });
     handle_plugin_lifecycle_event(event, app, host);
-    handle_plugin_lifecycle_today_cost(&lifecycle_for_cost, app, state);
+    handle_plugin_lifecycle_today_cost(is_restarted, is_unavailable, app, state);
     state.redraw.needs_redraw = true;
 }
 

@@ -1134,7 +1134,10 @@ fn format_cost_label(
     let today_part = ctx
         .today_cost_usd
         .filter(|val| val.is_finite() && *val >= 0.0)
-        .map(|val| format!("Today: ${:.2}", if val < 0.005 { 0.0 } else { val }));
+        .map(|val| {
+            let display = if val < 0.005 { 0.0 } else { val };
+            format!("Today: ${display:.2}")
+        });
     let sep = if ctx.ascii { " | " } else { " · " };
 
     match cost.mode {
