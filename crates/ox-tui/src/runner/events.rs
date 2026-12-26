@@ -24,19 +24,19 @@ pub(super) use self::agent::{
     handle_agent_select, prune_injected_peer_mail,
     reconcile_persisted_history_after_incomplete_turn,
 };
+#[cfg(test)]
+pub(super) use self::background::handle_plugin_lifecycle_event;
 pub(super) use self::background::{
     flush_pending_injected_shells, flush_plugin_view_resize_debounce, handle_background_event,
-    handle_plugin_hint_event, handle_plugin_task_select,
+    handle_plugin_hint_event, handle_plugin_lifecycle_select, handle_plugin_task_select,
+    maybe_spawn_diff_refresh,
 };
-pub(super) use self::side::{drain_btw_events, drain_side_events};
+pub(super) use self::side::{drain_btw_events, handle_side_select};
 pub(super) use self::team::{handle_mailbox_notify, handle_team_select, wait_for_mailbox_notify};
 use self::terminal::drain_pending_app_actions;
-pub(super) use self::terminal::{
-    handle_signal_event, handle_terminal_select, maybe_spawn_diff_refresh,
-};
+pub(super) use self::terminal::{handle_signal_event, handle_terminal_select};
 pub(super) use self::today_cost::{
-    handle_plugin_lifecycle_today_cost, handle_today_cost_rollover, request_today_cost_refresh,
-    today_rollover_deadline,
+    handle_today_cost_rollover, request_today_cost_refresh, today_rollover_deadline,
 };
 use super::host::RunnerHost;
 use super::state::{LoopControl, LoopState, RedrawState};
@@ -93,32 +93,6 @@ where
     }
     state.prompt_wait.sync(app, host);
     Ok(LoopControl::Continue)
-}
-
-#[cfg(test)]
-pub(super) fn prepare_and_render<B: SyncOutputBackend>(
-    terminal: &mut Terminal<B>,
-    app: &mut App,
-    refresher: &mut StatuslineRefresher,
-    terminal_width: u16,
-    spinner_tick: &mut Option<tokio::time::Interval>,
-    redraw: &mut RedrawState,
-) -> Result<()>
-where
-    B::Error: Send + Sync + 'static,
-{
-    let now = app.task_clock_now();
-    if app.expire_transients(now) {
-        redraw.needs_redraw = true;
-    }
-    render_frame_if_needed(
-        terminal,
-        app,
-        refresher,
-        terminal_width,
-        spinner_tick,
-        redraw,
-    )
 }
 
 fn render_frame_if_needed<B: SyncOutputBackend>(

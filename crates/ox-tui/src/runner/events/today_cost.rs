@@ -46,7 +46,7 @@ pub(in crate::runner) fn request_today_cost_refresh(app: &mut App, state: &mut L
     });
 }
 
-pub(in crate::runner) fn handle_plugin_lifecycle_today_cost(
+pub(super) fn handle_plugin_lifecycle_today_cost(
     is_restarted: bool,
     is_unavailable: bool,
     app: &mut App,

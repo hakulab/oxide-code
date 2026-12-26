@@ -1,10 +1,13 @@
+use std::pin::Pin;
+
 use futures_util::{FutureExt as _, StreamExt as _};
 use ox_core::agent::AgentEvent;
 use ratatui::backend::Backend;
 
-use super::MAX_DRAIN_AGENT_EVENTS;
+use super::today_cost::request_today_cost_refresh;
+use super::{MAX_DRAIN_AGENT_EVENTS, schedule_agent_redraw};
 use crate::app::{App, SideChatState};
-use crate::runner::{ActiveBtw, ActiveSideTurn, RunnerHost};
+use crate::runner::{ActiveBtw, ActiveSideTurn, LoopState, RunnerHost};
 
 pub(in crate::runner) fn drain_btw_events(
     first: Option<AgentEvent>,
@@ -66,7 +69,26 @@ fn handle_btw_event(
     }
 }
 
-pub(in crate::runner) fn drain_side_events<B: Backend, H: RunnerHost<B>>(
+pub(in crate::runner) fn handle_side_select<B, H>(
+    maybe_side: Option<AgentEvent>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+    redraw_timer: Pin<&mut tokio::time::Sleep>,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let (immediate, refresh_today_cost) =
+        drain_side_events(maybe_side, app, &mut state.active_side, host);
+    if refresh_today_cost {
+        request_today_cost_refresh(app, state);
+    }
+    schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
+}
+
+/// Returns `(immediate_redraw, refresh_today_cost)`.
+fn drain_side_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,
     active_side: &mut ActiveSideTurn,
@@ -103,11 +125,7 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         return false;
     }
     let Some(event) = maybe_event else {
-        active_side.stream = None;
-        active_side.cancel = None;
-        active_side.session_id = None;
-        active_side.prefix_len = 0;
-        active_side.compacted = false;
+        active_side.clear();
         if app.side_chat().is_some_and(SideChatState::is_streaming) {
             app.apply_side_chat_event(AgentEvent::Error(
                 "side chat stream ended unexpectedly".into(),
@@ -130,10 +148,7 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         let session_id = active_side.session_id.take();
         let prefix_len = active_side.prefix_len;
         let compacted = active_side.compacted;
-        active_side.stream = None;
-        active_side.cancel = None;
-        active_side.prefix_len = 0;
-        active_side.compacted = false;
+        active_side.clear();
         if let Some(side) = app.side_chat()
             && let Err(err) = host.persist_side_messages(
                 session_id.as_deref(),
@@ -145,11 +160,7 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
             app.push_side_system_message(format!("failed to persist side chat: {err}"));
         }
     } else if is_error {
-        active_side.stream = None;
-        active_side.cancel = None;
-        active_side.session_id = None;
-        active_side.prefix_len = 0;
-        active_side.compacted = false;
+        active_side.clear();
     }
 
     immediate

@@ -1,18 +1,20 @@
 use std::pin::Pin;
 
-use ox_core::plugin::{PluginCommandOutputMode, PluginHint, PluginTaskEvent};
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::{PluginCommandOutputMode, PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::agent::persist_completed_turn;
-use super::terminal::maybe_spawn_diff_refresh;
-use super::today_cost::{apply_today_cost_outcome, request_today_cost_refresh};
+use super::today_cost::{
+    apply_today_cost_outcome, handle_plugin_lifecycle_today_cost, request_today_cost_refresh,
+};
 use super::{drain_unbounded_events, schedule_agent_redraw};
-use crate::app::App;
+use crate::app::{App, AppAction};
 use crate::runner::actions::{
     apply_clipboard_paste_outcome, apply_compact_outcome, apply_plugin_command_outcome,
     apply_plugin_load_outcome, apply_recap_outcome, apply_service_restart_outcome,
-    apply_single_plugin_task_outcome, spawn_plugin_view_resize_refresh,
+    apply_single_plugin_task_outcome, spawn_diff_refresh, spawn_plugin_view_resize_refresh,
 };
 use crate::runner::{BackgroundEvent, LoopState, RunnerHost, ShellCommandOutcome, TurnPersistence};
 
@@ -189,4 +191,62 @@ pub(in crate::runner) fn flush_plugin_view_resize_debounce(
         return;
     };
     spawn_plugin_view_resize_refresh(app, tx, plugin, command, args, terminal_size, generation);
+}
+
+pub(in crate::runner) fn maybe_spawn_diff_refresh(
+    app: &App,
+    action: &AppAction,
+    background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
+) {
+    if let &AppAction::RefreshDiff {
+        scope,
+        generation,
+        manual,
+    } = action
+    {
+        spawn_diff_refresh(app, scope, generation, manual, background_tx);
+    }
+}
+
+pub(in crate::runner) fn handle_plugin_lifecycle_select<B, H>(
+    maybe_lifecycle: Option<PluginLifecycleEvent>,
+    app: &mut App,
+    state: &mut LoopState,
+    host: &mut H,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let Some(event) = maybe_lifecycle else {
+        state.plugin_lifecycle_rx = None;
+        return;
+    };
+    let is_restarted = matches!(event, PluginLifecycleEvent::Restarted { .. });
+    let is_unavailable = matches!(event, PluginLifecycleEvent::Unavailable { .. });
+    handle_plugin_lifecycle_event(event, app, host);
+    handle_plugin_lifecycle_today_cost(is_restarted, is_unavailable, app, state);
+    state.redraw.needs_redraw = true;
+}
+
+pub(in crate::runner) fn handle_plugin_lifecycle_event<B, H>(
+    event: PluginLifecycleEvent,
+    app: &mut App,
+    host: &mut H,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let sync_classifier = matches!(
+        event,
+        PluginLifecycleEvent::Unavailable { .. } | PluginLifecycleEvent::Restarted { .. }
+    );
+    app.apply_plugin_lifecycle_event(event);
+    if sync_classifier {
+        let has_classifier = host.has_permission_classifier();
+        app.set_permission_classifier(has_classifier);
+        if !has_classifier && app.session_mode() == SessionMode::Auto {
+            host.set_session_mode(SessionMode::Manual);
+            app.set_session_mode_silent(SessionMode::Manual);
+        }
+    }
 }

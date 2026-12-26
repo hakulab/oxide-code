@@ -9,8 +9,7 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::background::flush_pending_injected_shells;
-use super::terminal::maybe_spawn_diff_refresh;
+use super::background::{flush_pending_injected_shells, maybe_spawn_diff_refresh};
 use super::today_cost::request_today_cost_refresh;
 use super::{MAX_DRAIN_AGENT_EVENTS, schedule_agent_redraw};
 use crate::app::{App, AppAction, with_session_store};
@@ -68,39 +67,35 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     host: &mut H,
     background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) -> (bool, bool) {
-    let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
-    let mut diff_mutated = is_diff_mutating_event(first.as_ref());
-    let mut refresh_today_cost = is_today_cost_agent_trigger(first.as_ref(), active_turn);
-    let (mut immediate, mut pending_mail) =
-        handle_agent_event(first, app, turn_persistence, active_turn, host);
-    for _ in 0..MAX_DRAIN_AGENT_EVENTS {
-        if !pending_mail.is_empty() {
+    let mut compacted = false;
+    let mut diff_mutated = false;
+    let mut refresh_today_cost = false;
+    let mut immediate = false;
+    let mut pending_mail = Vec::new();
+    let mut next = first;
+    let mut remaining = MAX_DRAIN_AGENT_EVENTS;
+    loop {
+        compacted |= matches!(next, Some(AgentEvent::Compacted { .. }));
+        diff_mutated |= is_diff_mutating_event(next.as_ref());
+        refresh_today_cost |= is_today_cost_agent_trigger(next.as_ref(), active_turn);
+        let (event_immediate, event_mail) =
+            handle_agent_event(next, app, turn_persistence, active_turn, host);
+        immediate |= event_immediate;
+        if !event_mail.is_empty() {
+            pending_mail = event_mail;
             break;
         }
+        if remaining == 0 {
+            break;
+        }
+        remaining -= 1;
         let Some(stream) = active_turn.stream.as_mut() else {
             break;
         };
-        let Some(next) = stream.next().now_or_never() else {
+        let Some(polled) = stream.next().now_or_never() else {
             break;
         };
-        if matches!(next, Some(AgentEvent::Compacted { .. })) {
-            compacted = true;
-        }
-        if is_diff_mutating_event(next.as_ref()) {
-            diff_mutated = true;
-        }
-        if is_today_cost_agent_trigger(next.as_ref(), active_turn) {
-            refresh_today_cost = true;
-        }
-        let (next_immediate, next_mail) =
-            handle_agent_event(next, app, turn_persistence, active_turn, host);
-        if next_immediate {
-            immediate = true;
-        }
-        if !next_mail.is_empty() {
-            pending_mail = next_mail;
-            break;
-        }
+        next = polled;
     }
     if compacted {
         host.on_auto_compacted(app);
@@ -286,6 +281,14 @@ pub(in crate::runner) fn reconcile_persisted_history_after_incomplete_turn(
     }
 }
 
+fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> Option<i64> {
+    if let Some(started) = model_turn_started_at {
+        return Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
+    }
+    app.turn_started_at()
+        .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
+}
+
 pub(super) fn persist_completed_turn<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     turn_persistence: &mut TurnPersistence,
@@ -308,12 +311,4 @@ pub(super) fn persist_completed_turn<B: Backend, H: RunnerHost<B>>(
             app.push_system_message(format!("failed to persist session: {err}"));
         }
     }
-}
-
-fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> Option<i64> {
-    if let Some(started) = model_turn_started_at {
-        return Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
-    }
-    app.turn_started_at()
-        .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
 }

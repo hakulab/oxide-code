@@ -18,8 +18,6 @@ use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{Stream, StreamExt as _};
 use ox_core::agent::Agent;
-use ox_core::permissions::SessionMode;
-use ox_core::plugin::PluginLifecycleEvent;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -35,17 +33,17 @@ use self::actions::{
     spawn_plugin_command, start_mailbox_turn, switch_agent_session, write_file_and_report,
 };
 #[cfg(test)]
-use self::events::{FRAME_INTERVAL, handle_agent_event, prepare_and_render};
+use self::events::{FRAME_INTERVAL, handle_agent_event, handle_plugin_lifecycle_event};
 use self::events::{
-    apply_statusline_result, drain_btw_events, drain_side_events, flush_pending_injected_shells,
+    apply_statusline_result, drain_btw_events, flush_pending_injected_shells,
     flush_plugin_view_resize_debounce, handle_agent_select, handle_background_event,
     handle_mailbox_notify, handle_notice_expiry, handle_optional_event, handle_plugin_hint_event,
-    handle_plugin_lifecycle_today_cost, handle_plugin_task_select, handle_signal_event,
-    handle_team_select, handle_terminal_select, handle_today_cost_rollover,
+    handle_plugin_lifecycle_select, handle_plugin_task_select, handle_side_select,
+    handle_signal_event, handle_team_select, handle_terminal_select, handle_today_cost_rollover,
     idle_compaction_deadline, next_agent_event, next_from_rx, next_spinner_tick,
     notice_expiry_deadline, prepare_loop_iteration, prune_injected_peer_mail,
-    reconcile_persisted_history_after_incomplete_turn, request_today_cost_refresh,
-    schedule_agent_redraw, sleep_until_optional, today_rollover_deadline, wait_for_mailbox_notify,
+    reconcile_persisted_history_after_incomplete_turn, schedule_agent_redraw, sleep_until_optional,
+    today_rollover_deadline, wait_for_mailbox_notify,
 };
 use self::host::{
     AgentHost, CompactResult, EditorOutcome, ModelSwitchOutcome, RunnerHost,
@@ -312,64 +310,6 @@ where
     app.cancel_pending_permissions();
     app.clear_permission_cache();
     Ok(())
-}
-
-fn handle_side_select<B, H>(
-    maybe_side: Option<ox_core::agent::AgentEvent>,
-    app: &mut App,
-    state: &mut LoopState,
-    host: &mut H,
-    redraw_timer: std::pin::Pin<&mut tokio::time::Sleep>,
-) where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    let (immediate, refresh_today_cost) =
-        drain_side_events(maybe_side, app, &mut state.active_side, host);
-    if refresh_today_cost {
-        request_today_cost_refresh(app, state);
-    }
-    schedule_agent_redraw(immediate, &mut state.redraw, redraw_timer);
-}
-
-fn handle_plugin_lifecycle_select<B, H>(
-    maybe_lifecycle: Option<PluginLifecycleEvent>,
-    app: &mut App,
-    state: &mut LoopState,
-    host: &mut H,
-) where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    let Some(event) = maybe_lifecycle else {
-        state.plugin_lifecycle_rx = None;
-        return;
-    };
-    let is_restarted = matches!(event, PluginLifecycleEvent::Restarted { .. });
-    let is_unavailable = matches!(event, PluginLifecycleEvent::Unavailable { .. });
-    handle_plugin_lifecycle_event(event, app, host);
-    handle_plugin_lifecycle_today_cost(is_restarted, is_unavailable, app, state);
-    state.redraw.needs_redraw = true;
-}
-
-fn handle_plugin_lifecycle_event<B, H>(event: PluginLifecycleEvent, app: &mut App, host: &mut H)
-where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    let sync_classifier = matches!(
-        event,
-        PluginLifecycleEvent::Unavailable { .. } | PluginLifecycleEvent::Restarted { .. }
-    );
-    app.apply_plugin_lifecycle_event(event);
-    if sync_classifier {
-        let has_classifier = host.has_permission_classifier();
-        app.set_permission_classifier(has_classifier);
-        if !has_classifier && app.session_mode() == SessionMode::Auto {
-            host.set_session_mode(SessionMode::Manual);
-            app.set_session_mode_silent(SessionMode::Manual);
-        }
-    }
 }
 
 #[cfg(test)]

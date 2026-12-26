@@ -5,14 +5,13 @@ use anyhow::Result;
 use crossterm::event::{Event, KeyEvent, KeyEventKind, MouseEventKind};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
-use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::app::{App, AppAction, FullscreenMode};
-use crate::runner::actions::{handle_app_action, spawn_diff_refresh, spawn_recap};
+use crate::runner::actions::{handle_app_action, spawn_recap};
 use crate::runner::{
-    BackgroundEvent, LoopContext, LoopControl, LoopState, RunnerHost, SignalEvent,
-    SyncOutputBackend, draw_synchronized,
+    LoopContext, LoopControl, LoopState, RunnerHost, SignalEvent, SyncOutputBackend,
+    draw_synchronized,
 };
 
 const PLUGIN_VIEW_RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
@@ -173,22 +172,6 @@ where
     drain_pending_app_actions(ctx).await
 }
 
-pub(super) async fn drain_pending_app_actions<B, H>(
-    ctx: &mut LoopContext<'_, B, H>,
-) -> Result<LoopControl>
-where
-    B: Backend,
-    B::Error: Send + Sync + 'static,
-    H: RunnerHost<B>,
-{
-    while let Some(action) = ctx.app.take_pending_action() {
-        if matches!(handle_app_action(ctx, action).await?, LoopControl::Break) {
-            return Ok(LoopControl::Break);
-        }
-    }
-    Ok(LoopControl::Continue)
-}
-
 fn maybe_spawn_return_recap<B: Backend, H: RunnerHost<B>>(
     ctx: &mut LoopContext<'_, B, H>,
     now: std::time::Instant,
@@ -205,17 +188,18 @@ fn maybe_spawn_return_recap<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-pub(in crate::runner) fn maybe_spawn_diff_refresh(
-    app: &App,
-    action: &AppAction,
-    background_tx: &mpsc::UnboundedSender<BackgroundEvent>,
-) {
-    if let &AppAction::RefreshDiff {
-        scope,
-        generation,
-        manual,
-    } = action
-    {
-        spawn_diff_refresh(app, scope, generation, manual, background_tx);
+pub(super) async fn drain_pending_app_actions<B, H>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> Result<LoopControl>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    while let Some(action) = ctx.app.take_pending_action() {
+        if matches!(handle_app_action(ctx, action).await?, LoopControl::Break) {
+            return Ok(LoopControl::Break);
+        }
     }
+    Ok(LoopControl::Continue)
 }
