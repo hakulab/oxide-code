@@ -195,7 +195,7 @@ async fn today_cost_discards_stale_generation_after_mid_flight_unavailable() {
     assert_eq!(app.today_cost_usd(), None);
     assert_eq!(state.today_cost.resets_at_ms, None);
 
-    // Release the in-flight RPC; the stale response must be ignored while clearing in_flight.
+    // Release the in-flight RPC. The stale response must be ignored while clearing in_flight.
     gate.notify_one();
     let expired_event = tokio::time::timeout(Duration::from_secs(2), state.background_rx.recv())
         .await
@@ -262,7 +262,7 @@ async fn today_cost_rollover_and_resets_at_bounds_prevent_tight_loops() {
     assert_eq!(app.today_cost_usd(), Some(0.0));
     assert_eq!(state.today_cost.resets_at_ms, Some(90_000_000));
 
-    // Plugin returning resets_at_ms <= now must not arm a rollover timer.
+    // Plugin returning resets_at_ms ≤ now must not arm a rollover timer.
     let generation = state.today_cost.generation;
     handle_background_event(
         BackgroundEvent::TodayCost(TodayCostOutcome {
@@ -401,7 +401,7 @@ async fn today_cost_side_team_and_restart_triggers() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-    // TeamEvent::TurnCost alone does not trigger before TurnEnd; post-TurnEnd events do.
+    // TeamEvent::TurnCost alone does not trigger before TurnEnd, whereas post-TurnEnd events do.
     handle_team_select(
         Some(TeamEvent::TurnCost {
             name: "worker".to_owned(),
@@ -461,14 +461,6 @@ async fn today_cost_side_team_and_restart_triggers() {
         .expect("event");
     handle_background_event(ev, &mut app, &mut state, &mut host);
     assert_eq!(calls.load(Ordering::SeqCst), 6);
-}
-
-fn today_statusline_config() -> StatusLineConfig {
-    toml::from_str(indoc! {r#"
-        [cost]
-        mode = "session_and_today"
-    "#})
-    .expect("parse today statusline config")
 }
 
 async fn mock_stats_today_plugin(
@@ -546,4 +538,12 @@ async fn mock_stats_today_plugin(
         .await
         .expect("initialize mock stats plugin"),
     )
+}
+
+fn today_statusline_config() -> StatusLineConfig {
+    toml::from_str(indoc! {r#"
+        [cost]
+        mode = "session_and_today"
+    "#})
+    .expect("parse today statusline config")
 }

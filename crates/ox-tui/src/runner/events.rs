@@ -1065,6 +1065,13 @@ pub(super) fn handle_team_select(
     }
 }
 
+const fn is_immediate_team_event(event: &TeamEvent) -> bool {
+    matches!(
+        event,
+        TeamEvent::Spawned(_) | TeamEvent::StateChanged { .. }
+    )
+}
+
 const fn is_today_cost_team_trigger(event: &TeamEvent) -> bool {
     matches!(
         event,
@@ -1080,13 +1087,6 @@ const fn is_today_cost_team_trigger(event: &TeamEvent) -> bool {
                 | TeammateState::Cancelled,
             ..
         }
-    )
-}
-
-const fn is_immediate_team_event(event: &TeamEvent) -> bool {
-    matches!(
-        event,
-        TeamEvent::Spawned(_) | TeamEvent::StateChanged { .. }
     )
 }
 
