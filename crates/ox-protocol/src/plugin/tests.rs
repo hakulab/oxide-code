@@ -250,6 +250,10 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
             stats_summary: true,
             ..PluginCapabilities::default()
         },
+        PluginCapabilities {
+            standing_hooks: true,
+            ..PluginCapabilities::default()
+        },
     ] {
         assert!(!caps.is_empty(), "{caps:?} should not be empty");
     }

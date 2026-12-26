@@ -125,12 +125,6 @@ impl HostCallback for ConformanceHostCallback {
             | HostRequest::StandingState(_)
             | HostRequest::Notice(_) => json!({}),
 
-            HostRequest::EnqueuePrompt(_) => serde_json::to_value(HostEnqueuePromptResult {
-                accepted: true,
-                delivery: EnqueueDelivery::StartedTurn,
-            })
-            .map_err(|err| RpcError::internal_error(err.to_string()))?,
-
             HostRequest::AskPermission(_) => serde_json::to_value(HostAskPermissionResult {
                 decision: PermissionDecision::Allow,
                 reason: Some("conformance harness stub".into()),
@@ -157,6 +151,12 @@ impl HostCallback for ConformanceHostCallback {
             HostRequest::ListPeers(_) => serde_json::to_value(HostListPeersResult {
                 peers: vec!["conformance-host".into()],
                 sessions: Vec::new(),
+            })
+            .map_err(|err| RpcError::internal_error(err.to_string()))?,
+
+            HostRequest::EnqueuePrompt(_) => serde_json::to_value(HostEnqueuePromptResult {
+                accepted: true,
+                delivery: EnqueueDelivery::StartedTurn,
             })
             .map_err(|err| RpcError::internal_error(err.to_string()))?,
         };
@@ -889,7 +889,8 @@ mod tests {
     use ox_core::hooks::{HookErrorPolicy, HookEvent};
     use ox_core::plugin::{
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-        HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
+        HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
+        HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
         HostCallback as _, PluginCommand, PluginHookSubscription, PluginManifest,
         RPC_METHOD_NOT_FOUND, RpcError, ToolCallResult, ToolDefinition,
     };
@@ -906,7 +907,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn conformance_host_callback_stubs_all_seven_host_methods() {
+    async fn conformance_host_callback_stubs_all_host_methods() {
         let cb = ConformanceHostCallback;
         let cases = [
             (
@@ -931,6 +932,15 @@ mod tests {
                 json!({ "to": "peer-a", "body": "ping" }),
             ),
             (HOST_METHOD_LIST_PEERS, json!({})),
+            (HOST_METHOD_STANDING_STATE, json!({ "active_count": 1 })),
+            (
+                HOST_METHOD_NOTICE,
+                json!({ "key": "status", "message": "checking" }),
+            ),
+            (
+                HOST_METHOD_ENQUEUE_PROMPT,
+                json!({ "prompt": "run scheduled check" }),
+            ),
         ];
 
         for (method, params) in cases {

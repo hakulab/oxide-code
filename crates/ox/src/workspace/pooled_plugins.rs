@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -47,7 +47,7 @@ pub(crate) struct PooledWorkspacePlugins {
     workspace_pool: Arc<WorkspacePool<PooledWorkspace>>,
     lifecycle_tx: mpsc::UnboundedSender<PluginLifecycleEvent>,
     standing_state_sink: RwLock<Option<(Arc<AtomicUsize>, Arc<Notify>)>>,
-    enqueue_prompt_handler: RwLock<Option<EnqueuePromptHandler>>,
+    session_host: RwLock<Option<Weak<SessionHost>>>,
 }
 
 impl PooledWorkspacePlugins {
@@ -88,7 +88,7 @@ impl PooledWorkspacePlugins {
             workspace_pool: Arc::new(WorkspacePool::new()),
             lifecycle_tx,
             standing_state_sink: RwLock::new(None),
-            enqueue_prompt_handler: RwLock::new(None),
+            session_host: RwLock::new(None),
         })
     }
 
@@ -105,10 +105,13 @@ impl PooledWorkspacePlugins {
     /// Attaches a [`SessionHost`]-backed `host/enqueue_prompt` handler to global and subsequently
     /// pooled workspace plugin callbacks.
     pub(crate) fn attach_session_host_enqueue(&self, host: &Arc<SessionHost>) {
-        let handler = session_host_enqueue_handler(host);
+        let weak_host = Arc::downgrade(host);
         self.global_cb
-            .set_enqueue_prompt_handler(Some(Arc::clone(&handler)));
-        *write_unpoisoned(&self.enqueue_prompt_handler) = Some(handler);
+            .set_enqueue_prompt_handler(Some(session_host_enqueue_handler(
+                weak_host.clone(),
+                None,
+            )));
+        *write_unpoisoned(&self.session_host) = Some(weak_host);
     }
 
     /// Spawns a background task that periodically evicts idle workspace plugin pools until
@@ -211,7 +214,7 @@ impl PooledWorkspacePlugins {
         let workdir_for_pool = canonical_workdir.to_path_buf();
         let lifecycle_tx = self.lifecycle_tx.clone();
         let standing_state_sink = read_unpoisoned(&self.standing_state_sink).clone();
-        let enqueue_prompt_handler = read_unpoisoned(&self.enqueue_prompt_handler).clone();
+        let session_host = read_unpoisoned(&self.session_host).clone();
 
         self.workspace_pool
             .acquire_with_standing_hooks(pool_key, move |workspace_standing_hooks| async move {
@@ -233,7 +236,11 @@ impl PooledWorkspacePlugins {
                 if let Some((counter, notify)) = standing_state_sink {
                     host_callback.attach_shared_standing_hooks(counter, notify);
                 }
-                if let Some(handler) = enqueue_prompt_handler {
+                if let Some(weak_host) = session_host {
+                    let handler = session_host_enqueue_handler(
+                        weak_host,
+                        Some(Arc::downgrade(&host_callback)),
+                    );
                     host_callback.set_enqueue_prompt_handler(Some(handler));
                 }
                 Ok(PooledWorkspace {
@@ -245,26 +252,37 @@ impl PooledWorkspacePlugins {
     }
 }
 
-fn session_host_enqueue_handler(host: &Arc<SessionHost>) -> EnqueuePromptHandler {
-    let weak = Arc::downgrade(host);
+pub(super) fn session_host_enqueue_handler(
+    host: Weak<SessionHost>,
+    workspace_scope: Option<Weak<WorkspaceHostCallback>>,
+) -> EnqueuePromptHandler {
     Arc::new(
         move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
-            let weak = weak.clone();
+            let host = host.clone();
+            let workspace_scope = workspace_scope.clone();
             Box::pin(async move {
-                let Some(host) = weak.upgrade() else {
+                let Some(host) = host.upgrade() else {
                     return Ok(EnqueueDelivery::SessionNotFound);
                 };
                 let Some(session_id) = params.session_id.as_deref() else {
                     return Ok(EnqueueDelivery::SessionNotFound);
                 };
-                host.enqueue_prompt(
-                    session_id,
-                    params.prompt,
-                    params.source,
-                    params.wake_if_idle,
-                )
-                .await
-                .map_err(|err| format!("{err:#}"))
+                if let Some(scope) = workspace_scope {
+                    let Some(callback) = scope.upgrade() else {
+                        return Ok(EnqueueDelivery::SessionNotFound);
+                    };
+                    if !callback.has_session(session_id) {
+                        return Ok(EnqueueDelivery::SessionNotFound);
+                    }
+                }
+                Ok(host
+                    .enqueue_prompt(
+                        session_id,
+                        params.prompt,
+                        params.source,
+                        params.wake_if_idle,
+                    )
+                    .await)
             })
         },
     )

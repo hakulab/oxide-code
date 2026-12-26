@@ -3,9 +3,11 @@
 use std::sync::atomic::Ordering;
 
 use ox_sys::sync::lock_unpoisoned;
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentEvent, AgentRuntime, RunContext, SteeringOrigin};
+use crate::attachments::decoded_base64_len;
 use crate::cancelled_or_pending;
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
 use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
@@ -288,7 +290,7 @@ fn project_stop_hook_block(block: &ContentBlock, remaining_budget: &mut usize) -
         } => {
             let size_bytes = match source {
                 AttachmentSource::Base64 { data } => {
-                    Some(u64::try_from(approx_decoded_base64_len(data)).unwrap_or(u64::MAX))
+                    Some(u64::try_from(decoded_base64_len(data)).unwrap_or(u64::MAX))
                 }
                 AttachmentSource::BlobRef { size_bytes, .. } => Some(*size_bytes),
             };
@@ -299,9 +301,9 @@ fn project_stop_hook_block(block: &ContentBlock, remaining_budget: &mut usize) -
             }
         }
 
-        ContentBlock::Reasoning { text, signature } => WireContentBlock::Reasoning {
+        ContentBlock::Reasoning { text, .. } => WireContentBlock::Reasoning {
             text: take_budgeted_text(text, *remaining_budget, remaining_budget),
-            signature: signature.clone(),
+            signature: None,
         },
 
         ContentBlock::RedactedReasoning { data } => WireContentBlock::RedactedReasoning {
@@ -312,13 +314,23 @@ fn project_stop_hook_block(block: &ContentBlock, remaining_budget: &mut usize) -
             id,
             name,
             arguments,
-            thought_signature,
-        } => WireContentBlock::ToolCall {
-            id: id.clone(),
-            name: name.clone(),
-            arguments: arguments.clone(),
-            thought_signature: thought_signature.clone(),
-        },
+            ..
+        } => {
+            let cap = (*remaining_budget).min(STOP_HOOK_TOOL_OUTPUT_MAX_BYTES);
+            let serialized = serde_json::to_string(arguments).unwrap_or_default();
+            let bounded_arguments = if serialized.len() <= cap {
+                *remaining_budget = remaining_budget.saturating_sub(serialized.len());
+                arguments.clone()
+            } else {
+                Value::String(take_budgeted_text(&serialized, cap, remaining_budget))
+            };
+            WireContentBlock::ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                arguments: bounded_arguments,
+                thought_signature: None,
+            }
+        }
 
         ContentBlock::ToolResult {
             call_id,
@@ -350,12 +362,4 @@ fn truncate_utf8_with_suffix(text: &str, max_bytes: usize) -> String {
     }
     let head_end = text.floor_char_boundary(max_bytes - STOP_HOOK_TRUNCATED_SUFFIX.len());
     format!("{}{STOP_HOOK_TRUNCATED_SUFFIX}", &text[..head_end])
-}
-
-fn approx_decoded_base64_len(data: &str) -> usize {
-    let trimmed = data.trim();
-    let padding = trimmed.bytes().rev().take(2).filter(|&b| b == b'=').count();
-    (trimmed.len() / 4)
-        .saturating_mul(3)
-        .saturating_sub(padding)
 }

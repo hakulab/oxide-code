@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-Plugins can send standardized `host/*` JSON-RPC requests or notifications back to the host while handling an in-flight request. See [Plugin Protocol] for concurrency, error codes, and transport rules, and [Plugin Methods] for host-to-plugin capability requests.
+Plugins can send standardized `host/*` JSON-RPC requests or notifications back to the host while handling an in-flight request or asynchronously after `initialize`. See [Plugin Protocol] for concurrency, error codes, and transport rules, and [Plugin Methods] for host-to-plugin capability requests.
 
 | Method                                       | Purpose                                                                |
 | -------------------------------------------- | ---------------------------------------------------------------------- |
@@ -303,7 +303,7 @@ Notification:
 
 ## `host/notice`
 
-Updates or clears a keyed plugin status notice. May be sent as a notification (without `id`) or as a request (replying `{}`). Omitting `message` or setting it to `null` clears the notice identified by `key`. Non-UI hosts ignore `host/notice` cleanly.
+Updates or clears a keyed plugin status notice. May be sent as a notification (without `id`) or as a request (replying `{}`). Omitting `message` or setting it to `null` clears the notice identified by `key`. Hosts without an attached notice sink ignore `host/notice` cleanly.
 
 Notification:
 
@@ -323,7 +323,7 @@ Notification:
 
 ## `host/enqueue_prompt`
 
-Enqueues a prompt onto a live session. When the target session is idle and `wake_if_idle` is `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active, the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When no matching live session or enqueue handler is available (or the session is idle with `wake_if_idle: false`), the host returns `accepted: false` with `delivery: "session_not_found"`.
+Enqueues a prompt onto a live session. When the target session is idle and `wake_if_idle` is `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active, the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When no matching live session or enqueue handler is available (or the session is idle with `wake_if_idle: false`), the host returns `accepted: false` with `delivery: "session_not_found"`. Blank `prompt` values return `-32602` (`invalid params`). When `session_id` or `source` is omitted, the host defaults `session_id` to the active session when available and `source` to the calling plugin's name. Workspace-scoped plugins may only target sessions registered in their own workspace, while daemon-global plugins may target any live session on the daemon.
 
 Request:
 

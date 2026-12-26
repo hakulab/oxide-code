@@ -432,12 +432,19 @@ impl SessionWorker {
             SessionCommand::EnqueuePrompt {
                 queued,
                 cancel,
+                steer_if_busy,
                 wake_if_idle,
                 delivery_tx,
-                ..
             } => {
-                self.handle_enqueue_prompt_idle(queued, &cancel, wake_if_idle, delivery_tx)
-                    .await
+                self.handle_enqueue_prompt(
+                    queued,
+                    &cancel,
+                    steer_if_busy,
+                    wake_if_idle,
+                    delivery_tx,
+                    None,
+                )
+                .await
                     == WriteStatus::Closed
             }
 
@@ -980,7 +987,7 @@ impl SessionWorker {
                 wake_if_idle,
                 delivery_tx,
             } => (self
-                .handle_enqueue_prompt_in_flight(
+                .handle_enqueue_prompt(
                     queued,
                     &cancel,
                     steer_if_busy,
@@ -1246,39 +1253,7 @@ impl SessionWorker {
         self.team_event_rx = None;
     }
 
-    async fn handle_enqueue_prompt_idle(
-        &mut self,
-        queued: QueuedPrompt,
-        cancel: &CancellationToken,
-        wake_if_idle: bool,
-        delivery_tx: Option<oneshot::Sender<EnqueueDelivery>>,
-    ) -> WriteStatus {
-        if cancel.is_cancelled() {
-            if let Some(tx) = delivery_tx {
-                _ = tx.send(EnqueueDelivery::SessionNotFound);
-            }
-            return match queued.id {
-                Some(id) => {
-                    self.send_result_to(&queued.reply_to, id, json!({ "stopReason": "cancelled" }))
-                        .await
-                }
-                None => self.write_status(),
-            };
-        }
-        if !wake_if_idle {
-            if let Some(tx) = delivery_tx {
-                _ = tx.send(EnqueueDelivery::SessionNotFound);
-            }
-            return self.write_status();
-        }
-        self.prompt_queue.push_back(QueuedWork::Prompt(queued));
-        if let Some(tx) = delivery_tx {
-            _ = tx.send(EnqueueDelivery::StartedTurn);
-        }
-        self.write_status()
-    }
-
-    async fn handle_enqueue_prompt_in_flight(
+    async fn handle_enqueue_prompt(
         &mut self,
         queued: QueuedPrompt,
         cancel: &CancellationToken,
@@ -1299,20 +1274,25 @@ impl SessionWorker {
                 None => self.write_status(),
             };
         }
-        if steer_if_busy {
-            let steering = SteeringMessage::blocks(queued.user_message.content.clone());
-            if steering_tx.is_some_and(|tx| tx.send(steering, SteeringMode::Queue).is_ok()) {
-                if let Some(tx) = delivery_tx {
-                    _ = tx.send(EnqueueDelivery::QueuedSteering);
-                }
-                return self.write_status();
+        if steer_if_busy
+            && let Some(tx) = steering_tx
+            && tx
+                .send(
+                    SteeringMessage::blocks(queued.user_message.content.clone()),
+                    SteeringMode::Queue,
+                )
+                .is_ok()
+        {
+            if let Some(reply) = delivery_tx {
+                _ = reply.send(EnqueueDelivery::QueuedSteering);
             }
-            if !wake_if_idle {
-                if let Some(tx) = delivery_tx {
-                    _ = tx.send(EnqueueDelivery::SessionNotFound);
-                }
-                return self.write_status();
+            return self.write_status();
+        }
+        if !wake_if_idle {
+            if let Some(tx) = delivery_tx {
+                _ = tx.send(EnqueueDelivery::SessionNotFound);
             }
+            return self.write_status();
         }
         self.prompt_queue.push_back(QueuedWork::Prompt(queued));
         if let Some(tx) = delivery_tx {

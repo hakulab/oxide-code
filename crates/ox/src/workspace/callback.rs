@@ -32,9 +32,11 @@ use self::tasks::ActivePluginTask;
 pub(crate) type EnqueuePromptFuture =
     Pin<Box<dyn Future<Output = Result<EnqueueDelivery, String>> + Send>>;
 
-/// Host callback bridging `host/enqueue_prompt` requests to a live session host or standalone queue.
+/// Bridges `host/enqueue_prompt` requests to a live session host or standalone prompt queue.
 pub(crate) type EnqueuePromptHandler =
     Arc<dyn Fn(HostEnqueuePromptParams) -> EnqueuePromptFuture + Send + Sync>;
+
+const MAX_PLUGIN_STANDING_HOOKS: usize = 65_535;
 
 /// Plugin notice update or clear emitted via `host/notice`, attributed to its owning plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -322,16 +324,26 @@ impl WorkspaceHostCallback {
         self.read_state().last_standing_total
     }
 
+    pub(crate) fn has_session(&self, session_id: &str) -> bool {
+        self.read_sessions().contains_key(session_id)
+            || self.current_session_id().as_deref() == Some(session_id)
+    }
+
     pub(crate) fn update_standing_state(&self, plugin_name: &str, active_count: usize) {
+        let clamped = active_count.min(MAX_PLUGIN_STANDING_HOOKS);
         let mut state = self.write_state();
-        if active_count == 0 {
+        if clamped == 0 {
             state.standing_counts.remove(plugin_name);
         } else {
             state
                 .standing_counts
-                .insert(plugin_name.to_owned(), active_count);
+                .insert(plugin_name.to_owned(), clamped);
         }
-        let new_total: usize = state.standing_counts.values().copied().sum();
+        let new_total = state
+            .standing_counts
+            .values()
+            .copied()
+            .fold(0usize, usize::saturating_add);
         let old_total = state.last_standing_total;
         if new_total == old_total {
             return;
@@ -355,39 +367,17 @@ impl WorkspaceHostCallback {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_standalone_enqueue_sender(&self, tx: Option<mpsc::UnboundedSender<String>>) {
-        let handler: Option<EnqueuePromptHandler> = tx.map(|tx| {
-            Arc::new(
-                move |params: HostEnqueuePromptParams| -> EnqueuePromptFuture {
-                    let tx = tx.clone();
-                    Box::pin(async move {
-                        if !params.wake_if_idle {
-                            return Ok(EnqueueDelivery::SessionNotFound);
-                        }
-                        if tx.send(params.prompt).is_ok() {
-                            Ok(EnqueueDelivery::StartedTurn)
-                        } else {
-                            Ok(EnqueueDelivery::SessionNotFound)
-                        }
-                    })
-                },
-            ) as EnqueuePromptHandler
-        });
-        self.set_enqueue_prompt_handler(handler);
-    }
-
-    #[cfg(test)]
     pub(crate) fn set_notice_sender(&self, tx: Option<mpsc::UnboundedSender<PluginNoticeEvent>>) {
         self.write_state().notice_tx = tx;
     }
 
-    pub(super) fn emit_notice(&self, plugin_name: &str, params: HostNoticeParams) {
+    pub(super) fn emit_notice(&self, plugin_name: &str, params: HostNoticeParams) -> bool {
         if params.key.trim().is_empty() {
             tracing::debug!(
                 plugin = plugin_name,
                 "ignoring host/notice notification with empty key"
             );
-            return;
+            return false;
         }
         if let Some(tx) = &self.read_state().notice_tx {
             _ = tx.send(PluginNoticeEvent {
@@ -395,6 +385,7 @@ impl WorkspaceHostCallback {
                 params,
             });
         }
+        true
     }
 
     pub(super) fn update_reloaded_runtime(&self, update: ReloadedRuntimeUpdate) {
@@ -495,21 +486,30 @@ impl WorkspaceHostCallback {
             Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg).await,
             Some(HostRequest::ListPeers(params)) => self.handle_list_peers(params).await,
             Some(HostRequest::StandingState(params)) => {
-                self.update_standing_state(hook_plugin_name, params.active_count);
-                Ok(json!({}))
+                Ok(self.handle_standing_state(plugin_name, params.active_count))
             }
-            Some(HostRequest::Notice(params)) => {
-                if params.key.trim().is_empty() {
-                    return Err(RpcError::invalid_params("`key` must not be empty"));
-                }
-                self.emit_notice(hook_plugin_name, params);
-                Ok(json!({}))
-            }
+            Some(HostRequest::Notice(params)) => self.handle_notice(hook_plugin_name, params),
             Some(HostRequest::EnqueuePrompt(params)) => {
                 self.handle_enqueue_prompt(plugin_name, params).await
             }
             None => Err(RpcError::method_not_found(method)),
         }
+    }
+
+    fn handle_standing_state(&self, plugin_name: &str, active_count: usize) -> Value {
+        self.update_standing_state(plugin_name, active_count);
+        json!({})
+    }
+
+    fn handle_notice(
+        &self,
+        plugin_name: &str,
+        params: HostNoticeParams,
+    ) -> Result<Value, RpcError> {
+        if !self.emit_notice(plugin_name, params) {
+            return Err(RpcError::invalid_params("`key` must not be empty"));
+        }
+        Ok(json!({}))
     }
 
     fn handle_log(log_params: &HostLogParams) -> Value {
@@ -613,7 +613,7 @@ impl HostCallback for WorkspaceHostCallback {
     }
 
     async fn handle_notification(&self, method: &str, params: Value) {
-        self.handle_notification_for("plugin", method, params);
+        self.handle_notification_for("plugin", "plugin", method, params);
     }
 
     async fn handle_disconnect(&self) {
@@ -676,15 +676,18 @@ impl HostCallback for ScopedHostCallback {
     }
 
     async fn handle_notification(&self, method: &str, params: Value) {
-        self.inner
-            .handle_notification_for(self.effective_plugin_name(), method, params);
+        self.inner.handle_notification_for(
+            &self.plugin_name,
+            self.effective_plugin_name(),
+            method,
+            params,
+        );
     }
 
     async fn handle_disconnect(&self) {
-        let plugin_name = self.effective_plugin_name();
-        self.inner.update_standing_state(plugin_name, 0);
+        self.inner.update_standing_state(&self.plugin_name, 0);
         self.inner
-            .fail_plugin_tasks(plugin_name, "plugin process disconnected");
+            .fail_plugin_tasks(self.effective_plugin_name(), "plugin process disconnected");
     }
 }
 

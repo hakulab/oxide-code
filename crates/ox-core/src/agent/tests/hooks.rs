@@ -6,6 +6,7 @@ use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+use super::super::hooks::build_stop_hook_recent_messages;
 use super::super::{
     Agent, AgentConfig, AgentEvent, AgentStopReason, PermissionHandler, PermissionRequest,
     RunOptions, SessionMode,
@@ -14,9 +15,10 @@ use super::{FixedPermissionHandler, GatedStreamWire, stub_file_tools_registry};
 use crate::catalog::ModelPricing;
 use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision};
-use crate::message::{ContentBlock, Message, Role};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{
-    PluginHookSubscription, PluginManifest, ToolDefinition, register_plugin_tools,
+    PluginHookSubscription, PluginManifest, ToolDefinition, WireAttachmentSource, WireContentBlock,
+    WireRole, register_plugin_tools,
 };
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_PROVIDER,
@@ -1718,32 +1720,6 @@ async fn exit_plan_mode_handles_decline_auto_classifier_and_non_plan_rejection()
     }
 }
 
-struct HugeOutputTool;
-
-#[async_trait]
-impl Tool for HugeOutputTool {
-    fn spec(&self) -> ToolDefinition {
-        ToolDefinition {
-            name: "huge_out".to_owned(),
-            description: "Returns a large output".to_owned(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: true,
-            backgroundable: false,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(
-        &self,
-        _ctx: &ToolContext,
-        _input: Value,
-    ) -> Result<ToolOutput, crate::tools::ToolError> {
-        Ok(ToolOutput::ok("x".repeat(20_000)))
-    }
-}
-
 #[tokio::test]
 async fn stop_hook_populates_prompt_and_bounded_recent_messages() {
     let dir = tempdir().expect("create tempdir");
@@ -1794,13 +1770,16 @@ async fn stop_hook_populates_prompt_and_bounded_recent_messages() {
         vec![ContentBlock::Attachment {
             media_type: "image/png".to_owned(),
             filename: Some("diagram.png".to_owned()),
-            source: crate::message::AttachmentSource::Base64 {
+            source: AttachmentSource::Base64 {
                 data: "aGVsbG8=".to_owned(),
             },
         }],
     ));
 
-    let _events: Vec<AgentEvent> = agent.run(history, RunOptions::default()).collect().await;
+    _ = agent
+        .run(history, RunOptions::default())
+        .collect::<Vec<_>>()
+        .await;
 
     let stop_input = captured_input
         .lock()
@@ -1808,6 +1787,11 @@ async fn stop_hook_populates_prompt_and_bounded_recent_messages() {
         .clone()
         .expect("Stop hook should have been invoked");
 
+    assert_stop_hook_recent_messages(&stop_input);
+    _ = plugin.shutdown().await;
+}
+
+fn assert_stop_hook_recent_messages(stop_input: &HookInput) {
     assert_eq!(stop_input.event, HookEvent::Stop);
     assert_eq!(stop_input.prompt.as_deref(), Some("latest user goal"));
     assert_eq!(
@@ -1815,14 +1799,37 @@ async fn stop_hook_populates_prompt_and_bounded_recent_messages() {
         Some("Final summary.")
     );
     assert_eq!(stop_input.recent_messages.len(), 6);
+    assert_eq!(
+        stop_input
+            .recent_messages
+            .iter()
+            .map(|msg| msg.role)
+            .collect::<Vec<_>>(),
+        vec![
+            WireRole::User,
+            WireRole::Assistant,
+            WireRole::User,
+            WireRole::Assistant,
+            WireRole::User,
+            WireRole::Assistant,
+        ]
+    );
+    assert!(matches!(
+        stop_input.recent_messages[0].content.as_slice(),
+        [WireContentBlock::Text { text }] if text == "older user 4"
+    ));
+    assert!(matches!(
+        stop_input.recent_messages[5].content.as_slice(),
+        [WireContentBlock::Text { text }] if text == "Final summary."
+    ));
 
     let has_omitted_attachment = stop_input.recent_messages.iter().any(|msg| {
         msg.content.iter().any(|block| {
             matches!(
                 block,
-                crate::plugin::WireContentBlock::Attachment {
+                WireContentBlock::Attachment {
                     media_type,
-                    source: Some(crate::plugin::WireAttachmentSource::Omitted { size_bytes: Some(5) }),
+                    source: Some(WireAttachmentSource::Omitted { size_bytes: Some(5) }),
                     ..
                 } if media_type == "image/png"
             )
@@ -1835,7 +1842,7 @@ async fn stop_hook_populates_prompt_and_bounded_recent_messages() {
         .iter()
         .flat_map(|msg| &msg.content)
         .find_map(|block| match block {
-            crate::plugin::WireContentBlock::ToolResult { content, .. } => Some(content),
+            WireContentBlock::ToolResult { content, .. } => Some(content),
             _ => None,
         })
         .expect("expected tool result in recent_messages");
@@ -1845,6 +1852,98 @@ async fn stop_hook_populates_prompt_and_bounded_recent_messages() {
     let serialized_bytes =
         serde_json::to_vec(&stop_input.recent_messages).expect("serialize recent_messages");
     assert!(serialized_bytes.len() <= 10 * 1024);
+}
 
-    _ = plugin.shutdown().await;
+#[test]
+fn build_stop_hook_recent_messages_prioritizes_newest_strips_signatures_and_bounds_args() {
+    let messages = vec![
+        Message::user("🔥".repeat(3_000)),
+        Message::user_with_attachments(
+            "blob",
+            vec![ContentBlock::Attachment {
+                media_type: "application/pdf".to_owned(),
+                filename: Some("spec.pdf".to_owned()),
+                source: AttachmentSource::BlobRef {
+                    sha256: "abc123".to_owned(),
+                    size_bytes: 9_999,
+                },
+            }],
+        ),
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::Reasoning {
+                    text: "plan".to_owned(),
+                    signature: Some("opaque-sig".to_owned()),
+                },
+                ContentBlock::ToolCall {
+                    id: "call_1".to_owned(),
+                    name: "write".to_owned(),
+                    arguments: json!({ "content": "y".repeat(4_000) }),
+                    thought_signature: Some("opaque-thought".to_owned()),
+                },
+            ],
+            ..Message::assistant("")
+        },
+        Message::assistant("z".repeat(7_000)),
+    ];
+
+    let recent = build_stop_hook_recent_messages(&messages);
+    assert_eq!(recent.len(), 4);
+
+    assert!(matches!(
+        &recent[3].content[0],
+        WireContentBlock::Text { text } if text.len() == 7_000
+    ));
+    assert!(matches!(
+        &recent[2].content[0],
+        WireContentBlock::Reasoning { text, signature: None } if text == "plan"
+    ));
+    assert!(matches!(
+        &recent[2].content[1],
+        WireContentBlock::ToolCall {
+            arguments: Value::String(s),
+            thought_signature: None,
+            ..
+        } if s.ends_with("... [truncated]") && s.len() <= 2 * 1024
+    ));
+    assert!(matches!(
+        &recent[1].content[1],
+        WireContentBlock::Attachment {
+            source: Some(WireAttachmentSource::Omitted {
+                size_bytes: Some(9_999)
+            }),
+            ..
+        }
+    ));
+    assert!(matches!(
+        &recent[0].content[0],
+        WireContentBlock::Text { text } if text.len() <= 16
+    ));
+}
+
+struct HugeOutputTool;
+
+#[async_trait]
+impl Tool for HugeOutputTool {
+    fn spec(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "huge_out".to_owned(),
+            description: "Returns a large output".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _input: Value,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        Ok(ToolOutput::ok("x".repeat(20_000)))
+    }
 }

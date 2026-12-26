@@ -52,7 +52,13 @@ impl WorkspaceHostCallback {
         self.fail_orphaned_tasks(orphaned, reason);
     }
 
-    pub(super) fn handle_notification_for(&self, plugin_name: &str, method: &str, params: Value) {
+    pub(super) fn handle_notification_for(
+        &self,
+        configured_plugin_name: &str,
+        plugin_name: &str,
+        method: &str,
+        params: Value,
+    ) {
         match method {
             HOST_METHOD_LOG => {
                 if let Ok(log_params) = serde_json::from_value::<HostLogParams>(params) {
@@ -62,10 +68,12 @@ impl WorkspaceHostCallback {
 
             HOST_METHOD_STANDING_STATE => {
                 match serde_json::from_value::<HostStandingStateParams>(params) {
-                    Ok(state) => self.update_standing_state(plugin_name, state.active_count),
+                    Ok(state) => {
+                        self.update_standing_state(configured_plugin_name, state.active_count);
+                    }
                     Err(err) => {
                         tracing::debug!(
-                            plugin = plugin_name,
+                            plugin = configured_plugin_name,
                             error = %err,
                             "ignoring malformed host/standing_state notification"
                         );
@@ -74,7 +82,9 @@ impl WorkspaceHostCallback {
             }
 
             HOST_METHOD_NOTICE => match serde_json::from_value::<HostNoticeParams>(params) {
-                Ok(notice) => self.emit_notice(plugin_name, notice),
+                Ok(notice) => {
+                    _ = self.emit_notice(plugin_name, notice);
+                }
                 Err(err) => {
                     tracing::debug!(
                         plugin = plugin_name,

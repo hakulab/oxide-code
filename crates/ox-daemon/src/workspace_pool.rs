@@ -198,17 +198,19 @@ impl<V> WorkspacePool<V> {
     pub fn drain_idle(&self, max_idle: Duration) -> Vec<Arc<V>> {
         let now = Instant::now();
         let mut entries = lock_unpoisoned(&self.entries);
-        let expired_keys: Vec<WorkspacePoolKey> = entries
-            .iter()
-            .filter(|(_, entry)| {
-                entry.ref_count == 0
-                    && entry.standing_hooks.load(Ordering::Acquire) == 0
-                    && entry
-                        .idle_since
-                        .is_some_and(|since| now.saturating_duration_since(since) >= max_idle)
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
+        let mut expired_keys = Vec::new();
+        for (key, entry) in entries.iter_mut() {
+            if entry.standing_hooks.load(Ordering::Acquire) > 0 {
+                entry.idle_since = None;
+                continue;
+            }
+            if entry.ref_count == 0 {
+                let since = *entry.idle_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= max_idle {
+                    expired_keys.push(key.clone());
+                }
+            }
+        }
         let mut drained = Vec::with_capacity(expired_keys.len());
         for key in expired_keys {
             if let Some(entry) = entries.remove(&key) {
@@ -268,7 +270,7 @@ impl<V> Drop for WorkspaceLease<V> {
             && Arc::ptr_eq(&entry.value, &self.value)
         {
             entry.ref_count = entry.ref_count.saturating_sub(1);
-            if entry.ref_count == 0 {
+            if entry.ref_count == 0 && entry.standing_hooks.load(Ordering::Acquire) == 0 {
                 entry.idle_since = Some(Instant::now());
             }
         }
@@ -499,7 +501,7 @@ mod tests {
         assert!(pool.is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn workspace_pool_drain_idle_retains_entries_with_active_standing_hooks() {
         let pool: WorkspacePool<usize> = WorkspacePool::new();
         let key = WorkspacePoolKey::new(
@@ -522,15 +524,26 @@ mod tests {
         assert_eq!(standing_counter.load(Ordering::Acquire), 1);
 
         drop(lease);
+        tokio::time::advance(Duration::from_secs(120)).await;
         assert_eq!(
-            pool.drain_idle(Duration::ZERO).len(),
+            pool.drain_idle(Duration::from_secs(60)).len(),
             0,
             "workspace with active standing hooks must not be evicted"
         );
         assert_eq!(pool.len(), 1);
 
         standing_counter.store(0, Ordering::Release);
-        let evicted = pool.drain_idle(Duration::ZERO);
+        assert_eq!(
+            pool.drain_idle(Duration::from_secs(60)).len(),
+            0,
+            "workspace should receive a full idle grace period after standing hooks drop to zero"
+        );
+
+        tokio::time::advance(Duration::from_secs(59)).await;
+        assert_eq!(pool.drain_idle(Duration::from_secs(60)).len(), 0);
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let evicted = pool.drain_idle(Duration::from_secs(60));
         assert_eq!(evicted.len(), 1);
         assert_eq!(*evicted[0], 42);
         assert!(pool.is_empty());

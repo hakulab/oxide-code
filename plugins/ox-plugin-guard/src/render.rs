@@ -237,6 +237,7 @@ mod tests {
     use indoc::indoc;
     use ox_protocol::plugin::{
         HookEvent, HookInput, HookUsage, PermissionHookStage, PromptWaitKind, SessionMode,
+        WireContentBlock, WireMessage, WireRole,
     };
     use serde_json::json;
 
@@ -344,9 +345,9 @@ mod tests {
             is_error: Some(false),
             is_subagent: Some(true),
             agent_profile: Some("reviewer".to_owned()),
-            recent_messages: vec![ox_protocol::plugin::WireMessage {
-                role: ox_protocol::plugin::WireRole::User,
-                content: vec![ox_protocol::plugin::WireContentBlock::Text {
+            recent_messages: vec![WireMessage {
+                role: WireRole::User,
+                content: vec![WireContentBlock::Text {
                     text: "run tests".to_owned(),
                 }],
             }],

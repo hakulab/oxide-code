@@ -275,7 +275,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 
 ## Plugin-to-Host Callbacks
 
-While handling an in-flight host request, a plugin may send JSON-RPC requests or notifications back to the host on stdout.
+While handling an in-flight host request or asynchronously after `initialize`, a plugin may send JSON-RPC requests or notifications back to the host on stdout.
 
 The host writes each callback response (`result` or `error`) to plugin stdin while continuing to await the original response. Unhandled methods return `-32601` (`method not found`), malformed parameters return `-32602` (`invalid params`), and notifications (no `id`) receive no reply.
 

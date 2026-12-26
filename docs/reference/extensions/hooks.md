@@ -99,7 +99,7 @@ Optional and event-specific fields are omitted when absent:
 - **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted, see [Project Trust]).
 - **`session_id`**: Active session identifier when available. Ephemeral subagents use a distinct ID for `TurnEnd` so their token usage stays separate. Tool hooks and `SubagentStop` retain the parent session ID.
 - **`session_mode`**: Active session permission posture (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`) when set.
-- **`prompt`**: User prompt text on `UserPromptSubmit`, and the latest user-authored prompt text on `PermissionRequest` (capped at 2 KiB with a `[truncated]` suffix, captured before `UserPromptSubmit` hook injection, and omitted when unavailable such as peer-mail runs).
+- **`prompt`**: User prompt text on `UserPromptSubmit`, the latest user text prompt on `Stop`, and the latest user-authored prompt text on `PermissionRequest` (capped at 2 KiB with a `[truncated]` suffix, captured before `UserPromptSubmit` hook injection, and omitted when unavailable such as peer-mail runs).
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
 - **`tool_read_only`**: Whether the invoked tool is declared read-only (`true` or `false`) on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
@@ -115,6 +115,7 @@ Optional and event-specific fields are omitted when absent:
 - **`is_subagent`**: Whether the turn ran inside a spawned subagent or teammate on `TurnEnd`.
 - **`agent_profile`**: Optional active agent profile name on `TurnEnd` (omitted when unset).
 - **`last_assistant_message`**: Latest assistant text blocks joined with `"\n"` on `PostToolUse`, `Stop`, and `SubagentStop` (omitted when empty).
+- **`recent_messages`**: Bounded window of up to 6 recent conversation messages on `Stop` (attachments mapped to omitted metadata placeholders, replay signatures stripped, and large tool outputs or tool arguments truncated within an 8 KiB budget).
 - **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.
 - **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).
 
