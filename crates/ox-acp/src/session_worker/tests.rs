@@ -29,9 +29,9 @@ use tempfile::TempDir;
 use tokio::sync::{Notify, mpsc};
 
 use super::{
-    ActiveTurnState, ClientSessionCapabilities, CompletedPromptTurn, InFlightCommandRegistry,
-    PromptOutcome, QueuedPrompt, SessionCommand, SessionRuntimeMeta, SessionWorker, WorkerControl,
-    encode_user_attachment_content,
+    ActiveTurnState, ClientSessionCapabilities, CompactReplyMode, CompletedPromptTurn,
+    InFlightCommandRegistry, PromptOutcome, QueuedPrompt, QueuedWork, SessionCommand,
+    SessionRuntimeMeta, SessionWorker, WorkerControl, encode_user_attachment_content,
 };
 use crate::AcpSession;
 use crate::client_router::{AttachMode, AttachedClientRouter, DetachedPermissionPolicy};
@@ -125,7 +125,6 @@ fn make_worker(
             notices: false,
             team: false,
         },
-        read_only: false,
         on_exit: None,
     };
     (
@@ -625,7 +624,7 @@ async fn finish_compact_reports_retention_window_on_nothing_to_compact() {
             Some(json!(7)),
             &writer,
             Some(Err(CompactionError::NothingToCompact)),
-            true,
+            CompactReplyMode::Prompt,
         )
         .await;
 
@@ -2496,4 +2495,132 @@ async fn tool_progress_ignores_unknown_blank_and_post_result_updates() {
         WriteStatus::Written
     );
     assert_eq!(drain_outbound(&mut out_rx), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn rpc_compact_cancellation_and_failure_follow_compact_result_schema() {
+    let dir = TempDir::new().expect("tempdir");
+    let (mut worker, _cmd_tx, mut out_rx, (writer, _), _) =
+        make_worker(dir.path(), "s-compact", Vec::new(), None, true);
+
+    worker.prompt_queue.push_back(QueuedWork::Compact {
+        client_id: 1,
+        id: Some(json!(10)),
+        reply_to: writer.clone(),
+        focus: None,
+        mode: CompactReplyMode::Rpc,
+    });
+    assert_eq!(
+        worker.cancel_queued_prompt_by_id(1, &json!(10)).await,
+        WriteStatus::Written
+    );
+    let queued_cancel = drain_outbound(&mut out_rx);
+    assert_eq!(queued_cancel.len(), 1);
+    assert_eq!(queued_cancel[0]["id"], 10);
+    assert_eq!(
+        queued_cancel[0]["result"],
+        json!({ "compacted": false, "reason": "cancelled" })
+    );
+
+    worker.prompt_queue.push_back(QueuedWork::Compact {
+        client_id: 1,
+        id: Some(json!(11)),
+        reply_to: writer.clone(),
+        focus: None,
+        mode: CompactReplyMode::Rpc,
+    });
+    assert_eq!(worker.cancel_queued_prompts().await, WriteStatus::Written);
+    let all_cancel = drain_outbound(&mut out_rx);
+    assert_eq!(all_cancel.len(), 1);
+    assert_eq!(all_cancel[0]["id"], 11);
+    assert_eq!(
+        all_cancel[0]["result"],
+        json!({ "compacted": false, "reason": "cancelled" })
+    );
+
+    assert!(
+        !worker
+            .finish_compact(Some(json!(12)), &writer, None, CompactReplyMode::Rpc)
+            .await
+    );
+    let active_cancel = drain_outbound(&mut out_rx);
+    assert_eq!(active_cancel.len(), 1);
+    assert_eq!(active_cancel[0]["id"], 12);
+    assert_eq!(
+        active_cancel[0]["result"],
+        json!({ "compacted": false, "reason": "cancelled" })
+    );
+
+    assert!(
+        !worker
+            .finish_compact(
+                Some(json!(13)),
+                &writer,
+                Some(Err(CompactionError::EmptySummary)),
+                CompactReplyMode::Rpc,
+            )
+            .await
+    );
+    let failed_frames = drain_outbound(&mut out_rx);
+    assert_eq!(failed_frames.len(), 2);
+    assert_eq!(
+        failed_frames[0]["params"]["update"]["sessionUpdate"],
+        "compaction_update"
+    );
+    assert_eq!(failed_frames[0]["params"]["update"]["status"], "failed");
+    assert_eq!(failed_frames[1]["id"], 13);
+    assert_eq!(
+        failed_frames[1]["error"]["code"],
+        ox_jsonrpc::INTERNAL_ERROR
+    );
+}
+
+#[tokio::test]
+async fn restrict_to_read_only_survives_plugin_manifest_refresh() {
+    let dir = TempDir::new().expect("tempdir");
+    let mut manifest = PluginManifest::new("helper", "0.1.0");
+    manifest.commands = vec![PluginCommand {
+        name: "ping".to_owned(),
+        description: "ping".to_owned(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    }];
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect helper plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![client]));
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(
+        ox_core::test_support::StubTool::new("read").read_only(),
+    ));
+    tools.register(Arc::new(ox_core::test_support::StubTool::new("write")));
+    let agent = AgentTestBuilder::new(dir.path())
+        .tools(tools)
+        .build()
+        .with_plugins(plugins);
+    let mut session = AcpSession::new(agent).with_on_plugin_manifest_refresh(|agent, _, _| {
+        let mut rebuilt = ToolRegistry::new();
+        rebuilt.register(Arc::new(
+            ox_core::test_support::StubTool::new("read").read_only(),
+        ));
+        rebuilt.register(Arc::new(ox_core::test_support::StubTool::new("write")));
+        agent.set_tools(Arc::new(rebuilt));
+    });
+    session.restrict_to_read_only();
+    assert!(session.agent().tools().get("read").is_some());
+    assert!(session.agent().tools().get("write").is_none());
+
+    let (mut worker, _cmd_tx, _out_rx, _, _) =
+        make_worker(dir.path(), "s-ro", Vec::new(), None, false);
+    worker.session = session;
+    assert_eq!(
+        worker.apply_plugin_manifest_refresh("helper", None).await,
+        WriteStatus::Written
+    );
+    assert!(worker.session.agent().tools().get("read").is_some());
+    assert!(worker.session.agent().tools().get("write").is_none());
 }

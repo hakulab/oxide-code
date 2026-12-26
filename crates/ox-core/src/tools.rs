@@ -664,6 +664,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn filtered_read_only_keeps_only_read_only_tools_and_enforces_subsequent_registrations() {
+        let mut registry = ToolRegistry::new().with_subagent_only(true);
+        registry.register(Arc::new(StubTool::new("read").read_only()));
+        registry.register(Arc::new(StubTool::new("write")));
+        registry.register(Arc::new(
+            StubTool::new("sub_ro").read_only().subagent_only(),
+        ));
+        registry.register(Arc::new(StubTool::new("sub_mut").subagent_only()));
+
+        let mut filtered = registry.filtered_read_only();
+        let names: Vec<String> = filtered.specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, vec!["read", "sub_ro"]);
+        assert!(filtered.get("write").is_none());
+        assert!(filtered.get("sub_mut").is_none());
+
+        filtered.register(Arc::new(StubTool::new("late_mut")));
+        assert!(filtered.get("late_mut").is_none());
+    }
+
     #[tokio::test]
     async fn registry_dispatch_and_not_found() {
         let dir = tempdir().expect("create tempdir");

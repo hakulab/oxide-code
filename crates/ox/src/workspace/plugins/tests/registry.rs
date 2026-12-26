@@ -205,6 +205,7 @@ async fn build_tool_registry_with_overlay_layers_overrides_mcp_and_ask_user_befo
         ],
         elicitation_handler: Some(Arc::new(StubFormHandler)),
         capability_router: None,
+        read_only: false,
     };
 
     let profile = AgentProfile {

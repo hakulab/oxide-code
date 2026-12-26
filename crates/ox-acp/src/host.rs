@@ -22,6 +22,12 @@ use ox_core::session::{
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, ParsedFrame, Response as RpcResponse, RpcError,
 };
+use ox_protocol::session::{
+    SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
+    SessionCompactParams, SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
+    SessionRewindParams,
+};
 use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -40,11 +46,9 @@ use crate::config::{build_config_options, build_mode_state};
 use crate::event_bus::{ClientId, ReplayMode, ReplayStrategy, SessionEventBus};
 use crate::permissions::{PendingAcpPermission, permission_channel_with_router};
 use crate::server::protocol::{
-    AcpClientCapabilities, InitializeParams, SessionBtwParams, SessionCancelParams,
-    SessionCompactParams, SessionContextMetadataParams, SessionDetachTaskParams, SessionForkParams,
-    SessionInfo, SessionListParams, SessionListResult, SessionLoadParams, SessionNewParams,
-    SessionPromptParams, SessionRewindParams, SessionSetConfigOptionParams, SessionSetModeParams,
-    SessionSteeringParams, parse_mcp_servers,
+    AcpClientCapabilities, InitializeParams, SessionCancelParams, SessionInfo, SessionListParams,
+    SessionListResult, SessionLoadParams, SessionNewParams, SessionPromptParams,
+    SessionSetConfigOptionParams, SessionSetModeParams, SessionSteeringParams, parse_mcp_servers,
 };
 use crate::server::replay::replay_session_history;
 use crate::session_worker::{
@@ -860,7 +864,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             "session/list" => self.handle_session_list(req.id, req.params).await?,
             "session/load" => self.handle_session_load(req.id, req.params).await?,
             "session/resume" => self.handle_session_resume(req.id, req.params).await?,
-            "session/fork" => self.handle_session_fork(req.id, req.params).await?,
+            SESSION_FORK_METHOD => self.handle_session_fork(req.id, req.params).await?,
             "session/close" => self.handle_session_close(req.id, req.params).await?,
             "session/set_mode" => self.handle_session_set_mode(req.id, req.params).await?,
             "session/set_config_option" => {
@@ -869,11 +873,13 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             }
             "session/prompt" => self.handle_session_prompt(req.id, req.params).await?,
             "_session/steering" => self.handle_session_steering(req.id, req.params).await?,
-            "_session/rewind" => self.handle_session_rewind(req.id, req.params).await?,
-            "_session/compact" => self.handle_session_compact(req.id, req.params).await?,
-            "_session/btw" => self.handle_session_btw(req.id, req.params).await?,
-            "_session/detach_task" => self.handle_session_detach_task(req.id, req.params).await?,
-            "_session/context_metadata" => {
+            SESSION_REWIND_METHOD => self.handle_session_rewind(req.id, req.params).await?,
+            SESSION_COMPACT_METHOD => self.handle_session_compact(req.id, req.params).await?,
+            SESSION_BTW_METHOD => self.handle_session_btw(req.id, req.params).await?,
+            SESSION_DETACH_TASK_METHOD => {
+                self.handle_session_detach_task(req.id, req.params).await?;
+            }
+            SESSION_CONTEXT_METADATA_METHOD => {
                 self.handle_session_context_metadata(req.id, req.params)
                     .await?;
             }
@@ -1058,7 +1064,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
 
         let session_id = generate_session_id();
         let built = self
-            .build_session_request(session_id.clone(), parsed.cwd, mcp_servers)
+            .build_session_request(session_id.clone(), parsed.cwd, mcp_servers, false)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1120,7 +1126,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title: None,
                 session_lease,
                 initial_cost_micros: None,
-                read_only: false,
             },
             true,
         )
@@ -1273,7 +1278,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             persisted.is_dir().then_some(persisted)
         });
         let built = self
-            .build_session_request(forked.id.clone(), cwd, mcp_servers)
+            .build_session_request(forked.id.clone(), cwd, mcp_servers, parsed.read_only)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1301,7 +1306,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             update_forked_working_dir(&store, &forked, session.agent().workdir());
         }
         if parsed.read_only {
-            apply_read_only_tools(&mut session);
+            session.restrict_to_read_only();
         }
 
         let Some(session_lease) = self
@@ -1329,7 +1334,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title,
                 session_lease,
                 initial_cost_micros,
-                read_only: parsed.read_only,
             },
             true,
         )
@@ -1572,11 +1576,22 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         else {
             return Ok(());
         };
+        let restore_files = parsed.restore_files.unwrap_or(true);
+        if parsed.files_only && !restore_files {
+            _ = self
+                .writer
+                .send_error(
+                    id,
+                    RpcError::invalid_params("filesOnly cannot be true when restoreFiles is false"),
+                )
+                .await?;
+            return Ok(());
+        }
         let cmd = SessionCommand::Rewind {
             id: id.clone(),
             reply_to: self.writer.clone(),
             turn_index: parsed.turn_index,
-            restore_files: parsed.restore_files.unwrap_or(true),
+            restore_files,
             files_only: parsed.files_only,
             force_overwrite: parsed.force_overwrite,
         };
@@ -1825,7 +1840,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             persisted.is_dir().then_some(persisted)
         });
         let built = self
-            .build_session_request(session_id.clone(), cwd, mcp_servers)
+            .build_session_request(session_id.clone(), cwd, mcp_servers, false)
             .await;
         let mut session = match self.host.factory.create_session(built.req).await {
             Ok(session) => session,
@@ -1873,7 +1888,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
                 title,
                 session_lease,
                 initial_cost_micros,
-                read_only: false,
             },
             false,
         )
@@ -2009,7 +2023,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             title,
             session_lease,
             initial_cost_micros,
-            read_only,
         } = reg;
 
         let event_bus = Arc::new(SessionEventBus::new(
@@ -2069,7 +2082,6 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             session_lease,
             initial_cost_micros,
             client_session_caps: self.client_caps.session,
-            read_only,
             on_exit: Some(on_exit),
         });
 
@@ -2104,6 +2116,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
         session_id: String,
         cwd: Option<PathBuf>,
         mcp_servers: Vec<AcpMcpServer>,
+        read_only: bool,
     ) -> BuiltSessionRequest {
         self.client_rpc.reopen_session(&session_id);
 
@@ -2180,6 +2193,7 @@ impl<R: AsyncRead + Unpin> ClientConnection<R> {
             elicitation_handler,
             mcp_servers,
             capability_router: Arc::clone(&capability_router),
+            read_only,
         };
         BuiltSessionRequest {
             req,
@@ -2312,7 +2326,6 @@ struct SessionRegistration {
     title: Option<String>,
     session_lease: Option<SessionLease>,
     initial_cost_micros: Option<i64>,
-    read_only: bool,
 }
 
 fn check_session_mutation_access(
@@ -2335,12 +2348,6 @@ fn check_session_mutation_access(
         )));
     }
     Ok(())
-}
-
-fn apply_read_only_tools(session: &mut AcpSession) {
-    let filtered = Arc::new(session.agent().tools().filtered_read_only());
-    session.agent_mut().set_tools(filtered);
-    session.agent_mut().refresh_system_prompt();
 }
 
 fn attach_terminal_shutdown(session: &mut AcpSession, capability_router: Arc<CapabilityRouter>) {

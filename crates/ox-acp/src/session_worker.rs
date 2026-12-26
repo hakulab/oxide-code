@@ -27,6 +27,7 @@ use ox_core::session::{SessionLease, SessionStore, derive_session_title_from_mes
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::RpcError;
+use ox_protocol::session::{SessionCompactResult, SessionDetachTaskResult};
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -84,6 +85,28 @@ pub(crate) struct QueuedPrompt {
     pub(crate) user_message: Message,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CompactReplyMode {
+    Prompt,
+    Rpc,
+}
+
+impl CompactReplyMode {
+    pub(super) fn cancelled_result(self) -> Value {
+        match self {
+            Self::Prompt => json!({ "stopReason": "cancelled" }),
+            Self::Rpc => serde_json::to_value(SessionCompactResult {
+                compacted: false,
+                before_messages: None,
+                after_messages: None,
+                summary_chars: None,
+                reason: Some("cancelled".to_owned()),
+            })
+            .expect("serialize cancelled compact result"),
+        }
+    }
+}
+
 enum QueuedWork {
     Prompt(QueuedPrompt),
     Compact {
@@ -91,7 +114,7 @@ enum QueuedWork {
         id: Option<Value>,
         reply_to: OutboundWriter,
         focus: Option<String>,
-        reply_as_prompt: bool,
+        mode: CompactReplyMode,
     },
 }
 
@@ -110,10 +133,16 @@ impl QueuedWork {
         }
     }
 
-    fn into_id_and_writer(self) -> (Option<Value>, OutboundWriter) {
+    fn into_cancel_reply(self) -> (Option<Value>, OutboundWriter, Value) {
         match self {
-            Self::Prompt(queued) => (queued.id, queued.reply_to),
-            Self::Compact { id, reply_to, .. } => (id, reply_to),
+            Self::Prompt(queued) => (
+                queued.id,
+                queued.reply_to,
+                json!({ "stopReason": "cancelled" }),
+            ),
+            Self::Compact {
+                id, reply_to, mode, ..
+            } => (id, reply_to, mode.cancelled_result()),
         }
     }
 }
@@ -220,7 +249,6 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
-    pub(crate) read_only: bool,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -252,7 +280,6 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_store: init.session_store,
         _session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
-        read_only: init.read_only,
         on_exit: init.on_exit,
     };
     let join = tokio::spawn(worker.run());
@@ -284,7 +311,6 @@ struct SessionWorker {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     _session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
-    read_only: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -324,11 +350,8 @@ impl SessionWorker {
                         id,
                         reply_to,
                         focus,
-                        reply_as_prompt,
-                    } => {
-                        self.run_compact(client_id, id, reply_to, focus, reply_as_prompt)
-                            .await
-                    }
+                        mode,
+                    } => self.run_compact(client_id, id, reply_to, focus, mode).await,
                 };
                 if should_exit {
                     break;
@@ -430,14 +453,11 @@ impl SessionWorker {
                     == WriteStatus::Closed
             }
 
-            SessionCommand::DetachTask { id, reply_to } => match id {
-                Some(id) => {
-                    self.send_result_to(&reply_to, id, json!({ "detached": false }))
-                        .await
-                        == WriteStatus::Closed
-                }
-                None => self.is_worker_closed(),
-            },
+            SessionCommand::DetachTask { id, reply_to } => {
+                let result = serde_json::to_value(SessionDetachTaskResult { detached: false })
+                    .expect("serialize detach result");
+                self.send_optional_result(&reply_to, id, result).await
+            }
 
             SessionCommand::CancelSession { id, reply_to } => {
                 self.in_flight_commands.cancel_all();
@@ -503,7 +523,7 @@ impl SessionWorker {
                     id,
                     reply_to,
                     focus,
-                    reply_as_prompt: false,
+                    mode: CompactReplyMode::Rpc,
                 });
                 self.write_status()
             }
@@ -964,16 +984,11 @@ impl SessionWorker {
 
             SessionCommand::DetachTask { id, reply_to } => {
                 let detached = detach.is_some_and(DetachHandle::request_detach);
-                match id {
-                    Some(id) => (self
-                        .send_result_to(&reply_to, id, json!({ "detached": detached }))
-                        .await
-                        == WriteStatus::Closed)
-                        .then_some(WorkerControl::OutputClosed),
-                    None => self
-                        .is_worker_closed()
-                        .then_some(WorkerControl::OutputClosed),
-                }
+                let result = serde_json::to_value(SessionDetachTaskResult { detached })
+                    .expect("serialize detach result");
+                self.send_optional_result(&reply_to, id, result)
+                    .await
+                    .then_some(WorkerControl::OutputClosed)
             }
 
             SessionCommand::CancelSession { id, reply_to } => {
@@ -1220,12 +1235,9 @@ impl SessionWorker {
 
     async fn cancel_queued_prompts(&mut self) -> WriteStatus {
         while let Some(work) = self.prompt_queue.pop_front() {
-            let (id, reply_to) = work.into_id_and_writer();
+            let (id, reply_to, cancelled) = work.into_cancel_reply();
             if let Some(id) = id
-                && self
-                    .send_result_to(&reply_to, id, json!({ "stopReason": "cancelled" }))
-                    .await
-                    == WriteStatus::Closed
+                && self.send_result_to(&reply_to, id, cancelled).await == WriteStatus::Closed
             {
                 return WriteStatus::Closed;
             }
@@ -1244,11 +1256,9 @@ impl SessionWorker {
             .position(|work| work.client_id() == client_id && work.id() == Some(target_id))
             && let Some(removed) = self.prompt_queue.remove(pos)
         {
-            let (removed_id, reply_to) = removed.into_id_and_writer();
+            let (removed_id, reply_to, cancelled) = removed.into_cancel_reply();
             if let Some(removed_id) = removed_id {
-                return self
-                    .send_result_to(&reply_to, removed_id, json!({ "stopReason": "cancelled" }))
-                    .await;
+                return self.send_result_to(&reply_to, removed_id, cancelled).await;
             }
         }
         self.write_status()

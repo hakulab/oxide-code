@@ -186,6 +186,7 @@ async fn acp_session_factory_wires_team_handle_and_mailbox_for_background_subage
                 "test-session".to_owned(),
                 true,
             )),
+            read_only: false,
         })
         .await
         .expect("create_session should succeed");
@@ -2531,6 +2532,7 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
                 "session-a".to_owned(),
                 true,
             )),
+            read_only: false,
         })
         .await
         .expect("create session-a");
@@ -2547,6 +2549,7 @@ async fn acp_concurrent_sessions_preserve_distinct_session_ids() {
                 "session-b".to_owned(),
                 true,
             )),
+            read_only: false,
         })
         .await
         .expect("create session-b");

@@ -2078,6 +2078,7 @@ dependencies = [
  "ox-acp",
  "ox-core",
  "ox-jsonrpc",
+ "ox-protocol",
  "ox-sys",
  "rustix",
  "serde",

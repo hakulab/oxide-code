@@ -397,6 +397,7 @@ impl AcpSessionBuilder<'_> {
                 req.tool_overrides,
                 req.elicitation_handler,
                 Some(req.capability_router),
+                req.read_only,
             )
             .await?;
         let session_mcp_client = session_overlay.session_mcp_client.clone();
@@ -597,6 +598,7 @@ impl AcpSessionBuilder<'_> {
         tool_overrides: Vec<Arc<dyn ox_core::tools::Tool>>,
         elicitation_handler: Option<Arc<dyn ox_core::elicitation::ElicitationHandler>>,
         capability_router: Option<Arc<ox_acp::CapabilityRouter>>,
+        read_only: bool,
     ) -> Result<SessionToolOverlay> {
         let overridden_mcp_servers: Vec<String> = mcp_servers
             .iter()
@@ -613,6 +615,7 @@ impl AcpSessionBuilder<'_> {
             tool_overrides,
             elicitation_handler,
             capability_router,
+            read_only,
         })
     }
 

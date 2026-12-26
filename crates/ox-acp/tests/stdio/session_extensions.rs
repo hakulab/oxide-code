@@ -1,12 +1,15 @@
 //! Integration tests for additive private `_session/*` RPCs and `session/fork` `readOnly`.
 
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use async_trait::async_trait;
+use futures_util::stream;
 use ox_acp::{AcpServerConfig, AcpSession};
 use ox_core::agent::AgentConfig;
-use ox_core::client::Wire;
+use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use ox_core::config::{AttachmentsConfig, CompactionConfig};
 use ox_core::message::ToolSpec;
 use ox_core::session::SessionStore;
@@ -22,86 +25,6 @@ use tempfile::TempDir;
 use tokio::sync::Notify;
 
 use super::support::{TestHarness, connect_compact_and_prompt_plugins, send_prompt_and_read_reply};
-
-struct DetachableTestTool {
-    started: Arc<Notify>,
-    detached: Arc<Notify>,
-}
-
-#[async_trait]
-impl Tool for DetachableTestTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "slow_bg".to_owned(),
-            description: "backgroundable test tool".to_owned(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            read_only: true,
-            backgroundable: true,
-            subagent_only: false,
-            display_arg: None,
-        }
-    }
-
-    fn supports_background(&self) -> bool {
-        true
-    }
-
-    async fn execute(&self, ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        self.started.notify_one();
-        ctx.detach.cancelled().await;
-        self.detached.notify_one();
-        Ok(ToolOutput::ok("promoted to background"))
-    }
-}
-
-fn seed_file_snapshot(
-    store: &Mutex<SessionStore>,
-    session_id: &str,
-    target_file: &std::path::Path,
-) -> Result<()> {
-    let staged_file = tempfile::Builder::new().prefix("ox-snap-").tempfile()?;
-    std::fs::write(staged_file.path(), b"v1")?;
-    std::fs::write(target_file, b"")?;
-    let snap = FileChangeSnapshot {
-        path: target_file.to_path_buf(),
-        existed: true,
-        staged_pre_path: Some(staged_file.path().to_path_buf()),
-        pre_size_bytes: Some(2),
-        pre_mode: None,
-        oversized: false,
-        post_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_owned(),
-    };
-    let guard = lock_unpoisoned(store);
-    assert_eq!(
-        guard.record_file_snapshots(session_id, "call-edit-1", &[snap])?,
-        1
-    );
-    assert_eq!(guard.load_hydrated_active_messages(session_id)?.len(), 4);
-    Ok(())
-}
-
-async fn read_compact_statuses(
-    harness: &mut TestHarness,
-    request_id: u64,
-) -> Result<(Vec<String>, Value)> {
-    let mut statuses = Vec::new();
-    let resp = loop {
-        let frame = harness.read().await?;
-        if frame.get("method").and_then(Value::as_str) == Some("session/update")
-            && frame["params"]["update"]["sessionUpdate"] == "compaction_update"
-        {
-            if let Some(status) = frame["params"]["update"]["status"].as_str() {
-                statuses.push(status.to_owned());
-            }
-            continue;
-        }
-        if frame["id"] == request_id {
-            break frame;
-        }
-    };
-    Ok((statuses, resp))
-}
 
 #[tokio::test]
 async fn session_rewind_restores_file_snapshots_persists_sqlite_and_rejects_errors() -> Result<()> {
@@ -135,7 +58,6 @@ async fn session_rewind_restores_file_snapshots_persists_sqlite_and_rejects_erro
 
     seed_file_snapshot(&store, &session_id, &target_file)?;
 
-    // Rewind before active user turn 1 (keeps turn 0 user + assistant).
     harness
         .send_rpc(
             5,
@@ -143,23 +65,11 @@ async fn session_rewind_restores_file_snapshots_persists_sqlite_and_rejects_erro
             Some(json!({ "sessionId": session_id, "turnIndex": 1 })),
         )
         .await?;
-
-    let mut saw_rewound_update = false;
-    let rewind_resp = loop {
-        let frame = harness.read().await?;
-        if frame.get("method").and_then(Value::as_str) == Some("session/update")
-            && frame["params"]["update"]["sessionUpdate"] == "session_rewound"
-        {
-            saw_rewound_update = true;
-            assert_eq!(frame["params"]["update"]["turnIndex"], 1);
-            assert_eq!(frame["params"]["update"]["messageCount"], 2);
-            continue;
-        }
-        if frame["id"] == 5 {
-            break frame;
-        }
-    };
-    assert!(saw_rewound_update);
+    let (update, rewind_resp) = read_rewind_response(&mut harness, 5).await?;
+    assert_eq!(update["turnIndex"], 1);
+    assert_eq!(update["messageCount"], 2);
+    assert_eq!(update["filesOnly"], false);
+    assert_eq!(update["restoredFiles"][0]["outcome"], "restored");
     assert_eq!(rewind_resp["result"]["turnIndex"], 1);
     assert_eq!(rewind_resp["result"]["messageCount"], 2);
     assert_eq!(
@@ -169,16 +79,18 @@ async fn session_rewind_restores_file_snapshots_persists_sqlite_and_rejects_erro
             .len(),
         2
     );
+    assert_eq!(
+        rewind_resp["result"]["restoredFiles"][0]["outcome"],
+        "restored"
+    );
     assert_eq!(std::fs::read(&target_file)?, b"v1");
+    assert_eq!(
+        lock_unpoisoned(&store)
+            .load_hydrated_active_messages(&session_id)?
+            .len(),
+        2
+    );
 
-    // Verify SQLite persisted the rewind.
-    {
-        let guard = lock_unpoisoned(&store);
-        let persisted = guard.load_hydrated_active_messages(&session_id)?;
-        assert_eq!(persisted.len(), 2);
-    }
-
-    // Invalid turnIndex returns INVALID_PARAMS.
     harness
         .send_rpc(
             6,
@@ -186,11 +98,8 @@ async fn session_rewind_restores_file_snapshots_persists_sqlite_and_rejects_erro
             Some(json!({ "sessionId": session_id, "turnIndex": 99 })),
         )
         .await?;
-    let invalid_turn = harness.read().await?;
-    assert_eq!(invalid_turn["id"], 6);
-    assert_eq!(invalid_turn["error"]["code"], INVALID_PARAMS);
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
 
-    // Unknown sessionId returns INVALID_PARAMS.
     harness
         .send_rpc(
             7,
@@ -198,13 +107,165 @@ async fn session_rewind_restores_file_snapshots_persists_sqlite_and_rejects_erro
             Some(json!({ "sessionId": "missing-session", "turnIndex": 0 })),
         )
         .await?;
-    let missing_resp = harness.read().await?;
-    assert_eq!(missing_resp["id"], 7);
-    assert_eq!(missing_resp["error"]["code"], INVALID_PARAMS);
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
 
-    harness.send_rpc(8, "shutdown", None).await?;
-    assert_eq!(harness.read().await?["id"], 8);
+    harness
+        .send_rpc(
+            8,
+            "_session/rewind",
+            Some(json!({
+                "sessionId": session_id,
+                "turnIndex": 0,
+                "filesOnly": true,
+                "restoreFiles": false,
+            })),
+        )
+        .await?;
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+
+    harness.send_rpc(9, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 9);
     harness.finish().await
+}
+
+#[tokio::test]
+async fn session_rewind_modes_and_conflict_policy() -> Result<()> {
+    let dir = TempDir::new()?;
+    let target_file = dir.path().join("conflict.txt");
+    std::fs::write(&target_file, b"v1")?;
+
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        text_turn("reply 1"),
+        text_turn("reply 2"),
+    ]));
+    let cwd = dir.path().to_path_buf();
+    let config = AcpServerConfig::new(AttachmentsConfig::default().max_bytes)
+        .with_session_store(Arc::clone(&store));
+
+    let mut harness = TestHarness::spawn_with_config(config, move |req| {
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .build();
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    _ = send_prompt_and_read_reply(&mut harness, 2, &session_id, "first", &[]).await?;
+    _ = send_prompt_and_read_reply(&mut harness, 3, &session_id, "second", &[]).await?;
+
+    seed_file_snapshot(&store, &session_id, &target_file)?;
+    std::fs::write(&target_file, b"external-drift")?;
+
+    harness
+        .send_rpc(
+            4,
+            "_session/rewind",
+            Some(json!({
+                "sessionId": session_id,
+                "turnIndex": 1,
+                "filesOnly": true,
+            })),
+        )
+        .await?;
+    let (skip_update, skip_resp) = read_rewind_response(&mut harness, 4).await?;
+    assert_eq!(skip_update["filesOnly"], true);
+    assert_eq!(skip_update["messageCount"], 4);
+    assert_eq!(
+        skip_resp["result"]["restoredFiles"][0]["outcome"],
+        "skipped_conflict"
+    );
+    assert_eq!(std::fs::read(&target_file)?, b"external-drift");
+
+    harness
+        .send_rpc(
+            5,
+            "_session/rewind",
+            Some(json!({
+                "sessionId": session_id,
+                "turnIndex": 1,
+                "filesOnly": true,
+                "forceOverwrite": true,
+            })),
+        )
+        .await?;
+    let (force_update, force_resp) = read_rewind_response(&mut harness, 5).await?;
+    assert_eq!(force_update["filesOnly"], true);
+    assert_eq!(
+        force_resp["result"]["restoredFiles"][0]["outcome"],
+        "restored"
+    );
+    assert_eq!(std::fs::read(&target_file)?, b"v1");
+
+    std::fs::write(&target_file, b"keep-on-chat-only")?;
+    harness
+        .send_rpc(
+            6,
+            "_session/rewind",
+            Some(json!({
+                "sessionId": session_id,
+                "turnIndex": 1,
+                "restoreFiles": false,
+            })),
+        )
+        .await?;
+    let (chat_update, chat_resp) = read_rewind_response(&mut harness, 6).await?;
+    assert_eq!(chat_update["filesOnly"], false);
+    assert_eq!(chat_resp["result"]["messageCount"], 2);
+    assert_eq!(chat_resp["result"]["restoredFiles"], json!([]));
+    assert_eq!(std::fs::read(&target_file)?, b"keep-on-chat-only");
+
+    harness.send_rpc(7, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 7);
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn session_rewind_ephemeral_sessions() -> Result<()> {
+    let dir = TempDir::new()?;
+    let eph_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        text_turn("eph 1"),
+        text_turn("eph 2"),
+    ]));
+    let eph_cwd = dir.path().to_path_buf();
+    let mut eph = TestHarness::spawn_with_factory(move |req| {
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| eph_cwd.clone()))
+            .wire(Arc::clone(&eph_wire))
+            .build();
+        Ok(AcpSession::new(agent))
+    });
+    let eph_id = eph.new_session(1).await?;
+    _ = send_prompt_and_read_reply(&mut eph, 2, &eph_id, "one", &[]).await?;
+    _ = send_prompt_and_read_reply(&mut eph, 3, &eph_id, "two", &[]).await?;
+
+    eph.send_rpc(
+        4,
+        "_session/rewind",
+        Some(json!({ "sessionId": eph_id, "turnIndex": 0, "filesOnly": true })),
+    )
+    .await?;
+    assert_eq!(eph.read().await?["error"]["code"], INVALID_PARAMS);
+
+    eph.send_rpc(
+        5,
+        "_session/rewind",
+        Some(json!({ "sessionId": eph_id, "turnIndex": 5 })),
+    )
+    .await?;
+    assert_eq!(eph.read().await?["error"]["code"], INVALID_PARAMS);
+
+    eph.send_rpc(
+        6,
+        "_session/rewind",
+        Some(json!({ "sessionId": eph_id, "turnIndex": 1 })),
+    )
+    .await?;
+    let (_, eph_resp) = read_rewind_response(&mut eph, 6).await?;
+    assert_eq!(eph_resp["result"]["messageCount"], 2);
+
+    eph.send_rpc(7, "shutdown", None).await?;
+    assert_eq!(eph.read().await?["id"], 7);
+    eph.finish().await
 }
 
 #[tokio::test]
@@ -251,7 +312,6 @@ async fn session_compact_streams_compaction_updates_and_handles_nothing_to_compa
 
     let session_id = harness.new_session(2).await?;
 
-    // Empty session resolves with compacted = false (nothing_to_compact).
     harness
         .send_rpc(
             3,
@@ -264,7 +324,6 @@ async fn session_compact_streams_compaction_updates_and_handles_nothing_to_compa
     assert_eq!(empty_resp["result"]["compacted"], false);
     assert_eq!(empty_resp["result"]["reason"], "nothing_to_compact");
 
-    // Populate two turns, then compact with focus.
     _ = send_prompt_and_read_reply(&mut harness, 4, &session_id, "first turn", &[]).await?;
     _ = send_prompt_and_read_reply(&mut harness, 5, &session_id, "second turn", &[]).await?;
 
@@ -284,13 +343,10 @@ async fn session_compact_streams_compaction_updates_and_handles_nothing_to_compa
             .is_some_and(|n| n > 0)
     );
 
-    // Unknown sessionId returns INVALID_PARAMS.
     harness
         .send_rpc(7, "_session/compact", Some(json!({ "sessionId": "nope" })))
         .await?;
-    let unknown = harness.read().await?;
-    assert_eq!(unknown["id"], 7);
-    assert_eq!(unknown["error"]["code"], INVALID_PARAMS);
+    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
 
     harness.send_rpc(8, "shutdown", None).await?;
     assert_eq!(harness.read().await?["id"], 8);
@@ -360,43 +416,110 @@ async fn session_btw_streams_tagged_updates_without_persisting_to_sqlite() -> Re
     assert_eq!(btw_resp["result"]["ok"], true);
     assert_eq!(btw_resp["result"]["btwId"], "btw-42");
     assert_eq!(btw_resp["result"]["stopReason"], "end_turn");
+    assert_eq!(
+        lock_unpoisoned(&store)
+            .load_hydrated_active_messages(&session_id)?
+            .len(),
+        before_count
+    );
 
-    // Verify SQLite was NOT modified by `_session/btw`.
-    let after_count = lock_unpoisoned(&store)
-        .load_hydrated_active_messages(&session_id)?
-        .len();
-    assert_eq!(after_count, before_count);
-
-    // Validation errors: empty prompt, empty btwId, unknown sessionId.
-    harness
-        .send_rpc(
+    for (id, params) in [
+        (
             5,
-            "_session/btw",
-            Some(json!({ "sessionId": session_id, "prompt": "   ", "btwId": "btw-1" })),
-        )
-        .await?;
-    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
-
-    harness
-        .send_rpc(
+            json!({ "sessionId": session_id, "prompt": "   ", "btwId": "btw-1" }),
+        ),
+        (
             6,
-            "_session/btw",
-            Some(json!({ "sessionId": session_id, "prompt": "hi", "btwId": "" })),
-        )
-        .await?;
-    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
-
-    harness
-        .send_rpc(
+            json!({ "sessionId": session_id, "prompt": "hi", "btwId": "" }),
+        ),
+        (
             7,
-            "_session/btw",
-            Some(json!({ "sessionId": "missing", "prompt": "hi", "btwId": "btw-1" })),
-        )
-        .await?;
-    assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+            json!({ "sessionId": "missing", "prompt": "hi", "btwId": "btw-1" }),
+        ),
+    ] {
+        harness.send_rpc(id, "_session/btw", Some(params)).await?;
+        assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
+    }
 
     harness.send_rpc(8, "shutdown", None).await?;
     assert_eq!(harness.read().await?["id"], 8);
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn concurrent_btw_during_active_turn_cancels_independently_of_main_turn() -> Result<()> {
+    let dir = TempDir::new()?;
+    let tool_started = Arc::new(Notify::new());
+    let tool_release = Arc::new(Notify::new());
+    let btw_started = Arc::new(Notify::new());
+    let tool: Arc<dyn Tool> = Arc::new(GatedTool {
+        started: Arc::clone(&tool_started),
+        release: Arc::clone(&tool_release),
+    });
+    let wire: Arc<dyn Wire> = Arc::new(HangingSecondTurnWire {
+        calls: AtomicUsize::new(0),
+        btw_started: Arc::clone(&btw_started),
+    });
+    let cwd = dir.path().to_path_buf();
+
+    let mut harness = TestHarness::spawn_with_factory(move |req| {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::clone(&tool));
+        let agent = AgentTestBuilder::new(req.cwd.unwrap_or_else(|| cwd.clone()))
+            .wire(Arc::clone(&wire))
+            .tools(tools)
+            .build();
+        Ok(AcpSession::new(agent))
+    });
+
+    let session_id = harness.new_session(1).await?;
+    harness
+        .send_prompt(2, &session_id, json!("start main"))
+        .await?;
+    tool_started.notified().await;
+
+    harness
+        .send_rpc(
+            3,
+            "_session/btw",
+            Some(json!({
+                "sessionId": session_id,
+                "prompt": "concurrent side question",
+                "btwId": "btw-cancel-1",
+            })),
+        )
+        .await?;
+    btw_started.notified().await;
+
+    harness
+        .send_rpc(4, "$/cancel_request", Some(json!({ "requestId": 3 })))
+        .await?;
+
+    let mut saw_cancel_ack = false;
+    let mut saw_btw_cancelled = false;
+    while !(saw_cancel_ack && saw_btw_cancelled) {
+        let frame = harness.read().await?;
+        if frame["id"] == 4 {
+            saw_cancel_ack = true;
+        } else if frame["id"] == 3 {
+            assert_eq!(frame["result"]["ok"], false);
+            assert_eq!(frame["result"]["btwId"], "btw-cancel-1");
+            assert_eq!(frame["result"]["stopReason"], "cancelled");
+            saw_btw_cancelled = true;
+        }
+    }
+
+    tool_release.notify_one();
+    loop {
+        let frame = harness.read().await?;
+        if frame["id"] == 2 {
+            assert_eq!(frame["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+
+    harness.send_rpc(5, "shutdown", None).await?;
+    assert_eq!(harness.read().await?["id"], 5);
     harness.finish().await
 }
 
@@ -427,7 +550,6 @@ async fn session_detach_task_signals_active_turn_and_handles_idle_and_missing() 
 
     let session_id = harness.new_session(1).await?;
 
-    // Idle session returns detached = false.
     harness
         .send_rpc(
             2,
@@ -439,7 +561,6 @@ async fn session_detach_task_signals_active_turn_and_handles_idle_and_missing() 
     assert_eq!(idle_resp["id"], 2);
     assert_eq!(idle_resp["result"]["detached"], false);
 
-    // Unknown session returns INVALID_PARAMS.
     harness
         .send_rpc(
             3,
@@ -449,13 +570,11 @@ async fn session_detach_task_signals_active_turn_and_handles_idle_and_missing() 
         .await?;
     assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
 
-    // Start a prompt that runs `slow_bg`, then send `_session/detach_task` while active.
     harness
         .send_prompt(4, &session_id, json!("run slow_bg"))
         .await?;
     started.notified().await;
 
-    // Also verify rewind is rejected while a turn is active.
     harness
         .send_rpc(
             5,
@@ -463,7 +582,6 @@ async fn session_detach_task_signals_active_turn_and_handles_idle_and_missing() 
             Some(json!({ "sessionId": session_id, "turnIndex": 0 })),
         )
         .await?;
-
     harness
         .send_rpc(
             6,
@@ -531,7 +649,6 @@ async fn session_context_metadata_and_read_only_fork_enforce_contracts() -> Resu
 
     let session_id = harness.new_session(1).await?;
 
-    // `_session/context_metadata` returns serialized AgentContextMetadata.
     harness
         .send_rpc(
             2,
@@ -554,7 +671,6 @@ async fn session_context_metadata_and_read_only_fork_enforce_contracts() -> Resu
             .is_some_and(|n| n > 0)
     );
 
-    // Unknown sessionId returns INVALID_PARAMS.
     harness
         .send_rpc(
             3,
@@ -564,7 +680,6 @@ async fn session_context_metadata_and_read_only_fork_enforce_contracts() -> Resu
         .await?;
     assert_eq!(harness.read().await?["error"]["code"], INVALID_PARAMS);
 
-    // Run one turn on source session, then fork with `readOnly: true`.
     _ = send_prompt_and_read_reply(&mut harness, 4, &session_id, "hello", &[]).await?;
 
     harness
@@ -582,7 +697,6 @@ async fn session_context_metadata_and_read_only_fork_enforce_contracts() -> Resu
         .to_owned();
     _ = harness.expect_available_commands_update(&forked_id).await?;
 
-    // Context metadata on the read-only fork reports only the 1 read-only tool.
     harness
         .send_rpc(
             6,
@@ -594,7 +708,6 @@ async fn session_context_metadata_and_read_only_fork_enforce_contracts() -> Resu
     assert_eq!(forked_meta["id"], 6);
     assert_eq!(forked_meta["result"]["toolCount"], 1);
 
-    // Sending a prompt on the read-only fork exposes only `read` (not `write`) to the wire.
     _ = send_prompt_and_read_reply(&mut harness, 7, &forked_id, "inspect", &[]).await?;
     let recorded = wire.recorded_requests();
     assert_eq!(recorded.len(), 2);
@@ -604,4 +717,161 @@ async fn session_context_metadata_and_read_only_fork_enforce_contracts() -> Resu
     harness.send_rpc(8, "shutdown", None).await?;
     assert_eq!(harness.read().await?["id"], 8);
     harness.finish().await
+}
+
+fn seed_file_snapshot(
+    store: &Mutex<SessionStore>,
+    session_id: &str,
+    target_file: &Path,
+) -> Result<()> {
+    let staged_file = tempfile::Builder::new().prefix("ox-snap-").tempfile()?;
+    std::fs::write(staged_file.path(), b"v1")?;
+    std::fs::write(target_file, b"")?;
+    let snap = FileChangeSnapshot {
+        path: target_file.to_path_buf(),
+        existed: true,
+        staged_pre_path: Some(staged_file.path().to_path_buf()),
+        pre_size_bytes: Some(2),
+        pre_mode: None,
+        oversized: false,
+        post_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_owned(),
+    };
+    let guard = lock_unpoisoned(store);
+    assert_eq!(
+        guard.record_file_snapshots(session_id, "call-edit-1", &[snap])?,
+        1
+    );
+    assert_eq!(guard.load_hydrated_active_messages(session_id)?.len(), 4);
+    Ok(())
+}
+
+async fn read_rewind_response(
+    harness: &mut TestHarness,
+    request_id: u64,
+) -> Result<(Value, Value)> {
+    let mut rewound_update = None;
+    let resp = loop {
+        let frame = harness.read().await?;
+        if frame.get("method").and_then(Value::as_str) == Some("session/update")
+            && frame["params"]["update"]["sessionUpdate"] == "session_rewound"
+        {
+            rewound_update = Some(frame["params"]["update"].clone());
+            continue;
+        }
+        if frame["id"] == request_id {
+            break frame;
+        }
+    };
+    Ok((rewound_update.expect("session_rewound update"), resp))
+}
+
+async fn read_compact_statuses(
+    harness: &mut TestHarness,
+    request_id: u64,
+) -> Result<(Vec<String>, Value)> {
+    let mut statuses = Vec::new();
+    let resp = loop {
+        let frame = harness.read().await?;
+        if frame.get("method").and_then(Value::as_str) == Some("session/update")
+            && frame["params"]["update"]["sessionUpdate"] == "compaction_update"
+        {
+            if let Some(status) = frame["params"]["update"]["status"].as_str() {
+                statuses.push(status.to_owned());
+            }
+            continue;
+        }
+        if frame["id"] == request_id {
+            break frame;
+        }
+    };
+    Ok((statuses, resp))
+}
+
+struct GatedTool {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[async_trait]
+impl Tool for GatedTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "gated_ro".to_owned(),
+            description: "gated read-only tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        self.started.notify_one();
+        self.release.notified().await;
+        Ok(ToolOutput::ok("gated done"))
+    }
+}
+
+struct HangingSecondTurnWire {
+    calls: AtomicUsize,
+    btw_started: Arc<Notify>,
+}
+
+#[async_trait]
+impl Wire for HangingSecondTurnWire {
+    async fn stream(&self, _request: Request) -> Result<EventStream, ClientError> {
+        match self.calls.fetch_add(1, Ordering::SeqCst) {
+            0 => Ok(Box::pin(stream::iter(vec![
+                Ok(ResponseEvent::ToolCall {
+                    id: "call_gate".to_owned(),
+                    name: "gated_ro".to_owned(),
+                    arguments: json!({}),
+                    thought_signature: None,
+                }),
+                Ok(ResponseEvent::Done(StopReason::ToolUse)),
+            ]))),
+            1 => {
+                self.btw_started.notify_one();
+                Ok(Box::pin(stream::pending()))
+            }
+            _ => Ok(Box::pin(stream::iter(vec![
+                Ok(ResponseEvent::TextDelta("main finished".to_owned())),
+                Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            ]))),
+        }
+    }
+}
+
+struct DetachableTestTool {
+    started: Arc<Notify>,
+    detached: Arc<Notify>,
+}
+
+#[async_trait]
+impl Tool for DetachableTestTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "slow_bg".to_owned(),
+            description: "backgroundable test tool".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: true,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    fn supports_background(&self) -> bool {
+        true
+    }
+
+    async fn execute(&self, ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        self.started.notify_one();
+        ctx.detach.cancelled().await;
+        self.detached.notify_one();
+        Ok(ToolOutput::ok("promoted to background"))
+    }
 }

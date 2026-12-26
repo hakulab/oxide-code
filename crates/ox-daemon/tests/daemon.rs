@@ -831,6 +831,147 @@ async fn list_sessions_filters_by_cwd_and_force_shutdown_aborts_blocked_turn() {
         .expect("server ok");
 }
 
+#[tokio::test]
+async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
+    let dir = TempDir::new()?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([
+        text_turn("turn 1"),
+        text_turn("turn 2"),
+        text_turn("btw reply"),
+    ]));
+    let (socket_path, shutdown, _, _, server_join) = spawn_test_daemon(
+        &dir,
+        Some(Arc::clone(&store)),
+        DetachedPermissionPolicy::Deny,
+        false,
+        None,
+        move |req, workdir| {
+            let mut cfg = AgentConfig::new(TEST_MODEL);
+            cfg.system = Some("Daemon test prompt.".to_owned());
+            cfg.context_window = Some(100_000);
+            cfg.compaction = CompactionConfig {
+                enabled: true,
+                auto_compact_pct: 75,
+                keep_recent_tokens: 1,
+                ..CompactionConfig::default()
+            };
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(StubTool::new("read").read_only()));
+            tools.register(Arc::new(StubTool::new("write")));
+            let agent = AgentTestBuilder::new(req.cwd.unwrap_or(workdir))
+                .wire(Arc::clone(&wire))
+                .config(cfg)
+                .tools(tools)
+                .build();
+            Ok(AcpSession::new(agent))
+        },
+    );
+
+    let mut client =
+        ox_daemon::wait_for_daemon_connect(&socket_path, Duration::from_secs(5)).await?;
+    _ = client.initialize(None).await?;
+
+    let created = client.call("session/new", json!({})).await?;
+    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
+    wait_for_available_commands_update(&mut client, &session_id).await;
+
+    let meta = client.session_context_metadata(&session_id).await?;
+    assert_eq!(meta.tool_count, 2);
+    assert_eq!(meta.auto_compact_threshold_pct, Some(75));
+
+    _ = client
+        .call(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": "hello 1" }),
+        )
+        .await?;
+    _ = client
+        .call(
+            "session/prompt",
+            json!({ "sessionId": session_id, "prompt": "hello 2" }),
+        )
+        .await?;
+
+    let btw = client
+        .session_btw(&session_id, "side check", "btw-daemon-1")
+        .await?;
+    assert!(btw.ok);
+    assert_eq!(btw.btw_id, "btw-daemon-1");
+    let mut saw_btw_tag = false;
+    while let Ok(Ok(Some(frame))) =
+        tokio::time::timeout(Duration::from_millis(50), client.next_frame()).await
+    {
+        if let DaemonFrame::Notification(n) = frame
+            && n.method == "session/update"
+            && let Some(params) = n.params
+            && params["_meta"]["btwId"] == "btw-daemon-1"
+        {
+            assert!(params["_meta"]["seq"].as_u64().is_some());
+            saw_btw_tag = true;
+        }
+    }
+    assert!(saw_btw_tag);
+
+    let rewound = client
+        .session_rewind(SessionRewindParams::new(&session_id, 1))
+        .await?;
+    assert_eq!(rewound.turn_index, 1);
+    assert_eq!(rewound.message_count, 2);
+
+    let compact = client.session_compact(&session_id, None).await?;
+    assert!(!compact.compacted);
+    assert_eq!(compact.reason.as_deref(), Some("nothing_to_compact"));
+
+    let detach = client.session_detach_task(&session_id).await?;
+    assert!(!detach.detached);
+    client.notify_session_detach_task(&session_id).await?;
+
+    let forked = client
+        .session_fork(SessionForkParams::new(&session_id).with_read_only(true))
+        .await?;
+    let forked_meta = client.session_context_metadata(&forked.session_id).await?;
+    assert_eq!(forked_meta.tool_count, 1);
+
+    assert!(client.session_context_metadata("missing").await.is_err());
+
+    assert_observer_session_extension_access(&socket_path, &session_id).await?;
+
+    client.close_connection().await?;
+    shutdown.cancel();
+    server_join.await??;
+    Ok(())
+}
+
+async fn assert_observer_session_extension_access(
+    socket_path: &std::path::Path,
+    session_id: &str,
+) -> Result<()> {
+    let mut observer =
+        ox_daemon::wait_for_daemon_connect(socket_path, Duration::from_secs(5)).await?;
+    _ = observer.initialize(None).await?;
+    _ = observer
+        .attach(session_id, DaemonAttachMode::Observer, None)
+        .await?;
+    let obs_meta = observer.session_context_metadata(session_id).await?;
+    assert_eq!(obs_meta.tool_count, 2);
+    assert!(
+        observer
+            .session_rewind(SessionRewindParams::new(session_id, 0))
+            .await
+            .is_err()
+    );
+    assert!(observer.session_compact(session_id, None).await.is_err());
+    assert!(
+        observer
+            .session_btw(session_id, "blocked", "btw-obs")
+            .await
+            .is_err()
+    );
+    assert!(observer.session_detach_task(session_id).await.is_err());
+    observer.close_connection().await
+}
+
 async fn assert_monotonic_turn_completion(client: &mut DaemonClient, expected_text: &str) {
     let mut sequences = Vec::new();
     let mut saw_final_text = false;
@@ -940,120 +1081,4 @@ async fn wait_for_available_commands_update(client: &mut DaemonClient, session_i
             return;
         }
     }
-}
-
-#[tokio::test]
-async fn daemon_client_session_extension_helpers_roundtrip() -> Result<()> {
-    let dir = TempDir::new()?;
-    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
-    let wire: Arc<dyn ox_core::client::Wire> = Arc::new(ScriptedWire::from_turns([
-        text_turn("turn 1"),
-        text_turn("turn 2"),
-        text_turn("btw reply"),
-    ]));
-    let (socket_path, shutdown, _, _, server_join) = spawn_test_daemon(
-        &dir,
-        Some(Arc::clone(&store)),
-        DetachedPermissionPolicy::Deny,
-        false,
-        None,
-        move |req, workdir| {
-            let mut cfg = AgentConfig::new(TEST_MODEL);
-            cfg.system = Some("Daemon test prompt.".to_owned());
-            cfg.context_window = Some(100_000);
-            cfg.compaction = CompactionConfig {
-                enabled: true,
-                auto_compact_pct: 75,
-                keep_recent_tokens: 1,
-                ..CompactionConfig::default()
-            };
-            let mut tools = ToolRegistry::new();
-            tools.register(Arc::new(StubTool::new("read").read_only()));
-            tools.register(Arc::new(StubTool::new("write")));
-            let agent = AgentTestBuilder::new(req.cwd.unwrap_or(workdir))
-                .wire(Arc::clone(&wire))
-                .config(cfg)
-                .tools(tools)
-                .build();
-            Ok(AcpSession::new(agent))
-        },
-    );
-
-    let mut client =
-        ox_daemon::wait_for_daemon_connect(&socket_path, Duration::from_secs(5)).await?;
-    _ = client.initialize(None).await?;
-
-    let created = client.call("session/new", json!({})).await?;
-    let session_id = created["sessionId"].as_str().expect("sessionId").to_owned();
-    wait_for_available_commands_update(&mut client, &session_id).await;
-
-    let meta = client.session_context_metadata(&session_id).await?;
-    assert_eq!(meta.tool_count, 2);
-    assert_eq!(meta.auto_compact_threshold_pct, Some(75));
-
-    _ = client
-        .call(
-            "session/prompt",
-            json!({ "sessionId": session_id, "prompt": "hello 1" }),
-        )
-        .await?;
-    _ = client
-        .call(
-            "session/prompt",
-            json!({ "sessionId": session_id, "prompt": "hello 2" }),
-        )
-        .await?;
-
-    // `_session/btw` streams tagged updates without persisting to SQLite.
-    let btw = client
-        .session_btw(&session_id, "side check", "btw-daemon-1")
-        .await?;
-    assert!(btw.ok);
-    assert_eq!(btw.btw_id, "btw-daemon-1");
-    let mut saw_btw_tag = false;
-    while let Ok(Ok(Some(frame))) =
-        tokio::time::timeout(Duration::from_millis(50), client.next_frame()).await
-    {
-        if let DaemonFrame::Notification(n) = frame
-            && n.method == "session/update"
-            && let Some(params) = n.params
-            && params["_meta"]["btwId"] == "btw-daemon-1"
-        {
-            assert!(params["_meta"]["seq"].as_u64().is_some());
-            saw_btw_tag = true;
-        }
-    }
-    assert!(saw_btw_tag);
-
-    // `_session/rewind` rewinds before turn 1 and persists to SQLite.
-    let rewound = client
-        .session_rewind(SessionRewindParams::new(&session_id, 1))
-        .await?;
-    assert_eq!(rewound.turn_index, 1);
-    assert_eq!(rewound.message_count, 2);
-
-    // `_session/compact` on a single-turn session returns nothing_to_compact.
-    let compact = client.session_compact(&session_id, None).await?;
-    assert!(!compact.compacted);
-    assert_eq!(compact.reason.as_deref(), Some("nothing_to_compact"));
-
-    // `_session/detach_task` (request + notification) succeeds on idle session.
-    let detach = client.session_detach_task(&session_id).await?;
-    assert!(!detach.detached);
-    client.notify_session_detach_task(&session_id).await?;
-
-    // `session/fork` with `read_only: true` restricts tool count to 1.
-    let forked = client
-        .session_fork(SessionForkParams::new(&session_id).with_read_only(true))
-        .await?;
-    let forked_meta = client.session_context_metadata(&forked.session_id).await?;
-    assert_eq!(forked_meta.tool_count, 1);
-
-    // Unknown session returns an RPC error.
-    assert!(client.session_context_metadata("missing").await.is_err());
-
-    client.close_connection().await?;
-    shutdown.cancel();
-    server_join.await??;
-    Ok(())
 }

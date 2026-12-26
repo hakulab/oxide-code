@@ -25,14 +25,17 @@ use ox_core::session::{
 use ox_core::skills::format_skill_prompt;
 use ox_core::subagent::{AgentSpawner, SpawnSpec};
 use ox_jsonrpc::RpcError;
+use ox_protocol::session::{
+    RestoredFileEntry, SessionBtwResult, SessionCompactResult, SessionRewindResult,
+};
 use ox_sys::sync::lock_unpoisoned;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::wire::{PermissionSendStatus, UpdateSink, publish_text_chunk, send_result_with_writer};
 use super::{
-    QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl, map_stop_reason,
-    recv_team_event,
+    CompactReplyMode, QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl,
+    map_stop_reason, recv_team_event,
 };
 use crate::commands::{
     build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
@@ -169,7 +172,7 @@ impl SessionWorker {
                         id: queued.id,
                         reply_to: queued.reply_to,
                         focus,
-                        reply_as_prompt: true,
+                        mode: CompactReplyMode::Prompt,
                     });
                     None
                 }
@@ -214,7 +217,14 @@ impl SessionWorker {
                 == WriteStatus::Closed;
         };
         let result = match self
-            .await_idle_command_future(client_id, id.as_ref(), &reply_to, None, runner.run())
+            .await_idle_command_future(
+                client_id,
+                id.as_ref(),
+                &reply_to,
+                None,
+                json!({ "stopReason": "cancelled" }),
+                runner.run(),
+            )
             .await
         {
             IdleFutureOutcome::Completed(result) => result,
@@ -273,6 +283,7 @@ impl SessionWorker {
         request_id: Option<&Value>,
         reply_to: &OutboundWriter,
         cancel: Option<&CancellationToken>,
+        cancelled_result: Value,
         future: F,
     ) -> IdleFutureOutcome<T>
     where
@@ -347,10 +358,7 @@ impl SessionWorker {
             return IdleFutureOutcome::Interrupted { should_exit: true };
         }
         if let Some(id) = request_id.cloned()
-            && self
-                .send_result_to(reply_to, id, json!({ "stopReason": "cancelled" }))
-                .await
-                == WriteStatus::Closed
+            && self.send_result_to(reply_to, id, cancelled_result).await == WriteStatus::Closed
         {
             return IdleFutureOutcome::Interrupted { should_exit: true };
         }
@@ -491,6 +499,7 @@ impl SessionWorker {
                 queued.id.as_ref(),
                 &queued.reply_to,
                 None,
+                json!({ "stopReason": "cancelled" }),
                 client.invoke_command(command_name, args, &ctx, trusted),
             )
             .await
@@ -685,9 +694,10 @@ impl SessionWorker {
         id: Option<Value>,
         reply_to: OutboundWriter,
         focus: Option<String>,
-        reply_as_prompt: bool,
+        mode: CompactReplyMode,
     ) -> bool {
-        if !reply_as_prompt && self.write_compacting(1, 1).await == WriteStatus::Closed {
+        if mode == CompactReplyMode::Rpc && self.write_compacting(1, 1).await == WriteStatus::Closed
+        {
             return true;
         }
         let cancel = CancellationToken::new();
@@ -703,13 +713,13 @@ impl SessionWorker {
                 id.as_ref(),
                 &reply_to,
                 Some(&cancel),
+                mode.cancelled_result(),
                 compact_fut,
             )
             .await
         {
             IdleFutureOutcome::Completed(outcome) => {
-                self.finish_compact(id, &reply_to, outcome, reply_as_prompt)
-                    .await
+                self.finish_compact(id, &reply_to, outcome, mode).await
             }
             IdleFutureOutcome::Interrupted { should_exit } => should_exit,
         }
@@ -720,15 +730,12 @@ impl SessionWorker {
         id: Option<Value>,
         reply_to: &OutboundWriter,
         outcome: Option<Result<PreparedCompaction, CompactionError>>,
-        reply_as_prompt: bool,
+        mode: CompactReplyMode,
     ) -> bool {
         let Some(prepared) = outcome else {
-            let result = if reply_as_prompt {
-                json!({ "stopReason": "cancelled" })
-            } else {
-                json!({ "compacted": false, "reason": "cancelled" })
-            };
-            return self.send_optional_result(reply_to, id, result).await;
+            return self
+                .send_optional_result(reply_to, id, mode.cancelled_result())
+                .await;
         };
 
         let result = prepared.and_then(|prepared| {
@@ -751,53 +758,52 @@ impl SessionWorker {
                 {
                     return true;
                 }
-                if reply_as_prompt {
-                    let msg = format!(
-                        "Compacted conversation: {before} -> {after} messages ({summary_chars} chars summary)."
-                    );
-                    self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
-                } else {
-                    self.send_optional_result(
-                        reply_to,
-                        id,
-                        json!({
-                            "compacted": true,
-                            "beforeMessages": before,
-                            "afterMessages": after,
-                            "summaryChars": summary_chars,
-                        }),
-                    )
-                    .await
+                match mode {
+                    CompactReplyMode::Prompt => {
+                        let msg = format!(
+                            "Compacted conversation: {before} -> {after} messages ({summary_chars} chars summary)."
+                        );
+                        self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
+                    }
+                    CompactReplyMode::Rpc => {
+                        let payload = serde_json::to_value(SessionCompactResult {
+                            compacted: true,
+                            before_messages: Some(before),
+                            after_messages: Some(after),
+                            summary_chars: Some(summary_chars),
+                            reason: None,
+                        })
+                        .expect("serialize compact result");
+                        self.send_optional_result(reply_to, id, payload).await
+                    }
                 }
             }
 
-            Err(CompactionError::NothingToCompact) => {
-                if reply_as_prompt {
+            Err(CompactionError::NothingToCompact) => match mode {
+                CompactReplyMode::Prompt => {
                     let keep_recent_tokens =
                         self.session.agent().config().compaction.keep_recent_tokens;
                     let msg = format_nothing_to_compact(keep_recent_tokens);
                     self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
-                } else {
-                    self.send_optional_result(
-                        reply_to,
-                        id,
-                        json!({
-                            "compacted": false,
-                            "reason": "nothing_to_compact",
-                        }),
-                    )
-                    .await
                 }
-            }
+                CompactReplyMode::Rpc => {
+                    let payload = serde_json::to_value(SessionCompactResult {
+                        compacted: false,
+                        before_messages: None,
+                        after_messages: None,
+                        summary_chars: None,
+                        reason: Some("nothing_to_compact".to_owned()),
+                    })
+                    .expect("serialize compact result");
+                    self.send_optional_result(reply_to, id, payload).await
+                }
+            },
 
-            Err(err) => {
-                self.handle_compact_error(id, reply_to, &err, reply_as_prompt)
-                    .await
-            }
+            Err(err) => self.handle_compact_error(id, reply_to, &err, mode).await,
         }
     }
 
-    async fn send_optional_result(
+    pub(super) async fn send_optional_result(
         &mut self,
         reply_to: &OutboundWriter,
         id: Option<Value>,
@@ -814,9 +820,9 @@ impl SessionWorker {
         id: Option<Value>,
         reply_to: &OutboundWriter,
         err: &CompactionError,
-        reply_as_prompt: bool,
+        mode: CompactReplyMode,
     ) -> bool {
-        if reply_as_prompt {
+        if mode == CompactReplyMode::Prompt {
             let msg = format!("Compaction failed: {err}");
             return self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed;
         }
@@ -842,6 +848,18 @@ impl SessionWorker {
         files_only: bool,
         force_overwrite: bool,
     ) -> WriteStatus {
+        if files_only && self.session_store.is_none() {
+            return self
+                .send_error_to(
+                    reply_to,
+                    id,
+                    RpcError::invalid_params(
+                        "filesOnly rewind requires a persistent session store",
+                    ),
+                )
+                .await;
+        }
+
         let policy = if force_overwrite {
             ConflictPolicy::OverwriteConflicting
         } else {
@@ -873,6 +891,7 @@ impl SessionWorker {
             "turnIndex": turn_index,
             "messageCount": self.messages.len(),
             "restoredFiles": restored_entries,
+            "filesOnly": files_only,
         });
         if self.send_session_update(update).await == WriteStatus::Closed {
             return WriteStatus::Closed;
@@ -880,19 +899,20 @@ impl SessionWorker {
 
         match id {
             Some(id) => {
-                let messages = serde_json::to_value(&self.messages).unwrap_or(Value::Array(vec![]));
-                self.send_result_to(
-                    reply_to,
-                    id,
-                    json!({
-                        "turnIndex": turn_index,
-                        "messageCount": self.messages.len(),
-                        "messages": messages,
-                        "restoredFiles": restored_entries,
-                        "bashCommands": restore_report.bash_commands,
-                    }),
-                )
-                .await
+                let messages = self
+                    .messages
+                    .iter()
+                    .filter_map(|msg| serde_json::to_value(msg).ok())
+                    .collect();
+                let payload = serde_json::to_value(SessionRewindResult {
+                    turn_index,
+                    message_count: self.messages.len(),
+                    messages,
+                    restored_files: restored_entries,
+                    bash_commands: restore_report.bash_commands,
+                })
+                .expect("serialize rewind result");
+                self.send_result_to(reply_to, id, payload).await
             }
             None => self.write_status(),
         }
@@ -1037,11 +1057,6 @@ impl SessionWorker {
         }
         self.session
             .notify_plugin_manifest_refresh(plugin_name, refreshed_prompt_sections);
-        if self.read_only {
-            let filtered = Arc::new(self.session.agent().tools().filtered_read_only());
-            self.session.agent_mut().set_tools(filtered);
-            self.session.agent_mut().refresh_system_prompt();
-        }
         if self.sync_classifier_and_broadcast_mode_updates().await == WriteStatus::Closed {
             return WriteStatus::Closed;
         }
@@ -1254,10 +1269,36 @@ async fn finish_command_reply_with_bus(
     }
 }
 
-fn btw_meta(btw_id: &str) -> Map<String, Value> {
-    let mut meta = Map::with_capacity(1);
-    meta.insert("btwId".to_owned(), json!(btw_id));
-    meta
+fn encode_file_restore_entries(report: &FileRestoreReport) -> Vec<RestoredFileEntry> {
+    report
+        .entries
+        .iter()
+        .map(|entry| {
+            let (outcome, detail) = match &entry.outcome {
+                FileRestoreOutcome::Restored => ("restored", None),
+                FileRestoreOutcome::Deleted => ("deleted", None),
+                FileRestoreOutcome::SkippedConflict(conflict) => {
+                    ("skipped_conflict", Some(format!("{conflict:?}")))
+                }
+                FileRestoreOutcome::SkippedOversized => ("skipped_oversized", None),
+                FileRestoreOutcome::Failed(err) => ("failed", Some(err.clone())),
+            };
+            RestoredFileEntry {
+                path: entry.path.display().to_string(),
+                outcome: outcome.to_owned(),
+                detail,
+            }
+        })
+        .collect()
+}
+
+fn map_rewind_session_error(err: SessionError) -> RpcError {
+    match err {
+        SessionError::NotFound { .. }
+        | SessionError::MessageNotFound { .. }
+        | SessionError::InvalidRewindTarget { .. } => RpcError::invalid_params(err.to_string()),
+        other => crate::internal_error(format!("failed to rewind session: {other}")),
+    }
 }
 
 async fn drive_btw_stream(
@@ -1269,37 +1310,25 @@ async fn drive_btw_stream(
     id: Option<Value>,
     btw_id: &str,
 ) {
+    let meta = btw_meta(btw_id);
     let mut turn_usage: Option<Usage> = None;
     loop {
         tokio::select! {
             biased;
 
             () = task_cancel.cancelled() => {
-                if let Some(id) = id {
-                    let result = json!({ "ok": false, "btwId": btw_id, "stopReason": "cancelled" });
-                    _ = send_result_with_writer(reply_to, session_id, id, result).await;
-                }
+                send_btw_result(reply_to, session_id, id, false, btw_id, "cancelled", None).await;
                 return;
             }
 
             event = stream.next() => match event {
                 Some(AgentEvent::TextDelta(text)) if !text.is_empty() => {
-                    let update = json!({
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": { "type": "text", "text": text },
-                    });
-                    _ = event_bus
-                        .publish_update_with_meta(session_id, update, Some(btw_meta(btw_id)))
+                    publish_btw_chunk(event_bus, session_id, "agent_message_chunk", &text, &meta)
                         .await;
                 }
 
                 Some(AgentEvent::ThinkingDelta(text)) if !text.is_empty() => {
-                    let update = json!({
-                        "sessionUpdate": "agent_thought_chunk",
-                        "content": { "type": "text", "text": text },
-                    });
-                    _ = event_bus
-                        .publish_update_with_meta(session_id, update, Some(btw_meta(btw_id)))
+                    publish_btw_chunk(event_bus, session_id, "agent_thought_chunk", &text, &meta)
                         .await;
                 }
 
@@ -1308,7 +1337,16 @@ async fn drive_btw_stream(
                 }
 
                 Some(AgentEvent::Done { reason, .. }) => {
-                    send_btw_completion(reply_to, session_id, id, btw_id, map_stop_reason(&reason), turn_usage).await;
+                    send_btw_result(
+                        reply_to,
+                        session_id,
+                        id,
+                        true,
+                        btw_id,
+                        map_stop_reason(&reason),
+                        turn_usage,
+                    )
+                    .await;
                     return;
                 }
 
@@ -1324,7 +1362,8 @@ async fn drive_btw_stream(
                 }
 
                 None => {
-                    send_btw_completion(reply_to, session_id, id, btw_id, "end_turn", turn_usage).await;
+                    send_btw_result(reply_to, session_id, id, true, btw_id, "end_turn", turn_usage)
+                        .await;
                     return;
                 }
 
@@ -1334,10 +1373,33 @@ async fn drive_btw_stream(
     }
 }
 
-async fn send_btw_completion(
+fn btw_meta(btw_id: &str) -> Map<String, Value> {
+    let mut meta = Map::with_capacity(1);
+    meta.insert("btwId".to_owned(), json!(btw_id));
+    meta
+}
+
+async fn publish_btw_chunk(
+    event_bus: &SessionEventBus,
+    session_id: &str,
+    session_update: &str,
+    text: &str,
+    meta: &Map<String, Value>,
+) {
+    let update = json!({
+        "sessionUpdate": session_update,
+        "content": { "type": "text", "text": text },
+    });
+    _ = event_bus
+        .publish_update_with_meta(session_id, update, Some(meta.clone()))
+        .await;
+}
+
+async fn send_btw_result(
     reply_to: &OutboundWriter,
     session_id: &str,
     id: Option<Value>,
+    ok: bool,
     btw_id: &str,
     stop_reason: &str,
     turn_usage: Option<Usage>,
@@ -1345,48 +1407,12 @@ async fn send_btw_completion(
     let Some(id) = id else {
         return;
     };
-    let mut result = json!({
-        "ok": true,
-        "btwId": btw_id,
-        "stopReason": stop_reason,
-    });
-    if let Some(usage) = turn_usage {
-        result["usage"] = build_prompt_response_usage(usage);
-    }
-    _ = send_result_with_writer(reply_to, session_id, id, result).await;
-}
-
-fn map_rewind_session_error(err: SessionError) -> RpcError {
-    match err {
-        SessionError::NotFound { .. }
-        | SessionError::MessageNotFound { .. }
-        | SessionError::InvalidRewindTarget { .. } => RpcError::invalid_params(err.to_string()),
-        other => crate::internal_error(format!("failed to rewind session: {other}")),
-    }
-}
-
-fn encode_file_restore_entries(report: &FileRestoreReport) -> Vec<Value> {
-    report
-        .entries
-        .iter()
-        .map(|entry| {
-            let (outcome, detail) = match &entry.outcome {
-                FileRestoreOutcome::Restored => ("restored", None),
-                FileRestoreOutcome::Deleted => ("deleted", None),
-                FileRestoreOutcome::SkippedConflict(conflict) => {
-                    ("skipped_conflict", Some(format!("{conflict:?}")))
-                }
-                FileRestoreOutcome::SkippedOversized => ("skipped_oversized", None),
-                FileRestoreOutcome::Failed(err) => ("failed", Some(err.clone())),
-            };
-            let mut obj = json!({
-                "path": entry.path.display().to_string(),
-                "outcome": outcome,
-            });
-            if let Some(detail) = detail {
-                obj["detail"] = json!(detail);
-            }
-            obj
-        })
-        .collect()
+    let payload = serde_json::to_value(SessionBtwResult {
+        ok,
+        btw_id: btw_id.to_owned(),
+        stop_reason: Some(stop_reason.to_owned()),
+        usage: turn_usage.map(build_prompt_response_usage),
+    })
+    .expect("serialize btw result");
+    _ = send_result_with_writer(reply_to, session_id, id, payload).await;
 }
