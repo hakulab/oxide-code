@@ -431,11 +431,16 @@ fn render_html_report_presorts_providers_and_projects() {
 
     let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
     assert!(
-        html.find(">large-provider</th>") < html.find(">small-provider</th>"),
+        html.find(">large-provider</th>")
+            .expect("large-provider row")
+            < html
+                .find(">small-provider</th>")
+                .expect("small-provider row"),
         "providers must be pre-sorted by total_tokens desc"
     );
     assert!(
-        html.find(">large-proj</th>") < html.find(">small-proj</th>"),
+        html.find(">large-proj</th>").expect("large-proj row")
+            < html.find(">small-proj</th>").expect("small-proj row"),
         "projects must be pre-sorted by total_tokens desc"
     );
 }
@@ -476,7 +481,8 @@ fn render_html_report_handles_subagent_profiles_and_footer_cache_hit() {
 
     let html = render_html_report(StatsRange::Month, &report, 1_750_000_000_000);
     assert!(
-        html.find(">explorer</th>") < html.find(">(default)</th>"),
+        html.find(">explorer</th>").expect("explorer row")
+            < html.find(">(default)</th>").expect("(default) row"),
         "subagent profiles must be pre-sorted by total_tokens desc with None labeled (default)"
     );
     let subagents_section = html
