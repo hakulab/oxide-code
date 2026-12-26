@@ -19,7 +19,7 @@ sidebar:
 6. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
 7. `<bundled_package>/skills` from auto-discovered bundled resource packages (see [Bundled Resource Packages])
 
-Official bundled resources live in the `packages/default/` native resource package and ship with `ox` packages. The bundled `/feedback` skill files bug reports and feature requests. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
+Official bundled resources live in the `packages/default/` native resource package and ship with `ox` packages. The bundled `/feedback` skill files bug reports and feature requests, and `/insights` analyzes local sessions incrementally to surface friction patterns and `AGENTS.md` suggestions. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 
 ## Skill File Format
 
