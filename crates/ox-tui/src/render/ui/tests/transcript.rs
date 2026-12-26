@@ -2023,15 +2023,27 @@ fn focus_view_collapses_completed_tools_expands_single_group_and_keeps_running_a
         collapsed.contains("command failed") && collapsed.contains("edit"),
         "failed and running tools must stay visible in Focus mode:\n{collapsed}"
     );
+    let collapsed_rows: Vec<&str> = collapsed.lines().map(str::trim_end).collect();
+    let row_of = |needle: &str| {
+        collapsed_rows
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("row `{needle}` missing:\n{collapsed}"))
+    };
+    let user_row = row_of("inspect repo");
+    let summary_row = row_of("▸ ✓ 6 tool calls");
+    let answer_row = row_of("Final answer");
+    assert_eq!(summary_row - user_row, 2, "collapsed:\n{collapsed}");
     assert!(
-        !collapsed.contains("\n\n\n"),
-        "collapsed members must not leave phantom blank lines:\n{collapsed}"
+        row_of("command failed") > summary_row
+            && row_of("edit") > row_of("command failed")
+            && answer_row > row_of("edit")
+            && !collapsed_rows[user_row..=answer_row]
+                .windows(2)
+                .any(|pair| pair[0].is_empty() && pair[1].is_empty()),
+        "collapsed members must not leave consecutive blank lines:\n{collapsed}"
     );
 
-    let summary_row = collapsed
-        .lines()
-        .position(|line| line.contains("▸ ✓ 6 tool calls"))
-        .expect("summary row present");
     let row = u16::try_from(summary_row).expect("row fits u16");
     click_at(&mut app, 2, row);
 

@@ -80,9 +80,22 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
     let bash_display = ToolDisplay::default()
         .with_summary("git status")
         .with_preview("exit 128")
+        .with_block(DisplayBlock::Code {
+            lang: Some("rs".into()),
+            title: None,
+            start_line: None,
+            content: "let x = 1;".into(),
+            truncated: false,
+            omitted_lines: None,
+        })
         .with_block(DisplayBlock::Text {
             title: None,
-            content: "fatal: not a git repo".into(),
+            content: indoc! {"
+
+                  fatal: not a git repo
+                help: initialize with git init"
+            }
+            .into(),
             is_error: true,
             truncated: false,
             omitted_lines: None,

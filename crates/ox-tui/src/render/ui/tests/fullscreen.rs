@@ -381,19 +381,20 @@ fn fullscreen_subagent_preview_snapshot() {
         event: ox_core::agent::AgentEvent::TextDelta("Found no race conditions.".into()),
     });
 
-    let strip_frame = render_to_string(&app, 80, 12);
+    let strip_frame = render_snapshot(&app, 80, 12);
 
     assert!(app.open_task_preview(0));
-    let preview_frame = render_to_string(&app, 80, 14);
+    let preview_frame = render_snapshot(&app, 80, 14);
 
     app.handle_key(key(KeyCode::Char('m')));
     type_text(&mut app, "Also check error paths");
-    let message_frame = render_to_string(&app, 80, 14);
+    let message_frame = render_snapshot(&app, 80, 14);
 
-    let combined = format!(
-        "=== strip with model ===\n{strip_frame}\n\n=== preview ===\n{preview_frame}\n\n=== inline message ===\n{message_frame}"
-    );
-    insta::assert_snapshot!(combined);
+    assert_snapshot!(render_snapshot_matrix([
+        ("strip_with_model", strip_frame),
+        ("preview", preview_frame),
+        ("inline_message", message_frame),
+    ]));
 }
 
 #[test]

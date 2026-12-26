@@ -185,6 +185,15 @@ async fn run_statusline_command_ignores_broken_pipe_and_reports_errors() {
             .await
             .is_err()
     );
+    assert!(
+        run_statusline_command(
+            &["__ox_nonexistent_statusline_binary__".into()],
+            &input,
+            Duration::from_secs(5),
+        )
+        .await
+        .is_err()
+    );
 }
 
 #[test]

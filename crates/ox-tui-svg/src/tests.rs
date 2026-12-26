@@ -22,11 +22,42 @@ fn renders_all_vector_glyphs_and_dim_modifier() {
 
     let svg = render(&buf, "glyphs");
 
-    assert!(svg.contains(r##"fill="#aabbcc" fill-opacity="0.6""##));
     for glyph in ["│", "─", "┌", "┐", "└", "┘", "├", "┤", "┬", "┴", "┼", "▎"]
     {
         assert!(!svg.contains(glyph), "glyph `{glyph}` should be vectorized");
     }
+    // Junction horizontal spans: `├┤` (cols 6..=7) and `┬┴┼` (cols 8..=10).
+    assert!(
+        svg.contains(
+            r##"<rect x="67.40" y="54.40" width="9.20" height="1.20" fill="#aabbcc" fill-opacity="0.6"/>"##
+        ),
+        "expected coalesced horizontal stem for `├┤`:\n{svg}"
+    );
+    assert!(
+        svg.contains(
+            r##"<rect x="80.00" y="54.40" width="24.00" height="1.20" fill="#aabbcc" fill-opacity="0.6"/>"##
+        ),
+        "expected coalesced horizontal bar for `┬┴┼`:\n{svg}"
+    );
+    // Junction vertical stems: `├` (col 6), `┬` (col 8), `┴` (col 9), `┼` (col 10).
+    for expected in [
+        r##"<rect x="67.40" y="46.00" width="1.20" height="18.00" fill="#aabbcc" fill-opacity="0.6"/>"##,
+        r##"<rect x="83.40" y="54.40" width="1.20" height="9.60" fill="#aabbcc" fill-opacity="0.6"/>"##,
+        r##"<rect x="91.40" y="46.00" width="1.20" height="9.60" fill="#aabbcc" fill-opacity="0.6"/>"##,
+        r##"<rect x="99.40" y="46.00" width="1.20" height="18.00" fill="#aabbcc" fill-opacity="0.6"/>"##,
+    ] {
+        assert!(
+            svg.contains(expected),
+            "missing junction stem {expected}:\n{svg}"
+        );
+    }
+    // LeftQuarterBlock (`▎`) at col 11, row 0: width = CELL_W * 0.25 = 2.00, height = CELL_H = 18.
+    assert!(
+        svg.contains(
+            r##"<rect x="104.00" y="46.00" width="2.00" height="18" fill="#aabbcc" fill-opacity="0.6"/>"##
+        ),
+        "expected LeftQuarterBlock geometry:\n{svg}"
+    );
 }
 
 #[test]
@@ -87,43 +118,46 @@ fn renders_crossed_out_and_combined_underlined_text_decoration() {
 
 #[test]
 fn resolves_named_ansi_and_indexed_colors() {
-    let colors = [
-        Color::Black,
-        Color::Red,
-        Color::Green,
-        Color::Yellow,
-        Color::Blue,
-        Color::Magenta,
-        Color::Cyan,
-        Color::Gray,
-        Color::DarkGray,
-        Color::LightRed,
-        Color::LightGreen,
-        Color::LightYellow,
-        Color::LightBlue,
-        Color::LightMagenta,
-        Color::LightCyan,
-        Color::White,
-        Color::Indexed(1),
-        Color::Indexed(16),
-        Color::Indexed(196),
-        Color::Indexed(232),
-        Color::Indexed(255),
+    let cases = [
+        (Color::Black, "#1c1c1c"),
+        (Color::Red, "#e06c75"),
+        (Color::Green, "#98c379"),
+        (Color::Yellow, "#e5c07b"),
+        (Color::Blue, "#61afef"),
+        (Color::Magenta, "#c678dd"),
+        (Color::Cyan, "#56b6c2"),
+        (Color::Gray, "#abb2bf"),
+        (Color::DarkGray, "#5c6370"),
+        (Color::LightRed, "#f48771"),
+        (Color::LightGreen, "#b5e890"),
+        (Color::LightYellow, "#f0d399"),
+        (Color::LightBlue, "#82c4ff"),
+        (Color::LightMagenta, "#d898eb"),
+        (Color::LightCyan, "#78d2dc"),
+        (Color::White, "#ffffff"),
+        (Color::Indexed(1), "#e06c75"),
+        (Color::Indexed(16), "#000000"),
+        (Color::Indexed(68), "#5f87d7"),
+        (Color::Indexed(196), "#ff0000"),
+        (Color::Indexed(232), "#080808"),
+        (Color::Indexed(255), "#eeeeee"),
     ];
-    let width = u16::try_from(colors.len()).expect("color list fits in u16");
+    let width = u16::try_from(cases.len()).expect("color list fits in u16");
     let mut buf = Buffer::empty(Rect::new(0, 0, width, 1));
-    for (idx, color) in colors.into_iter().enumerate() {
+    for (idx, &(color, _)) in cases.iter().enumerate() {
         let col = u16::try_from(idx).expect("index fits in u16");
         buf.set_string(col, 0, "x", Style::default().fg(color));
     }
 
     let svg = render(&buf, "colors");
 
-    assert!(svg.contains(r##"fill="#e06c75""##));
-    assert!(svg.contains(r##"fill="#000000""##));
-    assert!(svg.contains(r##"fill="#ff0000""##));
-    assert!(svg.contains(r##"fill="#080808""##));
-    assert!(svg.contains(r##"fill="#eeeeee""##));
+    for (color, hex) in cases {
+        let needle = format!(r#"fill="{hex}""#);
+        assert!(
+            svg.contains(&needle),
+            "expected {color:?} to resolve to {hex} in:\n{svg}"
+        );
+    }
 }
 
 #[test]
@@ -203,6 +237,33 @@ fn coalesces_horizontal_and_vertical_box_runs_into_single_segments() {
     let svg = render(&buf, "coalesced-box");
 
     insta::assert_snapshot!(svg);
+}
+
+#[test]
+fn box_runs_do_not_coalesce_across_color_or_dim_changes() {
+    let mut buf = Buffer::empty(Rect::new(0, 0, 3, 1));
+    let blue = Style::default().fg(Color::Rgb(0x72, 0x87, 0xfd));
+    let red = Style::default().fg(Color::Rgb(0xe0, 0x6c, 0x75));
+    buf.set_string(0, 0, "─", blue);
+    buf.set_string(1, 0, "─", red);
+    buf.set_string(2, 0, "─", red.add_modifier(Modifier::DIM));
+
+    let svg = render(&buf, "split-box-runs");
+
+    assert!(
+        svg.contains(r##"<rect x="16.00" y="54.40" width="8.00" height="1.20" fill="#7287fd"/>"##),
+        "first segment should not coalesce across color change:\n{svg}"
+    );
+    assert!(
+        svg.contains(r##"<rect x="24.00" y="54.40" width="8.00" height="1.20" fill="#e06c75"/>"##),
+        "second segment should not coalesce with DIM neighbor:\n{svg}"
+    );
+    assert!(
+        svg.contains(
+            r##"<rect x="32.00" y="54.40" width="8.00" height="1.20" fill="#e06c75" fill-opacity="0.6"/>"##
+        ),
+        "third DIM segment should remain separate:\n{svg}"
+    );
 }
 
 #[test]

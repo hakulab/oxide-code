@@ -41,15 +41,6 @@ use crate::test_support::{
 };
 
 #[test]
-fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
-    let app = test_app();
-    let (screen, cursor) = render_snapshot_with_cursor(&app, 90, 12);
-
-    assert_snapshot!(screen);
-    assert_eq!(cursor.x, 2);
-}
-
-#[test]
 fn render_layout_slot_combinations() {
     type SlotCase<'a> = (&'a str, &'a [LayoutSlot], Option<&'a str>);
 
@@ -194,7 +185,8 @@ fn render_records_transcript_viewport_height() {
     let app = test_app();
     assert_eq!(app.viewport_height(), 0);
     _ = render_to_string(&app, 80, 20);
-    assert!(app.viewport_height() > 2);
+    // 20 rows minus the 3-row input box and 1-row system status bar.
+    assert_eq!(app.viewport_height(), 16);
 }
 
 #[test]

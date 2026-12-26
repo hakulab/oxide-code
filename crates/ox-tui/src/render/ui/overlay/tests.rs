@@ -106,7 +106,12 @@ fn info_overlay_renders_streaming_placeholder_and_scrolled_markdown() {
     let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
     assert!(text.contains("c copy"));
     assert!(text.contains("↑↓ 5-14/29"));
-    assert!(!text.contains("Line 1\n"));
+    assert!(
+        !text
+            .lines()
+            .any(|row| row.trim_matches(['│', ' ']) == "Line 1"),
+        "scrolled info overlay must not show Line 1:\n{text}"
+    );
     assert!(text.contains("Line 3"));
 
     loaded.scroll(500, false);

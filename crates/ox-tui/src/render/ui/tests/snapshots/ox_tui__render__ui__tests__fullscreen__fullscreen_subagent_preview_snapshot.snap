@@ -1,51 +1,49 @@
 ---
 source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
-expression: combined
+expression: "render_snapshot_matrix([(\"strip_with_model\", strip_frame),\n(\"preview\", preview_frame), (\"inline_message\", message_frame),])"
 ---
-=== strip with model ===
-Type a prompt below and press Enter to begin (/help for commands).              
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-──────────────────────────────────────────────────────────────────────── MANUAL 
-❯ Ask anything... (/help)                                                       
+=== strip_with_model ===
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────── MANUAL
+❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
   ⣾ reviewer · Test Display Model · Found no race conditions.       0s · ↓ focus
-  ▸ 1 completed                                                                 
-
+  ▸ 1 completed
 
 === preview ===
 reviewer · explorer · Test Display Model · running · 2 turns · 0s          [1/2]
 ────────────────────────────────────────────────────────────────────────────────
-Check diff for race conditions                                                  
-▸ ✓ read src/lib.rs  1 line                                                     
-                                                                                
-Found no race conditions.                                                       
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
+Check diff for race conditions
+▸ ✓ read src/lib.rs  1 line
+
+Found no race conditions.
+
+
+
+
+
+
 ────────────────────────────────────────────────────────────────────────────────
-←/→ switch · ↑/↓ scroll · Ctrl+O expand · m message · k cancel · Esc/q close    
+←/→ switch · ↑/↓ scroll · Ctrl+O expand · m message · k cancel · Esc/q close
 
-
-=== inline message ===
+=== inline_message ===
 reviewer · explorer · Test Display Model · running · 2 turns · 0s          [1/2]
 ────────────────────────────────────────────────────────────────────────────────
-Check diff for race conditions                                                  
-▸ ✓ read src/lib.rs  1 line                                                     
-                                                                                
-Found no race conditions.                                                       
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
+Check diff for race conditions
+▸ ✓ read src/lib.rs  1 line
+
+Found no race conditions.
+
+
+
+
+
+
 ────────────────────────────────────────────────────────────────────────────────
 Message reviewer: Also check error paths_  (Enter send · Esc cancel)
