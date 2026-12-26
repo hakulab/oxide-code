@@ -74,7 +74,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Generic secret assignments, env vars (OPENAI_API_KEY=...), and JSON fields.
     (
         re.compile(
-            r"(?i)(['\"]?)([A-Za-z0-9_-]*(?:api[_-]?key|(?:access|auth|api|refresh|session)"
+            r"(?i)(['\"]?)(?<![A-Za-z0-9_-])([A-Za-z0-9_-]*(?:api[_-]?key|(?:access|auth|api|refresh|session)"
             r"[_-]?token|secret[_-]?key|client[_-]?secret|password))\1\s*([:=])\s*"
             r"(['\"]?)([A-Za-z0-9._\-+/=]{12,})\4"
         ),

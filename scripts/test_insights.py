@@ -467,6 +467,9 @@ class InsightsHelperTest(unittest.TestCase):
         self.assertNotIn("E" * 600, s1["transcript"])
         self.assertIn("...", s1["transcript"])
 
+        long_non_secret = "a" * 5000 + "=short"
+        self.assertEqual(insights.redact_text(long_non_secret, []), long_non_secret)
+
     def test_cache_hit_invalidation_and_duplicate_deduplication(self) -> None:
         first = insights.run_preflight(
             sessions_db=self.sessions_db,

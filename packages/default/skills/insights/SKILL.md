@@ -11,7 +11,7 @@ user-invocable: true
 
 Analyze local `ox` sessions incrementally using the bundled deterministic helper script and produce self-contained HTML and Markdown reports under `$XDG_CACHE_HOME/ox/insights/`.
 
-Locate the bundled helper script at `$XDG_DATA_HOME/ox/packages/default/skills/insights/scripts/insights.py`, at `share/ox/packages/default/skills/insights/scripts/insights.py` beside the `ox` binary, or under the corresponding `scripts/insights.py` path when this skill is overridden in a user or project skill root. Refer to its directory as `<skill-dir>` below. Keep all generated artifacts private (`0700` directory, `0600` files) and never read or include `config.toml`, API keys, or raw secrets.
+Locate the bundled helper script at `$XDG_DATA_HOME/ox/packages/default/skills/insights/scripts/insights.py`, at `share/ox/packages/default/skills/insights/scripts/insights.py` beside the `ox` binary, or under the corresponding `scripts/insights.py` path when this skill is overridden in a user or project skill root. Refer to the insights skill directory (the parent of `scripts/`) as `<skill-dir>` below. Keep all generated artifacts private (`0700` directory, `0600` files) and never read or include `config.toml`, API keys, or raw secrets.
 
 ## Workflow
 
