@@ -15,7 +15,8 @@ use super::primitives::{
     InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, disclosure_chevron,
     format_relative_age, list_item_prefix, place_line_cursor, render_divider,
     render_fullscreen_notice_footer, render_inline_draft_footer, render_notice_footer_message,
-    search_icon_prefix, slice_sanitized_input_window, split_fullscreen_content, visible_window,
+    render_scrolled_lines, search_icon_prefix, slice_sanitized_input_window,
+    split_fullscreen_content, visible_window,
 };
 use super::transcript::render_preview_entries;
 use crate::app::{App, ResumeRow, ResumeState};
@@ -262,129 +263,66 @@ fn fit_search_bar_content<'a>(
         }
     };
 
-    if SEARCH_CHIP_MIN_GAP + both_cluster_w + fit.min_query_w <= fit.after_icon {
-        let budget = fit.after_icon - SEARCH_CHIP_MIN_GAP - both_cluster_w;
-        let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit
-            .after_icon
-            .saturating_sub(fitted_query.width() + both_cluster_w);
-        push_search_badges(
-            SearchBarBadges {
-                area: fit.area,
-                icon_w: fit.icon_w,
-                fitted_query,
-                query_style: fit.query_style,
-                pad,
-                scope_badge: Some((fit.scope_badge, fit.scope_style)),
-                archive_badge: Some((fit.archive_badge, fit.archive_style)),
-                count_text: fit.count_text,
-            },
-            view,
-            spans,
-            hits,
-        );
-        rel_cursor
+    let tier = if SEARCH_CHIP_MIN_GAP + both_cluster_w + fit.min_query_w <= fit.after_icon {
+        Some((
+            SEARCH_CHIP_MIN_GAP,
+            both_cluster_w,
+            Some((fit.scope_badge, fit.scope_style)),
+            Some((fit.archive_badge, fit.archive_style)),
+        ))
     } else if SEARCH_CHIP_MIN_GAP + scope_cluster_w + 4 <= fit.after_icon {
-        let budget = fit.after_icon - SEARCH_CHIP_MIN_GAP - scope_cluster_w;
-        let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit
-            .after_icon
-            .saturating_sub(fitted_query.width() + scope_cluster_w);
-        push_search_badges(
-            SearchBarBadges {
-                area: fit.area,
-                icon_w: fit.icon_w,
-                fitted_query,
-                query_style: fit.query_style,
-                pad,
-                scope_badge: Some((fit.scope_badge, fit.scope_style)),
-                archive_badge: None,
-                count_text: fit.count_text,
-            },
-            view,
-            spans,
-            hits,
-        );
-        rel_cursor
+        Some((
+            SEARCH_CHIP_MIN_GAP,
+            scope_cluster_w,
+            Some((fit.scope_badge, fit.scope_style)),
+            None,
+        ))
     } else if SEARCH_COUNT_MIN_GAP + count_w + 4 <= fit.after_icon {
-        let budget = fit.after_icon - SEARCH_COUNT_MIN_GAP - count_w;
-        let (fitted_query, rel_cursor) = fit_query(budget);
-        let pad = fit
-            .after_icon
-            .saturating_sub(fitted_query.width() + count_w);
-        push_search_badges(
-            SearchBarBadges {
-                area: fit.area,
-                icon_w: fit.icon_w,
-                fitted_query,
-                query_style: fit.query_style,
-                pad,
-                scope_badge: None,
-                archive_badge: None,
-                count_text: fit.count_text,
-            },
-            view,
-            spans,
-            hits,
-        );
-        rel_cursor
+        Some((SEARCH_COUNT_MIN_GAP, count_w, None, None))
     } else {
+        None
+    };
+
+    let Some((gap, cluster_w, scope_badge, archive_badge)) = tier else {
         let (fitted_query, rel_cursor) = fit_query(fit.after_icon);
         spans.push(Span::styled(fitted_query, fit.query_style));
-        rel_cursor
-    }
-}
+        return rel_cursor;
+    };
 
-struct SearchBarBadges<'a> {
-    area: Rect,
-    icon_w: usize,
-    fitted_query: String,
-    query_style: Style,
-    pad: usize,
-    scope_badge: Option<(&'a str, Style)>,
-    archive_badge: Option<(&'a str, Style)>,
-    count_text: String,
-}
-
-fn push_search_badges<'a>(
-    badges: SearchBarBadges<'a>,
-    view: ResumeRenderCtx<'_>,
-    spans: &mut Vec<Span<'a>>,
-    hits: &mut HitMap,
-) {
-    let right_start = badges.icon_w + badges.fitted_query.width() + badges.pad;
-    spans.push(Span::styled(badges.fitted_query, badges.query_style));
-    spans.push(Span::styled(
-        " ".repeat(badges.pad),
-        view.render.theme.chrome.muted,
-    ));
-    if let Some((scope_badge, scope_style)) = badges.scope_badge {
+    let budget = fit.after_icon - gap - cluster_w;
+    let (fitted_query, rel_cursor) = fit_query(budget);
+    let pad = fit
+        .after_icon
+        .saturating_sub(fitted_query.width() + cluster_w);
+    let right_start = fit.icon_w + fitted_query.width() + pad;
+    let muted = view.render.theme.chrome.muted;
+    spans.push(Span::styled(fitted_query, fit.query_style));
+    spans.push(Span::styled(" ".repeat(pad), muted));
+    if let Some((scope_badge, scope_style)) = scope_badge {
         hits.push_row_span(
-            badges.area,
+            fit.area,
             0,
             right_start,
             scope_badge.width(),
             HitTarget::ResumeScopeToggle,
         );
         spans.push(Span::styled(scope_badge, scope_style));
-        if let Some((badge, style)) = badges.archive_badge {
+        if let Some((badge, style)) = archive_badge {
             let archive_col = right_start + scope_badge.width() + 1;
             hits.push_row_span(
-                badges.area,
+                fit.area,
                 0,
                 archive_col,
                 badge.width(),
                 HitTarget::ResumeArchiveToggle,
             );
-            spans.push(Span::styled(" ", view.render.theme.chrome.muted));
+            spans.push(Span::styled(" ", muted));
             spans.push(Span::styled(badge, style));
         }
-        spans.push(Span::styled(" ", view.render.theme.chrome.muted));
+        spans.push(Span::styled(" ", muted));
     }
-    spans.push(Span::styled(
-        badges.count_text,
-        view.render.theme.chrome.muted,
-    ));
+    spans.push(Span::styled(fit.count_text, muted));
+    rel_cursor
 }
 
 fn render_session_list(
@@ -669,26 +607,27 @@ fn build_session_meta_line(
     let ascii = view.config.glyphs.is_ascii();
     let sep = layout.sep;
     let age = format_relative_age(layout.now, summary.updated_at);
-    let msg_word = crate::pluralize(summary.message_count, "msg", "msgs");
-    let branches_part = if descendant_count > 0 {
-        let word = crate::pluralize(descendant_count, "branch", "branches");
-        format!("{sep}{descendant_count} {word}")
-    } else {
-        String::new()
-    };
-    let compactions_part = if summary.compaction_count > 0 {
-        let word = crate::pluralize(summary.compaction_count, "compaction", "compactions");
-        format!("{sep}{} {word}", summary.compaction_count)
-    } else {
-        String::new()
-    };
+    let msg_count = summary.message_count;
+    let msg_word = crate::pluralize(msg_count, "msg", "msgs");
     let model = crate::sanitize_body_line(&summary.model);
     let working_dir = crate::sanitize_body_line(&summary.working_dir);
     let short_dir = shorten_path(&working_dir, ascii);
-    let meta = format!(
-        "{}{tree_meta}{age}{sep}{model}{sep}{} {msg_word}{branches_part}{compactions_part}{sep}{short_dir}",
-        layout.meta_indent, summary.message_count
-    );
+
+    let mut parts = vec![age, model.into_owned(), format!("{msg_count} {msg_word}")];
+    if descendant_count > 0 {
+        let word = crate::pluralize(descendant_count, "branch", "branches");
+        parts.push(format!("{descendant_count} {word}"));
+    }
+    if summary.compaction_count > 0 {
+        let count = summary.compaction_count;
+        let word = crate::pluralize(count, "compaction", "compactions");
+        parts.push(format!("{count} {word}"));
+    }
+    parts.push(short_dir);
+
+    let indent = layout.meta_indent;
+    let joined = parts.join(sep);
+    let meta = format!("{indent}{tree_meta}{joined}");
     Line::from(Span::styled(
         truncate_to_width(&meta, layout.inner_width, ascii),
         view.render.theme.chrome.muted,
@@ -825,19 +764,20 @@ fn render_preview_pane(
         return;
     };
 
-    let mut lines = build_preview_header(view, row, ascii);
-
+    let mut header = build_preview_header(view, row, ascii);
     if view.state.preview_entries.is_empty() {
         let empty_text = match row {
             ResumeRow::Session { .. } => "No messages in this session yet.",
             ResumeRow::Epoch { .. } => "No messages in this epoch.",
         };
-        lines.push(Line::from(Span::styled(
+        header.push(Line::from(Span::styled(
             empty_text,
             view.render.theme.chrome.muted,
         )));
-    } else {
-        lines.extend(render_preview_entries(
+    }
+    let mut wrapped = wrap_markdown_lines(&header, usize::from(inner.width));
+    if !view.state.preview_entries.is_empty() {
+        wrapped.extend(render_preview_entries(
             &view.state.preview_entries,
             view.render,
             view.config,
@@ -846,15 +786,7 @@ fn render_preview_pane(
         ));
     }
 
-    let wrapped = wrap_markdown_lines(&lines, usize::from(inner.width));
-    let max_scroll = wrapped.len().saturating_sub(usize::from(inner.height));
-    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped = view
-        .state
-        .preview_scroll
-        .record_viewport(inner.height, max_scroll_u16);
-
-    frame.render_widget(Paragraph::new(wrapped).scroll((clamped, 0)), inner);
+    _ = render_scrolled_lines(&wrapped, &view.state.preview_scroll, frame, inner);
 }
 
 fn build_preview_header(

@@ -15,19 +15,20 @@ use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
 use super::disclosure::{
-    BoundedBodySpec, INLINE_MAX_BODY_LINES, RenderedActionHit, bound_inline_body_lines,
-    cap_viewer_lines, push_capped_lines, push_viewer_cap_notice, slice_inline_head_tail,
+    BoundedBodySpec, INLINE_MAX_BODY_LINES, bound_inline_body_lines, finalize_viewer_cap,
+    push_capped_lines, slice_inline_head_tail,
 };
 use super::primitives::CHROME_LEFT_RAIL;
 use crate::app::ToolCallStatus;
+use crate::render::transcript_cache::CachedActionHit;
 use crate::render::wrapping::{
     WrapOptions, ellipsis_for_width, ellipsis_str, truncate_to_width, wrap_owned_line,
 };
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::{RenderCtx, Theme, fg_only};
-use crate::{has_visible_text, sanitize_single_line_bounded, sanitize_single_line_text};
-
-pub(super) use crate::sanitize_body_line;
+use crate::{
+    has_visible_text, sanitize_body_line, sanitize_single_line_bounded, sanitize_single_line_text,
+};
 
 const MIN_TARGET_COLS: usize = 4;
 
@@ -125,7 +126,7 @@ pub(super) struct HeaderParts<'a> {
 
 pub(super) struct RenderedToolCall {
     pub(super) toggleable: bool,
-    pub(super) action: Option<RenderedActionHit>,
+    pub(super) action: Option<CachedActionHit>,
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +134,16 @@ enum ArgsBlockMode {
     None,
     Clamped,
     Full,
+}
+
+impl ArgsBlockMode {
+    fn build(self, trimmed: &str, parsed: Option<&Value>) -> Option<DisplayBlock> {
+        match self {
+            Self::None => None,
+            Self::Clamped => Some(build_args_block(trimmed, parsed, true)),
+            Self::Full => Some(build_args_block(trimmed, parsed, false)),
+        }
+    }
 }
 
 struct ResolvedArgs {
@@ -199,7 +210,7 @@ pub(super) fn render_tool_call(
     out: &mut Vec<Line<'static>>,
     call: ToolCallView<'_>,
     ctx: ToolCallCtx<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     render_tool_call_with_action(out, call, ctx, true).action
 }
 
@@ -229,15 +240,15 @@ pub(super) fn render_tool_call_with_action(
     } else {
         ArgsBlockMode::None
     };
-    let resolved = resolve_target_and_args(
-        call,
+    let target_budget = compute_target_budget(
+        width,
         marker,
         icon,
+        call.name,
         badge.as_ref(),
         duration.as_deref(),
-        ctx,
-        block_mode,
     );
+    let resolved = resolve_target_and_args(call, target_budget, ctx.ascii, block_mode);
     let expandable =
         tool_call_is_expandable(call, resolved.target.as_deref(), resolved.has_args_block);
 
@@ -385,7 +396,7 @@ fn render_expanded_tool_body(
                     }
                     pre_omitted += skipped;
                 } else {
-                    let block = clamped_text_block(None, text, output_is_error);
+                    let block = build_text_block(None, text, output_is_error, true);
                     pre_omitted += render_display_blocks(
                         &mut body_lines,
                         &[Cow::Owned(block)],
@@ -420,7 +431,7 @@ pub(super) fn render_tool_call_full(
     max_lines: usize,
 ) {
     let gutter_ctx = GutterCtx::plain(theme, width, ascii);
-    let resolved = resolve_target_and_args_full(call, usize::from(width), ascii);
+    let resolved = resolve_target_and_args(call, usize::from(width), ascii, ArgsBlockMode::Full);
     let target = resolved.target;
     let args_overflow = resolved.args_block;
     let explicit_blocks = viewer_blocks(call, target.as_deref());
@@ -570,29 +581,6 @@ fn viewer_blocks<'a>(call: ToolCallView<'a>, target: Option<&str>) -> Vec<Cow<'a
     }
 }
 
-fn finalize_viewer_cap(
-    out: &mut Vec<Line<'static>>,
-    max_lines: usize,
-    extra_omitted: usize,
-    theme: &Theme,
-    width: u16,
-    ascii: bool,
-) {
-    if extra_omitted > 0 {
-        let overflow = out.len().saturating_sub(max_lines);
-        out.truncate(max_lines);
-        push_viewer_cap_notice(
-            out,
-            extra_omitted.saturating_add(overflow),
-            theme,
-            width,
-            ascii,
-        );
-    } else {
-        cap_viewer_lines(out, max_lines, theme, width, ascii);
-    }
-}
-
 pub(super) fn tool_call_title_target(call: ToolCallView<'_>) -> Option<String> {
     if let Some(explicit) = explicit_summary(call) {
         return Some(explicit);
@@ -683,38 +671,6 @@ fn explicit_summary(call: ToolCallView<'_>) -> Option<String> {
         .and_then(|d| d.summary.as_deref())
         .and_then(sanitize_single_line_text)
         .or_else(|| call.summary.and_then(sanitize_single_line_text))
-}
-
-fn resolve_target_and_args_full(
-    call: ToolCallView<'_>,
-    max_width: usize,
-    ascii: bool,
-) -> ResolvedArgs {
-    let always_include_args = matches!(call.status, ToolCallStatus::Running(_));
-    if let Some(explicit) = explicit_summary(call) {
-        let (has_args_block, args_block) = if always_include_args
-            && let Some((trimmed, parsed)) = parse_expandable_arguments(call.arguments)
-        {
-            (
-                true,
-                Some(build_args_block(trimmed, parsed.as_ref(), false)),
-            )
-        } else {
-            (false, None)
-        };
-        return ResolvedArgs {
-            target: Some(explicit),
-            has_args_block,
-            args_block,
-        };
-    }
-    summarize_args_with_options(
-        call.arguments,
-        max_width,
-        ascii,
-        ArgsBlockMode::Full,
-        always_include_args,
-    )
 }
 
 fn parse_inline_json_output(text: &str, is_error: bool) -> Option<Value> {
@@ -833,11 +789,8 @@ pub(crate) fn format_duration(duration: Duration) -> Option<String> {
 
 fn resolve_target_and_args(
     call: ToolCallView<'_>,
-    marker: &str,
-    icon: &str,
-    badge: Option<&HeaderBadge<'_>>,
-    duration: Option<&str>,
-    ctx: ToolCallCtx<'_>,
+    target_budget: usize,
+    ascii: bool,
     block_mode: ArgsBlockMode,
 ) -> ResolvedArgs {
     let always_include_args = matches!(call.status, ToolCallStatus::Running(_));
@@ -845,12 +798,7 @@ fn resolve_target_and_args(
         let (has_args_block, args_block) = if always_include_args
             && let Some((trimmed, parsed)) = parse_expandable_arguments(call.arguments)
         {
-            let block = match block_mode {
-                ArgsBlockMode::None => None,
-                ArgsBlockMode::Clamped => Some(build_args_block(trimmed, parsed.as_ref(), true)),
-                ArgsBlockMode::Full => Some(build_args_block(trimmed, parsed.as_ref(), false)),
-            };
-            (true, block)
+            (true, block_mode.build(trimmed, parsed.as_ref()))
         } else {
             (false, None)
         };
@@ -861,18 +809,10 @@ fn resolve_target_and_args(
         };
     }
 
-    let target_budget = compute_target_budget(
-        usize::from(ctx.inner_width),
-        marker,
-        icon,
-        call.name,
-        badge,
-        duration,
-    );
     summarize_args_with_options(
         call.arguments,
         target_budget,
-        ctx.ascii,
+        ascii,
         block_mode,
         always_include_args,
     )
@@ -967,11 +907,7 @@ fn summarize_args_with_options(
 
     let has_args_block = always_include_args || has_overflow;
     let args_block = if has_args_block {
-        match block_mode {
-            ArgsBlockMode::None => None,
-            ArgsBlockMode::Clamped => Some(build_args_block(trimmed, parsed.as_ref(), true)),
-            ArgsBlockMode::Full => Some(build_args_block(trimmed, parsed.as_ref(), false)),
-        }
+        block_mode.build(trimmed, parsed.as_ref())
     } else {
         None
     };
@@ -1244,44 +1180,32 @@ fn build_text_block(
     is_error: bool,
     clamp: bool,
 ) -> DisplayBlock {
-    if clamp {
-        clamped_text_block(title, content, is_error)
+    let (content, truncated, omitted_lines) = if clamp {
+        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES)
     } else {
-        DisplayBlock::Text {
-            title,
-            content: content.to_owned(),
-            is_error,
-            truncated: false,
-            omitted_lines: None,
-        }
+        (content.to_owned(), false, None)
+    };
+    DisplayBlock::Text {
+        title,
+        content,
+        is_error,
+        truncated,
+        omitted_lines,
     }
 }
 
 fn build_json_code_block(title: Option<String>, value: &Value, clamp: bool) -> DisplayBlock {
-    if clamp {
-        clamped_json_code_block(title, value)
-    } else {
-        let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-        DisplayBlock::Code {
-            lang: Some("json".to_owned()),
-            title,
-            start_line: None,
-            content: pretty,
-            truncated: false,
-            omitted_lines: None,
-        }
-    }
-}
-
-fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock {
     let pretty = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-    let (clamped, truncated, omitted_lines) =
-        truncate_display_text(&pretty, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    let (content, truncated, omitted_lines) = if clamp {
+        truncate_display_text(&pretty, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES)
+    } else {
+        (pretty, false, None)
+    };
     DisplayBlock::Code {
         lang: Some("json".to_owned()),
         title,
         start_line: None,
-        content: clamped,
+        content,
         truncated,
         omitted_lines,
     }
@@ -1293,18 +1217,6 @@ fn clamped_markdown_block(content: &str) -> DisplayBlock {
     DisplayBlock::Markdown {
         title: None,
         content: clamped,
-        truncated,
-        omitted_lines,
-    }
-}
-
-fn clamped_text_block(title: Option<String>, content: &str, is_error: bool) -> DisplayBlock {
-    let (clamped, truncated, omitted_lines) =
-        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-    DisplayBlock::Text {
-        title,
-        content: clamped,
-        is_error,
         truncated,
         omitted_lines,
     }

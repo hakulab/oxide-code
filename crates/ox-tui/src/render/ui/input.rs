@@ -18,25 +18,36 @@ use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
 use crate::style::theme::RenderCtx;
 
-pub(super) struct CursorLayout<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct PromptedInput<'a> {
     pub(super) input: &'a str,
     pub(super) raw_cursor: usize,
     pub(super) prompt: &'a str,
-    pub(super) continuation_pad: &'a str,
-    pub(super) prompt_width: u16,
-    pub(super) content_area: Rect,
+    pub(super) placeholder: &'a str,
+    pub(super) inline_tokens: &'a [InlineTokenSpan],
+    pub(super) prompt_style: Style,
+    pub(super) focused: bool,
+}
+
+struct CursorLayout<'a> {
+    input: &'a str,
+    raw_cursor: usize,
+    prompt: &'a str,
+    continuation_pad: &'a str,
+    prompt_width: u16,
+    content_area: Rect,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct PromptInputStyles {
-    pub(super) prompt: Style,
-    pub(super) body: Style,
-    pub(super) placeholder: Style,
-    pub(super) attachment_token: Style,
+struct PromptInputStyles {
+    prompt: Style,
+    body: Style,
+    placeholder: Style,
+    attachment_token: Style,
 }
 
 impl PromptInputStyles {
-    pub(super) fn from_theme(ctx: RenderCtx<'_>, prompt: Style) -> Self {
+    fn from_theme(ctx: RenderCtx<'_>, prompt: Style) -> Self {
         let mut attachment_token = ctx.theme.message.user_prefix;
         if let Some(bg) = ctx.theme.markdown.inline_code.bg {
             attachment_token = attachment_token.bg(bg);
@@ -72,7 +83,52 @@ pub(super) fn count_prompted_visual_lines(
         .sum()
 }
 
-pub(super) fn build_prompted_input_lines(
+pub(super) fn render_prompted_input(
+    spec: PromptedInput<'_>,
+    ctx: RenderCtx<'_>,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let prompt_width = u16::try_from(spec.prompt.width()).unwrap_or(0);
+    let continuation_pad = " ".repeat(usize::from(prompt_width));
+
+    let layout = CursorLayout {
+        input: spec.input,
+        raw_cursor: spec.raw_cursor,
+        prompt: spec.prompt,
+        continuation_pad: &continuation_pad,
+        prompt_width,
+        content_area: area,
+    };
+    let (cursor_row, cursor_col) = compute_input_cursor(&layout);
+    let scroll_y = if area.width > 0 && area.height > 0 {
+        compute_vertical_scroll(cursor_row, area.height)
+    } else {
+        0
+    };
+
+    let raw_lines = build_prompted_input_lines(
+        spec.input,
+        spec.prompt,
+        &continuation_pad,
+        spec.placeholder,
+        spec.inline_tokens,
+        PromptInputStyles::from_theme(ctx, spec.prompt_style),
+    );
+    let wrapped = wrap_lines(&raw_lines, usize::from(area.width));
+    let visible: Vec<Line<'static>> = wrapped
+        .into_iter()
+        .skip(scroll_y)
+        .take(usize::from(area.height))
+        .collect();
+    frame.render_widget(Paragraph::new(visible), area);
+
+    if spec.focused && area.width > 0 && area.height > 0 {
+        place_input_cursor(area, cursor_row, cursor_col, scroll_y, frame);
+    }
+}
+
+fn build_prompted_input_lines(
     input: &str,
     prompt: &str,
     continuation_pad: &str,
@@ -220,18 +276,33 @@ pub(super) fn render_input(
         render_input_border(cfg.border, &chrome, mode_badge, ascii, frame, area, hits);
     hits.push_selectable(content_area);
 
-    let (lines, scroll_y, cursor_pos) =
-        build_input_lines_and_scroll(app, ctx, &chrome, content_area);
-    let visible_lines: Vec<Line<'static>> = lines
-        .into_iter()
-        .skip(scroll_y)
-        .take(usize::from(content_area.height))
-        .collect();
-    frame.render_widget(Paragraph::new(visible_lines), content_area);
-
-    if composer_focused && content_area.width > 0 && content_area.height > 0 {
-        place_input_cursor(content_area, cursor_pos.0, cursor_pos.1, scroll_y, frame);
-    }
+    let body_offset = chrome.input.body_offset;
+    let inline_tokens: Vec<InlineTokenSpan> = if body_offset == 0 {
+        app.inline_token_spans()
+    } else {
+        app.inline_token_spans()
+            .into_iter()
+            .filter(|tok| tok.end > body_offset)
+            .map(|tok| InlineTokenSpan {
+                start: tok.start.saturating_sub(body_offset),
+                end: tok.end - body_offset,
+            })
+            .collect()
+    };
+    render_prompted_input(
+        PromptedInput {
+            input: chrome.input.body,
+            raw_cursor: app.cursor().saturating_sub(body_offset),
+            prompt: &chrome.input.prompt,
+            placeholder: chrome.placeholder,
+            inline_tokens: &inline_tokens,
+            prompt_style: chrome.prompt_style,
+            focused: composer_focused,
+        },
+        ctx,
+        frame,
+        content_area,
+    );
 }
 
 fn resolve_composer_chrome<'a>(
@@ -355,58 +426,7 @@ fn render_input_border(
     inner
 }
 
-fn build_input_lines_and_scroll(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    chrome: &ComposerChrome<'_>,
-    content_area: Rect,
-) -> (Vec<Line<'static>>, usize, (usize, usize)) {
-    let prompt_width = u16::try_from(chrome.input.prompt.width()).unwrap_or(0);
-    let continuation_pad = " ".repeat(usize::from(prompt_width));
-    let content_width = usize::from(content_area.width);
-    let body_offset = chrome.input.body_offset;
-
-    let layout = CursorLayout {
-        input: chrome.input.body,
-        raw_cursor: app.cursor().saturating_sub(body_offset),
-        prompt: &chrome.input.prompt,
-        continuation_pad: &continuation_pad,
-        prompt_width,
-        content_area,
-    };
-    let (cursor_row, cursor_col) = compute_input_cursor(&layout);
-    let scroll_y = if content_area.width > 0 && content_area.height > 0 {
-        compute_vertical_scroll(cursor_row, content_area.height)
-    } else {
-        0
-    };
-
-    let inline_tokens: Vec<InlineTokenSpan> = if body_offset == 0 {
-        app.inline_token_spans()
-    } else {
-        app.inline_token_spans()
-            .into_iter()
-            .filter(|tok| tok.end > body_offset)
-            .map(|tok| InlineTokenSpan {
-                start: tok.start.saturating_sub(body_offset),
-                end: tok.end - body_offset,
-            })
-            .collect()
-    };
-    let raw_input_lines = build_prompted_input_lines(
-        chrome.input.body,
-        &chrome.input.prompt,
-        &continuation_pad,
-        chrome.placeholder,
-        &inline_tokens,
-        PromptInputStyles::from_theme(ctx, chrome.prompt_style),
-    );
-
-    let lines = wrap_lines(&raw_input_lines, content_width);
-    (lines, scroll_y, (cursor_row, cursor_col))
-}
-
-pub(super) fn compute_input_cursor(layout: &CursorLayout<'_>) -> (usize, usize) {
+fn compute_input_cursor(layout: &CursorLayout<'_>) -> (usize, usize) {
     let content_width = usize::from(layout.content_area.width);
     if content_width == 0 {
         return (0, 0);
@@ -451,11 +471,11 @@ pub(super) fn compute_input_cursor(layout: &CursorLayout<'_>) -> (usize, usize) 
     (cursor_row, cursor_col)
 }
 
-pub(super) const fn compute_vertical_scroll(cursor_row: usize, viewport_height: u16) -> usize {
+const fn compute_vertical_scroll(cursor_row: usize, viewport_height: u16) -> usize {
     cursor_row.saturating_sub(viewport_height.saturating_sub(1) as usize)
 }
 
-pub(super) fn place_input_cursor(
+fn place_input_cursor(
     content_area: Rect,
     cursor_row: usize,
     cursor_col: usize,

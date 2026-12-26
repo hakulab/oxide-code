@@ -5,10 +5,12 @@ use std::borrow::Cow;
 pub(crate) use ox_protocol::tui::{
     AnsiPalette, GlyphsInput, PluginThemeInput, RenderContextInput, ThemeStyle,
 };
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
 use crate::app::App;
+use crate::render::ui::{inset_x, split_fullscreen_content, split_fullscreen_frame};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::Theme;
 
@@ -69,23 +71,12 @@ pub(crate) fn render_context_from_app(
 
 pub(crate) const PLUGIN_VIEW_BODY_PAD_X: u16 = 1;
 
-pub(crate) const fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
+pub(crate) fn plugin_view_body_size(terminal_size: (u16, u16)) -> (u16, u16) {
     let (term_w, term_h) = terminal_size;
-    let pad = if term_w / 2 < PLUGIN_VIEW_BODY_PAD_X {
-        term_w / 2
-    } else {
-        PLUGIN_VIEW_BODY_PAD_X
-    };
-    let body_w = term_w.saturating_sub(pad * 2);
-    let content_h = term_h.saturating_sub(1);
-    let body_h = if content_h >= 4 {
-        content_h - 3
-    } else if content_h > 1 {
-        content_h - 1
-    } else {
-        1
-    };
-    (body_w, body_h)
+    let [content_area, _] = split_fullscreen_frame(Rect::new(0, 0, term_w, term_h));
+    let (_, _, body_area, _) = split_fullscreen_content(content_area);
+    let inner = inset_x(body_area, PLUGIN_VIEW_BODY_PAD_X);
+    (inner.width, inner.height)
 }
 
 /// Parses a single ANSI-styled line, stripping any remaining escape or control sequences,
@@ -194,6 +185,28 @@ mod tests {
         assert_eq!(ctx.ansi.dim, "\x1b[2m");
         assert_eq!(ctx.ansi.title, ctx.theme.title.to_ansi_sgr());
         assert_eq!(ctx.ansi.ok, ctx.theme.ok.to_ansi_sgr());
+    }
+
+    #[test]
+    fn plugin_view_body_size_matches_fullscreen_chrome_at_normal_and_degenerate_sizes() {
+        let cases = [
+            ("standard viewport", (104, 30), (102, 26)),
+            ("min full chrome (content_h == 4)", (20, 5), (18, 1)),
+            ("compact chrome (content_h < 4)", (20, 4), (18, 2)),
+            ("single-row content (content_h == 1)", (20, 2), (18, 1)),
+            ("single-row terminal (term_h == 1)", (20, 1), (18, 1)),
+            ("zero-height terminal (term_h == 0)", (20, 0), (18, 0)),
+            ("narrow width (term_w == 1)", (1, 10), (1, 6)),
+            ("zero width (term_w == 0)", (0, 10), (0, 6)),
+        ];
+
+        for (label, terminal_size, expected) in cases {
+            assert_eq!(
+                plugin_view_body_size(terminal_size),
+                expected,
+                "{label} ({terminal_size:?})"
+            );
+        }
     }
 
     #[test]

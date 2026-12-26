@@ -31,8 +31,10 @@ use self::chrome::{
 };
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, nav_vertical_key, render_interactive_hint_bar};
-pub(crate) use self::primitives::WIDE_SPLIT_MIN_WIDTH;
 use self::primitives::{CHROME_LEFT_RAIL, inset_left, render_fullscreen_notice_footer};
+pub(crate) use self::primitives::{
+    WIDE_SPLIT_MIN_WIDTH, inset_x, split_fullscreen_content, split_fullscreen_frame,
+};
 pub use self::side_pane::statusline_slot_width;
 use self::task_strip::{TaskStripPlan, plan_task_strip, render_background_task_strip};
 pub(crate) use self::transcript::is_focus_collapsible;
@@ -136,8 +138,7 @@ fn render_fullscreen(
     frame: &mut Frame,
     hits: &mut HitMap,
 ) {
-    let [content_area, footer_area] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(frame.area());
+    let [content_area, footer_area] = split_fullscreen_frame(frame.area());
     match mode {
         FullscreenMode::Rewind(state) => {
             transcript::render_rewind_transcript(
@@ -565,7 +566,14 @@ fn render_floating_pass(pass: FloatingPassCtx<'_>, frame: &mut Frame, hits: &mut
 
     let ascii = config.glyphs.is_ascii();
     if let Some(overlay) = app.overlay() {
-        let h = overlay::overlay_height(app, overlay, ctx, max_float_h, ascii).min(max_float_h);
+        let chrome = overlay::OverlayChrome {
+            search_icon: &config.glyphs.search,
+            spinner: config.glyphs.spinner_frame(app.spinner_tick()),
+            dismiss: overlay.dismiss_policy(),
+            ascii,
+        };
+        let prepared = overlay::prepare_overlay(app, overlay, ctx, chrome, max_float_h);
+        let h = prepared.height().min(max_float_h);
         let gap = u16::from(max_float_h > h);
         let y = if below_input {
             top_bound_y.saturating_add(gap)
@@ -576,20 +584,7 @@ fn render_floating_pass(pass: FloatingPassCtx<'_>, frame: &mut Frame, hits: &mut
         };
         let float_rect = Rect::new(root_area.x, y, root_area.width, h);
         frame.render_widget(Clear, float_rect);
-        overlay::render_overlay(
-            app,
-            overlay,
-            ctx,
-            overlay::OverlayChrome {
-                search_icon: &config.glyphs.search,
-                spinner: config.glyphs.spinner_frame(app.spinner_tick()),
-                dismiss: overlay.dismiss_policy(),
-                ascii,
-            },
-            frame,
-            float_rect,
-            hits,
-        );
+        prepared.render(frame, float_rect, hits);
         return;
     }
 

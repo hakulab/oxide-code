@@ -1,3 +1,5 @@
+//! Searchable list, command palette, help, and single-line input overlay renderers.
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -235,6 +237,7 @@ pub(super) fn render_palette_overlay(
 
 pub(super) fn render_help_overlay(
     view: ListView<'_, &HelpEntry>,
+    details: &[Line<'static>],
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
     frame: &mut Frame,
@@ -261,10 +264,6 @@ pub(super) fn render_help_overlay(
     }
     parts.push(&close_hint);
     let hint = join_hints(&parts, chrome.ascii);
-    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
-    let details = selected_entry
-        .map(|entry| help_detail_lines(entry, inner_width, ctx, chrome.ascii))
-        .unwrap_or_default();
 
     render_searchable_list_overlay(
         &SearchableListSpec {
@@ -275,7 +274,7 @@ pub(super) fn render_help_overlay(
             empty_label: "(no matching help entries)",
             selected: view.selected,
             items: view.items,
-            details: &details,
+            details,
             filterable: true,
             search_icon: chrome.search_icon,
             ascii: chrome.ascii,

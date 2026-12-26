@@ -3,7 +3,7 @@
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::transcript::RawCodeBlockHit;
+use crate::render::transcript_cache::{CachedActionHit, CachedCodeBlockHit};
 use crate::render::wrapping::{ellipsis_str, truncate_to_width};
 use crate::style::theme::Theme;
 
@@ -11,13 +11,6 @@ pub(crate) const INLINE_HEAD_LINES: usize = 8;
 pub(crate) const INLINE_TAIL_LINES: usize = 6;
 pub(crate) const INLINE_MAX_BODY_LINES: usize = 20;
 pub(crate) const ENTRY_VIEWER_MAX_LINES: usize = 50_000;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RenderedActionHit {
-    pub(crate) raw_line: usize,
-    pub(crate) col_offset: usize,
-    pub(crate) width: usize,
-}
 
 #[derive(Clone)]
 pub(super) struct BoundedBodySpec<'a> {
@@ -33,16 +26,16 @@ pub(super) struct BoundedBodySpec<'a> {
 pub(super) fn bound_inline_body_lines(
     out: &mut Vec<Line<'static>>,
     body_lines: Vec<Line<'static>>,
-    code_hits: Option<&mut Vec<RawCodeBlockHit>>,
+    code_hits: Option<&mut Vec<CachedCodeBlockHit>>,
     spec: &BoundedBodySpec<'_>,
-) -> Option<RenderedActionHit> {
+) -> Option<CachedActionHit> {
     let base_out = out.len();
     let len = body_lines.len();
     if spec.pre_omitted == 0 && len <= INLINE_MAX_BODY_LINES {
         out.extend(body_lines);
         if let Some(hits) = code_hits {
             for hit in hits.iter_mut() {
-                hit.raw_line += base_out;
+                hit.row += base_out;
             }
         }
         return None;
@@ -78,11 +71,11 @@ pub(super) fn bound_inline_body_lines(
 
     if let Some(hits) = code_hits {
         hits.retain_mut(|hit| {
-            if hit.raw_line < head_keep {
-                hit.raw_line += base_out;
+            if hit.row < head_keep {
+                hit.row += base_out;
                 true
-            } else if hit.raw_line >= tail_start {
-                hit.raw_line = base_out + head_keep + 1 + (hit.raw_line - tail_start);
+            } else if hit.row >= tail_start {
+                hit.row = base_out + head_keep + 1 + (hit.row - tail_start);
                 true
             } else {
                 false
@@ -104,8 +97,8 @@ pub(super) fn bound_inline_body_lines(
                 &spec.prefix,
                 Span::styled(label, spec.theme.markdown.link),
             ));
-            return Some(RenderedActionHit {
-                raw_line: action_row,
+            return Some(CachedActionHit {
+                row: action_row,
                 col_offset: spec.prefix_width,
                 width: label_w,
             });
@@ -164,6 +157,29 @@ pub(super) fn push_capped_lines<T>(
     if total_remaining > 0 {
         out.truncate(max_lines);
         push_viewer_cap_notice(out, total_remaining, theme, width, ascii);
+    }
+}
+
+pub(super) fn finalize_viewer_cap(
+    out: &mut Vec<Line<'static>>,
+    max_lines: usize,
+    extra_omitted: usize,
+    theme: &Theme,
+    width: u16,
+    ascii: bool,
+) {
+    if extra_omitted > 0 {
+        let overflow = out.len().saturating_sub(max_lines);
+        out.truncate(max_lines);
+        push_viewer_cap_notice(
+            out,
+            extra_omitted.saturating_add(overflow),
+            theme,
+            width,
+            ascii,
+        );
+    } else {
+        cap_viewer_lines(out, max_lines, theme, width, ascii);
     }
 }
 

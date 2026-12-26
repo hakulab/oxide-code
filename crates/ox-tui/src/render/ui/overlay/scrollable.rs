@@ -1,3 +1,5 @@
+//! Scrollable info and inspector overlay renderers.
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -6,8 +8,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, apply_overlay_footer, format_overlay_title,
-    overlay_block_padded, scroll_position_indicator,
+    OverlayChrome, apply_overlay_footer, format_overlay_title, overlay_block_padded,
+    scroll_position_indicator,
 };
 use crate::app::{App, TopScrollState};
 use crate::input::dismiss::DismissPolicy;
@@ -42,17 +44,16 @@ pub(super) fn scrollable_overlay_height(line_count: usize, max_height: u16) -> u
         .saturating_add(SCROLLABLE_BORDER_ROWS)
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct InfoView<'a> {
+pub(super) struct PreparedInfo<'a> {
     pub(super) title: &'a str,
-    pub(super) body: &'a str,
+    pub(super) body_empty: bool,
     pub(super) streaming: bool,
     pub(super) scroll: &'a TopScrollState,
-    pub(super) spinner: &'a str,
+    pub(super) lines: Vec<Line<'static>>,
 }
 
 pub(super) fn render_info_overlay(
-    view: InfoView<'_>,
+    view: PreparedInfo<'_>,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
     frame: &mut Frame,
@@ -60,19 +61,10 @@ pub(super) fn render_info_overlay(
     hits: &mut HitMap,
 ) {
     let ascii = chrome.ascii;
-    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let lines = info_body_lines(
-        view.body,
-        view.streaming,
-        view.spinner,
-        content_width,
-        ctx,
-        ascii,
-    );
     let inner = render_scrollable_overlay(
         ScrollableOverlay {
             title: view.title,
-            lines,
+            lines: view.lines,
             scroll: view.scroll,
             follow_span: None,
             ctx,
@@ -81,16 +73,16 @@ pub(super) fn render_info_overlay(
         |scrollable| {
             if view.streaming {
                 let cancel = chrome.dismiss.hint_label("cancel");
-                if view.spinner.is_empty() {
+                if chrome.spinner.is_empty() {
                     join_hints(&["streaming...", &cancel], ascii)
                 } else {
-                    let spinner = view.spinner;
+                    let spinner = chrome.spinner;
                     let streaming_label = format!("{spinner} streaming...");
                     join_hints(&[&streaming_label, &cancel], ascii)
                 }
             } else {
                 let close = chrome.dismiss.hint_label("close");
-                if view.body.is_empty() {
+                if view.body_empty {
                     close
                 } else if !scrollable {
                     join_hints(&["c copy", &close], ascii)
@@ -165,17 +157,14 @@ pub(super) struct RenderedInspector {
 }
 
 pub(super) fn render_inspector_overlay(
-    app: &App,
     state: &InspectorState,
+    rendered: RenderedInspector,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let rendered =
-        build_inspector_lines(app, state, ctx, chrome.spinner, chrome.ascii, content_width);
     let follow_span = if state.follow_selection.replace(false) {
         state.selected_index().and_then(|selected_idx| {
             rendered

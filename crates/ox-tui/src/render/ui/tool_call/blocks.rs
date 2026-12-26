@@ -13,13 +13,13 @@ use super::super::disclosure::{
 };
 use super::{
     DiffStats, GutterCtx, digit_width, push_gutter_line, push_gutter_markdown_line,
-    push_truncated_notice, sanitize_body_line,
+    push_truncated_notice,
 };
 use crate::render::highlight::HighlightState;
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
 use crate::style::theme::Theme;
-use crate::{has_visible_text, sanitize_single_line_text};
+use crate::{has_visible_text, sanitize_body_line, sanitize_single_line_text};
 
 const MAX_FIELD_KEY_COLS: usize = 24;
 

@@ -1,3 +1,5 @@
+//! Confirmation and permission prompt overlay renderers.
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -5,8 +7,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, format_overlay_title, overlay_block,
-    scroll_position_indicator,
+    OVERLAY_HORIZONTAL_CHROME, OverlayChrome, apply_overlay_footer, format_overlay_title,
+    overlay_block, scroll_position_indicator,
 };
 use crate::app::TopScrollState;
 use crate::input::overlay::PermissionChoice;
@@ -18,25 +20,22 @@ use crate::style::theme::RenderCtx;
 
 const CONFIRM_BUTTON_GAP: &str = "  ";
 
-#[derive(Clone, Copy)]
-pub(super) struct ConfirmView<'a> {
+pub(super) struct PreparedConfirm<'a> {
     pub(super) title: &'a str,
-    pub(super) message: &'a str,
+    pub(super) message_lines: Vec<Line<'static>>,
     pub(super) selected: bool,
-    pub(super) confirm_label: &'a str,
-    pub(super) cancel_label: &'a str,
+    pub(super) button_rows: Vec<Vec<(bool, String)>>,
     pub(super) scroll: &'a TopScrollState,
     pub(super) guarded: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct PermissionView<'a> {
+pub(super) struct PreparedPermission<'a> {
     pub(super) title: &'a str,
-    pub(super) message: &'a str,
-    pub(super) arguments: Option<&'a str>,
+    pub(super) message_lines: Vec<Line<'static>>,
     pub(super) session_rule: Option<&'a str>,
     pub(super) allow_session: bool,
     pub(super) selected: PermissionChoice,
+    pub(super) button_rows: Vec<Vec<(PermissionChoice, String)>>,
     pub(super) scroll: &'a TopScrollState,
     pub(super) guarded: bool,
 }
@@ -44,8 +43,7 @@ pub(super) struct PermissionView<'a> {
 struct ButtonPromptView<'a, T> {
     title: &'a str,
     hint: &'a str,
-    message: &'a str,
-    arguments: Option<&'a str>,
+    message_lines: Vec<Line<'static>>,
     session_rule: Option<&'a str>,
     selected: T,
     scroll: &'a TopScrollState,
@@ -54,7 +52,7 @@ struct ButtonPromptView<'a, T> {
 }
 
 pub(super) fn render_confirm_overlay(
-    view: ConfirmView<'_>,
+    view: PreparedConfirm<'_>,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
     frame: &mut Frame,
@@ -66,16 +64,11 @@ pub(super) fn render_confirm_overlay(
     let prompt = ButtonPromptView {
         title: view.title,
         hint: &hint,
-        message: view.message,
-        arguments: None,
+        message_lines: view.message_lines,
         session_rule: None,
         selected: view.selected,
         scroll: view.scroll,
-        button_rows: confirm_button_rows(
-            view.confirm_label,
-            view.cancel_label,
-            area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
-        ),
+        button_rows: view.button_rows,
         guarded: view.guarded,
     };
     render_button_prompt_overlay(
@@ -90,7 +83,7 @@ pub(super) fn render_confirm_overlay(
 }
 
 pub(super) fn render_permission_overlay(
-    view: PermissionView<'_>,
+    view: PreparedPermission<'_>,
     ctx: RenderCtx<'_>,
     chrome: OverlayChrome<'_>,
     frame: &mut Frame,
@@ -108,15 +101,11 @@ pub(super) fn render_permission_overlay(
     let prompt = ButtonPromptView {
         title: view.title,
         hint: &hint,
-        message: view.message,
-        arguments: view.arguments,
+        message_lines: view.message_lines,
         session_rule: view.session_rule,
         selected: view.selected,
         scroll: view.scroll,
-        button_rows: permission_button_rows(
-            view.allow_session,
-            area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME),
-        ),
+        button_rows: view.button_rows,
         guarded: view.guarded,
     };
     render_button_prompt_overlay(
@@ -154,15 +143,7 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
     let rule_rows = if view.session_rule.is_some() { 2 } else { 0 };
     let footer_rows = rule_rows + 1 + view.button_rows.len();
     let visible_body_rows = usize::from(inner.height).saturating_sub(footer_rows);
-    let message_lines = confirm_message_lines(
-        view.message,
-        view.arguments,
-        content_width,
-        visible_body_rows,
-        ctx,
-        ascii,
-    );
-    let total_body_rows = message_lines.len();
+    let total_body_rows = view.message_lines.len();
     let max_scroll = total_body_rows.saturating_sub(visible_body_rows);
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
     let visible_u16 = u16::try_from(visible_body_rows).unwrap_or(u16::MAX);
@@ -177,22 +158,19 @@ fn render_button_prompt_overlay<T: Copy + Eq>(
             ascii,
         );
         let nav = nav_vertical_key(ascii);
-        let scroll_hint = format!(" {nav} scroll ");
-        let hint_budget = border_budget.saturating_sub(indicator.width());
-        if hint_budget >= scroll_hint.width() {
-            block = block.title_bottom(Line::from(Span::styled(
-                scroll_hint,
-                ctx.theme.chrome.muted,
-            )));
-        }
-        if indicator.width() <= border_budget {
-            block = block.title_bottom(
-                Line::from(Span::styled(indicator, ctx.theme.chrome.muted)).right_aligned(),
-            );
-        }
+        let scroll_hint = format!("{nav} scroll");
+        block = apply_overlay_footer(
+            block,
+            &scroll_hint,
+            Some(&indicator),
+            border_budget,
+            ctx.theme.chrome.muted,
+            ascii,
+        );
     }
 
-    let mut lines: Vec<Line<'static>> = message_lines
+    let mut lines: Vec<Line<'static>> = view
+        .message_lines
         .into_iter()
         .skip(usize::from(clamped_scroll))
         .take(visible_body_rows)

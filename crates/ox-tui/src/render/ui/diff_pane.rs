@@ -8,7 +8,7 @@ use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar::{HintItem, fit_hint_bar, nav_horizontal_key};
-use super::primitives::{list_item_prefix, render_divider};
+use super::primitives::{list_item_prefix, render_divider, render_scrolled_lines};
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use crate::app::{App, DiffPaneState, SidePane};
 use crate::diff::{DiffFile, DiffScope};
@@ -89,94 +89,105 @@ pub(super) fn render_diff_pane(
         return;
     }
 
-    if file_rows == 0 {
-        render_diff_pane_empty_files(view, ctx, chrome, frame, inner, hits);
-    } else {
-        let file_rows_u16 = u16::try_from(file_rows).unwrap_or(u16::MAX);
-        render_diff_pane_with_files(view, ctx, chrome, file_rows_u16, frame, inner, hits);
-    }
-}
-
-fn render_diff_pane_empty_files(
-    view: DiffPaneRenderCtx<'_>,
-    ctx: RenderCtx<'_>,
-    chrome: DiffPaneChrome,
-    frame: &mut Frame,
-    inner: Rect,
-    hits: &mut HitMap,
-) {
-    if chrome.show_footer {
-        let [header_area, top_div, body_area, bottom_div, footer_area] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .areas(inner);
-        render_diff_header(view, ctx, chrome.focused, frame, header_area, hits);
+    let file_rows_u16 = u16::try_from(file_rows).unwrap_or(u16::MAX);
+    let slots = resolve_diff_pane_slots(inner, file_rows_u16, chrome.show_footer);
+    render_diff_header(view, ctx, chrome.focused, frame, slots.header, hits);
+    if let Some(top_div) = slots.top_div {
         render_divider(chrome.border_style, chrome.ascii, None, frame, top_div);
-        render_diff_body(view.diff, ctx.theme, frame, body_area);
-        render_divider(chrome.border_style, chrome.ascii, None, frame, bottom_div);
-        render_diff_footer(view, ctx.theme, frame, footer_area);
-    } else {
-        let [header_area, body_area] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-        render_diff_header(view, ctx, chrome.focused, frame, header_area, hits);
-        render_diff_body(view.diff, ctx.theme, frame, body_area);
     }
-}
-
-fn render_diff_pane_with_files(
-    view: DiffPaneRenderCtx<'_>,
-    ctx: RenderCtx<'_>,
-    chrome: DiffPaneChrome,
-    file_rows_u16: u16,
-    frame: &mut Frame,
-    inner: Rect,
-    hits: &mut HitMap,
-) {
-    if chrome.show_footer && inner.height >= file_rows_u16 + 6 {
-        let [
-            header_area,
-            top_div,
-            files_area,
-            mid_div,
-            body_area,
-            bottom_div,
-            footer_area,
-        ] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(file_rows_u16),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-        ])
-        .areas(inner);
-        render_diff_header(view, ctx, chrome.focused, frame, header_area, hits);
-        render_divider(chrome.border_style, chrome.ascii, None, frame, top_div);
+    if let Some(files_area) = slots.files {
         render_file_list(view.diff, ctx.theme, chrome.ascii, frame, files_area, hits);
+    }
+    if let Some(mid_div) = slots.mid_div {
         render_divider(chrome.border_style, chrome.ascii, None, frame, mid_div);
-        render_diff_body(view.diff, ctx.theme, frame, body_area);
+    }
+    render_diff_body(view.diff, ctx.theme, frame, slots.body);
+    if let Some(bottom_div) = slots.bottom_div {
         render_divider(chrome.border_style, chrome.ascii, None, frame, bottom_div);
+    }
+    if let Some(footer_area) = slots.footer {
         render_diff_footer(view, ctx.theme, frame, footer_area);
-    } else if inner.height >= file_rows_u16 + 2 {
-        let [header_area, files_area, body_area] = Layout::vertical([
+    }
+}
+
+struct DiffPaneSlots {
+    header: Rect,
+    top_div: Option<Rect>,
+    files: Option<Rect>,
+    mid_div: Option<Rect>,
+    body: Rect,
+    bottom_div: Option<Rect>,
+    footer: Option<Rect>,
+}
+
+fn resolve_diff_pane_slots(inner: Rect, file_rows: u16, show_footer: bool) -> DiffPaneSlots {
+    if file_rows == 0 {
+        if show_footer {
+            let [header, top_div, body, bottom_div, footer] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .areas(inner);
+            return DiffPaneSlots {
+                header,
+                top_div: Some(top_div),
+                files: None,
+                mid_div: None,
+                body,
+                bottom_div: Some(bottom_div),
+                footer: Some(footer),
+            };
+        }
+    } else if show_footer && inner.height >= file_rows + 6 {
+        let [header, top_div, files, mid_div, body, bottom_div, footer] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(file_rows_u16),
+            Constraint::Length(1),
+            Constraint::Length(file_rows),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(inner);
+        return DiffPaneSlots {
+            header,
+            top_div: Some(top_div),
+            files: Some(files),
+            mid_div: Some(mid_div),
+            body,
+            bottom_div: Some(bottom_div),
+            footer: Some(footer),
+        };
+    } else if inner.height >= file_rows + 2 {
+        let [header, files, body] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(file_rows),
             Constraint::Min(1),
         ])
         .areas(inner);
-        render_diff_header(view, ctx, chrome.focused, frame, header_area, hits);
-        render_file_list(view.diff, ctx.theme, chrome.ascii, frame, files_area, hits);
-        render_diff_body(view.diff, ctx.theme, frame, body_area);
-    } else {
-        let [header_area, body_area] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-        render_diff_header(view, ctx, chrome.focused, frame, header_area, hits);
-        render_diff_body(view.diff, ctx.theme, frame, body_area);
+        return DiffPaneSlots {
+            header,
+            top_div: None,
+            files: Some(files),
+            mid_div: None,
+            body,
+            bottom_div: None,
+            footer: None,
+        };
+    }
+
+    let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+    DiffPaneSlots {
+        header,
+        top_div: None,
+        files: None,
+        mid_div: None,
+        body,
+        bottom_div: None,
+        footer: None,
     }
 }
 
@@ -426,11 +437,7 @@ fn render_diff_body(diff: &DiffPaneState, theme: &Theme, frame: &mut Frame, area
         )
     };
 
-    let total_rows = u16::try_from(wrapped.len()).unwrap_or(u16::MAX);
-    let max_scroll = total_rows.saturating_sub(area.height);
-    let scroll = diff.scroll.record_viewport(area.height, max_scroll);
-
-    frame.render_widget(Paragraph::new(wrapped).scroll((scroll, 0)), area);
+    _ = render_scrolled_lines(&wrapped, &diff.scroll, frame, area);
 }
 
 fn render_diff_footer(view: DiffPaneRenderCtx<'_>, theme: &Theme, frame: &mut Frame, area: Rect) {

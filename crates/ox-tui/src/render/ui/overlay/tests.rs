@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::lists::{TwoColumnLayout, TwoColumnRow, TwoColumnStyle, fit_two_column_row};
 use super::scrollable::{StatusRow, fit_status_row};
-use super::{OverlayChrome, list_position_indicator, overlay_height, render_overlay};
+use super::{OverlayChrome, list_position_indicator, prepare_overlay};
 use crate::app::{App, PluginLoadKind};
 use crate::input::inspector::{InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::{
@@ -438,11 +438,7 @@ fn confirm_overlay_renders_custom_labels_and_wraps_buttons_when_narrow() {
     let mut hits = HitMap::default();
     terminal
         .draw(|frame| {
-            render_overlay(
-                &app,
-                &permission,
-                narrow_ctx,
-                chrome,
+            prepare_overlay(&app, &permission, narrow_ctx, chrome, narrow_h).render(
                 frame,
                 Rect::new(0, 0, 24, narrow_h),
                 &mut hits,
@@ -802,6 +798,22 @@ fn help_overlay_renders_wrapped_details_footer_and_short_viewport_bounds() {
     );
 }
 
+fn overlay_height(
+    app: &App,
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    max_height: u16,
+    ascii: bool,
+) -> u16 {
+    let chrome = OverlayChrome {
+        search_icon: "?",
+        spinner: "⠋",
+        dismiss: overlay.dismiss_policy(),
+        ascii,
+    };
+    prepare_overlay(app, overlay, ctx, chrome, max_height).height()
+}
+
 fn draw_overlay_text(
     app: &App,
     overlay: &Overlay,
@@ -827,13 +839,10 @@ fn draw_overlay(
         dismiss: overlay.dismiss_policy(),
         ascii: false,
     };
+    let render_ctx = RenderCtx { width, ..ctx };
     terminal
         .draw(|frame| {
-            render_overlay(
-                app,
-                overlay,
-                ctx,
-                chrome,
+            prepare_overlay(app, overlay, render_ctx, chrome, height).render(
                 frame,
                 Rect::new(0, 0, width, height),
                 &mut hits,
