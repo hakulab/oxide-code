@@ -1,5 +1,7 @@
 //! Shared metric, unit, and timestamp formatters for Markdown, TUI, and HTML reports.
 
+use std::collections::{HashMap, HashSet};
+
 use jiff::Timestamp;
 use jiff::tz::Offset;
 
@@ -72,6 +74,115 @@ pub(crate) fn format_duration_ms(ms: f64) -> String {
         format!("{:.2}s", ms / 1_000.0)
     } else {
         format!("{ms:.0}ms")
+    }
+}
+
+pub(crate) fn format_active_duration_ms(ms: u64) -> String {
+    if ms >= 3_600_000 {
+        let total_mins = ms.saturating_add(30_000) / 60_000;
+        let hours = total_mins / 60;
+        let mins = total_mins % 60;
+        format!("{hours}h {mins}m")
+    } else if ms >= 60_000 {
+        let total_secs = ms.saturating_add(500) / 1_000;
+        if total_secs >= 3_600 {
+            let hours = total_secs / 3_600;
+            let mins = (total_secs % 3_600) / 60;
+            format!("{hours}h {mins}m")
+        } else {
+            let mins = total_secs / 60;
+            let secs = total_secs % 60;
+            format!("{mins}m {secs}s")
+        }
+    } else if ms >= 1_000 {
+        format!("{:.1}s", u64_to_f64(ms) / 1_000.0)
+    } else {
+        format!("{ms}ms")
+    }
+}
+
+pub(crate) fn format_hour_range(hour: u8) -> String {
+    let start = hour % 24;
+    let end = (start + 1) % 24;
+    format!("{start:02}:00-{end:02}:00")
+}
+
+pub(crate) fn format_weekday(weekday: u8) -> &'static str {
+    match weekday {
+        0 => "Mon",
+        1 => "Tue",
+        2 => "Wed",
+        3 => "Thu",
+        4 => "Fri",
+        5 => "Sat",
+        6 => "Sun",
+        _ => "Unknown",
+    }
+}
+
+pub(crate) fn shorten_project_labels(roots: &[Option<&str>]) -> Vec<String> {
+    const UNATTRIBUTED: &str = "(unattributed)";
+
+    let parsed: Vec<Option<Vec<&str>>> = roots
+        .iter()
+        .map(|root| {
+            let trimmed = root.map(str::trim).filter(|s| !s.is_empty())?;
+            let parts: Vec<&str> = trimmed
+                .split(['/', '\\'])
+                .filter(|seg| !seg.is_empty())
+                .collect();
+            Some(parts)
+        })
+        .collect();
+
+    let mut depths: Vec<usize> = parsed
+        .iter()
+        .map(|entry| {
+            entry
+                .as_ref()
+                .map_or(0, |parts| usize::from(!parts.is_empty()))
+        })
+        .collect();
+
+    loop {
+        let labels: Vec<String> = parsed
+            .iter()
+            .zip(&depths)
+            .map(|(entry, &depth)| match entry {
+                None => UNATTRIBUTED.to_owned(),
+                Some(parts) if parts.is_empty() => "/".to_owned(),
+                Some(parts) => {
+                    let take = depth.clamp(1, parts.len());
+                    parts[parts.len() - take..].join("/")
+                }
+            })
+            .collect();
+
+        let mut distinct_by_label: HashMap<&str, HashSet<Option<&[&str]>>> = HashMap::new();
+        for (idx, label) in labels.iter().enumerate() {
+            distinct_by_label
+                .entry(label.as_str())
+                .or_default()
+                .insert(parsed[idx].as_deref());
+        }
+
+        let mut grew = false;
+        for (idx, label) in labels.iter().enumerate() {
+            let collides = distinct_by_label
+                .get(label.as_str())
+                .is_some_and(|group| group.len() > 1);
+            if collides
+                && let Some(parts) = &parsed[idx]
+                && depths[idx] < parts.len()
+            {
+                depths[idx] += 1;
+                grew = true;
+            }
+        }
+
+        if !grew {
+            return labels;
+        }
     }
 }
 
@@ -150,9 +261,11 @@ fn timestamp_to_datetime(now_ms: i64) -> jiff::civil::DateTime {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_bytes, format_calls, format_cost_coverage, format_cost_usd, format_days,
-        format_display_timestamp, format_duration_ms, format_filename_timestamp, format_int,
-        format_opt, format_pct, format_tokens, format_tps, format_tps_value, format_turns,
+        format_active_duration_ms, format_bytes, format_calls, format_cost_coverage,
+        format_cost_usd, format_days, format_display_timestamp, format_duration_ms,
+        format_filename_timestamp, format_hour_range, format_int, format_opt, format_pct,
+        format_tokens, format_tps, format_tps_value, format_turns, format_weekday,
+        shorten_project_labels,
     };
     use crate::db::CostCoverage;
 
@@ -271,5 +384,54 @@ mod tests {
             "1970-01-01 00:00:00 UTC"
         );
         assert_eq!(format_filename_timestamp(i64::MAX), "19700101-000000");
+    }
+
+    #[test]
+    fn format_active_duration_hour_and_weekday_helpers() {
+        for (ms, expected) in [
+            (0, "0ms"),
+            (450, "450ms"),
+            (1_500, "1.5s"),
+            (65_000, "1m 5s"),
+            (3_599_600, "1h 0m"),
+            (3_600_000, "1h 0m"),
+            (5_400_000, "1h 30m"),
+        ] {
+            assert_eq!(format_active_duration_ms(ms), expected, "ms={ms}");
+        }
+
+        assert_eq!(format_hour_range(0), "00:00-01:00");
+        assert_eq!(format_hour_range(14), "14:00-15:00");
+        assert_eq!(format_hour_range(23), "23:00-00:00");
+
+        assert_eq!(format_weekday(0), "Mon");
+        assert_eq!(format_weekday(4), "Fri");
+        assert_eq!(format_weekday(6), "Sun");
+        assert_eq!(format_weekday(9), "Unknown");
+    }
+
+    #[test]
+    fn shorten_project_labels_disambiguates_collisions_and_handles_none() {
+        let labels = shorten_project_labels(&[
+            Some("/Users/dev/work/api"),
+            Some("/Users/dev/personal/api"),
+            Some("/Users/dev/work/web"),
+            None,
+        ]);
+        assert_eq!(
+            labels,
+            vec!["work/api", "personal/api", "web", "(unattributed)"]
+        );
+
+        let deeper = shorten_project_labels(&[
+            Some("/a/shared/app"),
+            Some("/b/shared/app"),
+            Some("/"),
+            Some(""),
+        ]);
+        assert_eq!(
+            deeper,
+            vec!["a/shared/app", "b/shared/app", "/", "(unattributed)"]
+        );
     }
 }

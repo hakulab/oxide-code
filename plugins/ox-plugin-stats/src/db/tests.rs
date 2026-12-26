@@ -7,8 +7,8 @@ use tempfile::TempDir;
 use super::queries::{compute_streaks, format_days_to_ymd, parse_ymd, quantize_intensity};
 use super::{
     CURRENT_SCHEMA_VERSION, CostCoverage, HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange,
-    StatsReport, StatsStore, ToolEvent, UsageEvent, query_stats_report, query_stats_summary,
-    resolve_db_path,
+    StatsReport, StatsStore, ToolEvent, UsageEvent, query_stats_report, query_stats_report_in_tz,
+    query_stats_summary, resolve_db_path,
 };
 use crate::test_support::{AttributionRow, read_attribution_rows};
 
@@ -20,17 +20,89 @@ fn parse_range_accepts_supported_tokens_and_rejects_unknown() {
         ("month", StatsRange::Month),
         ("7d", StatsRange::Week),
         (" week ", StatsRange::Week),
+        ("90d", StatsRange::Quarter),
+        ("quarter", StatsRange::Quarter),
         ("all", StatsRange::All),
         ("DAY", StatsRange::Day),
         ("today", StatsRange::Day),
         ("1d", StatsRange::Day),
         ("24h", StatsRange::Day),
+        ("2026", StatsRange::CalendarYear { year: 2026 }),
+        ("1970", StatsRange::CalendarYear { year: 1970 }),
+        (
+            "2026-03",
+            StatsRange::CalendarMonth {
+                year: 2026,
+                month: 3,
+            },
+        ),
+        (
+            "2025-12",
+            StatsRange::CalendarMonth {
+                year: 2025,
+                month: 12,
+            },
+        ),
+        (
+            "2024-02-29..2024-03-01",
+            StatsRange::Custom {
+                start: jiff::civil::date(2024, 2, 29),
+                end: jiff::civil::date(2024, 3, 1),
+            },
+        ),
+        (
+            "2026-01-15..2026-01-15",
+            StatsRange::Custom {
+                start: jiff::civil::date(2026, 1, 15),
+                end: jiff::civil::date(2026, 1, 15),
+            },
+        ),
     ];
 
     for (raw, expected) in valid_cases {
         assert_eq!(StatsRange::parse(raw), Ok(expected), "raw `{raw}`");
     }
-    assert!(StatsRange::parse("year").is_err());
+
+    for invalid in [
+        "year",
+        "1969",
+        "1969-12",
+        "2026-00",
+        "2026-13",
+        "2026-3",
+        "2026-02-30",
+        "2025-02-29",
+        "2026-03-10..2026-03-01",
+        "1969-12-31..1970-01-01",
+        "2026-01-01..bad",
+        "2026-01-01..",
+    ] {
+        let err = StatsRange::parse(invalid)
+            .expect_err(&format!("invalid range `{invalid}` must be rejected"));
+        assert!(
+            !err.is_empty(),
+            "error message for `{invalid}` must be descriptive"
+        );
+    }
+
+    let custom = StatsRange::Custom {
+        start: jiff::civil::date(2026, 1, 1),
+        end: jiff::civil::date(2026, 1, 31),
+    };
+    assert_eq!(custom.filter_id(), "2026-01-01..2026-01-31");
+    assert_eq!(custom.filename_slug(), "2026-01-01_to_2026-01-31");
+    assert!(custom.is_calendar_period());
+    assert!(
+        StatsRange::CalendarMonth {
+            year: 2026,
+            month: 3
+        }
+        .is_calendar_period()
+    );
+    assert!(StatsRange::CalendarYear { year: 2026 }.is_calendar_period());
+    assert!(!StatsRange::Quarter.is_calendar_period());
+    assert_eq!(StatsRange::Quarter.filter_id(), "90d");
+    assert_eq!(StatsRange::Quarter.label(), "Last 90 Days");
 }
 
 #[test]
@@ -76,6 +148,12 @@ fn stats_store_upgrades_legacy_v1_schema_in_place_without_losing_rows() {
     assert_eq!(pre_upgrade_report.usage.turns, 1);
     assert_eq!(pre_upgrade_report.usage.input_tokens, 300);
     assert_eq!(pre_upgrade_report.usage.output_tokens, 150);
+    assert_eq!(pre_upgrade_report.by_project.len(), 1);
+    assert_eq!(pre_upgrade_report.by_project[0].project_root, None);
+    assert_eq!(pre_upgrade_report.by_project[0].turns, 1);
+    assert_eq!(pre_upgrade_report.subagents.main.turns, 1);
+    assert_eq!(pre_upgrade_report.subagents.subagent.turns, 0);
+    assert_eq!(pre_upgrade_report.subagents.by_profile, []);
     let pre_conn = rusqlite::Connection::open(&db_path).expect("inspect un-migrated v1 sqlite");
     let pre_version: u32 = pre_conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1019,4 +1097,261 @@ fn seed_windowed_summary_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
     }
 
     (dir, db_path)
+}
+
+#[test]
+fn query_stats_report_in_tz_enforces_exact_calendar_bounds_and_heatmap_anchor() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("calendar.db");
+    let store = StatsStore::open(&db_path).expect("open store");
+    let tz = jiff::tz::TimeZone::fixed(jiff::tz::offset(8));
+
+    let ms = |y: i16, m: i8, d: i8, h: i8, min: i8, s: i8| {
+        jiff::civil::date(y, m, d)
+            .at(h, min, s, 0)
+            .to_zoned_datetime(tz.clone())
+            .expect("zoned dt")
+            .timestamp()
+            .as_millisecond()
+    };
+
+    let dec_start = ms(2025, 12, 1, 0, 0, 0);
+    let jan_start = ms(2026, 1, 1, 0, 0, 0);
+    let now = jiff::civil::date(2026, 3, 15)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz.clone())
+        .expect("now");
+
+    let make = |ts_ms: i64, input_tokens: u64| UsageEvent {
+        ts_ms,
+        session_id: Some("s1".to_owned()),
+        provider: "test-provider".to_owned(),
+        model: "test-model".to_owned(),
+        input_tokens,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_micros: Some(1_000),
+        duration_ms: Some(2_000),
+        ttft_ms: Some(100),
+        is_error: false,
+        project_root: Some("/workspace/app".to_owned()),
+        is_subagent: false,
+        agent_profile: None,
+    };
+
+    // 1ms before Dec 1 and exact Jan 1 midnight must be excluded from 2025-12.
+    _ = store
+        .record_usage(&make(dec_start - 1, 9_999))
+        .expect("nov");
+    _ = store
+        .record_usage(&make(dec_start, 100))
+        .expect("dec start");
+    _ = store
+        .record_usage(&make(jan_start - 1, 250))
+        .expect("dec end");
+    _ = store.record_usage(&make(jan_start, 8_888)).expect("jan");
+    // Recent streak on today (2026-03-15) and yesterday (2026-03-14) for all-time streak check.
+    _ = store
+        .record_usage(&make(ms(2026, 3, 14, 10, 0, 0), 500))
+        .expect("yesterday");
+    _ = store
+        .record_usage(&make(ms(2026, 3, 15, 10, 0, 0), 600))
+        .expect("today");
+
+    let dec_report = query_stats_report_in_tz(
+        &db_path,
+        StatsRange::CalendarMonth {
+            year: 2025,
+            month: 12,
+        },
+        &now,
+    )
+    .expect("query 2025-12");
+    assert_eq!(dec_report.usage.turns, 2);
+    assert_eq!(dec_report.usage.input_tokens, 350);
+    assert_eq!(dec_report.usage.active_duration_ms, 4_000);
+    assert_eq!(
+        dec_report.peak_day,
+        Some(("2025-12-31".to_owned(), 250)),
+        "peak_day must be scoped to [start_ms, end_ms)"
+    );
+    assert_eq!(
+        dec_report.heatmap.last().map(|d| d.date.as_str()),
+        Some("2025-12-31"),
+        "heatmap must anchor on min(today, range_end_inclusive)"
+    );
+    assert_eq!(
+        dec_report.current_streak_days, 2,
+        "current streak stays all-time"
+    );
+    assert!(dec_report.longest_streak_days >= 2);
+
+    // Empty calendar range returns zero turns and empty breakdowns.
+    let empty_report = query_stats_report_in_tz(
+        &db_path,
+        StatsRange::CalendarMonth {
+            year: 2024,
+            month: 2,
+        },
+        &now,
+    )
+    .expect("query empty 2024-02");
+    assert_eq!(empty_report.usage.turns, 0);
+    assert_eq!(empty_report.by_provider, []);
+    assert_eq!(empty_report.by_project, []);
+    assert_eq!(empty_report.activity_rhythm.by_hour.len(), 24);
+    assert_eq!(empty_report.activity_rhythm.by_weekday.len(), 7);
+    assert_eq!(empty_report.activity_rhythm.peak_hour, None);
+    assert_eq!(empty_report.activity_rhythm.peak_weekday, None);
+    assert_eq!(
+        empty_report.heatmap.last().map(|d| d.date.as_str()),
+        Some("2024-02-29"),
+        "leap-year February anchors on Feb 29"
+    );
+}
+
+#[test]
+fn query_stats_report_in_tz_aggregates_providers_projects_subagents_and_rhythm() {
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("breakdowns.db");
+    let tz = jiff::tz::TimeZone::UTC;
+    seed_breakdown_store(&db_path, &tz);
+
+    let now = jiff::civil::date(2026, 3, 10)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(tz)
+        .expect("now");
+    let report = query_stats_report_in_tz(&db_path, StatsRange::All, &now).expect("query all");
+
+    // Active duration sums all positive durations.
+    assert_eq!(report.usage.active_duration_ms, 5_500);
+
+    // Providers ordered by tokens descending.
+    assert_eq!(report.by_provider.len(), 2);
+    assert_eq!(report.by_provider[0].provider, "provider-a");
+    assert_eq!(report.by_provider[0].total_tokens(), 3_500);
+    assert_eq!(report.by_provider[1].provider, "provider-b");
+    assert_eq!(report.by_provider[1].total_tokens(), 1_000);
+
+    // Projects preserve NULL bucket.
+    assert_eq!(report.by_project.len(), 2);
+    assert_eq!(
+        report.by_project[0].project_root.as_deref(),
+        Some("/workspace/repo-a")
+    );
+    assert_eq!(report.by_project[0].turns, 2);
+    assert_eq!(report.by_project[0].sessions, 1);
+    assert_eq!(report.by_project[0].active_duration_ms, 4_500);
+    assert_eq!(report.by_project[1].project_root, None);
+    assert_eq!(report.by_project[1].turns, 1);
+    assert_eq!(report.by_project[1].total_tokens(), 400);
+
+    // Disjoint subagent invariants: main + subagent == usage, sum(by_profile) == subagent.
+    let sub = &report.subagents;
+    assert_eq!(sub.main.turns + sub.subagent.turns, report.usage.turns);
+    assert_eq!(
+        sub.main.total_tokens() + sub.subagent.total_tokens(),
+        report.usage.total_tokens()
+    );
+    assert_eq!(
+        sub.main.active_duration_ms + sub.subagent.active_duration_ms,
+        report.usage.active_duration_ms
+    );
+    assert_eq!(sub.by_profile.len(), 2);
+    assert_eq!(sub.by_profile[0].agent_profile.as_deref(), Some("reviewer"));
+    assert_eq!(sub.by_profile[1].agent_profile, None);
+    let profile_turns: u64 = sub.by_profile.iter().map(|p| p.turns).sum();
+    let profile_tokens: u64 = sub
+        .by_profile
+        .iter()
+        .map(super::AgentProfileUsageSummary::total_tokens)
+        .sum();
+    assert_eq!(profile_turns, sub.subagent.turns);
+    assert_eq!(profile_tokens, sub.subagent.total_tokens());
+
+    // Activity rhythm: 24 hours + 7 weekdays, peak hour 14, peak weekday Wednesday (2).
+    assert_eq!(report.activity_rhythm.by_hour.len(), 24);
+    assert_eq!(report.activity_rhythm.by_weekday.len(), 7);
+    assert_eq!(report.activity_rhythm.peak_hour, Some(14));
+    assert_eq!(report.activity_rhythm.peak_weekday, Some(2));
+    assert_eq!(report.activity_rhythm.by_hour[14].turns, 2);
+    assert_eq!(report.activity_rhythm.by_hour[14].tokens, 4_100);
+    assert_eq!(report.activity_rhythm.by_hour[9].turns, 1);
+    assert_eq!(report.activity_rhythm.by_weekday[2].turns, 2);
+    assert_eq!(report.activity_rhythm.by_weekday[3].turns, 1);
+}
+
+fn seed_breakdown_store(db_path: &Path, tz: &jiff::tz::TimeZone) {
+    let store = StatsStore::open(db_path).expect("open store");
+    // 2026-03-04 is a Wednesday (weekday index 2).
+    let wed_14 = jiff::civil::date(2026, 3, 4)
+        .at(14, 30, 0, 0)
+        .to_zoned_datetime(tz.clone())
+        .expect("wed 14:30");
+    // 2026-03-05 is a Thursday (weekday index 3).
+    let thu_09 = jiff::civil::date(2026, 3, 5)
+        .at(9, 15, 0, 0)
+        .to_zoned_datetime(tz.clone())
+        .expect("thu 09:15");
+
+    for ev in [
+        UsageEvent {
+            ts_ms: wed_14.timestamp().as_millisecond(),
+            session_id: Some("s1".to_owned()),
+            provider: "provider-a".to_owned(),
+            model: "test-model".to_owned(),
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cache_read_tokens: 2_000,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: Some(10_000),
+            duration_ms: Some(3_000),
+            ttft_ms: Some(200),
+            is_error: false,
+            project_root: Some("/workspace/repo-a".to_owned()),
+            is_subagent: false,
+            agent_profile: None,
+        },
+        UsageEvent {
+            ts_ms: wed_14.timestamp().as_millisecond() + 1_000,
+            session_id: Some("s1".to_owned()),
+            provider: "provider-b".to_owned(),
+            model: "test-model-alt".to_owned(),
+            input_tokens: 400,
+            output_tokens: 200,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: Some(4_000),
+            duration_ms: Some(1_500),
+            ttft_ms: None,
+            is_error: false,
+            project_root: Some("/workspace/repo-a".to_owned()),
+            is_subagent: true,
+            agent_profile: Some("reviewer".to_owned()),
+        },
+        UsageEvent {
+            ts_ms: thu_09.timestamp().as_millisecond(),
+            session_id: Some("s2".to_owned()),
+            provider: "provider-b".to_owned(),
+            model: "test-model-alt".to_owned(),
+            input_tokens: 300,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cost_micros: None,
+            duration_ms: Some(1_000),
+            ttft_ms: None,
+            is_error: true,
+            project_root: None,
+            is_subagent: true,
+            agent_profile: None,
+        },
+    ] {
+        _ = store.record_usage(&ev).expect("record usage");
+    }
 }

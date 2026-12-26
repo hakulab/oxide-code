@@ -13,7 +13,9 @@ use super::theme::{
 };
 use super::{StatsView, build_stats_view};
 use crate::db::{
-    DailyActivity, ModelUsageSummary, StatsRange, StatsReport, ToolUsageSummary, UsageSummary,
+    ActivityRhythm, AgentProfileUsageSummary, DailyActivity, HourlyActivity, ModelUsageSummary,
+    ProjectUsageSummary, ProviderUsageSummary, StatsRange, StatsReport, SubagentBucket,
+    SubagentSummary, ToolUsageSummary, UsageSummary, WeekdayActivity,
 };
 
 #[test]
@@ -51,7 +53,7 @@ fn resolve_theme_style_patches_fallback_without_dropping_colors() {
 }
 
 #[test]
-fn build_stats_view_emits_four_tabs_and_all_four_timeframe_filters() {
+fn build_stats_view_emits_seven_tabs_and_five_timeframe_filters() {
     let report = sample_report();
     let snapshot = sample_session_context(50_000, 200_000);
     let view = build_stats_view(
@@ -63,15 +65,50 @@ fn build_stats_view_emits_four_tabs_and_all_four_timeframe_filters() {
     assert_eq!(view.title, "Stats");
     assert_eq!(view.active_filter.as_deref(), Some("30d"));
     let filter_ids: Vec<&str> = view.filters.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(filter_ids, vec!["24h", "7d", "30d", "all"]);
-    assert_eq!(view.tabs.as_deref().expect("stats view tabs").len(), 4);
+    assert_eq!(filter_ids, vec!["24h", "7d", "30d", "90d", "all"]);
+    let tabs = view.tabs.as_deref().expect("stats view tabs");
+    assert_eq!(tabs.len(), 7);
+    let tab_ids: Vec<Option<&str>> = tabs.iter().map(|t| t.id.as_deref()).collect();
+    assert_eq!(
+        tab_ids,
+        vec![
+            Some("overview"),
+            Some("models"),
+            Some("providers"),
+            Some("projects"),
+            Some("subagents"),
+            Some("tools"),
+            Some("context"),
+        ]
+    );
 
     let overview = tab_plain(&view, 0);
     assert!(overview.contains("Sessions"));
     assert!(overview.contains("Highlights"));
+    assert!(overview.contains("Active time"));
+    assert!(overview.contains("Peak hour"));
     assert!(overview.contains("Top Models"));
 
-    let context = tab_plain(&view, 3);
+    let providers = tab_plain(&view, 2);
+    assert!(providers.contains("Token Share by Provider"));
+    assert!(providers.contains("Provider Breakdown"));
+    assert!(providers.contains("test-provider"));
+
+    let projects = tab_plain(&view, 3);
+    assert!(projects.contains("Token Share by Project"));
+    assert!(projects.contains("Project Breakdown"));
+    assert!(projects.contains("work/api"));
+    assert!(projects.contains("personal/api"));
+    assert!(projects.contains("(unattributed)"));
+
+    let subagents = tab_plain(&view, 4);
+    assert!(subagents.contains("Main vs Subagents"));
+    assert!(subagents.contains("Main"));
+    assert!(subagents.contains("Subagents"));
+    assert!(subagents.contains("Subagent Profiles"));
+    assert!(subagents.contains("reviewer"));
+
+    let context = tab_plain(&view, 6);
     assert!(context.contains("Context Window"));
     assert!(context.contains("[Healthy]"));
     assert!(context.contains("Context Breakdown"));
@@ -88,9 +125,31 @@ fn build_stats_view_emits_four_tabs_and_all_four_timeframe_filters() {
         Some(&labeled_snapshot),
         &RenderContext::default(),
     );
-    let labeled_context = tab_plain(&labeled_view, 3);
+    let labeled_context = tab_plain(&labeled_view, 6);
     assert!(labeled_context.contains("Synthetic Display Model"));
     assert!(!labeled_context.contains("raw-wire-provider"));
+}
+
+#[test]
+fn build_stats_view_appends_dynamic_calendar_filter_pill_within_caps() {
+    let report = sample_report();
+    let calendar_range = StatsRange::CalendarMonth {
+        year: 2026,
+        month: 3,
+    };
+    let view = build_stats_view(calendar_range, &report, None, &RenderContext::default());
+
+    let tabs = view.tabs.as_deref().expect("stats view tabs");
+    assert_eq!(tabs.len(), 7);
+    assert!(tabs.len() <= 8);
+
+    assert_eq!(view.filters.len(), 6);
+    assert!(view.filters.len() <= 8);
+    assert_eq!(view.active_filter.as_deref(), Some("2026-03"));
+    let last = view.filters.last().expect("dynamic calendar pill");
+    assert_eq!(last.id, "2026-03");
+    assert_eq!(last.label, "March 2026");
+    assert_eq!(last.args, "2026-03");
 }
 
 #[test]
@@ -145,7 +204,7 @@ fn ascii_mode_emits_zero_unicode_middle_dots_across_all_tabs() {
             tab.label
         );
     }
-    let context = tab_plain(&view, 3);
+    let context = tab_plain(&view, 6);
     assert!(context.contains(&format!("{} Free space", ASCII_GLYPHS.meter_empty)));
     assert!(context.contains(ASCII_GLYPHS.meter_empty));
 }
@@ -485,8 +544,11 @@ fn build_stats_view_handles_empty_report_and_missing_context() {
     assert_eq!(view.active_filter.as_deref(), Some("7d"));
     assert!(tab_plain(&view, 0).contains("No usage events recorded"));
     assert!(tab_plain(&view, 1).contains("No model usage recorded"));
-    assert!(tab_plain(&view, 2).contains("No tool calls recorded"));
-    assert!(tab_plain(&view, 3).contains("No active session context snapshot"));
+    assert!(tab_plain(&view, 2).contains("No provider usage recorded"));
+    assert!(tab_plain(&view, 3).contains("No project usage recorded"));
+    assert!(tab_plain(&view, 4).contains("No agent usage recorded"));
+    assert!(tab_plain(&view, 5).contains("No tool calls recorded"));
+    assert!(tab_plain(&view, 6).contains("No active session context snapshot"));
 }
 
 #[test]
@@ -503,7 +565,7 @@ fn context_meter_status_transitions_across_thresholds() {
             Some(&sample_session_context(used, 100_000)),
             &RenderContext::default(),
         );
-        let context = tab_plain(&view, 3);
+        let context = tab_plain(&view, 6);
         assert!(
             context.contains(expected_badge),
             "case `{name}` expected `{expected_badge}` in:\n{context}"
@@ -523,7 +585,7 @@ fn context_window_unknown_stays_healthy_without_false_near_limit_or_threshold() 
         Some(&ctx),
         &RenderContext::default(),
     );
-    let context = tab_plain(&view, 3);
+    let context = tab_plain(&view, 6);
     assert!(context.contains("[Healthy]"));
     assert!(context.contains("42.0K used (window unknown)"));
     assert!(context.contains("Window size unknown"));
@@ -554,7 +616,7 @@ fn context_tab_estimates_pre_turn_totals_and_shares_before_first_turn() {
         Some(&pre_turn),
         &RenderContext::default(),
     );
-    let unknown_window = tab_plain(&unknown_window_view, 3);
+    let unknown_window = tab_plain(&unknown_window_view, 6);
     assert!(unknown_window.contains("10.0K used (window unknown)"));
     assert!(unknown_window.contains("4.0K"));
     assert!(unknown_window.contains("40.0%"));
@@ -570,7 +632,7 @@ fn context_tab_estimates_pre_turn_totals_and_shares_before_first_turn() {
         Some(&pre_turn),
         &RenderContext::default(),
     );
-    let known_window = tab_plain(&known_window_view, 3);
+    let known_window = tab_plain(&known_window_view, 6);
     assert!(known_window.contains("10.0% (10.0K / 100.0K)"));
     assert!(known_window.contains("4.0%"));
     assert!(known_window.contains("6.0%"));
@@ -588,7 +650,7 @@ fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
         Some(&no_cache),
         &RenderContext::default(),
     );
-    let plain_without_cache = tab_plain(&view_without_cache, 3);
+    let plain_without_cache = tab_plain(&view_without_cache, 6);
     assert!(
         !plain_without_cache.contains("Session prompt cache"),
         "expected Session prompt cache line to be omitted when cache tokens are 0:\n{plain_without_cache}"
@@ -604,7 +666,7 @@ fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
         Some(&with_cache),
         &RenderContext::default(),
     );
-    let plain_with_cache = tab_plain(&view_with_cache, 3);
+    let plain_with_cache = tab_plain(&view_with_cache, 6);
     assert!(
         plain_with_cache.contains("Session prompt cache"),
         "expected Session prompt cache line:\n{plain_with_cache}"
@@ -662,7 +724,7 @@ fn context_meter_uses_effective_threshold_pct_when_capped_below_configured_pct()
 
     let ctx = RenderContext::default();
     let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx);
-    let context = tab_plain(&view, 3);
+    let context = tab_plain(&view, 6);
     assert!(
         context.contains("auto-compact 40% (400.0K)"),
         "expected effective 40% threshold label in Context tab:\n{context}"
@@ -919,7 +981,7 @@ fn build_stats_view_never_overflows_viewport_width_including_narrow_widths() {
         };
         let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx);
         let tabs = view.tabs.as_deref().expect("stats view tabs");
-        assert_eq!(tabs.len(), 4);
+        assert_eq!(tabs.len(), 7);
         for tab in tabs {
             for (row_idx, line) in tab.lines.iter().enumerate() {
                 let plain = strip_ansi(line);
@@ -1004,6 +1066,7 @@ fn sample_report() -> StatsReport {
             output_tps: Some(45.2),
             cost_micros: Some(1_250_000),
             priced_turns: 12,
+            active_duration_ms: 22_200,
             by_model: vec![ModelUsageSummary {
                 model: "test-model".to_owned(),
                 turns: 12,
@@ -1020,6 +1083,37 @@ fn sample_report() -> StatsReport {
                 cost_micros: Some(1_250_000),
                 priced_turns: 12,
             }],
+        },
+        by_provider: vec![ProviderUsageSummary {
+            provider: "test-provider".to_owned(),
+            turns: 12,
+            error_turns: 1,
+            share_pct: 100.0,
+            input_tokens: 120_000,
+            output_tokens: 30_000,
+            cache_read_tokens: 80_000,
+            cache_write_tokens: 10_000,
+            cache_hit_pct: Some(38.1),
+            output_tps: Some(45.2),
+            avg_duration_ms: Some(1_850.0),
+            cost_micros: Some(1_250_000),
+            priced_turns: 12,
+        }],
+        by_project: sample_projects(),
+        subagents: sample_subagents(),
+        activity_rhythm: ActivityRhythm {
+            by_hour: vec![HourlyActivity {
+                hour: 14,
+                turns: 12,
+                tokens: 240_000,
+            }],
+            by_weekday: vec![WeekdayActivity {
+                weekday: 2,
+                turns: 12,
+                tokens: 240_000,
+            }],
+            peak_hour: Some(14),
+            peak_weekday: Some(2),
         },
         tools: vec![ToolUsageSummary {
             tool_name: "read".to_owned(),
@@ -1043,6 +1137,97 @@ fn sample_report() -> StatsReport {
         longest_streak_days: 5,
         peak_day: Some(("2026-12-01".to_owned(), 15_000)),
         favorite_model: Some(("test-model".to_owned(), 100.0)),
+    }
+}
+
+fn sample_projects() -> Vec<ProjectUsageSummary> {
+    vec![
+        ProjectUsageSummary {
+            project_root: Some("/workspace/work/api".to_owned()),
+            sessions: 2,
+            turns: 6,
+            error_turns: 0,
+            share_pct: 50.0,
+            input_tokens: 60_000,
+            output_tokens: 15_000,
+            cache_read_tokens: 40_000,
+            cache_write_tokens: 5_000,
+            cache_hit_pct: Some(38.1),
+            active_duration_ms: 11_100,
+            cost_micros: Some(625_000),
+            priced_turns: 6,
+        },
+        ProjectUsageSummary {
+            project_root: Some("/workspace/personal/api".to_owned()),
+            sessions: 1,
+            turns: 4,
+            error_turns: 1,
+            share_pct: 33.3,
+            input_tokens: 40_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 26_000,
+            cache_write_tokens: 4_000,
+            cache_hit_pct: Some(37.1),
+            active_duration_ms: 7_400,
+            cost_micros: Some(425_000),
+            priced_turns: 4,
+        },
+        ProjectUsageSummary {
+            project_root: None,
+            sessions: 1,
+            turns: 2,
+            error_turns: 0,
+            share_pct: 16.7,
+            input_tokens: 20_000,
+            output_tokens: 5_000,
+            cache_read_tokens: 14_000,
+            cache_write_tokens: 1_000,
+            cache_hit_pct: Some(40.0),
+            active_duration_ms: 3_700,
+            cost_micros: Some(200_000),
+            priced_turns: 2,
+        },
+    ]
+}
+
+fn sample_subagents() -> SubagentSummary {
+    SubagentSummary {
+        main: SubagentBucket {
+            turns: 8,
+            error_turns: 1,
+            input_tokens: 80_000,
+            output_tokens: 20_000,
+            cache_read_tokens: 50_000,
+            cache_write_tokens: 10_000,
+            active_duration_ms: 14_800,
+            cost_micros: Some(850_000),
+            priced_turns: 8,
+        },
+        subagent: SubagentBucket {
+            turns: 4,
+            error_turns: 0,
+            input_tokens: 40_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 30_000,
+            cache_write_tokens: 0,
+            active_duration_ms: 7_400,
+            cost_micros: Some(400_000),
+            priced_turns: 4,
+        },
+        by_profile: vec![AgentProfileUsageSummary {
+            agent_profile: Some("reviewer".to_owned()),
+            turns: 4,
+            error_turns: 0,
+            share_pct: 100.0,
+            input_tokens: 40_000,
+            output_tokens: 10_000,
+            cache_read_tokens: 30_000,
+            cache_write_tokens: 0,
+            cache_hit_pct: Some(42.9),
+            active_duration_ms: 7_400,
+            cost_micros: Some(400_000),
+            priced_turns: 4,
+        }],
     }
 }
 
@@ -1102,6 +1287,6 @@ fn render_context_tab(snapshot: &SessionContextSnapshot) -> String {
             Some(snapshot),
             &RenderContext::default(),
         ),
-        3,
+        6,
     )
 }

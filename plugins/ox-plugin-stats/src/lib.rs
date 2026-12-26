@@ -19,9 +19,11 @@ mod view;
 use std::path::{Path, PathBuf};
 
 pub use self::db::{
-    CURRENT_SCHEMA_VERSION, CostCoverage, DailyActivity, DailyTrendPoint, ModelUsageSummary,
-    StatsDbError, StatsRange, StatsReport, StatsStore, ToolEvent, ToolUsageSummary, UsageEvent,
-    UsageSummary, default_stats_db_path, query_stats_report,
+    ActivityRhythm, AgentProfileUsageSummary, CURRENT_SCHEMA_VERSION, CostCoverage, DailyActivity,
+    DailyTrendPoint, HourlyActivity, ModelUsageSummary, ProjectUsageSummary, ProviderUsageSummary,
+    StatsDbError, StatsRange, StatsReport, StatsStore, SubagentBucket, SubagentSummary, ToolEvent,
+    ToolUsageSummary, UsageEvent, UsageSummary, WeekdayActivity, default_stats_db_path,
+    query_stats_report, query_stats_report_in_tz,
 };
 pub use self::html::{default_report_dir, render_html_report};
 pub use self::report::format_usage_markdown;
