@@ -12,8 +12,8 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use jiff::Timestamp;
 use ox_core::agent::{
-    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions, SteeringMessage,
-    SteeringMode, SteeringOrigin, SteeringSender, steering_channel,
+    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, DetachHandle, RunOptions,
+    SteeringMessage, SteeringMode, SteeringOrigin, SteeringSender, steering_channel,
 };
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{StopReason, Usage};
@@ -91,6 +91,7 @@ enum QueuedWork {
         id: Option<Value>,
         reply_to: OutboundWriter,
         focus: Option<String>,
+        reply_as_prompt: bool,
     },
 }
 
@@ -129,6 +130,35 @@ pub(crate) enum SessionCommand {
         reply_to: OutboundWriter,
         message: SteeringMessage,
         mode: SteeringMode,
+    },
+    Rewind {
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+        turn_index: usize,
+        restore_files: bool,
+        files_only: bool,
+        force_overwrite: bool,
+    },
+    Compact {
+        client_id: ClientId,
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+        focus: Option<String>,
+    },
+    Btw {
+        client_id: ClientId,
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+        prompt: String,
+        btw_id: String,
+    },
+    DetachTask {
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+    },
+    ContextMetadata {
+        id: Option<Value>,
+        reply_to: OutboundWriter,
     },
     SetMode {
         id: Option<Value>,
@@ -190,6 +220,7 @@ pub(crate) struct SessionWorkerInit {
     pub(crate) session_lease: Option<SessionLease>,
     pub(crate) initial_cost_micros: Option<i64>,
     pub(crate) client_session_caps: ClientSessionCapabilities,
+    pub(crate) read_only: bool,
     pub(crate) on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -221,6 +252,7 @@ pub(crate) fn spawn_session_worker(init: SessionWorkerInit) -> SessionHandle {
         session_store: init.session_store,
         _session_lease: init.session_lease,
         client_session_caps: init.client_session_caps,
+        read_only: init.read_only,
         on_exit: init.on_exit,
     };
     let join = tokio::spawn(worker.run());
@@ -252,6 +284,7 @@ struct SessionWorker {
     session_store: Option<Arc<Mutex<SessionStore>>>,
     _session_lease: Option<SessionLease>,
     client_session_caps: ClientSessionCapabilities,
+    read_only: bool,
     on_exit: Option<Box<dyn FnOnce() + Send>>,
 }
 
@@ -291,7 +324,11 @@ impl SessionWorker {
                         id,
                         reply_to,
                         focus,
-                    } => self.run_compact(client_id, id, reply_to, focus).await,
+                        reply_as_prompt,
+                    } => {
+                        self.run_compact(client_id, id, reply_to, focus, reply_as_prompt)
+                            .await
+                    }
                 };
                 if should_exit {
                     break;
@@ -365,10 +402,6 @@ impl SessionWorker {
         match cmd {
             SessionCommand::Prompt(queued) => self.handle_prompt_submission_idle(queued).await,
 
-            SessionCommand::EnqueuePrompt { queued, cancel } => {
-                self.handle_enqueue_prompt(queued, &cancel).await == WriteStatus::Closed
-            }
-
             SessionCommand::Steer { id, reply_to, .. } => {
                 let session_id = &self.session_id;
                 let msg = format!("session `{session_id}` has no active prompt to steer");
@@ -377,38 +410,34 @@ impl SessionWorker {
                     == WriteStatus::Closed
             }
 
-            SessionCommand::SetMode {
+            SessionCommand::Rewind {
                 id,
                 reply_to,
-                mode_id,
-            } => self.handle_set_mode(&reply_to, id, &mode_id).await == WriteStatus::Closed,
-
-            SessionCommand::SetConfigOption {
-                id,
-                reply_to,
-                config_id,
-                value,
+                turn_index,
+                restore_files,
+                files_only,
+                force_overwrite,
             } => {
-                self.handle_set_config_option(&reply_to, id, &config_id, &value)
-                    .await
+                self.handle_rewind(
+                    &reply_to,
+                    id,
+                    turn_index,
+                    restore_files,
+                    files_only,
+                    force_overwrite,
+                )
+                .await
                     == WriteStatus::Closed
             }
 
-            SessionCommand::RefreshCommands => self.refresh_commands().await == WriteStatus::Closed,
-
-            SessionCommand::RefreshPluginManifest {
-                plugin_name,
-                refreshed_prompt_sections,
-            } => {
-                self.apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
-                    .await
-                    == WriteStatus::Closed
-            }
-
-            SessionCommand::PluginUnavailable {
-                plugin_name,
-                reason,
-            } => self.handle_plugin_unavailable(&plugin_name, &reason).await == WriteStatus::Closed,
+            SessionCommand::DetachTask { id, reply_to } => match id {
+                Some(id) => {
+                    self.send_result_to(&reply_to, id, json!({ "detached": false }))
+                        .await
+                        == WriteStatus::Closed
+                }
+                None => self.is_worker_closed(),
+            },
 
             SessionCommand::CancelSession { id, reply_to } => {
                 self.in_flight_commands.cancel_all();
@@ -451,6 +480,81 @@ impl SessionWorker {
                 self.cleanup_session().await;
                 true
             }
+
+            shared => self.handle_shared_command(shared).await == WriteStatus::Closed,
+        }
+    }
+
+    /// Processes commands whose behavior is identical whether the worker is idle or in flight.
+    async fn handle_shared_command(&mut self, cmd: SessionCommand) -> WriteStatus {
+        match cmd {
+            SessionCommand::EnqueuePrompt { queued, cancel } => {
+                self.handle_enqueue_prompt(queued, &cancel).await
+            }
+
+            SessionCommand::Compact {
+                client_id,
+                id,
+                reply_to,
+                focus,
+            } => {
+                self.prompt_queue.push_back(QueuedWork::Compact {
+                    client_id,
+                    id,
+                    reply_to,
+                    focus,
+                    reply_as_prompt: false,
+                });
+                self.write_status()
+            }
+
+            SessionCommand::Btw {
+                client_id,
+                id,
+                reply_to,
+                prompt,
+                btw_id,
+            } => {
+                self.spawn_btw_task(client_id, id, reply_to, prompt, btw_id)
+                    .await
+            }
+
+            SessionCommand::ContextMetadata { id, reply_to } => {
+                self.handle_context_metadata(&reply_to, id).await
+            }
+
+            SessionCommand::SetMode {
+                id,
+                reply_to,
+                mode_id,
+            } => self.handle_set_mode(&reply_to, id, &mode_id).await,
+
+            SessionCommand::SetConfigOption {
+                id,
+                reply_to,
+                config_id,
+                value,
+            } => {
+                self.handle_set_config_option(&reply_to, id, &config_id, &value)
+                    .await
+            }
+
+            SessionCommand::RefreshCommands => self.refresh_commands().await,
+
+            SessionCommand::RefreshPluginManifest {
+                plugin_name,
+                refreshed_prompt_sections,
+            } => {
+                self.apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
+                    .await
+            }
+
+            SessionCommand::PluginUnavailable {
+                plugin_name,
+                reason,
+            } => self.handle_plugin_unavailable(&plugin_name, &reason).await,
+
+            _ => unreachable!("non-shared command routed before handle_shared_command"),
         }
     }
 
@@ -471,6 +575,7 @@ impl SessionWorker {
         lock_unpoisoned(&self.runtime_meta).is_running = true;
 
         let cancel = CancellationToken::new();
+        let detach = DetachHandle::new();
         let (steering_tx, steering_rx) = steering_channel();
         if let Some(team) = &self.team {
             team.mailbox()
@@ -482,6 +587,7 @@ impl SessionWorker {
             turn_messages,
             RunOptions::default()
                 .with_cancel(cancel.clone())
+                .with_detach(detach.clone())
                 .with_steering(steering_rx),
         );
 
@@ -492,6 +598,7 @@ impl SessionWorker {
                 stream,
                 cancel,
                 steering_tx,
+                detach,
             )
             .await;
 
@@ -557,6 +664,7 @@ impl SessionWorker {
         mut stream: AgentEventStream,
         cancel: CancellationToken,
         steering_tx: ox_core::agent::SteeringSender,
+        detach: DetachHandle,
     ) -> PromptOutcome {
         let mut active_perm_ids: HashSet<String> = HashSet::new();
         let config = self.session.agent().config();
@@ -623,7 +731,12 @@ impl SessionWorker {
                         break WorkerControl::Shutdown;
                     };
                     if let Some(control) = self
-                        .handle_in_flight_command(cmd, active_request, Some(&steering_tx))
+                        .handle_in_flight_command(
+                            cmd,
+                            active_request,
+                            Some(&steering_tx),
+                            Some(&detach),
+                        )
                         .await
                     {
                         break control;
@@ -820,15 +933,11 @@ impl SessionWorker {
         cmd: SessionCommand,
         active_request: Option<(ClientId, &Value)>,
         steering_tx: Option<&SteeringSender>,
+        detach: Option<&DetachHandle>,
     ) -> Option<WorkerControl> {
         match cmd {
             SessionCommand::Prompt(queued) => {
                 (self.handle_prompt_submission_in_flight(queued).await == WriteStatus::Closed)
-                    .then_some(WorkerControl::OutputClosed)
-            }
-
-            SessionCommand::EnqueuePrompt { queued, cancel } => {
-                (self.handle_enqueue_prompt(queued, &cancel).await == WriteStatus::Closed)
                     .then_some(WorkerControl::OutputClosed)
             }
 
@@ -843,43 +952,29 @@ impl SessionWorker {
                 == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
 
-            SessionCommand::SetMode {
-                id,
-                reply_to,
-                mode_id,
-            } => (self.handle_set_mode(&reply_to, id, &mode_id).await == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
-
-            SessionCommand::SetConfigOption {
-                id,
-                reply_to,
-                config_id,
-                value,
-            } => (self
-                .handle_set_config_option(&reply_to, id, &config_id, &value)
+            SessionCommand::Rewind { id, reply_to, .. } => (self
+                .send_error_to(
+                    &reply_to,
+                    id,
+                    RpcError::invalid_request("cannot rewind while a prompt turn is active"),
+                )
                 .await
                 == WriteStatus::Closed)
                 .then_some(WorkerControl::OutputClosed),
 
-            SessionCommand::RefreshCommands => (self.refresh_commands().await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
-
-            SessionCommand::RefreshPluginManifest {
-                plugin_name,
-                refreshed_prompt_sections,
-            } => (self
-                .apply_plugin_manifest_refresh(&plugin_name, refreshed_prompt_sections)
-                .await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
-
-            SessionCommand::PluginUnavailable {
-                plugin_name,
-                reason,
-            } => (self.handle_plugin_unavailable(&plugin_name, &reason).await
-                == WriteStatus::Closed)
-                .then_some(WorkerControl::OutputClosed),
+            SessionCommand::DetachTask { id, reply_to } => {
+                let detached = detach.is_some_and(DetachHandle::request_detach);
+                match id {
+                    Some(id) => (self
+                        .send_result_to(&reply_to, id, json!({ "detached": detached }))
+                        .await
+                        == WriteStatus::Closed)
+                        .then_some(WorkerControl::OutputClosed),
+                    None => self
+                        .is_worker_closed()
+                        .then_some(WorkerControl::OutputClosed),
+                }
+            }
 
             SessionCommand::CancelSession { id, reply_to } => {
                 if let Some(cancel_id) = id
@@ -914,6 +1009,9 @@ impl SessionWorker {
             SessionCommand::Close { id, reply_to } => Some(WorkerControl::Close(id, reply_to)),
 
             SessionCommand::Shutdown => Some(WorkerControl::Shutdown),
+
+            shared => (self.handle_shared_command(shared).await == WriteStatus::Closed)
+                .then_some(WorkerControl::OutputClosed),
         }
     }
 
@@ -1352,7 +1450,7 @@ fn is_assistant_output(event: &AgentEvent) -> bool {
     ) || matches!(event, AgentEvent::ToolCallStart { .. })
 }
 
-fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
+pub(super) fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
     match reason {
         AgentStopReason::Completed(StopReason::MaxTokens) => "max_tokens",
         AgentStopReason::Completed(_) => "end_turn",

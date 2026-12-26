@@ -22,10 +22,16 @@ pub use config::{
     DetachedPermissionPolicyConfig,
 };
 pub use protocol::{
-    DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
+    AcpPromptBlock, DAEMON_ATTACH_METHOD, DAEMON_DETACH_METHOD, DAEMON_LIST_SESSIONS_METHOD,
     DAEMON_SHUTDOWN_METHOD, DAEMON_STATUS_METHOD, DaemonAttachMode, DaemonAttachParams,
     DaemonAttachResult, DaemonDetachParams, DaemonListSessionsParams, DaemonListSessionsResult,
-    DaemonSessionInfo, DaemonShutdownParams, DaemonStatusResult,
+    DaemonSessionInfo, DaemonShutdownParams, DaemonStatusResult, RestoredFileEntry,
+    SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
+    SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
+    SessionBtwResult, SessionCompactParams, SessionCompactResult, SessionContextMetadataParams,
+    SessionContextMetadataResult, SessionDetachTaskParams, SessionDetachTaskResult,
+    SessionForkParams, SessionForkResult, SessionPromptTokenBreakdown, SessionRewindParams,
+    SessionRewindResult, encode_base64_attachment_block, encode_prompt_block, encode_prompt_blocks,
 };
 #[cfg(feature = "server")]
 pub use server::{DaemonServer, DaemonServerConfig};

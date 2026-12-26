@@ -172,6 +172,55 @@ pub(crate) struct SessionLoadParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct SessionForkParams {
+    pub(crate) session_id: String,
+    pub(crate) cwd: Option<PathBuf>,
+    pub(crate) mcp_servers: Option<Value>,
+    #[serde(default)]
+    pub(crate) read_only: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionRewindParams {
+    pub(crate) session_id: String,
+    pub(crate) turn_index: usize,
+    pub(crate) restore_files: Option<bool>,
+    #[serde(default)]
+    pub(crate) files_only: bool,
+    #[serde(default)]
+    pub(crate) force_overwrite: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionCompactParams {
+    pub(crate) session_id: String,
+    pub(crate) focus: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionBtwParams {
+    pub(crate) session_id: String,
+    pub(crate) prompt: String,
+    pub(crate) btw_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionDetachTaskParams {
+    pub(crate) session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionContextMetadataParams {
+    pub(crate) session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct SessionSetModeParams {
     pub(crate) session_id: String,
     pub(crate) mode_id: String,

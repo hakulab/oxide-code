@@ -2,11 +2,16 @@
 
 use std::sync::Arc;
 
-use ox_core::agent::{CancellationToken, PreparedCompaction};
+use futures_util::StreamExt as _;
+use ox_core::agent::{
+    AgentEvent, AgentEventStream, CancellationToken, PreparedCompaction, RunOptions,
+};
+use ox_core::client::Usage;
 use ox_core::commands::{CommandExecution, HeadlessCommandAction, parse_headless_command};
 use ox_core::compaction::{CompactionError, CompactionTrigger, format_nothing_to_compact};
 use ox_core::context::{
-    SessionContextSnapshot, build_session_context_snapshot, format_context_breakdown_markdown,
+    SessionContextSnapshot, build_session_context_snapshot, compute_agent_context_metadata,
+    format_context_breakdown_markdown,
 };
 use ox_core::doctor::{
     DOCTOR_UNAVAILABLE_MESSAGE, format_doctor_failed, format_doctor_report_markdown,
@@ -14,14 +19,20 @@ use ox_core::doctor::{
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginClient, PluginCommandOutputMode, PromptSectionsParams};
 use ox_core::prompt::PromptSection;
+use ox_core::session::{
+    ConflictPolicy, FileRestoreOutcome, FileRestoreReport, RewindTarget, SessionError, is_user_turn,
+};
 use ox_core::skills::format_skill_prompt;
+use ox_core::subagent::{AgentSpawner, SpawnSpec};
+use ox_jsonrpc::RpcError;
 use ox_sys::sync::lock_unpoisoned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::wire::{PermissionSendStatus, UpdateSink, publish_text_chunk, send_result_with_writer};
 use super::{
-    QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl, recv_team_event,
+    QueuedPrompt, QueuedWork, SessionCommand, SessionWorker, WorkerControl, map_stop_reason,
+    recv_team_event,
 };
 use crate::commands::{
     build_plugin_command_context, build_session_commands, format_effort_status, format_mode_status,
@@ -33,6 +44,7 @@ use crate::config::{
     apply_session_mode, build_config_options,
 };
 use crate::event_bus::{ClientId, SessionEventBus};
+use crate::updates::build_prompt_response_usage;
 use crate::writer::{OutboundWriter, WriteStatus};
 
 impl SessionWorker {
@@ -157,6 +169,7 @@ impl SessionWorker {
                         id: queued.id,
                         reply_to: queued.reply_to,
                         focus,
+                        reply_as_prompt: true,
                     });
                     None
                 }
@@ -312,7 +325,12 @@ impl SessionWorker {
                         break WorkerControl::Shutdown;
                     };
                     if let Some(ctrl) = self
-                        .handle_in_flight_command(cmd, request_id.map(|id| (client_id, id)), None)
+                        .handle_in_flight_command(
+                            cmd,
+                            request_id.map(|id| (client_id, id)),
+                            None,
+                            None,
+                        )
                         .await
                     {
                         break ctrl;
@@ -667,7 +685,11 @@ impl SessionWorker {
         id: Option<Value>,
         reply_to: OutboundWriter,
         focus: Option<String>,
+        reply_as_prompt: bool,
     ) -> bool {
+        if !reply_as_prompt && self.write_compacting(1, 1).await == WriteStatus::Closed {
+            return true;
+        }
         let cancel = CancellationToken::new();
         let compact_fut = self.session.agent().compact_detached(
             self.messages.clone(),
@@ -686,7 +708,8 @@ impl SessionWorker {
             .await
         {
             IdleFutureOutcome::Completed(outcome) => {
-                self.finish_compact(id, &reply_to, outcome).await
+                self.finish_compact(id, &reply_to, outcome, reply_as_prompt)
+                    .await
             }
             IdleFutureOutcome::Interrupted { should_exit } => should_exit,
         }
@@ -697,16 +720,15 @@ impl SessionWorker {
         id: Option<Value>,
         reply_to: &OutboundWriter,
         outcome: Option<Result<PreparedCompaction, CompactionError>>,
+        reply_as_prompt: bool,
     ) -> bool {
         let Some(prepared) = outcome else {
-            return match id {
-                Some(id) => {
-                    self.send_result_to(reply_to, id, json!({ "stopReason": "cancelled" }))
-                        .await
-                        == WriteStatus::Closed
-                }
-                None => self.is_worker_closed(),
+            let result = if reply_as_prompt {
+                json!({ "stopReason": "cancelled" })
+            } else {
+                json!({ "compacted": false, "reason": "cancelled" })
             };
+            return self.send_optional_result(reply_to, id, result).await;
         };
 
         let result = prepared.and_then(|prepared| {
@@ -718,6 +740,7 @@ impl SessionWorker {
             Ok(outcome) => {
                 self.event_bus.set_committed_messages(self.messages.clone());
                 self.latest_context_tokens = 0;
+                self.session.agent_mut().refresh_system_prompt();
                 let summary_chars = outcome.summary.chars().count();
                 let before = outcome.before_messages;
                 let after = outcome.after_messages;
@@ -728,22 +751,273 @@ impl SessionWorker {
                 {
                     return true;
                 }
-                let msg = format!(
-                    "Compacted conversation: {before} -> {after} messages ({summary_chars} chars summary)."
-                );
-                self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
+                if reply_as_prompt {
+                    let msg = format!(
+                        "Compacted conversation: {before} -> {after} messages ({summary_chars} chars summary)."
+                    );
+                    self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
+                } else {
+                    self.send_optional_result(
+                        reply_to,
+                        id,
+                        json!({
+                            "compacted": true,
+                            "beforeMessages": before,
+                            "afterMessages": after,
+                            "summaryChars": summary_chars,
+                        }),
+                    )
+                    .await
+                }
             }
 
             Err(CompactionError::NothingToCompact) => {
-                let keep_recent_tokens =
-                    self.session.agent().config().compaction.keep_recent_tokens;
-                let msg = format_nothing_to_compact(keep_recent_tokens);
-                self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
+                if reply_as_prompt {
+                    let keep_recent_tokens =
+                        self.session.agent().config().compaction.keep_recent_tokens;
+                    let msg = format_nothing_to_compact(keep_recent_tokens);
+                    self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
+                } else {
+                    self.send_optional_result(
+                        reply_to,
+                        id,
+                        json!({
+                            "compacted": false,
+                            "reason": "nothing_to_compact",
+                        }),
+                    )
+                    .await
+                }
             }
 
             Err(err) => {
-                let msg = format!("Compaction failed: {err}");
-                self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed
+                self.handle_compact_error(id, reply_to, &err, reply_as_prompt)
+                    .await
+            }
+        }
+    }
+
+    async fn send_optional_result(
+        &mut self,
+        reply_to: &OutboundWriter,
+        id: Option<Value>,
+        result: Value,
+    ) -> bool {
+        match id {
+            Some(id) => self.send_result_to(reply_to, id, result).await == WriteStatus::Closed,
+            None => self.is_worker_closed(),
+        }
+    }
+
+    async fn handle_compact_error(
+        &mut self,
+        id: Option<Value>,
+        reply_to: &OutboundWriter,
+        err: &CompactionError,
+        reply_as_prompt: bool,
+    ) -> bool {
+        if reply_as_prompt {
+            let msg = format!("Compaction failed: {err}");
+            return self.finish_command_reply(reply_to, id, &msg).await == WriteStatus::Closed;
+        }
+        let err_msg = err.to_string();
+        if self.write_compaction_failed(&err_msg, 1).await == WriteStatus::Closed {
+            return true;
+        }
+        self.send_error_to(
+            reply_to,
+            id,
+            crate::internal_error(format!("compaction failed: {err_msg}")),
+        )
+        .await
+            == WriteStatus::Closed
+    }
+
+    pub(super) async fn handle_rewind(
+        &mut self,
+        reply_to: &OutboundWriter,
+        id: Option<Value>,
+        turn_index: usize,
+        restore_files: bool,
+        files_only: bool,
+        force_overwrite: bool,
+    ) -> WriteStatus {
+        let policy = if force_overwrite {
+            ConflictPolicy::OverwriteConflicting
+        } else {
+            ConflictPolicy::SkipConflicting
+        };
+
+        let restore_report = if restore_files {
+            match self.execute_rewind_file_restore(turn_index, policy) {
+                Ok(report) => report,
+                Err(err) => return self.send_error_to(reply_to, id, err).await,
+            }
+        } else {
+            FileRestoreReport::default()
+        };
+
+        if !files_only {
+            if let Err(err) = self.rewind_session_history(turn_index) {
+                return self.send_error_to(reply_to, id, err).await;
+            }
+            self.session.agent_mut().reset_context_fill();
+            self.latest_context_tokens = 0;
+            self.event_bus.set_committed_messages(self.messages.clone());
+            self.sync_runtime_meta();
+        }
+
+        let restored_entries = encode_file_restore_entries(&restore_report);
+        let update = json!({
+            "sessionUpdate": "session_rewound",
+            "turnIndex": turn_index,
+            "messageCount": self.messages.len(),
+            "restoredFiles": restored_entries,
+        });
+        if self.send_session_update(update).await == WriteStatus::Closed {
+            return WriteStatus::Closed;
+        }
+
+        match id {
+            Some(id) => {
+                let messages = serde_json::to_value(&self.messages).unwrap_or(Value::Array(vec![]));
+                self.send_result_to(
+                    reply_to,
+                    id,
+                    json!({
+                        "turnIndex": turn_index,
+                        "messageCount": self.messages.len(),
+                        "messages": messages,
+                        "restoredFiles": restored_entries,
+                        "bashCommands": restore_report.bash_commands,
+                    }),
+                )
+                .await
+            }
+            None => self.write_status(),
+        }
+    }
+
+    fn execute_rewind_file_restore(
+        &self,
+        turn_index: usize,
+        policy: ConflictPolicy,
+    ) -> Result<FileRestoreReport, RpcError> {
+        let Some(store) = &self.session_store else {
+            return Ok(FileRestoreReport::default());
+        };
+        let guard = lock_unpoisoned(store);
+        let plan = guard
+            .plan_file_restore(
+                &self.session_id,
+                RewindTarget::BeforeActiveUserTurn(turn_index),
+            )
+            .map_err(map_rewind_session_error)?;
+        guard
+            .execute_file_restore(&plan, policy)
+            .map_err(|err| crate::internal_error(format!("failed to restore files: {err}")))
+    }
+
+    fn rewind_session_history(&mut self, turn_index: usize) -> Result<(), RpcError> {
+        if let Some(store) = &self.session_store {
+            let guard = lock_unpoisoned(store);
+            guard
+                .rewind(
+                    &self.session_id,
+                    RewindTarget::BeforeActiveUserTurn(turn_index),
+                )
+                .map_err(map_rewind_session_error)?;
+            let reloaded = guard
+                .load_hydrated_active_messages(&self.session_id)
+                .map_err(|err| {
+                    crate::internal_error(format!("failed to reload rewound messages: {err}"))
+                })?;
+            self.messages = reloaded;
+            return Ok(());
+        }
+
+        let user_turn_indices: Vec<usize> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, msg)| is_user_turn(msg).then_some(idx))
+            .collect();
+        let Some(&target_msg_idx) = user_turn_indices.get(turn_index) else {
+            return Err(RpcError::invalid_params(format!(
+                "invalid rewind turn index {turn_index} (available turns: {})",
+                user_turn_indices.len()
+            )));
+        };
+        self.messages.truncate(target_msg_idx);
+        Ok(())
+    }
+
+    pub(super) async fn spawn_btw_task(
+        &mut self,
+        client_id: ClientId,
+        id: Option<Value>,
+        reply_to: OutboundWriter,
+        prompt: String,
+        btw_id: String,
+    ) -> WriteStatus {
+        let history = self.messages.clone();
+        let cwd = self.session.agent().workdir().to_path_buf();
+        let spec = SpawnSpec::ephemeral_fork(prompt, cwd, history);
+        let task_cancel = self.session_cancel.child_token();
+        let stream = match AgentSpawner::from_agent(self.session.agent())
+            .spawn_stream(spec, RunOptions::default().with_cancel(task_cancel.clone()))
+        {
+            Ok(run) => run.stream,
+            Err(err) => {
+                return self
+                    .send_error_to(
+                        &reply_to,
+                        id,
+                        crate::internal_error(format!("ephemeral fork failed: {err}")),
+                    )
+                    .await;
+            }
+        };
+
+        let event_bus = Arc::clone(&self.event_bus);
+        let session_id = self.session_id.clone();
+        let guard = self
+            .in_flight_commands
+            .register(client_id, id.clone(), task_cancel.clone());
+        tokio::spawn(async move {
+            let _guard = guard;
+            drive_btw_stream(
+                stream,
+                task_cancel,
+                &event_bus,
+                &reply_to,
+                &session_id,
+                id,
+                &btw_id,
+            )
+            .await;
+        });
+        self.write_status()
+    }
+
+    pub(super) async fn handle_context_metadata(
+        &mut self,
+        reply_to: &OutboundWriter,
+        id: Option<Value>,
+    ) -> WriteStatus {
+        let Some(id) = id else {
+            return self.write_status();
+        };
+        let meta = compute_agent_context_metadata(self.session.agent());
+        match serde_json::to_value(meta) {
+            Ok(value) => self.send_result_to(reply_to, id, value).await,
+            Err(err) => {
+                self.send_error_to(
+                    reply_to,
+                    Some(id),
+                    crate::internal_error(format!("failed to serialize context metadata: {err}")),
+                )
+                .await
             }
         }
     }
@@ -763,6 +1037,11 @@ impl SessionWorker {
         }
         self.session
             .notify_plugin_manifest_refresh(plugin_name, refreshed_prompt_sections);
+        if self.read_only {
+            let filtered = Arc::new(self.session.agent().tools().filtered_read_only());
+            self.session.agent_mut().set_tools(filtered);
+            self.session.agent_mut().refresh_system_prompt();
+        }
         if self.sync_classifier_and_broadcast_mode_updates().await == WriteStatus::Closed {
             return WriteStatus::Closed;
         }
@@ -973,4 +1252,141 @@ async fn finish_command_reply_with_bus(
             }
         }
     }
+}
+
+fn btw_meta(btw_id: &str) -> Map<String, Value> {
+    let mut meta = Map::with_capacity(1);
+    meta.insert("btwId".to_owned(), json!(btw_id));
+    meta
+}
+
+async fn drive_btw_stream(
+    mut stream: AgentEventStream,
+    task_cancel: CancellationToken,
+    event_bus: &SessionEventBus,
+    reply_to: &OutboundWriter,
+    session_id: &str,
+    id: Option<Value>,
+    btw_id: &str,
+) {
+    let mut turn_usage: Option<Usage> = None;
+    loop {
+        tokio::select! {
+            biased;
+
+            () = task_cancel.cancelled() => {
+                if let Some(id) = id {
+                    let result = json!({ "ok": false, "btwId": btw_id, "stopReason": "cancelled" });
+                    _ = send_result_with_writer(reply_to, session_id, id, result).await;
+                }
+                return;
+            }
+
+            event = stream.next() => match event {
+                Some(AgentEvent::TextDelta(text)) if !text.is_empty() => {
+                    let update = json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": text },
+                    });
+                    _ = event_bus
+                        .publish_update_with_meta(session_id, update, Some(btw_meta(btw_id)))
+                        .await;
+                }
+
+                Some(AgentEvent::ThinkingDelta(text)) if !text.is_empty() => {
+                    let update = json!({
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": { "type": "text", "text": text },
+                    });
+                    _ = event_bus
+                        .publish_update_with_meta(session_id, update, Some(btw_meta(btw_id)))
+                        .await;
+                }
+
+                Some(AgentEvent::TurnUsage(usage)) => {
+                    *turn_usage.get_or_insert_default() += usage;
+                }
+
+                Some(AgentEvent::Done { reason, .. }) => {
+                    send_btw_completion(reply_to, session_id, id, btw_id, map_stop_reason(&reason), turn_usage).await;
+                    return;
+                }
+
+                Some(AgentEvent::Error(message)) => {
+                    _ = reply_to.send_error(id, RpcError::internal_error(message)).await;
+                    return;
+                }
+
+                Some(AgentEvent::PromptRejected { reason }) => {
+                    let err = RpcError::internal_error(format!("Blocked by hook: {reason}"));
+                    _ = reply_to.send_error(id, err).await;
+                    return;
+                }
+
+                None => {
+                    send_btw_completion(reply_to, session_id, id, btw_id, "end_turn", turn_usage).await;
+                    return;
+                }
+
+                Some(_) => {}
+            },
+        }
+    }
+}
+
+async fn send_btw_completion(
+    reply_to: &OutboundWriter,
+    session_id: &str,
+    id: Option<Value>,
+    btw_id: &str,
+    stop_reason: &str,
+    turn_usage: Option<Usage>,
+) {
+    let Some(id) = id else {
+        return;
+    };
+    let mut result = json!({
+        "ok": true,
+        "btwId": btw_id,
+        "stopReason": stop_reason,
+    });
+    if let Some(usage) = turn_usage {
+        result["usage"] = build_prompt_response_usage(usage);
+    }
+    _ = send_result_with_writer(reply_to, session_id, id, result).await;
+}
+
+fn map_rewind_session_error(err: SessionError) -> RpcError {
+    match err {
+        SessionError::NotFound { .. }
+        | SessionError::MessageNotFound { .. }
+        | SessionError::InvalidRewindTarget { .. } => RpcError::invalid_params(err.to_string()),
+        other => crate::internal_error(format!("failed to rewind session: {other}")),
+    }
+}
+
+fn encode_file_restore_entries(report: &FileRestoreReport) -> Vec<Value> {
+    report
+        .entries
+        .iter()
+        .map(|entry| {
+            let (outcome, detail) = match &entry.outcome {
+                FileRestoreOutcome::Restored => ("restored", None),
+                FileRestoreOutcome::Deleted => ("deleted", None),
+                FileRestoreOutcome::SkippedConflict(conflict) => {
+                    ("skipped_conflict", Some(format!("{conflict:?}")))
+                }
+                FileRestoreOutcome::SkippedOversized => ("skipped_oversized", None),
+                FileRestoreOutcome::Failed(err) => ("failed", Some(err.clone())),
+            };
+            let mut obj = json!({
+                "path": entry.path.display().to_string(),
+                "outcome": outcome,
+            });
+            if let Some(detail) = detail {
+                obj["detail"] = json!(detail);
+            }
+            obj
+        })
+        .collect()
 }
