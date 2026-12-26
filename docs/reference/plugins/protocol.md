@@ -109,7 +109,8 @@ Response:
       "background_tasks": false,
       "task_detach": false,
       "service_restart": false,
-      "permission_classifier": false
+      "permission_classifier": false,
+      "stats_today": false
     },
     "tools": [
       {
@@ -211,6 +212,7 @@ On version mismatch, `ox` terminates the child process and reports an incompatib
 | `task_detach`             | Handles `task/detach` requests to promote foreground `tool/call` runs to background tasks |
 | `service_restart`         | Supports restarting individual sub-services via `service/restart`                         |
 | `permission_classifier`   | Acts as a permission classifier and unlocks [`Auto` session mode][Permissions]            |
+| `stats_today`             | Supports querying current local calendar day spend via `stats/today`                      |
 
 ### `shutdown`
 
@@ -264,6 +266,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 | [`task/cancel`][task-cancel]               | Cancel an active plugin background task by plugin-local `task_id`                           |
 | [`task/detach`][task-detach]               | Promote an in-flight foreground `tool/call` request to a background task by `request_id`    |
 | [`service/restart`][service-restart]       | Restart a single named sub-service managed by the plugin without restarting siblings        |
+| [`stats/today`][stats-today]               | Query cumulative estimated spend for the current local calendar day                         |
 
 ## Plugin-to-Host Callbacks
 
@@ -351,6 +354,7 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [Plugin Methods]: methods.md
 [prompt-sections]: methods.md#promptsections
 [service-restart]: methods.md#servicerestart
+[stats-today]: methods.md#statstoday
 [Subagents]: ../extensions/subagents.md#depth-enforcement-and-tool-filtering
 [task-cancel]: methods.md#taskcancel
 [task-detach]: methods.md#taskdetach

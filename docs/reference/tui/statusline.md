@@ -65,6 +65,8 @@ The TUI sends the same enriched JSON payload to `ox-plugin-statusline` `render` 
   "reasoning_effort": "high",
   // Omitted when model pricing is unset or no turn cost is estimated
   "cost_usd": 0.0425,
+  // Cumulative spend for the current local calendar day (omitted when unavailable or disabled)
+  "today_cost_usd": 1.28,
   // Omitted until a turn completes with positive output tokens and duration
   "output_tokens_per_sec": 64.5,
   "active_tasks": 1, // omitted when zero
