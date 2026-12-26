@@ -97,11 +97,14 @@ pub(crate) fn format_transcript_markdown(
 
 fn format_entry(entry: &TranscriptEntry) -> Option<String> {
     match entry {
-        TranscriptEntry::User(text) => Some(formatdoc! {"
-            ## User
+        TranscriptEntry::User(message) => {
+            let text = message.plain_text();
+            Some(formatdoc! {"
+                ## User
 
-            {text}
-        "}),
+                {text}
+            "})
+        }
 
         TranscriptEntry::Assistant(text) => Some(formatdoc! {"
             ## Assistant
@@ -379,11 +382,12 @@ fn safe_fence(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use indoc::{formatdoc, indoc};
-    use ox_core::message::BackgroundTaskNotification;
+    use ox_core::message::{AttachmentSource, BackgroundTaskNotification, ContentBlock};
     use ox_core::plugin::TaskFinalState;
     use ox_core::test_support::TEST_MODEL;
 
     use super::*;
+    use crate::app::UserMessage;
 
     #[test]
     fn last_assistant_message_returns_latest_assistant_entry() {
@@ -720,5 +724,42 @@ mod tests {
             ),
             "task summary must stay single-line and escaped:\n{exported}"
         );
+    }
+
+    #[test]
+    fn format_transcript_markdown_exports_user_attachment_chips_plain() {
+        let img = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("shot.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "AAAA".into(),
+            },
+        };
+        let pdf = ContentBlock::Attachment {
+            media_type: "application/pdf".into(),
+            filename: Some("spec.pdf".into()),
+            source: AttachmentSource::Base64 {
+                data: "BBBB".into(),
+            },
+        };
+        let entries = vec![
+            TranscriptEntry::User(UserMessage::from_blocks(&[
+                ContentBlock::Text {
+                    text: "Check ".into(),
+                },
+                img.clone(),
+            ])),
+            TranscriptEntry::User(UserMessage::from_blocks(&[img, pdf])),
+        ];
+        let meta = ExportMetadata {
+            model: TEST_MODEL,
+            session_id: None,
+        };
+
+        let rendered = format_transcript_markdown(&entries, &meta).expect("expected export");
+        assert!(rendered.contains("Check [Image: shot.png]"));
+        assert!(rendered.contains("[Image #1: shot.png] [PDF #2: spec.pdf]"));
+        assert!(!rendered.contains('\x1b'));
+        assert!(!rendered.contains('◫'));
     }
 }

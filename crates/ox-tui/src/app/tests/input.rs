@@ -19,7 +19,7 @@ use ratatui::layout::Rect;
 
 use super::super::{
     App, AppAction, AppStatus, DETACH_CONFIRM_WINDOW, FullscreenMode, QUIT_CONFIRM_WINDOW,
-    ToolCallStatus, TranscriptEntry,
+    ToolCallStatus, TranscriptEntry, UserMessage,
 };
 use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
 use crate::hints::{
@@ -791,11 +791,18 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     assert_eq!(loaded_skills, Vec::<String>::new());
     assert_eq!(app.input(), "");
 
-    let messages = app.submit_user_blocks(content);
+    let messages = app.submit_user_blocks(content.clone());
     assert_eq!(messages.len(), 1);
     assert_eq!(
         app.entries(),
-        &[TranscriptEntry::User("[image/png: diagram.png]".into())]
+        &[TranscriptEntry::User(UserMessage::from_blocks(&content))]
+    );
+    assert_eq!(
+        match &app.entries()[0] {
+            TranscriptEntry::User(msg) => msg.plain_text(),
+            other => panic!("expected user entry, got {other:?}"),
+        },
+        "[Image: diagram.png]"
     );
 
     app.handle_paste(pdf.display().to_string());
@@ -818,7 +825,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     app.replace_transcript_from_messages(messages);
     assert_eq!(
         app.entries(),
-        &[TranscriptEntry::User("[image/png: diagram.png]".into())]
+        &[TranscriptEntry::User(UserMessage::from_blocks(&content))]
     );
 
     let big_png = dir.path().join("huge.png");

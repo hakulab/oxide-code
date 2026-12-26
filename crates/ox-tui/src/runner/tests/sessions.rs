@@ -2493,7 +2493,7 @@ fn literal_compaction_summary_in_first_user_prompt_preserves_rewind_numbering_an
         ));
         assert_eq!(
             app.entries()[0],
-            TranscriptEntry::User(first_prompt.to_owned()),
+            TranscriptEntry::User(first_prompt.into()),
             "non-compacted session must render first user prompt as a user turn ({session_id})"
         );
         assert_eq!(app.session_context_snapshot().user_turns, 2);

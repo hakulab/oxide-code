@@ -1328,8 +1328,8 @@ fn render_pending_steering_strip_above_input() {
     )
     .expect("queue item 2");
 
-    let row1 = "↳ Queued: line one line two [image/png: shot.png]";
-    let row2 = "↳ Queued: [image/png: shot.png] [application/pdf: spec.pdf]";
+    let row1 = "↳ Queued: line one line two [◫ Image: shot.png]";
+    let row2 = "↳ Queued: [◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]";
     let two_items = render_to_string(&app, 80, 14);
     let activity_row = find_row(&two_items, "Thinking...");
     let queued_row_1 = find_row(&two_items, row1);
@@ -1363,7 +1363,7 @@ fn render_pending_steering_strip_above_input() {
     ascii_app.set_turn_started_at(None);
     ascii_app.set_active_steering(Some(tx.clone()));
     let ascii_screen = render_to_string(&ascii_app, 80, 14);
-    assert!(ascii_screen.contains("> Queued: line one line two [image/png: shot.png]"));
+    assert!(ascii_screen.contains("> Queued: line one line two [Image: shot.png]"));
     assert!(ascii_screen.contains("... +2 more queued"));
     assert!(ascii_screen.is_ascii());
 
@@ -2350,7 +2350,7 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
         "sanitized notice hint expected in:\n{screen}"
     );
     assert!(
-        screen.contains("Queued: steer text [image/png: shot 1.png]"),
+        screen.contains("Queued: steer text [◫ Image: shot 1.png]"),
         "sanitized steering row expected in:\n{screen}"
     );
     assert!(
@@ -2635,9 +2635,84 @@ fn render_pending_steering_strip_preserves_interleaved_text_and_attachment_order
 
     let screen = render_to_string(&app, 90, 14);
     assert!(
-        screen.contains("↳ Queued: Compare [image/png: a.png] against [application/pdf: b.pdf]"),
+        screen.contains("↳ Queued: Compare [◫ Image #1: a.png] against [◫ PDF #2: b.pdf]"),
         "expected ordered interleaved steering row in:\n{screen}"
     );
+}
+
+#[test]
+fn pending_steering_styles_attachment_chips_and_truncates_narrow_rows() {
+    let png = ox_core::message::ContentBlock::Attachment {
+        media_type: "image/png".into(),
+        filename: Some("diagram.png".into()),
+        source: ox_core::message::AttachmentSource::Base64 {
+            data: "AAAA".into(),
+        },
+    };
+    let pdf = ox_core::message::ContentBlock::Attachment {
+        media_type: "application/pdf".into(),
+        filename: Some("report.pdf".into()),
+        source: ox_core::message::AttachmentSource::Base64 {
+            data: "BBBB".into(),
+        },
+    };
+
+    for (preset, expected_chip) in [
+        ("default", "[◫ Image #1: diagram.png]"),
+        ("nerd", "[\u{f03e} Image #1: diagram.png]"),
+        ("ascii", "[Image #1: diagram.png]"),
+    ] {
+        let mut app = test_app().with_tui_config(preset_config(preset));
+        app.submit_user_message("busy".into(), Vec::new());
+        app.set_turn_started_at(None);
+        let (tx, _rx) = steering_channel();
+        tx.send(
+            SteeringMessage::new("Check", vec![png.clone(), pdf.clone()]),
+            SteeringMode::Queue,
+        )
+        .expect("queue steering");
+        app.set_active_steering(Some(tx));
+
+        let buf = render_buffer(&app, 90, 14);
+        let screen = (0..buf.area.height)
+            .map(|y| row_text(&buf, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains(expected_chip),
+            "preset={preset}: expected chip in steering row:\n{screen}"
+        );
+        let row = u16::try_from(find_row(&screen, expected_chip)).expect("row fits in u16");
+        let prefix_col = (0..buf.area.width)
+            .find(|&x| buf[(x, row)].symbol() == "Q")
+            .expect("Queued label");
+        let chip_col = (0..buf.area.width)
+            .find(|&x| buf[(x, row)].symbol() == "[")
+            .expect("chip start");
+        assert_cell_style(
+            &buf[(prefix_col, row)],
+            app.theme().chrome.muted,
+            preset,
+            "steering text",
+        );
+        assert_cell_style(
+            &buf[(chip_col, row)],
+            app.theme().attachment_chip_style(),
+            preset,
+            "steering chip",
+        );
+
+        let narrow_buf = render_buffer(&app, 28, 14);
+        let narrow_screen = (0..narrow_buf.area.height)
+            .map(|y| row_text(&narrow_buf, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let expected_ellipsis = if preset == "ascii" { "..." } else { "…" };
+        assert!(
+            narrow_screen.contains(expected_ellipsis),
+            "preset={preset}: narrow steering row must truncate with ellipsis:\n{narrow_screen}"
+        );
+    }
 }
 
 #[test]

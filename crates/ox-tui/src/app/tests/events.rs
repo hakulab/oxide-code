@@ -1806,20 +1806,25 @@ fn transcript_formats_interleaved_text_and_attachments_inline_with_natural_spaci
             text: "please".into(),
         },
     ]);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::User(
-            "Compare [image/png: a.png] with [application/pdf: b.pdf] please".into()
-        ))
-    );
+    match app.entries().last() {
+        Some(TranscriptEntry::User(msg)) => {
+            assert_eq!(
+                msg.plain_text(),
+                "Compare [Image #1: a.png] with [PDF #2: b.pdf] please"
+            );
+            assert_eq!(msg.attachment_count(), 2);
+        }
+        other => panic!("expected user entry, got {other:?}"),
+    }
 
     app.submit_user_blocks(vec![img_a, img_b]);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::User(
-            "[image/png: a.png] [application/pdf: b.pdf]".into()
-        ))
-    );
+    match app.entries().last() {
+        Some(TranscriptEntry::User(msg)) => {
+            assert_eq!(msg.plain_text(), "[Image #1: a.png] [PDF #2: b.pdf]");
+            assert_eq!(msg.attachment_count(), 2);
+        }
+        other => panic!("expected user entry, got {other:?}"),
+    }
 
     app.submit_user_blocks(vec![
         ContentBlock::Text {

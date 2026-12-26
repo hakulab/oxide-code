@@ -2,12 +2,13 @@ use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEven
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
-use ox_core::message::Message;
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::session::ForkPoint;
 use ox_core::subagent::{TeamEvent, TeammateState};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::layout::Position;
+use ratatui::style::{Color, Style};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
@@ -20,7 +21,9 @@ use crate::app::{
 };
 use crate::input::keymap::{CommandId, KeySequence, Keymap};
 use crate::render::ui::entry_viewer::build_entry_viewer_lines;
-use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
+use crate::style::config::{
+    TuiConfig, TuiGlyphsConfig, load_builtin_tui_preset, resolve_tui_config,
+};
 use crate::style::theme::Theme;
 use crate::test_support::{
     TEST_WALL_CLOCK_MS, enqueue_bash_permission, find_text, line_text, spawn_subagent_event,
@@ -943,8 +946,9 @@ fn entry_viewer_copy_text_covers_entry_variants() {
 #[test]
 fn entry_viewer_renders_thinking_compaction_json_and_running_variants() {
     let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
     let render_joined = |entry: &TranscriptEntry| -> String {
-        build_entry_viewer_lines(entry, 80, &theme, false)
+        build_entry_viewer_lines(entry, 80, &theme, &glyphs)
             .iter()
             .map(line_text)
             .collect::<Vec<_>>()
@@ -1275,4 +1279,151 @@ fn dynamic_toggle_expand_keybind_updates_hints_rewind_and_task_preview_footers()
     assert!(unbound_app.open_task_preview(0));
     let unbound_preview = render_to_string(&unbound_app, 110, 16);
     assert!(!unbound_preview.contains("expand") && !unbound_preview.contains("collapse"));
+}
+
+#[test]
+fn resume_preview_renders_attachment_chips_across_presets() {
+    let img = sample_attachment("image/png", "shot.png");
+    let pdf = sample_attachment("application/pdf", "spec.pdf");
+    let single_msg = Message::user_blocks(vec![
+        ContentBlock::Text {
+            text: "Look at ".into(),
+        },
+        img.clone(),
+    ]);
+    let multi_msg = Message::user_blocks(vec![img, pdf]);
+
+    for (preset, expected_single, expected_multi) in [
+        (
+            "default",
+            "[◫ Image: shot.png]",
+            "[◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]",
+        ),
+        (
+            "nerd",
+            "[\u{f03e} Image: shot.png]",
+            "[\u{f03e} Image #1: shot.png] [\u{f1c1} PDF #2: spec.pdf]",
+        ),
+        (
+            "ascii",
+            "[Image: shot.png]",
+            "[Image #1: shot.png] [PDF #2: spec.pdf]",
+        ),
+    ] {
+        let preset_table = load_builtin_tui_preset(preset).expect("load preset");
+        let cfg =
+            resolve_tui_config(None, Some(&preset_table), &toml::Table::new()).expect("resolve");
+        let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-att")
+            .title("Attachments")
+            .messages(vec![
+                single_msg.clone(),
+                Message::assistant("ok"),
+                multi_msg.clone(),
+            ])]);
+        app.apply_tui_config(cfg);
+
+        type_text(&mut app, "/resume");
+        app.handle_key(key(KeyCode::Enter));
+        let buf = render_buffer(&app, 110, 20);
+        let screen = (0..buf.area.height)
+            .map(|y| row_text(&buf, y))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains(expected_single) && screen.contains(expected_multi),
+            "preset={preset}: /resume preview must render unified chips:\n{screen}"
+        );
+        let chip_pos = find_text(&buf, expected_single);
+        assert_cell_style(
+            &buf[(chip_pos.0, chip_pos.1)],
+            app.theme().attachment_chip_style(),
+            preset,
+        );
+    }
+}
+
+#[test]
+fn entry_viewer_and_rewind_render_attachment_chips_with_expected_styles() {
+    let img = sample_attachment("image/png", "shot.png");
+    let pdf = sample_attachment("application/pdf", "spec.pdf");
+    let single_msg = Message::user_blocks(vec![
+        ContentBlock::Text {
+            text: "Look at ".into(),
+        },
+        img.clone(),
+    ]);
+    let multi_msg = Message::user_blocks(vec![img, pdf]);
+
+    let mut viewer_app = test_app().with_messages(vec![multi_msg]);
+    assert!(viewer_app.open_entry_viewer(EntryViewerSource::Transcript, 0));
+    let default_buf = render_buffer(&viewer_app, 80, 12);
+    let default_screen = (0..default_buf.area.height)
+        .map(|y| row_text(&default_buf, y))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        default_screen.contains("[◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]"),
+        "entry viewer default preset:\n{default_screen}"
+    );
+    let chip_pos = find_text(&default_buf, "[◫ Image #1: shot.png]");
+    assert_cell_style(
+        &default_buf[(chip_pos.0, chip_pos.1)],
+        viewer_app.theme().attachment_chip_style(),
+        "entry viewer chip",
+    );
+
+    let nerd_table = load_builtin_tui_preset("nerd").expect("nerd preset");
+    let nerd_cfg =
+        resolve_tui_config(None, Some(&nerd_table), &toml::Table::new()).expect("resolve nerd");
+    viewer_app.apply_tui_config(nerd_cfg);
+    let nerd_screen = render_to_string(&viewer_app, 80, 12);
+    assert!(
+        nerd_screen.contains("[\u{f03e} Image #1: shot.png] [\u{f1c1} PDF #2: spec.pdf]"),
+        "entry viewer must re-render on glyph preset change:\n{nerd_screen}"
+    );
+    assert_eq!(
+        entry_viewer_copy_text(&viewer_app.entries()[0]).as_deref(),
+        Some("[Image #1: shot.png] [PDF #2: spec.pdf]"),
+        "entry viewer copy must emit plain text without PUA glyphs"
+    );
+
+    let mut rewind_app = test_app().with_messages(vec![single_msg, Message::assistant("done")]);
+    type_text(&mut rewind_app, "/rewind");
+    rewind_app.handle_key(key(KeyCode::Enter));
+    let rewind_buf = render_buffer(&rewind_app, 80, 14);
+    let chip_pos = find_text(&rewind_buf, "[◫ Image: shot.png]");
+    let body_pos = find_text(&rewind_buf, "Look at");
+    let selected_style = rewind_app.theme().overlay.selected;
+    assert_cell_style(
+        &rewind_buf[(chip_pos.0, chip_pos.1)],
+        selected_style,
+        "selected rewind chip",
+    );
+    assert_cell_style(
+        &rewind_buf[(body_pos.0, body_pos.1)],
+        selected_style,
+        "selected rewind body",
+    );
+}
+
+fn sample_attachment(media_type: &str, filename: &str) -> ContentBlock {
+    ContentBlock::Attachment {
+        media_type: media_type.into(),
+        filename: Some(filename.into()),
+        source: AttachmentSource::Base64 {
+            data: "AAAA".into(),
+        },
+    }
+}
+
+fn assert_cell_style(cell: &ratatui::buffer::Cell, expected: Style, label: &str) {
+    assert_eq!(
+        (cell.fg, cell.bg, cell.modifier),
+        (
+            expected.fg.unwrap_or(Color::Reset),
+            expected.bg.unwrap_or(Color::Reset),
+            expected.add_modifier,
+        ),
+        "{label}"
+    );
 }

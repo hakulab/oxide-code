@@ -17,8 +17,9 @@ use super::tool_call::{
     tool_call_title_target,
 };
 use super::transcript::{
-    NotificationBatchTone, format_archive_pointer_hint, notification_batch_tone,
-    notification_group_label, notification_label, push_background_notification_body,
+    NotificationBatchTone, build_user_message_lines, format_archive_pointer_hint,
+    notification_batch_tone, notification_group_label, notification_label,
+    push_background_notification_body,
 };
 use crate::app::{
     App, CachedEntryViewerLines, EntryViewerCacheKey, EntryViewerState, ToolCallStatus,
@@ -29,7 +30,7 @@ use crate::render::hit_map::{EntryViewerFooterAction, HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{WrapOptions, wrap_owned_line};
 use crate::sanitize_body_line;
-use crate::style::config::TuiConfig;
+use crate::style::config::{TuiConfig, TuiGlyphsConfig};
 use crate::style::theme::{RenderCtx, Theme};
 
 #[derive(Clone, Copy)]
@@ -51,7 +52,12 @@ pub(super) fn render_entry_viewer(
     let (header_area, top_divider, body_area, bottom_divider) =
         split_fullscreen_content(content_area);
 
-    ensure_cached_lines(view.state, body_area.width, view.render.theme, ascii);
+    ensure_cached_lines(
+        view.state,
+        body_area.width,
+        view.render.theme,
+        &view.config.glyphs,
+    );
     let total_rows = view
         .state
         .cache
@@ -71,20 +77,25 @@ pub(super) fn render_entry_viewer(
     render_footer(view, scroll_summary, ascii, frame, footer_area, hits);
 }
 
-fn ensure_cached_lines(state: &EntryViewerState, width: u16, theme: &Theme, ascii: bool) {
+fn ensure_cached_lines(
+    state: &EntryViewerState,
+    width: u16,
+    theme: &Theme,
+    glyphs: &TuiGlyphsConfig,
+) {
     let hit = state.cache.borrow().as_ref().is_some_and(|cached| {
-        cached.key.width == width && cached.key.ascii == ascii && cached.key.theme == *theme
+        cached.key.width == width && cached.key.glyphs == *glyphs && cached.key.theme == *theme
     });
     if hit {
         return;
     }
 
-    let lines = build_entry_viewer_lines(&state.entry, width, theme, ascii);
+    let lines = build_entry_viewer_lines(&state.entry, width, theme, glyphs);
     *state.cache.borrow_mut() = Some(Box::new(CachedEntryViewerLines {
         key: EntryViewerCacheKey {
             width,
             theme: theme.clone(),
-            ascii,
+            glyphs: glyphs.clone(),
         },
         lines,
     }));
@@ -94,11 +105,12 @@ pub(crate) fn build_entry_viewer_lines(
     entry: &TranscriptEntry,
     width: u16,
     theme: &Theme,
-    ascii: bool,
+    glyphs: &TuiGlyphsConfig,
 ) -> Vec<Line<'static>> {
     if width == 0 {
         return Vec::new();
     }
+    let ascii = glyphs.is_ascii();
 
     let mut out = Vec::new();
     match entry {
@@ -179,15 +191,8 @@ pub(crate) fn build_entry_viewer_lines(
             push_non_empty_markdown(&mut out, text.trim(), theme, width, ascii);
         }
 
-        TranscriptEntry::User(text) => {
-            push_capped_raw_lines(
-                &mut out,
-                text.split('\n'),
-                theme.message.user_body,
-                theme,
-                width,
-                ascii,
-            );
+        TranscriptEntry::User(message) => {
+            push_user_message_viewer_lines(&mut out, message, theme, width, glyphs);
         }
 
         TranscriptEntry::System(text) => {
@@ -203,6 +208,32 @@ pub(crate) fn build_entry_viewer_lines(
     }
 
     out
+}
+
+fn push_user_message_viewer_lines(
+    out: &mut Vec<Line<'static>>,
+    message: &crate::app::UserMessage,
+    theme: &Theme,
+    width: u16,
+    glyphs: &TuiGlyphsConfig,
+) {
+    let ascii = glyphs.is_ascii();
+    let gutter_ctx = GutterCtx::plain(theme, width, ascii);
+    let lines = build_user_message_lines(
+        message,
+        theme.message.user_body,
+        theme.attachment_chip_style(),
+        glyphs,
+    );
+    push_capped_lines(
+        out,
+        lines.into_iter(),
+        ENTRY_VIEWER_MAX_LINES,
+        theme,
+        width,
+        ascii,
+        |dst, line| push_gutter_line(dst, line, &gutter_ctx),
+    );
 }
 
 fn push_capped_raw_lines<'a>(

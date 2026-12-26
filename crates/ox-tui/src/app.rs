@@ -51,7 +51,6 @@ pub use self::diff_pane::DiffPaneState;
 use self::doctor_inspector::DoctorInspectorState;
 #[cfg(test)]
 pub(crate) use self::entry_viewer::entry_viewer_copy_text;
-pub(crate) use self::events::format_attachment_label;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
@@ -76,7 +75,7 @@ pub use self::types::{
     EntryViewerSource, EntryViewerState, FocusTarget, FullscreenMode, FullscreenNotice,
     LocalNotice, NormalFocus, PendingSubmit, PluginRestartStatus, PluginViewState,
     ResumePreviewTarget, ResumeState, RewindMode, RewindState, SidePane, TaskId, TaskPreviewState,
-    TaskState, ToolCallStatus, TranscriptEntry,
+    TaskState, ToolCallStatus, TranscriptEntry, UserMessage, UserMessagePart,
 };
 #[cfg(test)]
 pub use self::types::{

@@ -22,7 +22,7 @@ use super::disclosure::{BoundedBodySpec, bound_inline_body_lines, slice_inline_h
 use super::tool_call::format_duration;
 use crate::app::{
     App, CodeBlockId, CodeBlockSurface, ExpandOverrides, RewindState, ScrollState, ToolCallStatus,
-    TrackedEntries, TranscriptEntry,
+    TrackedEntries, TranscriptEntry, UserMessage, UserMessagePart,
 };
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{
@@ -36,7 +36,9 @@ use crate::render::transcript_cache::{
 use crate::render::wrapping::{
     WrapOptions, truncate_spans_to_width, truncate_to_width, wrap_line, wrap_owned_line,
 };
-use crate::style::config::{Density, MessagePrefix, TuiConfig};
+use crate::style::config::{
+    Density, MessagePrefix, TuiConfig, TuiGlyphsConfig, format_attachment_chip,
+};
 use crate::style::theme::{RenderCtx, Theme};
 
 const SHELL_COLLAPSED_LINES: usize = 3;
@@ -649,8 +651,8 @@ fn render_transcript_entry(
     ctx: TranscriptCtx<'_>,
 ) -> (bool, Option<CachedActionHit>) {
     match entry {
-        TranscriptEntry::User(text) => {
-            render_user_entry(lines, text, is_selected, ctx);
+        TranscriptEntry::User(message) => {
+            render_user_entry(lines, message, is_selected, ctx);
             (false, None)
         }
         TranscriptEntry::Thinking(text) => {
@@ -771,24 +773,78 @@ fn push_entry_separator(lines: &mut Vec<Line<'static>>, ctx: TranscriptCtx<'_>) 
 
 fn render_user_entry(
     out: &mut Vec<Line<'static>>,
-    text: &str,
+    message: &UserMessage,
     selected: bool,
     ctx: TranscriptCtx<'_>,
 ) {
     let theme = ctx.render.theme;
-    let (prefix_style, body_style) = if selected {
-        (theme.overlay.selected, theme.overlay.selected)
+    let (prefix_style, body_style, chip_style) = if selected {
+        (
+            theme.overlay.selected,
+            theme.overlay.selected,
+            theme.overlay.selected,
+        )
     } else {
-        (theme.message.user_prefix, theme.message.user_body)
+        (
+            theme.message.user_prefix,
+            theme.message.user_body,
+            theme.attachment_chip_style(),
+        )
     };
-    push_prefixed_text(
+    let lines = build_user_message_lines(message, body_style, chip_style, &ctx.config.glyphs);
+    push_prefixed_wrapped_lines(
         out,
-        text,
+        lines,
         &ctx.config.chrome.prefixes.user,
         prefix_style,
-        body_style,
         ctx.inner_width,
+        false,
+        None,
     );
+}
+
+pub(super) fn build_user_message_lines(
+    message: &UserMessage,
+    body_style: Style,
+    chip_style: Style,
+    glyphs: &TuiGlyphsConfig,
+) -> Vec<Line<'static>> {
+    let multi = message.attachment_count() > 1;
+    let mut lines = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut att_idx = 0usize;
+
+    for part in message.parts() {
+        match part {
+            UserMessagePart::Text(text) => {
+                for (idx, raw_line) in text.split('\n').enumerate() {
+                    if idx > 0 {
+                        lines.push(Line::from(std::mem::take(&mut current)));
+                    }
+                    let clean = crate::sanitize_body_line(raw_line);
+                    if !clean.is_empty() {
+                        current.push(Span::styled(clean.into_owned(), body_style));
+                    }
+                }
+            }
+            UserMessagePart::Attachment {
+                media_type,
+                filename,
+            } => {
+                att_idx += 1;
+                let chip = format_attachment_chip(
+                    media_type,
+                    filename.as_deref(),
+                    multi.then_some(att_idx),
+                    Some(glyphs),
+                );
+                current.push(Span::styled(chip, chip_style));
+            }
+        }
+    }
+
+    lines.push(Line::from(current));
+    lines
 }
 
 fn render_thinking_entry(

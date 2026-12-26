@@ -25,7 +25,7 @@ use crate::notices::NoticeSeverity;
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::style::config::TuiConfig;
+use crate::style::config::{TuiConfig, TuiGlyphsConfig, format_attachment_chip};
 use crate::style::theme::{Theme, ThemeEntry};
 
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
@@ -69,8 +69,197 @@ pub enum ToolCallStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserMessagePart {
+    Text(String),
+    Attachment {
+        media_type: String,
+        filename: Option<String>,
+    },
+}
+
+impl UserMessagePart {
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Attachment {
+                media_type,
+                filename,
+            } => media_type.len() + filename.as_deref().map_or(0, str::len),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserMessage {
+    parts: Vec<UserMessagePart>,
+}
+
+impl UserMessage {
+    #[must_use]
+    pub fn from_text(text: String) -> Self {
+        if text.is_empty() {
+            Self::default()
+        } else {
+            Self {
+                parts: vec![UserMessagePart::Text(text)],
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn from_blocks(blocks: &[ContentBlock]) -> Self {
+        let mut parts: Vec<UserMessagePart> = Vec::new();
+        for block in blocks {
+            match block {
+                ContentBlock::Text { text } => {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    match parts.last_mut() {
+                        Some(UserMessagePart::Text(prev)) => {
+                            if !prev.ends_with('\n') && !text.starts_with('\n') {
+                                prev.push('\n');
+                            }
+                            prev.push_str(text);
+                        }
+                        Some(UserMessagePart::Attachment { .. }) => {
+                            if text.chars().next().is_some_and(char::is_whitespace) {
+                                parts.push(UserMessagePart::Text(text.clone()));
+                            } else {
+                                parts.push(UserMessagePart::Text(format!(" {text}")));
+                            }
+                        }
+                        None => parts.push(UserMessagePart::Text(text.clone())),
+                    }
+                }
+                ContentBlock::Attachment {
+                    media_type,
+                    filename,
+                    ..
+                } => {
+                    match parts.last_mut() {
+                        Some(UserMessagePart::Text(prev)) => {
+                            if !prev.chars().next_back().is_some_and(char::is_whitespace) {
+                                prev.push(' ');
+                            }
+                        }
+                        Some(UserMessagePart::Attachment { .. }) => {
+                            parts.push(UserMessagePart::Text(" ".to_owned()));
+                        }
+                        None => {}
+                    }
+                    parts.push(UserMessagePart::Attachment {
+                        media_type: media_type.clone(),
+                        filename: filename.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Self { parts }
+    }
+
+    #[must_use]
+    pub fn parts(&self) -> &[UserMessagePart] {
+        &self.parts
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+
+    #[must_use]
+    pub fn attachment_count(&self) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| matches!(part, UserMessagePart::Attachment { .. }))
+            .count()
+    }
+
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        let multi = self.attachment_count() > 1;
+        let mut out = String::new();
+        let mut att_idx = 0usize;
+        for part in &self.parts {
+            match part {
+                UserMessagePart::Text(text) => out.push_str(text),
+                UserMessagePart::Attachment {
+                    media_type,
+                    filename,
+                } => {
+                    att_idx += 1;
+                    let chip = format_attachment_chip(
+                        media_type,
+                        filename.as_deref(),
+                        multi.then_some(att_idx),
+                        None,
+                    );
+                    out.push_str(&chip);
+                }
+            }
+        }
+        out
+    }
+
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        self.parts.iter().map(UserMessagePart::byte_len).sum()
+    }
+
+    pub fn truncate_to_bytes(&mut self, max_bytes: usize) {
+        let total = self.byte_len();
+        if total <= max_bytes {
+            return;
+        }
+        let mut excess = total - max_bytes;
+        let mut drop_count = 0usize;
+        for part in &mut self.parts {
+            if excess == 0 {
+                break;
+            }
+            let len = part.byte_len();
+            if len <= excess {
+                excess -= len;
+                drop_count += 1;
+            } else {
+                match part {
+                    UserMessagePart::Text(text) => {
+                        let start = text.ceil_char_boundary(excess);
+                        text.drain(..start);
+                        excess = 0;
+                    }
+                    UserMessagePart::Attachment { .. } => {
+                        drop_count += 1;
+                        excess = 0;
+                    }
+                }
+            }
+        }
+        if drop_count > 0 {
+            self.parts.drain(..drop_count);
+        }
+        self.parts
+            .retain(|part| !matches!(part, UserMessagePart::Text(text) if text.is_empty()));
+    }
+}
+
+impl From<String> for UserMessage {
+    fn from(text: String) -> Self {
+        Self::from_text(text)
+    }
+}
+
+impl From<&str> for UserMessage {
+    fn from(text: &str) -> Self {
+        Self::from_text(text.to_owned())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptEntry {
-    User(String),
+    User(UserMessage),
     Thinking(String),
     Assistant(String),
     ToolCall {
@@ -512,7 +701,7 @@ pub enum EntryViewerSource {
 pub(crate) struct EntryViewerCacheKey {
     pub(crate) width: u16,
     pub(crate) theme: Theme,
-    pub(crate) ascii: bool,
+    pub(crate) glyphs: TuiGlyphsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq)]

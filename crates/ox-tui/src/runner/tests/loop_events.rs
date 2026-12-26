@@ -1962,7 +1962,7 @@ async fn run_loop_wakes_idle_agent_on_cross_process_peer_message() {
         .entries()
         .iter()
         .find_map(|entry| match entry {
-            TranscriptEntry::User(text) => Some(text.as_str()),
+            TranscriptEntry::User(msg) => Some(msg.plain_text()),
             _ => None,
         })
         .expect("idle wake-up should record formatted peer prompt");

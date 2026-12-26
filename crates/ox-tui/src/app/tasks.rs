@@ -1414,8 +1414,8 @@ fn last_non_empty_line(text: &str) -> Option<String> {
 
 fn transcript_entry_bytes(entry: &TranscriptEntry) -> usize {
     match entry {
-        TranscriptEntry::User(s)
-        | TranscriptEntry::Thinking(s)
+        TranscriptEntry::User(message) => message.byte_len(),
+        TranscriptEntry::Thinking(s)
         | TranscriptEntry::Assistant(s)
         | TranscriptEntry::System(s)
         | TranscriptEntry::Recap { content: s } => s.len(),
@@ -1474,8 +1474,8 @@ fn notification_metadata_bytes(item: &BackgroundNotification) -> usize {
 
 fn truncate_entry_to_bytes(entry: &mut TranscriptEntry, max_bytes: usize) {
     match entry {
-        TranscriptEntry::User(s)
-        | TranscriptEntry::Thinking(s)
+        TranscriptEntry::User(message) => message.truncate_to_bytes(max_bytes),
+        TranscriptEntry::Thinking(s)
         | TranscriptEntry::Assistant(s)
         | TranscriptEntry::System(s)
         | TranscriptEntry::Recap { content: s } => truncate_tail_utf8(s, max_bytes),
@@ -1800,6 +1800,23 @@ mod tests {
         let mut assistant = TranscriptEntry::Assistant("aé🦀z".into());
         truncate_entry_to_bytes(&mut assistant, 5);
         assert_eq!(assistant, TranscriptEntry::Assistant("🦀z".into()));
+
+        let mut user = TranscriptEntry::User(super::super::UserMessage::from_blocks(&[
+            ox_core::message::ContentBlock::Attachment {
+                media_type: "image/png".into(),
+                filename: Some("a.png".into()),
+                source: ox_core::message::AttachmentSource::Base64 {
+                    data: "AAAA".into(),
+                },
+            },
+            ox_core::message::ContentBlock::Text {
+                text: "aé🦀z".into(),
+            },
+        ]));
+        assert!(transcript_entry_bytes(&user) > 5);
+        truncate_entry_to_bytes(&mut user, 5);
+        assert!(transcript_entry_bytes(&user) <= 5);
+        assert_eq!(user, TranscriptEntry::User("🦀z".into()));
 
         let mut tool = TranscriptEntry::ToolCall {
             id: "1".into(),
