@@ -593,7 +593,8 @@ impl TuiGlyphsConfig {
             .unwrap_or_else(|| self.spinner_frame(tick))
     }
 
-    /// Formatted label for the clickable code-block copy affordance (e.g. `"⧉ copy"` or `"copy"`).
+    /// Formatted label for the clickable code-block copy affordance (e.g. `"⧉ copy"` or
+    /// `"copy"`).
     #[must_use]
     pub fn code_copy_label(&self) -> Cow<'static, str> {
         let glyph = self.copy.trim();

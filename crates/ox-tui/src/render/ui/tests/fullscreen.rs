@@ -8,12 +8,12 @@ use ox_core::subagent::{TeamEvent, TeammateState};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::layout::Position;
-use ratatui::style::{Color, Style};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    ctrl, key, render_buffer, render_frame, render_snapshot, render_snapshot_matrix,
-    render_to_string, row_text, test_app, test_app_with_sessions, type_text,
+    assert_cell_style, buffer_text, ctrl, key, render_buffer, render_frame, render_snapshot,
+    render_snapshot_matrix, render_to_string, row_text, test_app, test_app_with_sessions,
+    type_text,
 };
 use crate::app::{
     App, EntryViewerSource, FullscreenMode, MAX_TASK_PREVIEW_ENTRIES, ResumeState, TaskId,
@@ -1325,10 +1325,7 @@ fn resume_preview_renders_attachment_chips_across_presets() {
         type_text(&mut app, "/resume");
         app.handle_key(key(KeyCode::Enter));
         let buf = render_buffer(&app, 110, 20);
-        let screen = (0..buf.area.height)
-            .map(|y| row_text(&buf, y))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let screen = buffer_text(&buf);
         assert!(
             screen.contains(expected_single) && screen.contains(expected_multi),
             "preset={preset}: /resume preview must render unified chips:\n{screen}"
@@ -1338,6 +1335,7 @@ fn resume_preview_renders_attachment_chips_across_presets() {
             &buf[(chip_pos.0, chip_pos.1)],
             app.theme().attachment_chip_style(),
             preset,
+            "/resume preview chip",
         );
     }
 }
@@ -1357,10 +1355,7 @@ fn entry_viewer_and_rewind_render_attachment_chips_with_expected_styles() {
     let mut viewer_app = test_app().with_messages(vec![multi_msg]);
     assert!(viewer_app.open_entry_viewer(EntryViewerSource::Transcript, 0));
     let default_buf = render_buffer(&viewer_app, 80, 12);
-    let default_screen = (0..default_buf.area.height)
-        .map(|y| row_text(&default_buf, y))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let default_screen = buffer_text(&default_buf);
     assert!(
         default_screen.contains("[◫ Image #1: shot.png] [◫ PDF #2: spec.pdf]"),
         "entry viewer default preset:\n{default_screen}"
@@ -1369,7 +1364,8 @@ fn entry_viewer_and_rewind_render_attachment_chips_with_expected_styles() {
     assert_cell_style(
         &default_buf[(chip_pos.0, chip_pos.1)],
         viewer_app.theme().attachment_chip_style(),
-        "entry viewer chip",
+        "entry viewer",
+        "chip",
     );
 
     let nerd_table = load_builtin_tui_preset("nerd").expect("nerd preset");
@@ -1397,12 +1393,14 @@ fn entry_viewer_and_rewind_render_attachment_chips_with_expected_styles() {
     assert_cell_style(
         &rewind_buf[(chip_pos.0, chip_pos.1)],
         selected_style,
-        "selected rewind chip",
+        "rewind selected",
+        "chip",
     );
     assert_cell_style(
         &rewind_buf[(body_pos.0, body_pos.1)],
         selected_style,
-        "selected rewind body",
+        "rewind selected",
+        "body",
     );
 }
 
@@ -1414,16 +1412,4 @@ fn sample_attachment(media_type: &str, filename: &str) -> ContentBlock {
             data: "AAAA".into(),
         },
     }
-}
-
-fn assert_cell_style(cell: &ratatui::buffer::Cell, expected: Style, label: &str) {
-    assert_eq!(
-        (cell.fg, cell.bg, cell.modifier),
-        (
-            expected.fg.unwrap_or(Color::Reset),
-            expected.bg.unwrap_or(Color::Reset),
-            expected.add_modifier,
-        ),
-        "{label}"
-    );
 }

@@ -23,7 +23,7 @@ use super::transcript::{
 };
 use crate::app::{
     App, CachedEntryViewerLines, EntryViewerCacheKey, EntryViewerState, ToolCallStatus,
-    TranscriptEntry,
+    TranscriptEntry, UserMessage,
 };
 use crate::input::dismiss::DismissPolicy;
 use crate::render::hit_map::{EntryViewerFooterAction, HitMap, HitTarget};
@@ -210,32 +210,6 @@ pub(crate) fn build_entry_viewer_lines(
     out
 }
 
-fn push_user_message_viewer_lines(
-    out: &mut Vec<Line<'static>>,
-    message: &crate::app::UserMessage,
-    theme: &Theme,
-    width: u16,
-    glyphs: &TuiGlyphsConfig,
-) {
-    let ascii = glyphs.is_ascii();
-    let gutter_ctx = GutterCtx::plain(theme, width, ascii);
-    let lines = build_user_message_lines(
-        message,
-        theme.message.user_body,
-        theme.attachment_chip_style(),
-        glyphs,
-    );
-    push_capped_lines(
-        out,
-        lines.into_iter(),
-        ENTRY_VIEWER_MAX_LINES,
-        theme,
-        width,
-        ascii,
-        |dst, line| push_gutter_line(dst, line, &gutter_ctx),
-    );
-}
-
 fn push_capped_raw_lines<'a>(
     out: &mut Vec<Line<'static>>,
     lines: impl Iterator<Item = &'a str>,
@@ -364,6 +338,32 @@ fn push_capped_markdown(
         width,
         ascii,
         |dst, line| dst.extend(wrap_owned_line(line, &options)),
+    );
+}
+
+fn push_user_message_viewer_lines(
+    out: &mut Vec<Line<'static>>,
+    message: &UserMessage,
+    theme: &Theme,
+    width: u16,
+    glyphs: &TuiGlyphsConfig,
+) {
+    let ascii = glyphs.is_ascii();
+    let gutter_ctx = GutterCtx::plain(theme, width, ascii);
+    let lines = build_user_message_lines(
+        message,
+        theme.message.user_body,
+        theme.attachment_chip_style(),
+        glyphs,
+    );
+    push_capped_lines(
+        out,
+        lines.into_iter(),
+        ENTRY_VIEWER_MAX_LINES,
+        theme,
+        width,
+        ascii,
+        |dst, line| push_gutter_line(dst, line, &gutter_ctx),
     );
 }
 

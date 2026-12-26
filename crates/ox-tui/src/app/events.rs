@@ -1,6 +1,5 @@
 //! Agent event, message, shell, transcript, and hint state transitions for [`App`].
 
-use std::borrow::Borrow;
 use std::time::Instant;
 
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringOrigin};
@@ -777,43 +776,4 @@ pub(super) fn messages_to_transcript_entries(
 
 pub(super) fn message_text(message: &Message) -> String {
     UserMessage::from_blocks(message.display_content()).plain_text()
-}
-
-pub(super) fn format_blocks_inline<B: Borrow<ContentBlock>>(
-    blocks: impl IntoIterator<Item = B>,
-    mut format_attachment: impl FnMut(B) -> Option<String>,
-) -> String {
-    let mut out = String::new();
-    let mut prev_was_text: Option<bool> = None;
-    for block in blocks {
-        if let ContentBlock::Text { text } = block.borrow() {
-            if text.is_empty() {
-                continue;
-            }
-            match prev_was_text {
-                Some(true) if !out.ends_with('\n') && !text.starts_with('\n') => {
-                    out.push('\n');
-                }
-                Some(false) if !text.chars().next().is_some_and(char::is_whitespace) => {
-                    out.push(' ');
-                }
-                _ => {}
-            }
-            out.push_str(text);
-            prev_was_text = Some(true);
-        } else if matches!(block.borrow(), ContentBlock::Attachment { .. })
-            && let Some(token) = format_attachment(block)
-        {
-            match prev_was_text {
-                Some(true) if !out.chars().next_back().is_some_and(char::is_whitespace) => {
-                    out.push(' ');
-                }
-                Some(false) => out.push(' '),
-                _ => {}
-            }
-            out.push_str(&token);
-            prev_was_text = Some(false);
-        }
-    }
-    out
 }

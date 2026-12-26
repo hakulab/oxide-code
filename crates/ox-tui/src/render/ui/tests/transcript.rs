@@ -12,11 +12,11 @@ use ox_core::message::{
 use ox_core::plugin::TaskFinalState;
 use ox_core::subagent::TeammateState;
 use ox_protocol::tui::TranscriptViewMode;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Modifier};
 
 use super::{
-    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
-    test_app, type_text,
+    assert_cell_style, buffer_text, ctrl, key, render_buffer, render_snapshot,
+    render_snapshot_matrix, render_to_string, row_text, test_app, type_text,
 };
 use crate::app::{App, AppAction};
 use crate::render::hit_map::HitTarget;
@@ -2317,10 +2317,7 @@ fn user_attachment_chips_render_with_preset_glyphs_indexing_styling_and_wrapping
         app.submit_user_blocks(vec![img.clone(), custom.clone()]);
 
         let buf = render_buffer(&app, 80, 14);
-        let screen = (0..buf.area.height)
-            .map(|y| row_text(&buf, y))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let screen = buffer_text(&buf);
         assert!(
             screen.contains(&format!("See {single_expected}")),
             "preset={preset}: single attachment chip mismatch:\n{screen}"
@@ -2348,12 +2345,14 @@ fn user_attachment_chips_render_with_preset_glyphs_indexing_styling_and_wrapping
         assert_cell_style(
             &buf[(chip_col, single_row)],
             expected_chip_style,
-            &format!("preset={preset}: chip cell"),
+            preset,
+            "chip cell",
         );
         assert_cell_style(
             &buf[(body_col, single_row)],
             expected_body_style,
-            &format!("preset={preset}: body cell"),
+            preset,
+            "body cell",
         );
     }
 }
@@ -2384,10 +2383,7 @@ fn user_attachment_chips_preserve_style_when_wrapped_narrow() {
         custom,
     ]);
     let narrow_buf = render_buffer(&narrow_app, 18, 16);
-    let narrow_screen = (0..narrow_buf.area.height)
-        .map(|y| row_text(&narrow_buf, y))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let narrow_screen = buffer_text(&narrow_buf);
     assert!(
         narrow_screen.contains("[◫ Image")
             && narrow_screen.contains("#1: shot.png]")
@@ -2404,6 +2400,7 @@ fn user_attachment_chips_preserve_style_when_wrapped_narrow() {
     assert_cell_style(
         &narrow_buf[(wrapped_chip_col, wrapped_chip_row)],
         narrow_app.theme().attachment_chip_style(),
+        "narrow",
         "wrapped chip continuation",
     );
 }
@@ -2437,16 +2434,4 @@ fn click_at(app: &mut App, column: u16, row: u16) {
         row,
         modifiers: KeyModifiers::NONE,
     });
-}
-
-fn assert_cell_style(cell: &ratatui::buffer::Cell, expected: Style, label: &str) {
-    assert_eq!(
-        (cell.fg, cell.bg, cell.modifier),
-        (
-            expected.fg.unwrap_or(Color::Reset),
-            expected.bg.unwrap_or(Color::Reset),
-            expected.add_modifier,
-        ),
-        "{label}"
-    );
 }

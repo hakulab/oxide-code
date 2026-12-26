@@ -1553,10 +1553,12 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ox_core::agent::{AgentEvent, AgentStopReason};
+    use ox_core::message::{AttachmentSource, ContentBlock};
     use ox_core::plugin::{PluginTaskEvent, TaskStartedParams};
     use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
     use ox_core::test_support::TEST_MODEL;
 
+    use super::super::{UserMessage, UserMessagePart};
     use super::{
         App, BackgroundTaskRecord, FullscreenMode, TaskKind, ToolCallStatus, TranscriptEntry,
         transcript_entry_bytes, truncate_entry_to_bytes, truncate_head_utf8,
@@ -1801,23 +1803,6 @@ mod tests {
         truncate_entry_to_bytes(&mut assistant, 5);
         assert_eq!(assistant, TranscriptEntry::Assistant("🦀z".into()));
 
-        let mut user = TranscriptEntry::User(super::super::UserMessage::from_blocks(&[
-            ox_core::message::ContentBlock::Attachment {
-                media_type: "image/png".into(),
-                filename: Some("a.png".into()),
-                source: ox_core::message::AttachmentSource::Base64 {
-                    data: "AAAA".into(),
-                },
-            },
-            ox_core::message::ContentBlock::Text {
-                text: "aé🦀z".into(),
-            },
-        ]));
-        assert!(transcript_entry_bytes(&user) > 5);
-        truncate_entry_to_bytes(&mut user, 5);
-        assert!(transcript_entry_bytes(&user) <= 5);
-        assert_eq!(user, TranscriptEntry::User("🦀z".into()));
-
         let mut tool = TranscriptEntry::ToolCall {
             id: "1".into(),
             name: "t".into(),
@@ -1877,6 +1862,61 @@ mod tests {
                 exit_code: None,
                 injected: false,
             }
+        );
+    }
+
+    #[test]
+    fn user_message_truncate_to_bytes_handles_attachments_and_multibyte_boundaries() {
+        let img = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("a.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "AAAA".into(),
+            },
+        };
+
+        let mut user = TranscriptEntry::User(UserMessage::from_blocks(&[
+            img.clone(),
+            ContentBlock::Text {
+                text: "aé🦀z".into(),
+            },
+        ]));
+        assert!(transcript_entry_bytes(&user) > 5);
+        truncate_entry_to_bytes(&mut user, 5);
+        assert!(transcript_entry_bytes(&user) <= 5);
+        assert_eq!(user, TranscriptEntry::User("🦀z".into()));
+
+        // Partial-excess attachment drop preserves trailing text intact.
+        let mut att_drop =
+            UserMessage::from_blocks(&[img.clone(), ContentBlock::Text { text: " ok".into() }]);
+        assert_eq!(att_drop.byte_len(), 17);
+        att_drop.truncate_to_bytes(10);
+        assert_eq!(att_drop, UserMessage::from_text(" ok".into()));
+
+        // Mid-multibyte excess rounds up via `ceil_char_boundary`, and full drain leaves empty.
+        let mut multibyte = UserMessage::from_text("é🦀".into());
+        multibyte.truncate_to_bytes(5);
+        assert_eq!(multibyte, UserMessage::from_text("🦀".into()));
+        multibyte.truncate_to_bytes(3);
+        assert!(multibyte.is_empty());
+
+        // Partial leading-text truncation keeps a surviving trailing attachment.
+        let mut keep_att = UserMessage::from_blocks(&[
+            ContentBlock::Text {
+                text: "prefix ".into(),
+            },
+            img,
+        ]);
+        keep_att.truncate_to_bytes(17);
+        assert_eq!(
+            keep_att.parts(),
+            &[
+                UserMessagePart::Text("ix ".into()),
+                UserMessagePart::Attachment {
+                    media_type: "image/png".into(),
+                    filename: Some("a.png".into()),
+                },
+            ]
         );
     }
 }

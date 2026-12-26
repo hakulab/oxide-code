@@ -1,5 +1,6 @@
 //! Value types, enums, and internal state wrappers for [`super::App`].
 
+use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -109,53 +110,23 @@ impl UserMessage {
     #[must_use]
     pub fn from_blocks(blocks: &[ContentBlock]) -> Self {
         let mut parts: Vec<UserMessagePart> = Vec::new();
-        for block in blocks {
-            match block {
-                ContentBlock::Text { text } => {
-                    if text.is_empty() {
-                        continue;
-                    }
-                    match parts.last_mut() {
-                        Some(UserMessagePart::Text(prev)) => {
-                            if !prev.ends_with('\n') && !text.starts_with('\n') {
-                                prev.push('\n');
-                            }
-                            prev.push_str(text);
-                        }
-                        Some(UserMessagePart::Attachment { .. }) => {
-                            if text.chars().next().is_some_and(char::is_whitespace) {
-                                parts.push(UserMessagePart::Text(text.clone()));
-                            } else {
-                                parts.push(UserMessagePart::Text(format!(" {text}")));
-                            }
-                        }
-                        None => parts.push(UserMessagePart::Text(text.clone())),
-                    }
-                }
-                ContentBlock::Attachment {
-                    media_type,
-                    filename,
-                    ..
-                } => {
-                    match parts.last_mut() {
-                        Some(UserMessagePart::Text(prev)) => {
-                            if !prev.chars().next_back().is_some_and(char::is_whitespace) {
-                                prev.push(' ');
-                            }
-                        }
-                        Some(UserMessagePart::Attachment { .. }) => {
-                            parts.push(UserMessagePart::Text(" ".to_owned()));
-                        }
-                        None => {}
-                    }
-                    parts.push(UserMessagePart::Attachment {
-                        media_type: media_type.clone(),
-                        filename: filename.clone(),
-                    });
-                }
-                _ => {}
+        for_each_spaced_block(blocks, |item| match item {
+            SpacedBlock::Text(text) => match parts.last_mut() {
+                Some(UserMessagePart::Text(prev)) => prev.push_str(text),
+                _ => parts.push(UserMessagePart::Text(text.to_owned())),
+            },
+            SpacedBlock::Attachment(ContentBlock::Attachment {
+                media_type,
+                filename,
+                ..
+            }) => {
+                parts.push(UserMessagePart::Attachment {
+                    media_type: media_type.clone(),
+                    filename: filename.clone(),
+                });
             }
-        }
+            SpacedBlock::Attachment(_) => {}
+        });
         Self { parts }
     }
 
@@ -241,6 +212,71 @@ impl From<String> for UserMessage {
 impl From<&str> for UserMessage {
     fn from(text: &str) -> Self {
         Self::from_text(text.to_owned())
+    }
+}
+
+pub(crate) enum SpacedBlock<'a, B> {
+    Text(&'a str),
+    Attachment(B),
+}
+
+pub(crate) fn for_each_spaced_block<B: Borrow<ContentBlock>>(
+    blocks: impl IntoIterator<Item = B>,
+    mut visit: impl FnMut(SpacedBlock<'_, B>),
+) {
+    #[derive(Clone, Copy)]
+    enum Prev {
+        None,
+        Text {
+            ends_newline: bool,
+            ends_whitespace: bool,
+        },
+        Attachment,
+    }
+
+    let mut prev = Prev::None;
+    for block in blocks {
+        match block.borrow() {
+            ContentBlock::Text { text } => {
+                if text.is_empty() {
+                    continue;
+                }
+                match prev {
+                    Prev::Text {
+                        ends_newline: false,
+                        ..
+                    } if !text.starts_with('\n') => visit(SpacedBlock::Text("\n")),
+                    Prev::Attachment if !text.chars().next().is_some_and(char::is_whitespace) => {
+                        visit(SpacedBlock::Text(" "));
+                    }
+                    _ => {}
+                }
+                let ends_newline = text.ends_with('\n');
+                let ends_whitespace = text.chars().next_back().is_some_and(char::is_whitespace);
+                visit(SpacedBlock::Text(text));
+                prev = Prev::Text {
+                    ends_newline,
+                    ends_whitespace,
+                };
+            }
+            ContentBlock::Attachment { .. } => {
+                match prev {
+                    Prev::Text {
+                        ends_whitespace: false,
+                        ..
+                    }
+                    | Prev::Attachment => visit(SpacedBlock::Text(" ")),
+                    Prev::None
+                    | Prev::Text {
+                        ends_whitespace: true,
+                        ..
+                    } => {}
+                }
+                visit(SpacedBlock::Attachment(block));
+                prev = Prev::Attachment;
+            }
+            _ => {}
+        }
     }
 }
 

@@ -14,8 +14,9 @@ use std::fmt::Display;
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Position;
+use ratatui::style::{Color, Style};
 
 use super::render;
 use crate::app::App;
@@ -84,4 +85,21 @@ fn rounded_box_bounds(buf: &Buffer, label: &str) -> (u16, u16) {
         .rfind(|&y| row_text(buf, y).starts_with('╰'))
         .unwrap_or_else(|| panic!("{label}: expected rounded box bottom border"));
     (top_y, bottom_y)
+}
+
+fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {
+    assert_eq!(
+        cell.fg,
+        expected.fg.unwrap_or(Color::Reset),
+        "{case}: {label} fg"
+    );
+    assert_eq!(
+        cell.bg,
+        expected.bg.unwrap_or(Color::Reset),
+        "{case}: {label} bg"
+    );
+    assert_eq!(
+        cell.modifier, expected.add_modifier,
+        "{case}: {label} modifier"
+    );
 }

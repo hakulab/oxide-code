@@ -10,21 +10,20 @@ use ox_core::agent::{
 };
 use ox_core::attachments::attachment_from_bytes;
 use ox_core::client::StopReason;
-use ox_core::message::Message;
+use ox_core::message::{AttachmentSource, ContentBlock, Message};
 use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginLifecycleEvent, PluginManifest};
 use ox_core::subagent::TeammateState;
 use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
 use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
-use ratatui::buffer::Cell;
 use ratatui::layout::Position;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Color, Modifier};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    ctrl, key, render_buffer, render_frame, render_frame_with_visible_cursor, render_snapshot,
-    render_snapshot_matrix, render_snapshot_with_cursor, render_to_string, render_with_cursor,
-    shift, test_app, type_text,
+    assert_cell_style, ctrl, key, render_buffer, render_frame, render_frame_with_visible_cursor,
+    render_snapshot, render_snapshot_matrix, render_snapshot_with_cursor, render_to_string,
+    render_with_cursor, shift, test_app, type_text,
 };
 use crate::app::{App, PluginLoadKind};
 use crate::input::overlay::Overlay;
@@ -2642,17 +2641,17 @@ fn render_pending_steering_strip_preserves_interleaved_text_and_attachment_order
 
 #[test]
 fn pending_steering_styles_attachment_chips_and_truncates_narrow_rows() {
-    let png = ox_core::message::ContentBlock::Attachment {
+    let png = ContentBlock::Attachment {
         media_type: "image/png".into(),
         filename: Some("diagram.png".into()),
-        source: ox_core::message::AttachmentSource::Base64 {
+        source: AttachmentSource::Base64 {
             data: "AAAA".into(),
         },
     };
-    let pdf = ox_core::message::ContentBlock::Attachment {
+    let pdf = ContentBlock::Attachment {
         media_type: "application/pdf".into(),
         filename: Some("report.pdf".into()),
-        source: ox_core::message::AttachmentSource::Base64 {
+        source: AttachmentSource::Base64 {
             data: "BBBB".into(),
         },
     };
@@ -2674,10 +2673,7 @@ fn pending_steering_styles_attachment_chips_and_truncates_narrow_rows() {
         app.set_active_steering(Some(tx));
 
         let buf = render_buffer(&app, 90, 14);
-        let screen = (0..buf.area.height)
-            .map(|y| row_text(&buf, y))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let screen = buffer_text(&buf);
         assert!(
             screen.contains(expected_chip),
             "preset={preset}: expected chip in steering row:\n{screen}"
@@ -2703,14 +2699,33 @@ fn pending_steering_styles_attachment_chips_and_truncates_narrow_rows() {
         );
 
         let narrow_buf = render_buffer(&app, 28, 14);
-        let narrow_screen = (0..narrow_buf.area.height)
-            .map(|y| row_text(&narrow_buf, y))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let narrow_screen = buffer_text(&narrow_buf);
+        let narrow_row =
+            u16::try_from(find_row(&narrow_screen, "Queued:")).expect("narrow queued row");
+        let narrow_line = row_text(&narrow_buf, narrow_row);
+        let narrow_trimmed = narrow_line.trim_end();
         let expected_ellipsis = if preset == "ascii" { "..." } else { "…" };
         assert!(
-            narrow_screen.contains(expected_ellipsis),
-            "preset={preset}: narrow steering row must truncate with ellipsis:\n{narrow_screen}"
+            narrow_trimmed.ends_with(expected_ellipsis) && !narrow_trimmed.contains("report.pdf"),
+            "preset={preset}: narrow steering row must truncate with ellipsis and omit second chip: {narrow_trimmed:?}"
+        );
+        let narrow_chip_col = (0..narrow_buf.area.width)
+            .find(|&x| narrow_buf[(x, narrow_row)].symbol() == "[")
+            .expect("truncated chip start");
+        let ellipsis_col = (0..narrow_buf.area.width)
+            .rfind(|&x| narrow_buf[(x, narrow_row)].symbol() != " ")
+            .expect("trailing ellipsis cell");
+        assert_cell_style(
+            &narrow_buf[(narrow_chip_col, narrow_row)],
+            app.theme().attachment_chip_style(),
+            preset,
+            "narrow truncated chip",
+        );
+        assert_cell_style(
+            &narrow_buf[(ellipsis_col, narrow_row)],
+            app.theme().chrome.muted,
+            preset,
+            "narrow truncation ellipsis",
         );
     }
 }
@@ -3164,23 +3179,6 @@ fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames
         );
         app.tick_spinner();
     }
-}
-
-fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {
-    assert_eq!(
-        cell.fg,
-        expected.fg.unwrap_or(Color::Reset),
-        "{case}: {label} fg"
-    );
-    assert_eq!(
-        cell.bg,
-        expected.bg.unwrap_or(Color::Reset),
-        "{case}: {label} bg"
-    );
-    assert_eq!(
-        cell.modifier, expected.add_modifier,
-        "{case}: {label} modifier"
-    );
 }
 
 fn assert_quit_notice_case(case: &QuitHintCase) {
