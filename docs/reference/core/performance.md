@@ -9,7 +9,7 @@ This page records measured binary size, startup latency, memory footprint, and C
 
 ## Methodology and Test Environment
 
-All numbers on this page were collected with [`scripts/bench-footprint.nu`][bench-footprint] against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
+All numbers on this page were collected with [`scripts/bench-footprint.nu`][bench-footprint] against a release build of `ox` (`lto = "thin"`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
 
 - **Date**: 2026-12-15
 - **Commit**: `be41265b`
@@ -63,17 +63,17 @@ The tables below compare `ox` against other coding agent CLIs installed on the s
 
 Benchmarks in [`crates/ox-core/benches/hot_paths.rs`][bench-hot-paths] (under `ox_core/*` Criterion groups) cover SSE wire framing, context compaction, model catalog loading, and skill frontmatter parsing.
 
-| Group         | Benchmark                       | Workload                                                      |   Median |
-| ------------- | ------------------------------- | ------------------------------------------------------------- | -------: |
-| `compaction`  | `allocate_fair_budgets_64`      | Fair budget allocation across 64 items                        | 199.2 ns |
-| `compaction`  | `parse_compaction_summary`      | Parse compaction summary XML, file lists, and archive pointer | 923.9 ns |
-| `compaction`  | `truncate_chars_with_marker`    | UTF-8 character-safe truncation with marker                   |  1.44 µs |
-| `frontmatter` | `skill_parse`                   | Parse a `SKILL.md` frontmatter header and body                |  5.18 µs |
-| `compaction`  | `find_cut_point_48_msgs`        | Locate compaction cut boundary in a 48-message session        |  6.72 µs |
-| `catalog`     | `builtin`                       | Construct the built-in model catalog                          | 16.91 µs |
-| `sse`         | `openai_responses_64b_chunks`   | Parse an OpenAI Responses SSE stream in 64-byte chunks        | 23.25 µs |
-| `catalog`     | `from_toml_16_models`           | Parse a 16-model TOML catalog definition                      | 24.10 µs |
-| `sse`         | `anthropic_messages_64b_chunks` | Parse an Anthropic Messages SSE stream in 64-byte chunks      | 34.46 µs |
+| Group         | Benchmark                       | Workload                                                       |   Median |
+| ------------- | ------------------------------- | -------------------------------------------------------------- | -------: |
+| `compaction`  | `allocate_fair_budgets_64`      | Fair budget allocation across 64 items                         | 199.2 ns |
+| `compaction`  | `render_compaction_summary`     | Render compaction summary XML, file lists, and archive pointer | 923.9 ns |
+| `compaction`  | `truncate_chars_with_marker`    | UTF-8 character-safe truncation with marker                    |  1.44 µs |
+| `frontmatter` | `skill_parse`                   | Parse a `SKILL.md` frontmatter header and body                 |  5.18 µs |
+| `compaction`  | `find_cut_point_48_msgs`        | Locate compaction cut boundary in a 48-message session         |  6.72 µs |
+| `catalog`     | `builtin`                       | Construct the built-in model catalog                           | 16.91 µs |
+| `sse`         | `openai_responses_64b_chunks`   | Parse an OpenAI Responses SSE stream in 64-byte chunks         | 23.25 µs |
+| `catalog`     | `from_toml_16_models`           | Parse a 16-model TOML catalog definition                       | 24.10 µs |
+| `sse`         | `anthropic_messages_64b_chunks` | Parse an Anthropic Messages SSE stream in 64-byte chunks       | 34.46 µs |
 
 ### `ox-tui` Rendering Hot Paths
 

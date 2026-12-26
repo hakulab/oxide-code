@@ -239,8 +239,8 @@ def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
     return null
   }
 
-  # Match a pass-through `exec` line with no positional script argument before `"$@"`.
-  let exec_re = r#'^\s*exec\s+(?:-a\s+\S+\s+)?(?:"(?<dq>[^"]+)"|'(?<sq>[^']+)'|(?<bare>\S+))(?:\s+(?:"\$@"|\$@|"\$\*"|\$\*))?\s*\z'#
+  # Match a pass-through `exec` line with optional flag arguments before `"$@"`.
+  let exec_re = r#'^\s*exec\s+(?:-a\s+(?:"[^"]*"|'[^']*'|\S+)\s+)?(?:"(?<dq>[^"]+)"|'(?<sq>[^']+)'|(?<bare>\S+))(?:\s+-[^\s"']+(?:\s+(?:"(?:[^$"][^"]*)?"|'[^']*'|[^\s"'$-]\S*))?)*(?:\s+(?:"\$@"|\$@|"\$\*"|\$\*))?\s*\z'#
   mut current = ($found | path expand)
 
   for _ in 0..<6 {
