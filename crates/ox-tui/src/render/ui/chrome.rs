@@ -1,3 +1,5 @@
+//! Activity, notice, steering, hint, and status chrome rendering.
+
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 

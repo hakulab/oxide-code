@@ -971,7 +971,7 @@ fn entry_viewer_renders_thinking_compaction_json_and_running_variants() {
         started_at: None,
         duration: None,
     });
-    assert!(json_tool.contains("\"alpha\"") && json_tool.contains("\"beta\""));
+    assert!(json_tool.contains(r#""alpha""#) && json_tool.contains(r#""beta""#));
 
     let running_tool = render_joined(&TranscriptEntry::ToolCall {
         id: "r1".into(),

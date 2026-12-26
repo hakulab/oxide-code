@@ -3,8 +3,9 @@ use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
-use ratatui::buffer::Buffer;
-use ratatui::style::Modifier;
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::style::{Color, Modifier};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     ctrl, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
@@ -22,29 +23,6 @@ const ALL_BLOCKS_DIFF: &str = indoc! {"
     +    a + 2
      }
 "};
-
-fn diff_block(
-    path: &str,
-    lang: &str,
-    start_line: Option<usize>,
-    additions: usize,
-    deletions: usize,
-    content: impl Into<String>,
-    truncated: bool,
-) -> DisplayBlock {
-    DisplayBlock::Diff {
-        path: Some(path.into()),
-        lang: Some(lang.into()),
-        start_line,
-        additions: Some(additions),
-        deletions: Some(deletions),
-        old_text: None,
-        new_text: None,
-        content: content.into(),
-        truncated,
-        omitted_lines: None,
-    }
-}
 
 #[test]
 fn render_tool_display_all_blocks_collapsed_and_expanded() {
@@ -812,6 +790,29 @@ fn tier1_inline_disclosure_bounds_single_wrapped_line_and_narrow_widths() {
     }
 }
 
+fn diff_block(
+    path: &str,
+    lang: &str,
+    start_line: Option<usize>,
+    additions: usize,
+    deletions: usize,
+    content: impl Into<String>,
+    truncated: bool,
+) -> DisplayBlock {
+    DisplayBlock::Diff {
+        path: Some(path.into()),
+        lang: Some(lang.into()),
+        start_line,
+        additions: Some(additions),
+        deletions: Some(deletions),
+        old_text: None,
+        new_text: None,
+        content: content.into(),
+        truncated,
+        omitted_lines: None,
+    }
+}
+
 fn finish_turn(app: &mut App) {
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -820,11 +821,11 @@ fn finish_turn(app: &mut App) {
     });
 }
 
-fn find_cell_fg(buf: &Buffer, needle: &str) -> Option<ratatui::style::Color> {
+fn find_cell_fg(buf: &Buffer, needle: &str) -> Option<Color> {
     find_cell(buf, needle).map(|cell| cell.fg)
 }
 
-fn find_cell_bg(buf: &Buffer, needle: &str) -> Option<ratatui::style::Color> {
+fn find_cell_bg(buf: &Buffer, needle: &str) -> Option<Color> {
     find_cell(buf, needle).map(|cell| cell.bg)
 }
 
@@ -832,12 +833,12 @@ fn find_cell_modifier(buf: &Buffer, needle: &str) -> Option<Modifier> {
     find_cell(buf, needle).map(|cell| cell.modifier)
 }
 
-fn find_cell<'a>(buf: &'a Buffer, needle: &str) -> Option<&'a ratatui::buffer::Cell> {
+fn find_cell<'a>(buf: &'a Buffer, needle: &str) -> Option<&'a Cell> {
     let area = buf.area();
     for y in area.top()..area.bottom() {
         let row = row_text(buf, y);
         if let Some(byte_idx) = row.find(needle) {
-            let col = unicode_width::UnicodeWidthStr::width(&row[..byte_idx]);
+            let col = row[..byte_idx].width();
             if let Ok(col_u16) = u16::try_from(col)
                 && col_u16 < area.width
             {

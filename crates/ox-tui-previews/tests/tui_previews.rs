@@ -1,37 +1,9 @@
-//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` static and animated WebP previews.
+//! Deterministic intermediate-SVG SHA-256 parity tests for `ox-tui` WebP previews.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use ox_tui_previews::{animated, preview_scenes};
-
-fn tests_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
-}
-
-fn workspace_root() -> PathBuf {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("crates/ox-tui-previews must live two levels below workspace root")
-        .to_path_buf()
-}
-
-fn assert_checksum(path: &Path, actual: &str) {
-    let path_display = path.display();
-    let expected = fs::read_to_string(path).unwrap_or_else(|err| {
-        panic!(
-            "missing preview checksum at {path_display} ({err}). Run \
-             `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
-        )
-    });
-    assert_eq!(
-        actual, expected,
-        "preview intermediate-SVG checksum out of date at {path_display}. Run \
-         `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
-    );
-}
 
 #[test]
 fn static_webp_previews_are_up_to_date() {
@@ -78,6 +50,34 @@ fn animated_webp_previews_are_up_to_date() {
 
     assert_demo_frames(&animated_previews);
     assert_feature_animated_frames(&animated_previews);
+}
+
+fn workspace_root() -> PathBuf {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/ox-tui-previews must live two levels below workspace root")
+        .to_path_buf()
+}
+
+fn assert_checksum(path: &Path, actual: &str) {
+    let path_display = path.display();
+    let expected = fs::read_to_string(path).unwrap_or_else(|err| {
+        panic!(
+            "missing preview checksum at {path_display} ({err}). Run \
+             `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
+        )
+    });
+    assert_eq!(
+        actual, expected,
+        "preview intermediate-SVG checksum out of date at {path_display}. Run \
+         `./scripts/render-previews.nu` to regenerate WebP previews and checksums together"
+    );
+}
+
+fn tests_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
 }
 
 fn assert_demo_frames(animated_previews: &animated::AnimatedPreviews) {

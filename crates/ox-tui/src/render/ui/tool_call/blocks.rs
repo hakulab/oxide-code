@@ -309,10 +309,8 @@ fn render_code_block(
         let num_w = digit_width(max_line_no);
         let sep = if gutter_ctx.ascii { "| " } else { "│ " };
         let prefix_w = num_w + 1 + sep.width();
-        let cont_prefix = Span::styled(
-            format!("{} {sep}", " ".repeat(num_w)),
-            gutter_ctx.theme.chrome.muted,
-        );
+        let pad = " ".repeat(num_w);
+        let cont_prefix = Span::styled(format!("{pad} {sep}"), gutter_ctx.theme.chrome.muted);
         let fits_gutter_and_num = gutter_ctx.body_width > prefix_w;
 
         for (pos, (idx, raw_line)) in line_pairs.into_iter().enumerate() {
@@ -432,18 +430,6 @@ fn render_diff_block(
     }
 }
 
-fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
-    let rest = line.strip_prefix("@@ ")?;
-    let end = rest.find(" @@")?;
-    let range_spec = &rest[..end];
-    let mut parts = range_spec.split_whitespace();
-    let old_part = parts.next()?.strip_prefix('-')?;
-    let new_part = parts.next()?.strip_prefix('+')?;
-    let old_start = old_part.split(',').next()?.parse::<usize>().ok()?;
-    let new_start = new_part.split(',').next()?.parse::<usize>().ok()?;
-    Some((old_start, new_start))
-}
-
 fn parse_unified_hunks(content: &str) -> Vec<DiffHunk<'_>> {
     let mut hunks = Vec::new();
     let mut current: Option<(DiffHunk<'_>, usize, usize)> = None;
@@ -510,6 +496,18 @@ fn parse_unified_hunks(content: &str) -> Vec<DiffHunk<'_>> {
     }
 
     hunks
+}
+
+fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
+    let rest = line.strip_prefix("@@ ")?;
+    let end = rest.find(" @@")?;
+    let range_spec = &rest[..end];
+    let mut parts = range_spec.split_whitespace();
+    let old_part = parts.next()?.strip_prefix('-')?;
+    let new_part = parts.next()?.strip_prefix('+')?;
+    let old_start = old_part.split(',').next()?.parse::<usize>().ok()?;
+    let new_start = new_part.split(',').next()?.parse::<usize>().ok()?;
+    Some((old_start, new_start))
 }
 
 fn render_diff_hunks(
@@ -885,7 +883,10 @@ fn format_aligned_key(key: &str, col_width: usize, ascii: bool) -> String {
     let key_w = key.width();
     match key_w.cmp(&col_width) {
         Ordering::Greater => truncate_to_width(key, col_width, ascii),
-        Ordering::Less => format!("{key}{}", " ".repeat(col_width - key_w)),
+        Ordering::Less => {
+            let pad = " ".repeat(col_width - key_w);
+            format!("{key}{pad}")
+        }
         Ordering::Equal => key.to_owned(),
     }
 }

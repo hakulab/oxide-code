@@ -5,6 +5,7 @@ mod summary;
 
 use std::time::{Duration, Instant};
 
+use indoc::indoc;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr as _;
@@ -14,55 +15,6 @@ use crate::app::ToolCallStatus;
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::{RenderCtx, Theme};
 use crate::test_support::line_text;
-
-fn line_width(line: &Line<'_>) -> usize {
-    line_text(line).width()
-}
-
-fn default_call<'a>(
-    name: &'a str,
-    arguments: &'a str,
-    status: &'a ToolCallStatus,
-) -> ToolCallView<'a> {
-    ToolCallView {
-        name,
-        arguments,
-        summary: None,
-        status,
-        display: None,
-        started_at: None,
-        duration: None,
-    }
-}
-
-fn render_lines_at(
-    call: ToolCallView<'_>,
-    width: u16,
-    expanded: bool,
-    ascii: bool,
-    now: Instant,
-) -> Vec<String> {
-    let theme = Theme::default();
-    let glyphs = TuiGlyphsConfig::default();
-    let mut out = Vec::new();
-    render_tool_call(
-        &mut out,
-        call,
-        ToolCallCtx {
-            render: RenderCtx {
-                width,
-                theme: &theme,
-                expanded,
-            },
-            glyphs: &glyphs,
-            running_glyph: if ascii { "*" } else { "⠋" },
-            inner_width: width,
-            ascii,
-            now,
-        },
-    );
-    out.iter().map(line_text).collect()
-}
 
 #[test]
 fn collapsed_fast_path_handles_oversized_arguments_and_large_output() {
@@ -145,7 +97,12 @@ fn collapsed_fast_path_extracts_error_excerpt_and_suppresses_badge_duplicate() {
             },
             DisplayBlock::Text {
                 title: None,
-                content: "\n  error[E0308]: mismatched types\nhelp: try casting".into(),
+                content: indoc! {"
+
+                      error[E0308]: mismatched types
+                    help: try casting"
+                }
+                .into(),
                 is_error: true,
                 truncated: false,
                 omitted_lines: None,
@@ -195,4 +152,53 @@ fn collapsed_fast_path_extracts_error_excerpt_and_suppresses_badge_duplicate() {
         ctx,
     );
     assert_eq!(dup_out.len(), 1);
+}
+
+fn line_width(line: &Line<'_>) -> usize {
+    line_text(line).width()
+}
+
+fn default_call<'a>(
+    name: &'a str,
+    arguments: &'a str,
+    status: &'a ToolCallStatus,
+) -> ToolCallView<'a> {
+    ToolCallView {
+        name,
+        arguments,
+        summary: None,
+        status,
+        display: None,
+        started_at: None,
+        duration: None,
+    }
+}
+
+fn render_lines_at(
+    call: ToolCallView<'_>,
+    width: u16,
+    expanded: bool,
+    ascii: bool,
+    now: Instant,
+) -> Vec<String> {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let mut out = Vec::new();
+    render_tool_call(
+        &mut out,
+        call,
+        ToolCallCtx {
+            render: RenderCtx {
+                width,
+                theme: &theme,
+                expanded,
+            },
+            glyphs: &glyphs,
+            running_glyph: if ascii { "*" } else { "⠋" },
+            inner_width: width,
+            ascii,
+            now,
+        },
+    );
+    out.iter().map(line_text).collect()
 }

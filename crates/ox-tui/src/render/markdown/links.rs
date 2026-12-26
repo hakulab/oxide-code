@@ -176,21 +176,11 @@ const fn is_repo_ident_byte(b: u8) -> bool {
 mod tests {
     use indoc::indoc;
     use ratatui::style::{Modifier, Style};
+    use ratatui::text::Span;
 
     use super::push_autolinked_spans;
     use crate::render::markdown::{MarkdownOptions, render_markdown};
     use crate::style::theme::Theme;
-
-    fn linked_labels(spans: &[ratatui::text::Span<'_>], theme: &Theme) -> Vec<String> {
-        spans
-            .iter()
-            .filter(|s| {
-                s.style.fg == theme.markdown.link.fg
-                    && s.style.add_modifier.contains(Modifier::UNDERLINED)
-            })
-            .map(|s| s.content.to_string())
-            .collect()
-    }
 
     #[test]
     fn push_autolinked_spans_handles_http_file_punctuation_and_rejects_malformed_inputs() {
@@ -310,5 +300,16 @@ mod tests {
             linked_labels(&inline_code[0].spans, &theme),
             vec!["https://example.com/ok"]
         );
+    }
+
+    fn linked_labels(spans: &[Span<'_>], theme: &Theme) -> Vec<String> {
+        spans
+            .iter()
+            .filter(|s| {
+                s.style.fg == theme.markdown.link.fg
+                    && s.style.add_modifier.contains(Modifier::UNDERLINED)
+            })
+            .map(|s| s.content.to_string())
+            .collect()
     }
 }

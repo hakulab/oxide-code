@@ -1,3 +1,5 @@
+//! Terminal color resolution to SVG hex strings.
+
 use std::fmt;
 
 use ratatui::style::{Color, Modifier};

@@ -967,7 +967,8 @@ fn apply_copied_feedback_falls_back_to_short_label_or_preserves_original_on_tigh
         ```
     "};
 
-    // Width 15: "╭─ rust" (7) + 2 + "⧉ copy" (6) = 15. "✓ copied" (8) needs 16, so falls back to "copied" (6).
+    // Width 15: "╭─ rust" (7) + 2 + "⧉ copy" (6) = 15. "✓ copied" (8) needs 16, so fall back to
+    // "copied" (6).
     let mut mid = render_markdown_with_anchors(
         rust_md,
         &MarkdownOptions::new(&theme)
@@ -979,7 +980,8 @@ fn apply_copied_feedback_falls_back_to_short_label_or_preserves_original_on_tigh
     assert_eq!(mid.copy_anchors[0].col_offset, 9);
     assert_eq!(mid.copy_anchors[0].width, 6);
 
-    // Width 13 ASCII: "+- rust" (7) + 2 + "copy" (4) = 13. Neither "+ copied" (8) nor "copied" (6) fits with a gap.
+    // Width 13 ASCII: "+- rust" (7) + 2 + "copy" (4) = 13. Neither "+ copied" (8) nor "copied" (6)
+    // fits with a gap.
     let mut tight = render_markdown_with_anchors(
         rust_md,
         &MarkdownOptions::new(&theme)

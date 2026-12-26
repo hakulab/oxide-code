@@ -12,21 +12,6 @@ const TEST_CANVAS: CanvasPalette = CanvasPalette {
     title_fg: "#cac4d0",
 };
 
-fn render(buf: &Buffer, title: &str) -> String {
-    render_with_cursor(buf, title, None)
-}
-
-fn render_with_cursor(buf: &Buffer, title: &str, cursor: Option<(u16, u16)>) -> String {
-    render_buffer_to_svg(
-        buf,
-        &SvgOptions {
-            title: title.to_owned(),
-            canvas: TEST_CANVAS,
-            cursor,
-        },
-    )
-}
-
 #[test]
 fn renders_all_vector_glyphs_and_dim_modifier() {
     let mut buf = Buffer::empty(Rect::new(0, 0, 12, 1));
@@ -271,4 +256,19 @@ fn cursor_out_of_bounds_is_skipped() {
             "out-of-bounds cursor {oob:?} should be skipped"
         );
     }
+}
+
+fn render(buf: &Buffer, title: &str) -> String {
+    render_with_cursor(buf, title, None)
+}
+
+fn render_with_cursor(buf: &Buffer, title: &str, cursor: Option<(u16, u16)>) -> String {
+    render_buffer_to_svg(
+        buf,
+        &SvgOptions {
+            title: title.to_owned(),
+            canvas: TEST_CANVAS,
+            cursor,
+        },
+    )
 }

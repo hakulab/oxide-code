@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
@@ -389,12 +389,19 @@ fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
         (
             "prompt_plural",
             MessagePrefix::simple("❯ "),
-            "step one\nstep two\nstep three",
+            indoc! {"
+                step one
+                step two
+                step three"
+            },
         ),
         (
             "accent_bar_singular",
             MessagePrefix::rail("▎ "),
-            "first line\nsecond line",
+            indoc! {"
+                first line
+                second line"
+            },
         ),
     ];
 
@@ -1303,24 +1310,31 @@ fn tier1_inline_disclosure_bounds_thinking_and_remaps_compaction_summary_code_hi
     assert!(thinking_view.contains("… 11 lines omitted"));
     assert!(thinking_view.contains("[Show all 25 lines]"));
 
-    let mut summary_parts = vec![
-        "```rs\nfn head_code() {}\n```".to_owned(),
-        String::new(),
-        "mid-01".to_owned(),
-        "mid-02".to_owned(),
-        "mid-03".to_owned(),
-        "mid-04".to_owned(),
-        "mid-05".to_owned(),
-        "mid-06".to_owned(),
-        "```rs\nfn omitted_middle() {}\n```".to_owned(),
-        String::new(),
-    ];
-    for i in 7..=16 {
-        summary_parts.push(format!("mid-{i:02}"));
-    }
-    summary_parts.push(String::new());
-    summary_parts.push("```rs\nfn tail_code() {}\n```".to_owned());
-    let summary_md = summary_parts.join("\n");
+    let mid_tail = (7..=16)
+        .map(|i| format!("mid-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let summary_md = formatdoc! {"
+        ```rs
+        fn head_code() {{}}
+        ```
+
+        mid-01
+        mid-02
+        mid-03
+        mid-04
+        mid-05
+        mid-06
+        ```rs
+        fn omitted_middle() {{}}
+        ```
+
+        {mid_tail}
+
+        ```rs
+        fn tail_code() {{}}
+        ```"
+    };
     let summary_meta = ox_core::compaction::CompactionMetadata {
         summary: summary_md,
         ..ox_core::compaction::CompactionMetadata::default()
@@ -1563,7 +1577,14 @@ fn seed_cached_transcript_app() -> crate::app::App {
     app.set_task_clock_override(Some(std::time::Instant::now()));
     app.submit_user_message("turn 1".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
-    app.apply_agent_event(AgentEvent::TextDelta("```rs\nfn cached() {}\n```".into()));
+    app.apply_agent_event(AgentEvent::TextDelta(
+        indoc! {"
+            ```rs
+            fn cached() {}
+            ```"
+        }
+        .into(),
+    ));
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
         turns: 1,
@@ -1743,13 +1764,21 @@ fn batched_subagent_notifications_render_expand_and_copy_with_headers() {
         Some(crate::app::FullscreenMode::EntryViewer(state)) => state.copy_text(),
         _ => None,
     };
+    let completed_detail = &completed.detail;
+    let failed_detail = &failed.detail;
     assert_eq!(
         batched_copied.as_deref(),
         Some(
-            format!(
-                "[researcher-1]\n{}\n\n[worker-2]\n{}\n\n[quiet-3]\nSummary fallback",
-                completed.detail, failed.detail
-            )
+            formatdoc! {"
+                [researcher-1]
+                {completed_detail}
+
+                [worker-2]
+                {failed_detail}
+
+                [quiet-3]
+                Summary fallback"
+            }
             .as_str()
         )
     );
@@ -1773,7 +1802,8 @@ fn subagent_notification_preserves_rewind_alignment_and_prompt_rejected_discard(
         detail: r#"API error 429: {"error":{"message":"Rate limit exceeded"}}"#.into(),
     };
 
-    // PromptRejected discards a pending BackgroundNotification turn instead of an earlier User turn.
+    // PromptRejected discards a pending BackgroundNotification turn instead of an earlier User
+    // turn.
     let mut rejected_app = test_app();
     rejected_app.submit_user_message("keep me".into(), Vec::new());
     rejected_app.apply_agent_event(AgentEvent::Done {

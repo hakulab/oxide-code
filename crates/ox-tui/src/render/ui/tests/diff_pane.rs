@@ -14,38 +14,6 @@ use crate::render::ui::side_pane::split_wide;
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::test_support::key;
 
-fn sample_snapshot(scope: DiffScope) -> DiffSnapshot {
-    let files = vec![
-        DiffFile {
-            path: "crates/ox-tui/src/render/ui.rs".into(),
-            status: DiffFileStatus::Modified,
-            additions: 2,
-            deletions: 1,
-            patch: indoc! {"
-                @@ -1,3 +1,4 @@
-                 fn render() {
-                -    old_line();
-                +    new_line();
-                +    extra_line();
-                 }
-            "}
-            .into(),
-        },
-        DiffFile {
-            path: "crates/ox-tui/src/diff.rs".into(),
-            status: DiffFileStatus::Added,
-            additions: 12,
-            deletions: 0,
-            patch: (0..12)
-                .map(|i| format!("+pub const LINE_{i}: usize = {i};"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        },
-    ];
-    let base = (scope == DiffScope::BranchVsMain).then(|| "main".to_owned());
-    DiffSnapshot::from_files("feat/diff-pane".into(), base, scope, files, false)
-}
-
 #[test]
 fn wide_terminal_renders_narrow_diff_sidebar_with_bounded_width_and_diff_styles() {
     let mut app = test_app().with_messages(vec![Message::user("main hello")]);
@@ -582,6 +550,38 @@ fn diff_pane_sanitizes_ansi_and_control_sequences_in_error_messages() {
         !rendered.chars().any(|ch| ch.is_control() && ch != '\n'),
         "diff pane error must not contain raw escape or control characters:\n{rendered:?}"
     );
+}
+
+fn sample_snapshot(scope: DiffScope) -> DiffSnapshot {
+    let files = vec![
+        DiffFile {
+            path: "crates/ox-tui/src/render/ui.rs".into(),
+            status: DiffFileStatus::Modified,
+            additions: 2,
+            deletions: 1,
+            patch: indoc! {"
+                @@ -1,3 +1,4 @@
+                 fn render() {
+                -    old_line();
+                +    new_line();
+                +    extra_line();
+                 }
+            "}
+            .into(),
+        },
+        DiffFile {
+            path: "crates/ox-tui/src/diff.rs".into(),
+            status: DiffFileStatus::Added,
+            additions: 12,
+            deletions: 0,
+            patch: (0..12)
+                .map(|i| format!("+pub const LINE_{i}: usize = {i};"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+    ];
+    let base = (scope == DiffScope::BranchVsMain).then(|| "main".to_owned());
+    DiffSnapshot::from_files("feat/diff-pane".into(), base, scope, files, false)
 }
 
 fn find_hit(app: &App, width: u16, height: u16, target: HitTarget) -> (u16, u16) {

@@ -1479,7 +1479,16 @@ fn contextual_hint_padding_respects_transcript_status_steering_and_viewport() {
     };
 
     // Non-empty transcript + idle: top padding only.
-    let filled_prompt = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8";
+    let filled_prompt = indoc! {"
+        l1
+        l2
+        l3
+        l4
+        l5
+        l6
+        l7
+        l8"
+    };
     let mut idle_app = test_app();
     idle_app.submit_user_message(filled_prompt.into(), Vec::new());
     idle_app.apply_agent_event(AgentEvent::Done {
@@ -1722,71 +1731,6 @@ fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
 
     for case in &cases {
         assert_quit_notice_case(case);
-    }
-}
-
-fn assert_quit_notice_case(case: &QuitHintCase) {
-    let mut cfg = TuiConfig::default();
-    cfg.hints.enabled = case.hints_enabled;
-    if case.include_hints_slot {
-        cfg.layout.slots = vec![
-            LayoutSlot::Transcript,
-            LayoutSlot::Input,
-            LayoutSlot::Statusline,
-            LayoutSlot::Hints,
-        ];
-    } else {
-        cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
-    }
-
-    let mut app = test_app().with_tui_config(cfg);
-    if let Some(tip) = case.contextual_tip {
-        activate_dynamic_hint(&mut app, "custom", tip);
-    }
-
-    let before = render_to_string(&app, 80, 12);
-    if let Some(tip) = case.contextual_tip {
-        assert!(
-            before.contains(tip),
-            "{}: contextual tip should render before quit-confirm in:\n{before}",
-            case.name
-        );
-    }
-
-    assert_eq!(app.handle_key(ctrl(case.key_char)), None, "{}", case.name);
-    assert!(
-        app.notices().get("quit.pending").is_some(),
-        "{}: quit confirm should register quit.pending notice",
-        case.name
-    );
-
-    let after = render_to_string(&app, 80, 12);
-    assert_eq!(
-        after.matches(case.expected_hint).count(),
-        1,
-        "{}: expected single quit notice in:\n{after}",
-        case.name
-    );
-    let notice_y = find_row(&after, case.expected_hint);
-    let input_y = find_row(&after, "Ask anything...");
-    assert!(
-        notice_y < input_y,
-        "{}: quit notice should render in NoticeBar above input in:\n{after}",
-        case.name
-    );
-    if let Some(tip) = case.contextual_tip {
-        assert!(
-            after.contains(tip),
-            "{}: quit notice should not hijack contextual hint in:\n{after}",
-            case.name
-        );
-        if case.include_hints_slot {
-            assert!(
-                find_row(&after, tip) > input_y,
-                "{}: hints slot tip should stay below input in:\n{after}",
-                case.name
-            );
-        }
     }
 }
 
@@ -2180,42 +2124,6 @@ async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
     client.shutdown().await.expect("shutdown mock plugin");
 }
 
-fn preset_config(name: &str) -> TuiConfig {
-    let table = load_builtin_tui_preset(name).expect("load built-in preset");
-    resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve built-in preset")
-}
-
-fn find_row(screen: &str, needle: &str) -> usize {
-    screen
-        .lines()
-        .position(|row| row.contains(needle))
-        .unwrap_or_else(|| panic!("expected row containing {needle:?} in:\n{screen}"))
-}
-
-fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames: &[&str]) {
-    let mut app = test_app().with_tui_config(cfg);
-    app.submit_user_message(prompt.into(), Vec::new());
-    app.set_turn_started_at(
-        app.task_clock_now()
-            .checked_sub(Duration::from_secs(elapsed_secs)),
-    );
-
-    for expected_frame in frames {
-        let screen = render_to_string(&app, 80, 14);
-        let expected = format!("{expected_frame} Thinking... ({elapsed_secs}s)");
-        assert!(
-            screen.contains(&expected),
-            "expected `{expected}` in:\n{screen}"
-        );
-        app.tick_spinner();
-    }
-}
-
-fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
-    app.hint_engine_mut().push_dynamic(id, text, 100);
-    app.evaluate_hints();
-}
-
 #[test]
 fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_picker() {
     let mut app = test_app().with_permission_classifier(true);
@@ -2450,23 +2358,6 @@ fn task_strip_and_chrome_sanitize_untrusted_single_line_fields() {
     assert!(
         screen.contains("tip    clean-ok") && !screen.contains("[35m"),
         "sanitized contextual hint expected without ANSI fragments in:\n{screen}"
-    );
-}
-
-fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {
-    assert_eq!(
-        cell.fg,
-        expected.fg.unwrap_or(Color::Reset),
-        "{case}: {label} fg"
-    );
-    assert_eq!(
-        cell.bg,
-        expected.bg.unwrap_or(Color::Reset),
-        "{case}: {label} bg"
-    );
-    assert_eq!(
-        cell.modifier, expected.add_modifier,
-        "{case}: {label} modifier"
     );
 }
 
@@ -3036,8 +2927,8 @@ fn shell_composer_mode_renders_badges_accents_placeholders_cursor_and_esc_clears
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert_eq!(app.input(), "!ls");
 
-    // Navigation commands (Home, Ctrl+A, Left, WordLeft) clamp to body_offset so cursor
-    // never enters the hidden trigger prefix; Backspace at body_offset steps `!!` -> `!` -> "".
+    // Navigation commands clamp to body_offset so the cursor never enters the hidden trigger
+    // prefix. Backspace at body_offset steps `!!` to `!` and then to "".
     app.set_input("!!ls".to_owned());
     app.handle_key(key(KeyCode::Home));
     assert_eq!(app.cursor(), 2);
@@ -3160,4 +3051,122 @@ fn system_status_gap_breathes_in_normal_density_without_jumping_between_idle_and
         busy_activity_y - 1,
         "Compact density must omit the breathing gap and place the last transcript line directly above SystemStatusRow"
     );
+}
+
+fn preset_config(name: &str) -> TuiConfig {
+    let table = load_builtin_tui_preset(name).expect("load built-in preset");
+    resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve built-in preset")
+}
+
+fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
+    app.hint_engine_mut().push_dynamic(id, text, 100);
+    app.evaluate_hints();
+}
+
+fn find_row(screen: &str, needle: &str) -> usize {
+    screen
+        .lines()
+        .position(|row| row.contains(needle))
+        .unwrap_or_else(|| panic!("expected row containing {needle:?} in:\n{screen}"))
+}
+
+fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames: &[&str]) {
+    let mut app = test_app().with_tui_config(cfg);
+    app.submit_user_message(prompt.into(), Vec::new());
+    app.set_turn_started_at(
+        app.task_clock_now()
+            .checked_sub(Duration::from_secs(elapsed_secs)),
+    );
+
+    for expected_frame in frames {
+        let screen = render_to_string(&app, 80, 14);
+        let expected = format!("{expected_frame} Thinking... ({elapsed_secs}s)");
+        assert!(
+            screen.contains(&expected),
+            "expected `{expected}` in:\n{screen}"
+        );
+        app.tick_spinner();
+    }
+}
+
+fn assert_cell_style(cell: &Cell, expected: Style, case: &str, label: &str) {
+    assert_eq!(
+        cell.fg,
+        expected.fg.unwrap_or(Color::Reset),
+        "{case}: {label} fg"
+    );
+    assert_eq!(
+        cell.bg,
+        expected.bg.unwrap_or(Color::Reset),
+        "{case}: {label} bg"
+    );
+    assert_eq!(
+        cell.modifier, expected.add_modifier,
+        "{case}: {label} modifier"
+    );
+}
+
+fn assert_quit_notice_case(case: &QuitHintCase) {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.enabled = case.hints_enabled;
+    if case.include_hints_slot {
+        cfg.layout.slots = vec![
+            LayoutSlot::Transcript,
+            LayoutSlot::Input,
+            LayoutSlot::Statusline,
+            LayoutSlot::Hints,
+        ];
+    } else {
+        cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
+    }
+
+    let mut app = test_app().with_tui_config(cfg);
+    if let Some(tip) = case.contextual_tip {
+        activate_dynamic_hint(&mut app, "custom", tip);
+    }
+
+    let before = render_to_string(&app, 80, 12);
+    if let Some(tip) = case.contextual_tip {
+        assert!(
+            before.contains(tip),
+            "{}: contextual tip should render before quit-confirm in:\n{before}",
+            case.name
+        );
+    }
+
+    assert_eq!(app.handle_key(ctrl(case.key_char)), None, "{}", case.name);
+    assert!(
+        app.notices().get("quit.pending").is_some(),
+        "{}: quit confirm should register quit.pending notice",
+        case.name
+    );
+
+    let after = render_to_string(&app, 80, 12);
+    assert_eq!(
+        after.matches(case.expected_hint).count(),
+        1,
+        "{}: expected single quit notice in:\n{after}",
+        case.name
+    );
+    let notice_y = find_row(&after, case.expected_hint);
+    let input_y = find_row(&after, "Ask anything...");
+    assert!(
+        notice_y < input_y,
+        "{}: quit notice should render in NoticeBar above input in:\n{after}",
+        case.name
+    );
+    if let Some(tip) = case.contextual_tip {
+        assert!(
+            after.contains(tip),
+            "{}: quit notice should not hijack contextual hint in:\n{after}",
+            case.name
+        );
+        if case.include_hints_slot {
+            assert!(
+                find_row(&after, tip) > input_y,
+                "{}: hints slot tip should stay below input in:\n{after}",
+                case.name
+            );
+        }
+    }
 }

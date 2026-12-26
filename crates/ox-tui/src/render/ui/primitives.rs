@@ -496,11 +496,14 @@ pub(super) fn format_relative_age(now_ms: i64, updated_at_ms: i64) -> String {
     if diff_secs < 60 {
         "just now".to_owned()
     } else if diff_secs < 3_600 {
-        format!("{}m ago", diff_secs / 60)
+        let mins = diff_secs / 60;
+        format!("{mins}m ago")
     } else if diff_secs < 86_400 {
-        format!("{}h ago", diff_secs / 3_600)
+        let hours = diff_secs / 3_600;
+        format!("{hours}h ago")
     } else {
-        format!("{}d ago", diff_secs / 86_400)
+        let days = diff_secs / 86_400;
+        format!("{days}d ago")
     }
 }
 

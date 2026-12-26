@@ -115,6 +115,18 @@ fn record_scene_3_skill_and_tools(
     }
 }
 
+struct DemoToolCall<'a> {
+    id: &'a str,
+    name: &'a str,
+    arguments: serde_json::Value,
+    summary: &'a str,
+    content: &'a str,
+    display: ToolDisplay,
+    running_ms: u32,
+    result_ms: u32,
+    permission_session_rule: Option<&'a str>,
+}
+
 fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
     [
         DemoToolCall {
@@ -204,19 +216,22 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
 }
 
 fn demo_bash_tool_call() -> DemoToolCall<'static> {
+    let output = indoc! {"
+        test plugin::tests::timeout_returns_error ... ok
+        test result: ok. 1 passed; 0 failed"
+    };
     DemoToolCall {
         id: "call_4",
         name: "bash",
         arguments: json!({ "command": "cargo test -p ox-core plugin::timeout" }),
         summary: "cargo test -p ox-core plugin::timeout",
-        content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed",
+        content: output,
         display: ToolDisplay::default()
             .with_summary("cargo test -p ox-core plugin::timeout")
             .with_preview("2 lines")
             .with_block(DisplayBlock::Text {
                 title: None,
-                content: "test plugin::tests::timeout_returns_error ... ok\ntest result: ok. 1 passed; 0 failed"
-                    .to_owned(),
+                content: output.to_owned(),
                 is_error: false,
                 truncated: false,
                 omitted_lines: None,
@@ -225,18 +240,6 @@ fn demo_bash_tool_call() -> DemoToolCall<'static> {
         result_ms: 1_440,
         permission_session_rule: Some("bash: cargo test"),
     }
-}
-
-struct DemoToolCall<'a> {
-    id: &'a str,
-    name: &'a str,
-    arguments: serde_json::Value,
-    summary: &'a str,
-    content: &'a str,
-    display: ToolDisplay,
-    running_ms: u32,
-    result_ms: u32,
-    permission_session_rule: Option<&'a str>,
 }
 
 fn record_demo_tool_call(
@@ -399,8 +402,7 @@ fn type_input(
 }
 
 fn keystroke_delay_ms(index: usize, prev: Option<char>, ch: char) -> u32 {
-    // Deterministic rhythm offsets avoid metronomic keystroke pacing while keeping frames
-    // reproducible.
+    // Deterministic rhythm offsets avoid metronomic pacing while keeping frames reproducible.
     const RHYTHM_MS: [i32; 12] = [-6, 4, -3, 7, -4, 2, 6, -7, 3, -2, 5, -4];
 
     let base: i32 = match ch {

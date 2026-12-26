@@ -346,13 +346,14 @@ impl ThemeEntry {
     }
 }
 
-/// Returns the default user themes directory (`$XDG_CONFIG_HOME/ox/themes` or `~/.config/ox/themes`).
+/// Returns the default user themes directory under `$XDG_CONFIG_HOME/ox/themes` or
+/// `~/.config/ox/themes`.
 #[must_use]
 pub fn default_themes_dir() -> Option<PathBuf> {
     xdg::config_home().map(|dir| dir.join("ox").join("themes"))
 }
 
-/// Discovers all built-in themes followed by custom `*.toml` themes in `themes_dir` sorted by name.
+/// Discovers built-in themes followed by custom `*.toml` themes in `themes_dir`, sorted by name.
 #[must_use]
 pub fn discover_themes(themes_dir: Option<&Path>) -> Vec<ThemeEntry> {
     let mut entries: Vec<ThemeEntry> = Theme::builtin_names()

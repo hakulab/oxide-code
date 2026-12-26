@@ -973,7 +973,6 @@ fn permission_overlay_preserves_arguments_after_html_like_reason() {
 
 #[test]
 fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
-    // Overlay::Select
     let mut app = test_app();
     app.open_overlay(Overlay::select(
         "Select Model",
@@ -1013,7 +1012,6 @@ fn searchable_overlays_place_cursor_on_search_bar_for_select_and_palette() {
         "Select overlay cursor should follow Left arrow inside query"
     );
 
-    // Overlay::Palette
     let mut palette_app = test_app();
     palette_app.open_overlay(Overlay::palette(
         "Command Palette",

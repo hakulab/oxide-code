@@ -1,3 +1,5 @@
+//! Vector box-drawing, rule, and powerline glyph rendering for SVG output.
+
 use std::fmt::Write as _;
 
 use ratatui::buffer::Buffer;
