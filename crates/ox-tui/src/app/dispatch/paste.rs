@@ -45,7 +45,7 @@ impl App {
                     draft.insert_str(cursor, &flattened);
                     state.message_cursor = cursor + flattened.len();
                     if !flattened.is_empty() {
-                        self.activity.record_typing(now);
+                        self.sessions.active_mut().activity.record_typing(now);
                     }
                 }
                 return;
@@ -63,7 +63,9 @@ impl App {
             }
             FocusTarget::Normal(NormalFocus::Composer) => {}
         }
-        if let Some(parsed) = parse_pasted_data_uri(&text, self.composer.attachment_max_bytes) {
+        if let Some(parsed) =
+            parse_pasted_data_uri(&text, self.active_session().composer.attachment_max_bytes)
+        {
             match parsed {
                 Ok(img) => {
                     self.attach_bytes(&img.bytes, img.media_type, Some(img.filename.to_owned()));
@@ -92,37 +94,49 @@ impl App {
             }
         }
         let normalized = normalize_pasted_text(text);
-        let triggers = self.tui_config.input.triggers;
-        let trimmed_input = self.composer.input.as_str().trim_start();
-        let trimmed_paste = normalized.trim_start();
-        let inline_prefix_mode = trimmed_input.starts_with(triggers.shell)
-            || trimmed_input.starts_with(triggers.command)
-            || (trimmed_input.is_empty()
-                && (trimmed_paste.starts_with(triggers.shell)
-                    || trimmed_paste.starts_with(triggers.command)));
-        let max_lines = self.tui_config.input.paste.fold_lines;
-        let max_chars = self.tui_config.input.paste.fold_chars;
-        let line_count = normalized.lines().count();
-        let char_count = normalized.chars().count();
-        if inline_prefix_mode || (line_count <= max_lines && char_count <= max_chars) {
-            self.composer.input.insert_str(&normalized);
-            if !normalized.is_empty() {
-                self.activity.record_typing(now);
-            }
-            self.composer.reset_history_browsing();
-        } else {
-            match self
-                .composer
-                .insert_pasted_text(&normalized, &self.tui_config.glyphs)
-            {
-                Ok(()) => self.activity.record_typing(now),
-                Err(err) => {
-                    self.push_system_message(format!("failed to attach pasted text: {err}"));
-                }
-            }
-        }
+        self.insert_normalized_composer_paste(&normalized, now);
         self.refresh_trigger();
         self.evaluate_hints();
+    }
+
+    fn insert_normalized_composer_paste(&mut self, normalized: &str, now: Instant) {
+        let triggers = self.tui_config.input.triggers;
+        let max_lines = self.tui_config.input.paste.fold_lines;
+        let max_chars = self.tui_config.input.paste.fold_chars;
+        let trimmed_paste = normalized.trim_start();
+        let line_count = normalized.lines().count();
+        let char_count = normalized.chars().count();
+        let paste_err = {
+            let session = self.sessions.active_mut();
+            let trimmed_input = session.composer.input.as_str().trim_start();
+            let inline_prefix_mode = trimmed_input.starts_with(triggers.shell)
+                || trimmed_input.starts_with(triggers.command)
+                || (trimmed_input.is_empty()
+                    && (trimmed_paste.starts_with(triggers.shell)
+                        || trimmed_paste.starts_with(triggers.command)));
+            if inline_prefix_mode || (line_count <= max_lines && char_count <= max_chars) {
+                session.composer.input.insert_str(normalized);
+                if !normalized.is_empty() {
+                    session.activity.record_typing(now);
+                }
+                session.composer.reset_history_browsing();
+                None
+            } else {
+                match session
+                    .composer
+                    .insert_pasted_text(normalized, &self.tui_config.glyphs)
+                {
+                    Ok(()) => {
+                        session.activity.record_typing(now);
+                        None
+                    }
+                    Err(err) => Some(err),
+                }
+            }
+        };
+        if let Some(err) = paste_err {
+            self.push_system_message(format!("failed to attach pasted text: {err}"));
+        }
     }
 
     pub fn attach_bytes(
@@ -133,14 +147,12 @@ impl App {
     ) {
         let media_type = media_type.into();
         let filename = filename.or_else(|| Some(default_pasted_filename(&media_type).to_owned()));
-        match attachment_from_bytes(
-            bytes,
-            media_type,
-            filename,
-            self.composer.attachment_max_bytes,
-        ) {
+        let max_bytes = self.active_session().composer.attachment_max_bytes;
+        match attachment_from_bytes(bytes, media_type, filename, max_bytes) {
             Ok(block) => {
-                self.composer
+                self.sessions
+                    .active_mut()
+                    .composer
                     .insert_attachments([block], &self.tui_config.glyphs);
                 self.refresh_trigger();
                 self.evaluate_hints();
@@ -150,9 +162,10 @@ impl App {
     }
 
     fn attach_pasted_paths(&mut self, paths: Vec<PathBuf>) {
+        let max_bytes = self.active_session().composer.attachment_max_bytes;
         let mut blocks = Vec::new();
         for path in paths {
-            match load_attachment_from_path(&path, self.composer.attachment_max_bytes) {
+            match load_attachment_from_path(&path, max_bytes) {
                 Ok(block) => blocks.push(block),
                 Err(err) => {
                     self.push_system_message(format!("failed to attach {}: {err}", path.display()));
@@ -160,7 +173,9 @@ impl App {
             }
         }
         if !blocks.is_empty() {
-            self.composer
+            self.sessions
+                .active_mut()
+                .composer
                 .insert_attachments(blocks, &self.tui_config.glyphs);
             self.refresh_trigger();
             self.evaluate_hints();

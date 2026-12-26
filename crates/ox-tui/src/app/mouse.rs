@@ -140,7 +140,7 @@ impl App {
         if self.overlay.is_some() {
             return self.handle_overlay_mouse(mouse, now);
         }
-        if self.composer.active_trigger.is_some() {
+        if self.active_session().composer.active_trigger.is_some() {
             return self.handle_trigger_mouse(mouse, now, cleared_pending_quit);
         }
         self.handle_main_mouse(mouse, now, cleared_pending_quit)
@@ -188,11 +188,10 @@ impl App {
 
                     Some(HitTarget::TranscriptToggleEntry(idx)) => {
                         self.last_click = None;
-                        let is_tool_call = matches!(
-                            self.transcript.entries.get(idx),
-                            Some(TranscriptEntry::ToolCall { .. })
-                        );
-                        if idx < self.transcript.entries.len()
+                        let entries = &self.sessions.active().transcript.entries;
+                        let is_tool_call =
+                            matches!(entries.get(idx), Some(TranscriptEntry::ToolCall { .. }));
+                        if idx < entries.len()
                             && let Some(FullscreenMode::Rewind(state)) = self.fullscreen.as_mut()
                         {
                             state.expand.toggle_entry(idx);
@@ -268,7 +267,7 @@ impl App {
                     state.scroll_preview(step, up);
                 } else {
                     let delta = if up { -1 } else { 1 };
-                    state.move_selection(delta, self.session.session_store.as_ref());
+                    state.move_selection(delta, self.env.session_store.as_ref());
                 }
                 None
             }
@@ -283,8 +282,8 @@ impl App {
 
     fn handle_resume_click(&mut self, col: u16, row: u16, now: Instant) -> Option<AppAction> {
         let hit = self.hit_map().borrow().hit_test(col, row);
-        let active_session_id = self.session.session_id.as_deref();
-        let store = self.session.session_store.as_ref();
+        let active_session_id = self.sessions.active().meta.session_id.as_deref();
+        let store = self.env.session_store.as_ref();
 
         let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
             return None;
@@ -663,7 +662,9 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 if inside_popup {
-                    if let Some(trigger) = self.composer.active_trigger.as_mut() {
+                    if let Some(trigger) =
+                        self.active_session_mut().composer.active_trigger.as_mut()
+                    {
                         if matches!(mouse.kind, MouseEventKind::ScrollUp) {
                             trigger.select_prev();
                         } else {
@@ -682,7 +683,7 @@ impl App {
                     return None;
                 }
                 if !inside_popup {
-                    self.composer.clear_trigger();
+                    self.active_session_mut().composer.clear_trigger();
                 }
                 None
             }
@@ -726,7 +727,7 @@ impl App {
                 } else if over_diff {
                     self.scroll_diff_pane(step, up);
                 } else if over_transcript {
-                    self.transcript.scroll_by(step, up);
+                    self.active_session().transcript.scroll_by(step, up);
                 }
                 None
             }
@@ -781,14 +782,14 @@ impl App {
         self.focus_composer();
         match hit {
             Some(HitTarget::JumpToBottom) => {
-                self.transcript.scroll.scroll_to_bottom();
+                self.active_session().transcript.scroll.scroll_to_bottom();
             }
             Some(HitTarget::SessionModeBadge) => {
                 return Some(self.cycle_session_mode());
             }
             Some(HitTarget::WelcomeSession(idx)) if self.is_welcome_visible() => {
                 return self
-                    .session
+                    .env
                     .recent_sessions
                     .get(idx)
                     .map(|session| AppAction::SwitchSession(session.id.clone()));
@@ -805,16 +806,18 @@ impl App {
             Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
                 self.handle_notice_bar_click(now);
             }
-            Some(HitTarget::TranscriptShowAll(idx)) if idx >= self.transcript.visible_start() => {
+            Some(HitTarget::TranscriptShowAll(idx))
+                if idx >= self.active_session().transcript.visible_start() =>
+            {
                 _ = self.open_entry_viewer(EntryViewerSource::Transcript, idx);
             }
             Some(HitTarget::TranscriptToggleEntry(idx))
-                if idx >= self.transcript.visible_start() =>
+                if idx >= self.active_session().transcript.visible_start() =>
             {
                 self.toggle_transcript_entry_click(idx);
             }
             Some(HitTarget::TranscriptToggleFocusGroup(anchor))
-                if anchor >= self.transcript.visible_start() =>
+                if anchor >= self.active_session().transcript.visible_start() =>
             {
                 self.toggle_focus_group(anchor);
             }
@@ -855,8 +858,9 @@ impl App {
     }
 
     fn is_welcome_visible(&self) -> bool {
-        self.transcript.entries.is_empty()
-            && self.transcript.hidden_turns() == 0
+        let transcript = &self.active_session().transcript;
+        transcript.entries.is_empty()
+            && transcript.hidden_turns() == 0
             && self.tui_config.show_welcome
     }
 
@@ -885,7 +889,7 @@ impl App {
 
     fn toggle_transcript_entry_click(&mut self, idx: usize) {
         let is_tool_call = matches!(
-            self.transcript.entries.get(idx),
+            self.active_session().transcript.entries.get(idx),
             Some(TranscriptEntry::ToolCall { .. })
         );
         self.toggle_entry_expanded(idx);

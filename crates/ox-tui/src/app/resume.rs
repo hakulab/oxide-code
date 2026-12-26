@@ -1226,11 +1226,12 @@ impl App {
         }
         self.clear_overlay();
         self.last_click = None;
-        self.composer.clear_trigger();
-        let cwd = self.session.cwd.as_deref();
-        let store = self.session.session_store.as_ref();
+        self.active_session_mut().composer.clear_trigger();
+        let meta = &self.sessions.active().meta;
+        let cwd = meta.cwd.as_deref();
+        let store = self.env.session_store.as_ref();
         let mut state = ResumeState::new(sessions, cwd);
-        if let Some(active_id) = self.session.session_id.as_deref() {
+        if let Some(active_id) = meta.session_id.as_deref() {
             state.expand_ancestors(active_id, store);
         }
         state.refresh_preview(store);
@@ -1251,7 +1252,7 @@ impl App {
             );
             return;
         }
-        let Some(store) = self.session.session_store.as_ref() else {
+        let Some(store) = self.env.session_store.as_ref() else {
             self.push_system_message(
                 "Session history is unavailable (no session store configured).",
             );
@@ -1271,12 +1272,12 @@ impl App {
         };
         let (outcome, typing) = state.handle_key(
             key,
-            self.session.session_id.as_deref(),
-            self.session.session_store.as_ref(),
+            self.sessions.active().meta.session_id.as_deref(),
+            self.env.session_store.as_ref(),
         );
         match typing {
-            ResumeTyping::Typed => self.activity.record_typing(now),
-            ResumeTyping::Submitted => self.activity.clear_typing(),
+            ResumeTyping::Typed => self.sessions.active_mut().activity.record_typing(now),
+            ResumeTyping::Submitted => self.sessions.active_mut().activity.clear_typing(),
             ResumeTyping::None => {}
         }
         self.apply_resume_outcome(outcome)

@@ -9,16 +9,35 @@ use crate::input::command::{CommandEffect, LocalEffect};
 use crate::input::trigger::{TriggerRouter, parse_shell_prefix};
 use crate::notices::NoticeSeverity;
 
+const READ_ONLY_SESSION_NOTICE_KEY: &str = "session.read_only";
+
 impl App {
     pub(super) fn handle_submit(&mut self) -> Option<AppAction> {
-        self.composer.clear_trigger();
-        if self.composer.input.as_str().trim().is_empty() {
+        self.active_session_mut().composer.clear_trigger();
+        if self
+            .active_session()
+            .composer
+            .input
+            .as_str()
+            .trim()
+            .is_empty()
+        {
             return None;
         }
 
         let triggers = self.tui_config.input.triggers;
-        if let Some(parsed) = parse_shell_prefix(self.composer.input.as_str(), triggers) {
+        if let Some(parsed) =
+            parse_shell_prefix(self.active_session().composer.input.as_str(), triggers)
+        {
             if parsed.body.trim().is_empty() {
+                return None;
+            }
+            if parsed.inject && self.active_session().is_read_only() {
+                self.push_notice(
+                    READ_ONLY_SESSION_NOTICE_KEY,
+                    NoticeSeverity::Info,
+                    "Session is read-only.",
+                );
                 return None;
             }
             if parsed.inject && self.is_busy() {
@@ -40,9 +59,18 @@ impl App {
             return Some(self.take_shell_submission(parsed.body_offset, parsed.inject));
         }
 
-        let trimmed_start = self.composer.input.as_str().trim_start();
+        let trimmed_start = self.active_session().composer.input.as_str().trim_start();
         if trimmed_start.starts_with(triggers.command) {
             return self.handle_command_submit();
+        }
+
+        if self.active_session().is_read_only() {
+            self.push_notice(
+                READ_ONLY_SESSION_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Session is read-only.",
+            );
+            return None;
         }
 
         let submission = self.take_composer_submission();
@@ -74,17 +102,17 @@ impl App {
     }
 
     fn take_shell_submission(&mut self, body_offset: usize, inject: bool) -> AppAction {
-        self.activity.clear_typing();
+        self.active_session_mut().activity.clear_typing();
         self.mark_hint_feature_used(HINT_ID_SHELL_PREFIX);
-        let text = self.composer.take_input();
+        let text = self.active_session_mut().composer.take_input();
         self.record_prompt_history(&text, text.starts_with(' '));
         let command = text[body_offset..].trim().to_owned();
         AppAction::RunShell { command, inject }
     }
 
     fn handle_command_submit(&mut self) -> Option<AppAction> {
-        self.activity.clear_typing();
-        let text = self.composer.take_input();
+        self.active_session_mut().activity.clear_typing();
+        let text = self.active_session_mut().composer.take_input();
         let effect = self.dispatch_command(&text);
         if !matches!(effect, Some(CommandEffect::Local(LocalEffect::History(_)))) {
             self.record_prompt_history(&text, text.starts_with(' '));
@@ -96,13 +124,29 @@ impl App {
         if !self.is_busy() || self.is_manual_compacting() {
             return None;
         }
-        if self.composer.input.as_str().trim().is_empty() {
-            if self
+        if self.active_session().is_read_only() {
+            self.push_notice(
+                READ_ONLY_SESSION_NOTICE_KEY,
+                NoticeSeverity::Info,
+                "Session is read-only.",
+            );
+            return None;
+        }
+        if self
+            .active_session()
+            .composer
+            .input
+            .as_str()
+            .trim()
+            .is_empty()
+        {
+            let session = self.active_session_mut();
+            if session
                 .activity
                 .active_steering()
                 .is_some_and(SteeringSender::promote_user_interrupt)
             {
-                self.activity.clear_typing();
+                session.activity.clear_typing();
             }
             return None;
         }
@@ -117,10 +161,13 @@ impl App {
     }
 
     fn take_composer_submission(&mut self) -> ComposerSubmission {
-        self.activity.clear_typing();
-        let mut resolved = self.composer.take_submission();
+        let mut resolved = {
+            let session = self.active_session_mut();
+            session.activity.clear_typing();
+            session.composer.take_submission()
+        };
         self.record_prompt_history(&resolved.history_text, resolved.has_leading_space);
-        let (loaded_skills, display_content) = match self.session.skills.as_deref() {
+        let (loaded_skills, display_content) = match self.env.skills.as_deref() {
             Some(skills) => {
                 let router = TriggerRouter::from_config(&self.tui_config.input.triggers);
                 router.expand_inline_skills_in_blocks(&mut resolved.content, skills)

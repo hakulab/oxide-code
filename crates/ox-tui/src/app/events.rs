@@ -74,17 +74,33 @@ impl App {
 
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         let now = self.task_clock_now();
-        let prev_len = self.transcript.entries.len();
-        let prev_rev = self.transcript.entries.collection_rev();
-        match apply_stream_event_to_entries(&mut self.transcript.entries, event, now) {
-            Ok(StreamEntryUpdate::Streaming) => self.activity.set_busy(AppStatus::Streaming),
-            Ok(StreamEntryUpdate::Thinking) => self.activity.set_busy(AppStatus::Thinking),
+        let (prev_len, prev_rev) = {
+            let entries = &self.active_session().transcript.entries;
+            (entries.len(), entries.collection_rev())
+        };
+        let stream_update = {
+            let entries = &mut self.active_session_mut().transcript.entries;
+            apply_stream_event_to_entries(entries, event, now)
+        };
+        match stream_update {
+            Ok(StreamEntryUpdate::Streaming) => {
+                self.active_session_mut()
+                    .activity
+                    .set_busy(AppStatus::Streaming, now);
+            }
+            Ok(StreamEntryUpdate::Thinking) => {
+                self.active_session_mut()
+                    .activity
+                    .set_busy(AppStatus::Thinking, now);
+            }
             Ok(StreamEntryUpdate::RunningTool(name)) => {
-                self.activity.set_busy(AppStatus::RunningTool(name));
+                self.active_session_mut()
+                    .activity
+                    .set_busy(AppStatus::RunningTool(name), now);
             }
             Ok(StreamEntryUpdate::Unchanged) => {}
             Err(AgentEvent::TurnUsage(turn)) => {
-                self.usage.record_turn(turn);
+                self.active_session_mut().usage.record_turn(turn);
                 self.sync_live_overlay();
             }
             Err(AgentEvent::SteeringInjected { message, .. }) => {
@@ -100,11 +116,14 @@ impl App {
                 attempt,
                 max_attempts,
             }) => {
-                self.activity.set_busy(AppStatus::Compacting {
-                    attempt,
-                    max_attempts,
-                    manual: false,
-                });
+                self.active_session_mut().activity.set_busy(
+                    AppStatus::Compacting {
+                        attempt,
+                        max_attempts,
+                        manual: false,
+                    },
+                    now,
+                );
             }
             Err(AgentEvent::Compacted {
                 before_messages,
@@ -123,7 +142,9 @@ impl App {
                 self.apply_compaction_failed(&error, attempts);
             }
             Err(AgentEvent::CompactionWarning(warning)) => {
-                self.transcript.push_system_message(warning);
+                self.active_session_mut()
+                    .transcript
+                    .push_system_message(warning);
             }
             Err(AgentEvent::SessionModeChanged(mode)) => self.apply_session_mode(mode),
             Err(AgentEvent::Done {
@@ -140,11 +161,12 @@ impl App {
                 | AgentEvent::ToolResult { .. },
             ) => unreachable!("streaming events handled above"),
         }
-        self.transcript.scroll.record_unread_delta(
+        let transcript = &self.active_session().transcript;
+        transcript.scroll.record_unread_delta(
             prev_len,
-            self.transcript.entries.len(),
+            transcript.entries.len(),
             prev_rev,
-            self.transcript.entries.collection_rev(),
+            transcript.entries.collection_rev(),
         );
     }
 
@@ -154,16 +176,20 @@ impl App {
     }
 
     fn apply_steering_rejected(&mut self, reason: &str) {
-        self.transcript
+        self.active_session_mut()
+            .transcript
             .push_system_message(format!("Blocked by hook: {reason}"));
         self.sync_live_overlay();
     }
 
     fn apply_prompt_rejected(&mut self, reason: &str) {
-        self.transcript.discard_last_user_prompt();
+        self.active_session_mut()
+            .transcript
+            .discard_last_user_prompt();
         self.restore_pending_steering();
-        self.activity.clear_busy();
-        self.transcript
+        self.active_session_mut().activity.clear_busy();
+        self.active_session_mut()
+            .transcript
             .push_system_message(format!("Blocked by hook: {reason}"));
         self.evaluate_hints();
         self.sync_live_overlay();
@@ -171,15 +197,18 @@ impl App {
 
     fn record_submitted_user_message(&mut self, message: Message) -> Vec<Message> {
         self.push_user_message(message);
-        self.activity.start_turn();
-        self.transcript.messages.clone()
+        let now = self.task_clock_now();
+        let session = self.active_session_mut();
+        session.activity.start_turn(now);
+        session.transcript.messages.clone()
     }
 
     fn push_user_message(&mut self, message: Message) {
         let entry = user_message_to_transcript_entry(&message);
-        self.transcript.entries.push(entry);
-        self.transcript.messages.push(message);
-        self.transcript.scroll.reset();
+        let transcript = &mut self.active_session_mut().transcript;
+        transcript.entries.push(entry);
+        transcript.messages.push(message);
+        transcript.scroll.reset();
     }
 
     fn apply_compacted(
@@ -190,29 +219,37 @@ impl App {
         trigger_label: &str,
         messages: Vec<Message>,
     ) {
-        if matches!(self.activity.status(), AppStatus::Compacting { .. }) {
-            self.activity.set_busy(AppStatus::Thinking);
+        let now = self.task_clock_now();
+        {
+            let session = self.active_session_mut();
+            if matches!(session.activity.status(), AppStatus::Compacting { .. }) {
+                session.activity.set_busy(AppStatus::Thinking, now);
+            }
+            session.usage.reset_context();
         }
-        self.usage.reset_context();
         if !messages.is_empty() {
             self.replace_transcript_from_messages(messages);
         }
-        self.transcript.push_system_message(format!(
-            "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
-        ));
+        self.active_session_mut()
+            .transcript
+            .push_system_message(format!(
+                "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
+            ));
         self.sync_live_overlay();
     }
 
     fn apply_compaction_failed(&mut self, error: &str, attempts: u32) {
-        if matches!(self.activity.status(), AppStatus::Compacting { .. }) {
-            self.activity.set_busy(AppStatus::Thinking);
+        let now = self.task_clock_now();
+        let session = self.active_session_mut();
+        if matches!(session.activity.status(), AppStatus::Compacting { .. }) {
+            session.activity.set_busy(AppStatus::Thinking, now);
         }
         let unit = crate::pluralize(
             usize::try_from(attempts).unwrap_or(usize::MAX),
             "attempt",
             "attempts",
         );
-        self.transcript.push_system_message(format!(
+        session.transcript.push_system_message(format!(
             "Automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting, and automatic compaction is paused until context usage drops below the threshold or you run /compact."
         ));
     }
@@ -224,13 +261,16 @@ impl App {
         messages: Vec<Message>,
         now: Instant,
     ) {
-        finalize_running_tool_calls_on_done(&mut self.transcript.entries, now);
-        self.cancel_pending_permissions();
-        self.transcript.messages = messages;
+        finalize_running_tool_calls_on_done(&mut self.active_session_mut().transcript.entries, now);
+        let focused = self.sessions.focused().clone();
+        self.cancel_pending_permissions_for(&focused);
+        self.active_session_mut().transcript.messages = messages;
         self.restore_pending_steering();
-        self.activity.clear_busy();
+        let session = self.active_session_mut();
+        session.activity.clear_busy();
         if matches!(reason, AgentStopReason::MaxTurnsReached) {
-            self.transcript
+            session
+                .transcript
                 .entries
                 .push(TranscriptEntry::System(format!(
                     "max turns ({turns}) reached"
@@ -241,11 +281,18 @@ impl App {
     }
 
     fn apply_error(&mut self, err: &str, now: Instant) {
-        finalize_running_tool_calls_on_error(&mut self.transcript.entries, now, err);
-        self.cancel_pending_permissions();
+        finalize_running_tool_calls_on_error(
+            &mut self.active_session_mut().transcript.entries,
+            now,
+            err,
+        );
+        let focused = self.sessions.focused().clone();
+        self.cancel_pending_permissions_for(&focused);
         self.restore_pending_steering();
-        self.activity.clear_busy();
-        self.transcript
+        let session = self.active_session_mut();
+        session.activity.clear_busy();
+        session
+            .transcript
             .entries
             .push(TranscriptEntry::System(format!("error: {err}")));
         self.evaluate_hints();
@@ -254,46 +301,52 @@ impl App {
 
     /// Returns whether a standalone manual `/compact` is currently running.
     #[must_use]
-    pub const fn is_manual_compacting(&self) -> bool {
+    pub fn is_manual_compacting(&self) -> bool {
         matches!(
-            self.activity.status(),
+            self.active_session().activity.status(),
             AppStatus::Compacting { manual: true, .. }
         )
     }
 
     /// Marks the app busy while a manual `/compact` runs in the background.
     pub fn begin_manual_compaction(&mut self) {
-        self.activity.set_busy(AppStatus::Compacting {
-            attempt: 1,
-            max_attempts: 1,
-            manual: true,
-        });
+        let now = self.task_clock_now();
+        self.active_session_mut().activity.set_busy(
+            AppStatus::Compacting {
+                attempt: 1,
+                max_attempts: 1,
+                manual: true,
+            },
+            now,
+        );
     }
 
     /// Returns to idle after a manual `/compact` completes or fails, yielding any queued submit
     /// unless plugins are still loading.
     pub(crate) fn finish_manual_compaction(&mut self) -> Option<super::PendingSubmit> {
-        self.activity.clear_busy();
+        self.active_session_mut().activity.clear_busy();
         self.evaluate_hints();
         self.sync_live_overlay();
         (!self.is_loading_plugins())
-            .then(|| self.pending_submit.take())
+            .then(|| self.active_session_mut().pending_submit.take())
             .flatten()
     }
 
-    /// Transitions to idle, denies pending permissions, cancels running tool calls, and appends
-    /// an `"Interrupted."` notice.
+    /// Transitions to idle, denies pending permissions for the focused session, cancels running
+    /// tool calls, and appends an `"Interrupted."` notice.
     pub fn interrupt_active_turn(&mut self) {
         self.clear_pending_compact();
         if self.is_manual_compacting() {
             _ = self.cancel_pending_submit();
         }
         self.restore_pending_steering();
-        self.activity.clear_busy();
-        self.cancel_pending_permissions();
+        self.active_session_mut().activity.clear_busy();
+        let focused = self.sessions.focused().clone();
+        self.cancel_pending_permissions_for(&focused);
         let now = self.task_clock_now();
-        cancel_running_tool_calls(&mut self.transcript.entries, now);
-        self.transcript.push_system_message("Interrupted.");
+        let transcript = &mut self.active_session_mut().transcript;
+        cancel_running_tool_calls(&mut transcript.entries, now);
+        transcript.push_system_message("Interrupted.");
         self.evaluate_hints();
         self.sync_live_overlay();
     }
@@ -301,7 +354,8 @@ impl App {
     /// Drains any unconsumed user steering messages from the active turn and restores them into
     /// the composer without overwriting existing composer text or attachments.
     pub(crate) fn restore_pending_steering(&mut self) {
-        let pending = self.activity.take_pending_steering();
+        let session = self.sessions.active_mut();
+        let pending = session.activity.take_pending_steering();
         let mut blocks = Vec::new();
         for msg in pending {
             if msg.origin == SteeringOrigin::PeerMail || msg.content.is_empty() {
@@ -315,21 +369,23 @@ impl App {
             blocks.extend(msg.into_display_content());
         }
         if !blocks.is_empty() {
-            self.composer
+            session
+                .composer
                 .prepend_blocks(blocks, &self.tui_config.glyphs);
         }
     }
 
     /// Replaces the model conversation history without rebuilding visible transcript entries.
     pub(crate) fn replace_messages(&mut self, messages: Vec<Message>) {
-        self.transcript.messages = messages;
+        self.active_session_mut().transcript.messages = messages;
     }
 
     /// Returns the message index of zero-based rewindable user turn `turn_index`.
     #[must_use]
     pub(crate) fn rewind_turn_message_index(&self, turn_index: usize) -> Option<usize> {
-        let has_summary = self.transcript.has_leading_compaction_summary;
-        self.transcript
+        let transcript = &self.active_session().transcript;
+        let has_summary = transcript.has_leading_compaction_summary;
+        transcript
             .messages
             .iter()
             .enumerate()
@@ -363,19 +419,23 @@ impl App {
             }
             _ => {}
         }
-        self.transcript
+        self.active_session_mut()
+            .transcript
             .replace_transcript_from_messages_with_compaction(messages, has_compaction_summary);
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
     }
 
     /// Refreshes the archive pointer after a head fork while preserving local transcript entries.
     pub(crate) fn refresh_leading_compaction_summary(&mut self, parent_id: &str, new_id: &str) {
-        self.transcript
+        self.active_session_mut()
+            .transcript
             .refresh_leading_compaction_summary(parent_id, new_id);
     }
 
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
-        self.transcript.push_system_message(msg);
+        self.active_session_mut()
+            .transcript
+            .push_system_message(msg);
     }
 
     pub fn record_shell_result(
@@ -385,25 +445,30 @@ impl App {
         exit_code: Option<i32>,
         injected: bool,
     ) {
-        self.transcript
+        self.active_session_mut()
+            .transcript
             .record_shell_result(command, output, exit_code, injected);
     }
 
     /// Hides earlier turns above a visual divider without mutating session history.
     pub fn clear_screen(&mut self, keep_turns: Option<usize>) {
-        self.transcript.clear_screen(keep_turns);
+        self.active_session_mut()
+            .transcript
+            .clear_screen(keep_turns);
     }
 
     /// Rewinds history to before zero-based `turn_index`, returning the removed user prompt if
     /// found.
     pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
-        let removed = self.transcript.rewind_before_turn(turn_index)?;
+        let removed = self
+            .active_session_mut()
+            .transcript
+            .rewind_before_turn(turn_index)?;
         let prompt = message_text(&removed);
         self.reset_usage_context();
         self.clear_copied_code_block_for(super::CodeBlockSurface::Transcript);
         if prefill {
-            self.composer
-                .load_blocks(removed.into_display_content(), &self.tui_config.glyphs);
+            self.load_composer_blocks(removed.into_display_content());
         }
         self.push_system_message(format!("rewound to before turn #{}", turn_index + 1));
         Some(prompt)
@@ -418,13 +483,17 @@ impl App {
     }
 
     pub fn evaluate_hints(&mut self) {
-        let turn_count = self
+        let now_ms = u64::try_from(self.wall_clock_now_ms()).unwrap_or(0);
+        let fold_chars = self.tui_config.input.paste.fold_chars;
+        let fold_lines = self.tui_config.input.paste.fold_lines;
+        let session = self.sessions.active();
+        let turn_count = session
             .transcript
             .messages
             .iter()
             .filter(|msg| is_user_turn(msg))
             .count();
-        let has_tool_error = self.transcript.entries.iter().any(|entry| {
+        let has_tool_error = session.transcript.entries.iter().any(|entry| {
             matches!(
                 entry,
                 TranscriptEntry::ToolCall {
@@ -433,31 +502,30 @@ impl App {
                 }
             )
         });
-        let has_collapsed_tools = self
-            .transcript
-            .entries
-            .iter()
-            .enumerate()
-            .any(|(idx, entry)| {
-                matches!(entry, TranscriptEntry::ToolCall { .. })
-                    && !self.transcript.expand.is_expanded(idx)
-            });
-        let has_long_input = self.composer.input.as_str().chars().count()
-            >= self.tui_config.input.paste.fold_chars
-            || self.composer.input.as_str().lines().count()
-                >= self.tui_config.input.paste.fold_lines;
+        let has_collapsed_tools =
+            session
+                .transcript
+                .entries
+                .iter()
+                .enumerate()
+                .any(|(idx, entry)| {
+                    matches!(entry, TranscriptEntry::ToolCall { .. })
+                        && !session.transcript.expand.is_expanded(idx)
+                });
+        let has_long_input = session.composer.input.as_str().chars().count() >= fold_chars
+            || session.composer.input.as_str().lines().count() >= fold_lines;
 
         let ctx = HintContext {
             turn_count,
             has_tool_error,
             has_collapsed_tools,
             has_long_input,
-            now_ms: u64::try_from(self.wall_clock_now_ms()).unwrap_or(0),
+            now_ms,
         };
 
         _ = self
             .hint_engine
-            .evaluate(&ctx, self.session.hint_store.as_mut());
+            .evaluate(&ctx, self.env.hint_store.as_mut());
     }
 
     pub(super) fn trigger_partial_line_kill_hint(&mut self) {
@@ -474,19 +542,19 @@ impl App {
             HINT_ID_CLEAR_INPUT,
             format!("Press {seq} to clear the entire input"),
             now_ms,
-            self.session.hint_store.as_mut(),
+            self.env.hint_store.as_mut(),
         );
     }
 
     pub fn dismiss_active_hint(&mut self) -> bool {
         self.hint_engine
-            .dismiss_active(self.session.hint_store.as_mut())
+            .dismiss_active(self.env.hint_store.as_mut())
     }
 
     pub fn mark_hint_feature_used(&mut self, hint_id: &str) {
         _ = self
             .hint_engine
-            .mark_demonstrated(hint_id, self.session.hint_store.as_mut());
+            .mark_demonstrated(hint_id, self.env.hint_store.as_mut());
     }
 }
 

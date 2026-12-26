@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::commands::{CommandExecution, CommandSource};
 use ox_core::context::format_context_breakdown_markdown;
 use ox_core::hooks::PermissionDecision;
-use ox_core::permissions::{PermissionDecisionScope, SessionMode};
+use ox_core::permissions::{PermissionDecisionScope, SessionMode, SessionPermissionCache};
 use ox_core::session::SessionSummary;
 use ox_core::skills::{Skill, SkillActivation, SkillMatchMode, SkillRegistry};
 use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
@@ -20,7 +20,7 @@ use super::types::{
     ActiveOverlay, FullscreenMode, OverlayKind, PERMISSION_GUARD_WINDOW, PERMISSION_TYPING_RECENCY,
     PluginLoadKind,
 };
-use super::{App, first_line_compact};
+use super::{App, SessionTarget, first_line_compact};
 use crate::input::inspector::{InspectorItem, InspectorStatus};
 use crate::input::keymap::{CommandId, Keymap};
 #[cfg(test)]
@@ -56,8 +56,9 @@ impl App {
     }
 
     pub fn open_mode_picker(&mut self) {
-        let current = self.session.session_mode;
-        let modes = SessionMode::available(self.session.has_permission_classifier).to_vec();
+        let meta = &self.active_session().meta;
+        let current = meta.session_mode;
+        let modes = SessionMode::available(meta.has_permission_classifier).to_vec();
         let selected = modes.iter().position(|&mode| mode == current).unwrap_or(0);
         let items: Vec<String> = modes
             .iter()
@@ -184,7 +185,10 @@ impl App {
     }
 
     #[must_use]
-    pub(crate) const fn has_active_permission_overlay(&self) -> bool {
+    pub(crate) fn has_active_permission_overlay(&self) -> bool {
+        if let Some((_, req)) = self.permissions.active.as_ref() {
+            debug_assert_eq!(&req.target, self.sessions.focused());
+        }
         self.permissions.active.is_some()
             && matches!(
                 self.overlay,
@@ -330,7 +334,7 @@ impl App {
     pub fn open_help_overlay(&mut self, initial_query: Option<&str>) {
         let mut entries = Vec::new();
         let prefix = self.command_prefix();
-        let skills_registry = self.session.skills.as_deref();
+        let skills_registry = self.env.skills.as_deref();
         let mut seen_skills = HashSet::new();
 
         for spec in self.commands.specs() {
@@ -426,22 +430,24 @@ impl App {
         self.last_overlay_outcome.as_ref()
     }
 
-    /// Opens the permission overlay immediately if no overlay or prompt is active, or queues
-    /// `request` otherwise.
+    /// Opens the permission overlay immediately if `request` targets the focused session and no
+    /// overlay or prompt is active, or queues `request` otherwise.
     pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
         if request.is_cancelled() {
             return;
         }
         if request.cache_target.is_cacheable()
             && let Some(decision) = self
-                .permissions
-                .cache
-                .lookup(&request.as_permission_request())
+                .permission_cache_for(&request.target)
+                .and_then(|cache| cache.lookup(&request.as_permission_request()))
         {
             request.respond(decision);
             return;
         }
-        if self.permissions.active.is_some() || self.overlay.is_some() {
+        if request.target != *self.sessions.focused()
+            || self.permissions.active.is_some()
+            || self.overlay.is_some()
+        {
             self.permissions.queued.push_back(request);
         } else {
             let now = self.task_clock_now();
@@ -449,14 +455,46 @@ impl App {
         }
     }
 
-    /// Returns `(id, tool_name, arguments, reason)` for the active permission prompt.
+    /// Returns `(id, tool_name, arguments, reason)` for the active permission prompt of the
+    /// focused session.
     #[must_use]
     pub fn active_permission_prompt(&self) -> Option<(u64, &str, &Value, Option<&str>)> {
         let (id, req) = self.permissions.active.as_ref()?;
+        debug_assert_eq!(&req.target, self.sessions.focused());
         Some((*id, &req.tool_name, &req.arguments, req.reason.as_deref()))
     }
 
-    /// Denies and clears all active and queued permission requests.
+    /// Returns the first non-cancelled pending permission request targeting `target`, whether
+    /// currently active or queued.
+    #[must_use]
+    pub fn pending_permission_for(
+        &self,
+        target: &SessionTarget,
+    ) -> Option<&PendingPermissionRequest> {
+        if let Some((_, active)) = self.permissions.active.as_ref()
+            && active.target == *target
+            && !active.is_cancelled()
+        {
+            return Some(active);
+        }
+        self.permissions
+            .queued
+            .iter()
+            .find(|req| req.target == *target && !req.is_cancelled())
+    }
+
+    /// Returns `true` when any non-cancelled pending permission targets a session other than the
+    /// currently focused one.
+    #[must_use]
+    pub fn has_unfocused_pending_permission(&self) -> bool {
+        let focused = self.sessions.focused();
+        self.permissions
+            .queued
+            .iter()
+            .any(|req| req.target != *focused && !req.is_cancelled())
+    }
+
+    /// Denies and clears all active and queued permission requests across all sessions.
     pub fn cancel_pending_permissions(&mut self) {
         if let Some((_, active)) = self.permissions.active.take() {
             active.respond(PermissionDecision::Deny);
@@ -464,15 +502,39 @@ impl App {
         while let Some(queued) = self.permissions.queued.pop_front() {
             queued.respond(PermissionDecision::Deny);
         }
-        if matches!(
-            self.overlay,
-            Some(ActiveOverlay {
-                kind: OverlayKind::PermissionConfirm { .. },
-                ..
-            })
-        ) {
-            self.cancel_mouse_gesture();
-            self.overlay = None;
+        self.clear_permission_overlay();
+    }
+
+    /// Denies and clears all active and queued permission requests targeting `target`.
+    pub fn cancel_pending_permissions_for(&mut self, target: &SessionTarget) {
+        if self
+            .permissions
+            .active
+            .as_ref()
+            .is_some_and(|(_, active)| active.target == *target)
+            && let Some((_, active)) = self.permissions.active.take()
+        {
+            active.respond(PermissionDecision::Deny);
+            self.clear_permission_overlay();
+        }
+        let mut idx = 0;
+        while idx < self.permissions.queued.len() {
+            if self.permissions.queued[idx].target == *target {
+                if let Some(queued) = self.permissions.queued.remove(idx) {
+                    queued.respond(PermissionDecision::Deny);
+                }
+            } else {
+                idx += 1;
+            }
+        }
+    }
+
+    pub(super) fn park_active_permission_for_focus_switch(&mut self) {
+        if let Some((_, active)) = self.permissions.active.take() {
+            if !active.is_cancelled() {
+                self.permissions.queued.push_front(active);
+            }
+            self.clear_permission_overlay();
         }
     }
 
@@ -483,11 +545,12 @@ impl App {
         now: Instant,
     ) {
         if let Some((_, active)) = self.permissions.active.take() {
-            if scope == PermissionDecisionScope::Session && active.cache_target.is_cacheable() {
-                _ = self
-                    .permissions
-                    .cache
-                    .record(&active.as_permission_request(), decision);
+            debug_assert_eq!(&active.target, self.sessions.focused());
+            if scope == PermissionDecisionScope::Session
+                && active.cache_target.is_cacheable()
+                && let Some(cache) = self.permission_cache_for(&active.target)
+            {
+                _ = cache.record(&active.as_permission_request(), decision);
             }
             active.respond(decision);
         }
@@ -500,19 +563,39 @@ impl App {
     }
 
     pub(super) fn promote_next_permission_at(&mut self, now: Instant) {
-        while let Some(next) = self.permissions.queued.pop_front() {
-            if next.is_cancelled() {
+        let mut idx = 0;
+        while idx < self.permissions.queued.len() {
+            if self.permissions.queued[idx].is_cancelled() {
+                _ = self.permissions.queued.remove(idx);
                 continue;
             }
-            if next.cache_target.is_cacheable()
-                && let Some(decision) = self.permissions.cache.lookup(&next.as_permission_request())
+            if self.permissions.queued[idx].target != *self.sessions.focused() {
+                idx += 1;
+                continue;
+            }
+            if self.permissions.queued[idx].cache_target.is_cacheable()
+                && let Some(decision) = self
+                    .sessions
+                    .active()
+                    .permission_cache
+                    .lookup(&self.permissions.queued[idx].as_permission_request())
             {
-                next.respond(decision);
+                if let Some(next) = self.permissions.queued.remove(idx) {
+                    next.respond(decision);
+                }
                 continue;
             }
-            self.activate_permission_request_at(next, now);
+            if let Some(next) = self.permissions.queued.remove(idx) {
+                self.activate_permission_request_at(next, now);
+            }
             return;
         }
+    }
+
+    fn permission_cache_for(&self, target: &SessionTarget) -> Option<&SessionPermissionCache> {
+        self.sessions
+            .get(target)
+            .map(|session| session.permission_cache.as_ref())
     }
 
     fn activate_permission_request_at(&mut self, request: PendingPermissionRequest, now: Instant) {
@@ -538,12 +621,26 @@ impl App {
             )
         };
         let guard_until = self
+            .active_session_mut()
             .activity
             .take_recent_typing(now, PERMISSION_TYPING_RECENCY)
             .then_some(now + PERMISSION_GUARD_WINDOW);
         self.permissions.active = Some((id, request));
         self.close_fullscreen();
         self.open_overlay_with_kind(overlay, OverlayKind::PermissionConfirm { guard_until });
+    }
+
+    fn clear_permission_overlay(&mut self) {
+        if matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::PermissionConfirm { .. },
+                ..
+            })
+        ) {
+            self.cancel_mouse_gesture();
+            self.overlay = None;
+        }
     }
 
     pub(super) fn close_fullscreen(&mut self) {
@@ -593,7 +690,7 @@ impl App {
     fn format_mode_picker_details(&self) -> Vec<String> {
         let status_line = if matches!(self.plugin_load_kind(), Some(PluginLoadKind::Startup)) {
             "Auto: checking permission classifiers (plugins loading...)".to_owned()
-        } else if self.session.has_permission_classifier {
+        } else if self.active_session().meta.has_permission_classifier {
             self.format_active_classifier_status()
         } else {
             self.format_unavailable_classifier_status()

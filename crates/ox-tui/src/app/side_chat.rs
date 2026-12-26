@@ -328,7 +328,7 @@ impl App {
             && let Some(side) = self.side_chat.as_mut()
         {
             side.input.insert_char(ch);
-            self.activity.record_typing(now);
+            self.sessions.active_mut().activity.record_typing(now);
         }
         None
     }
@@ -413,7 +413,7 @@ impl App {
         if prompt.is_empty() {
             return None;
         }
-        self.activity.clear_typing();
+        self.sessions.active_mut().activity.clear_typing();
         side.entries
             .push(TranscriptEntry::User(prompt.clone().into()));
         side.turn_started_at = Some(now);
@@ -454,7 +454,7 @@ impl App {
             self.mark_hint_feature_used(HINT_ID_CLEAR_INPUT);
         }
         if mutated {
-            self.activity.record_typing(now);
+            self.sessions.active_mut().activity.record_typing(now);
         }
     }
 
@@ -479,7 +479,7 @@ impl App {
             let normalized = normalize_pasted_text(text);
             if !normalized.is_empty() {
                 side.input.insert_str(&normalized);
-                self.activity.record_typing(now);
+                self.sessions.active_mut().activity.record_typing(now);
             }
         }
     }

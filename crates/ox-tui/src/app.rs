@@ -13,6 +13,7 @@ mod plugin_view;
 mod plugins;
 mod resume;
 mod rewind;
+mod session_view;
 mod side_chat;
 mod state;
 mod tasks;
@@ -53,10 +54,12 @@ use self::doctor_inspector::DoctorInspectorState;
 pub(crate) use self::entry_viewer::entry_viewer_copy_text;
 pub use self::resume::ResumeRow;
 pub(crate) use self::resume::with_session_store;
+use self::session_view::SessionViews;
+pub use self::session_view::{SessionTarget, SessionViewState};
 pub use self::side_chat::SideChatState;
 use self::state::{
-    ActivityState, ComposerState, DebugOpaque, ModeSelection, PermissionQueue, PluginRuntimeState,
-    SessionMeta, StatuslineState, ThemeState, TranscriptState, UsageState,
+    AppEnvironment, DebugOpaque, ModeSelection, PermissionQueue, PluginRuntimeState,
+    StatuslineState, ThemeState,
 };
 pub use self::state::{ExpandOverrides, ExpandState, ScrollState, TopScrollState, TrackedEntries};
 use self::tasks::BackgroundTaskStripState;
@@ -128,12 +131,9 @@ pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
 
 #[derive(Debug)]
 pub struct App {
-    session: SessionMeta,
-    transcript: TranscriptState,
-    composer: ComposerState,
+    sessions: SessionViews,
+    env: AppEnvironment,
     statusline: StatuslineState,
-    usage: UsageState,
-    activity: ActivityState,
     theme_state: ThemeState,
     tui_config: Box<TuiConfig>,
     keymap: Keymap,
@@ -159,13 +159,10 @@ pub struct App {
     model_resolver: Option<DebugOpaque<ConfigModelResolver>>,
     doctor_runner: Option<DebugOpaque<dyn DoctorRunner>>,
     doctor: DoctorInspectorState,
-    pending_submit: Option<PendingSubmit>,
-    pending_compact: Option<PendingCompact>,
     permissions: PermissionQueue,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
     team: Option<DebugOpaque<TeamHandle>>,
-    active_detach: Option<DetachHandle>,
     peer_handle: Option<Box<PeerSessionHandle>>,
     hit_map: RefCell<HitMap>,
     screen_snapshot: RefCell<Buffer>,
@@ -179,12 +176,9 @@ impl App {
         let tui_config = Box::new(TuiConfig::default());
         let hint_engine = HintEngine::with_triggers(tui_config.hints, tui_config.input.triggers);
         Self {
-            session: SessionMeta::new(model.into()),
-            transcript: TranscriptState::default(),
-            composer: ComposerState::default(),
+            sessions: SessionViews::new(model.into()),
+            env: AppEnvironment::default(),
             statusline: StatuslineState::default(),
-            usage: UsageState::default(),
-            activity: ActivityState::default(),
             theme_state: ThemeState::default(),
             tui_config,
             keymap: Keymap::default(),
@@ -210,13 +204,10 @@ impl App {
             model_resolver: None,
             doctor_runner: None,
             doctor: DoctorInspectorState::default(),
-            pending_submit: None,
-            pending_compact: None,
             permissions: PermissionQueue::default(),
             mailbox: None,
             mailbox_notify: None,
             team: None,
-            active_detach: None,
             peer_handle: None,
             hit_map: RefCell::new(HitMap::default()),
             screen_snapshot: RefCell::new(Buffer::empty(Rect::ZERO)),
@@ -227,14 +218,101 @@ impl App {
     }
 
     #[must_use]
+    pub const fn focused_target(&self) -> &SessionTarget {
+        self.sessions.focused()
+    }
+
+    #[must_use]
+    pub fn active_session(&self) -> &SessionViewState {
+        self.sessions.active()
+    }
+
+    #[must_use]
+    pub fn active_session_mut(&mut self) -> &mut SessionViewState {
+        self.sessions.active_mut()
+    }
+
+    #[must_use]
+    pub fn session(&self, target: &SessionTarget) -> Option<&SessionViewState> {
+        self.sessions.get(target)
+    }
+
+    #[must_use]
+    pub fn session_mut(&mut self, target: &SessionTarget) -> Option<&mut SessionViewState> {
+        self.sessions.get_mut(target)
+    }
+
+    pub fn ensure_session(
+        &mut self,
+        target: SessionTarget,
+        state: SessionViewState,
+    ) -> &mut SessionViewState {
+        self.sessions.ensure(target, state)
+    }
+
+    /// Inserts or replaces a non-root session view, denying any pending permissions for a replaced
+    /// target. Replacing [`SessionTarget::Root`] is rejected and returns `None`.
+    pub fn insert_session(
+        &mut self,
+        target: SessionTarget,
+        state: SessionViewState,
+    ) -> Option<SessionViewState> {
+        if matches!(target, SessionTarget::Root) {
+            return None;
+        }
+        if self.sessions.contains(&target) {
+            self.cancel_pending_permissions_for(&target);
+        }
+        self.sessions.insert(target, state)
+    }
+
+    /// Removes a non-root session view after denying its pending permissions.
+    /// [`SessionTarget::Root`] can never be removed.
+    pub fn remove_session(&mut self, target: &SessionTarget) -> Option<SessionViewState> {
+        if matches!(target, SessionTarget::Root) || !self.sessions.contains(target) {
+            return None;
+        }
+        self.cancel_pending_permissions_for(target);
+        if self.sessions.focused() == target {
+            _ = self.focus_session(SessionTarget::Root);
+        }
+        self.sessions.remove(target)
+    }
+
+    /// Focuses `target` if it exists in the session map, returning `false` otherwise.
+    pub fn focus_session(&mut self, target: SessionTarget) -> bool {
+        if !self.sessions.contains(&target) {
+            return false;
+        }
+        if self.sessions.focused() == &target {
+            return true;
+        }
+        self.park_active_permission_for_focus_switch();
+        let now = self.task_clock_now();
+        self.clear_pending_chord_at(now);
+        _ = self.sessions.set_focused(target);
+        if matches!(
+            self.fullscreen,
+            Some(FullscreenMode::Rewind(_) | FullscreenMode::EntryViewer(_))
+        ) {
+            self.close_fullscreen();
+        }
+        self.sync_live_overlay();
+        if self.overlay.is_none() && self.permissions.active.is_none() {
+            self.promote_next_permission();
+        }
+        true
+    }
+
+    #[must_use]
     pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
-        self.session.model_display_name = Some(name.into());
+        self.active_session_mut().meta.model_display_name = Some(name.into());
         self
     }
 
     #[must_use]
     pub fn with_active_model_key(mut self, key: impl Into<String>) -> Self {
-        self.session.active_model_key = Some(key.into());
+        self.active_session_mut().meta.active_model_key = Some(key.into());
         self
     }
 
@@ -246,14 +324,14 @@ impl App {
 
     #[must_use]
     pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
-        self.session.provider = Some(provider.into());
+        self.active_session_mut().meta.provider = Some(provider.into());
         self
     }
 
     #[must_use]
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
-        self.session.session_id = Some(session_id.into());
-        if self.session.session_store.is_some() {
+        self.active_session_mut().meta.session_id = Some(session_id.into());
+        if self.env.session_store.is_some() {
             self.refresh_recent_sessions();
         }
         self
@@ -261,9 +339,9 @@ impl App {
 
     #[must_use]
     pub fn with_cwd(mut self, cwd: impl Into<String>) -> Self {
-        self.session.cwd = Some(cwd.into());
+        self.active_session_mut().meta.cwd = Some(cwd.into());
         self.reload_prompt_history();
-        if self.session.session_store.is_some() {
+        if self.env.session_store.is_some() {
             self.refresh_recent_sessions();
         }
         self
@@ -271,62 +349,63 @@ impl App {
 
     #[must_use]
     pub const fn with_sandbox_enabled(mut self, enabled: bool) -> Self {
-        self.session.sandbox_enabled = enabled;
+        self.env.sandbox_enabled = enabled;
         self
     }
 
     #[must_use]
     pub const fn sandbox_enabled(&self) -> bool {
-        self.session.sandbox_enabled
+        self.env.sandbox_enabled
     }
 
     #[must_use]
     pub fn with_recent_sessions(mut self, mut sessions: Vec<SessionRecord>) -> Self {
         sessions.truncate(MAX_RECENT_SESSIONS);
-        self.session.recent_sessions = sessions;
+        self.env.recent_sessions = sessions;
         self
     }
 
     #[must_use]
     pub fn recent_sessions(&self) -> &[SessionRecord] {
-        &self.session.recent_sessions
+        &self.env.recent_sessions
     }
 
     #[must_use]
     pub fn with_app_version(mut self, version: impl Into<Cow<'static, str>>) -> Self {
-        self.session.app_version = version.into();
+        self.env.app_version = version.into();
         self
     }
 
     #[must_use]
     pub fn app_version(&self) -> &str {
-        self.session.app_version.as_ref()
+        self.env.app_version.as_ref()
     }
 
     #[must_use]
     pub fn plugin_count(&self) -> usize {
-        self.session
+        self.env
             .plugin_count_override
-            .unwrap_or(self.session.plugins.len())
+            .unwrap_or(self.env.plugins.len())
     }
 
     #[must_use]
     pub fn skill_count(&self) -> usize {
-        self.session.skills.as_deref().map_or(0, SkillRegistry::len)
+        self.env.skills.as_deref().map_or(0, SkillRegistry::len)
     }
 
     #[doc(hidden)]
     pub const fn set_plugin_count_override(&mut self, count: Option<usize>) {
-        self.session.plugin_count_override = count;
+        self.env.plugin_count_override = count;
     }
 
     pub(crate) fn refresh_recent_sessions(&mut self) {
-        let Some(store) = self.session.session_store.as_ref() else {
-            self.session.recent_sessions.clear();
+        let Some(store) = self.env.session_store.as_ref() else {
+            self.env.recent_sessions.clear();
             return;
         };
-        let cwd = self.session.cwd.as_deref();
-        let active_id = self.session.session_id.as_deref();
+        let meta = &self.sessions.active().meta;
+        let cwd = meta.cwd.as_deref();
+        let active_id = meta.session_id.as_deref();
         match with_session_store(store, |s| {
             s.list_root_sessions_page(
                 cwd,
@@ -336,7 +415,7 @@ impl App {
             )
         }) {
             Ok(page) => {
-                self.session.recent_sessions = page
+                self.env.recent_sessions = page
                     .sessions
                     .into_iter()
                     .filter(|record| Some(record.id.as_str()) != active_id)
@@ -344,37 +423,37 @@ impl App {
                     .collect();
             }
             Err(_) => {
-                self.session.recent_sessions.clear();
+                self.env.recent_sessions.clear();
             }
         }
     }
 
     #[must_use]
     pub const fn with_workspace_trust(mut self, trusted: bool) -> Self {
-        self.session.workspace_trusted = Some(trusted);
+        self.env.workspace_trusted = Some(trusted);
         self
     }
 
     #[must_use]
     pub const fn workspace_trusted(&self) -> Option<bool> {
-        self.session.workspace_trusted
+        self.env.workspace_trusted
     }
 
     #[must_use]
-    pub const fn with_session_mode(mut self, mode: SessionMode) -> Self {
-        self.session.session_mode = mode;
+    pub fn with_session_mode(mut self, mode: SessionMode) -> Self {
+        self.active_session_mut().meta.session_mode = mode;
         self
     }
 
     #[must_use]
-    pub const fn with_user_selected_session_mode(mut self) -> Self {
+    pub fn with_user_selected_session_mode(mut self) -> Self {
         self.mark_user_selected_session_mode();
         self
     }
 
     #[must_use]
-    pub const fn with_pending_auto_mode(mut self) -> Self {
-        self.session.mode_selection = ModeSelection::PendingAuto;
+    pub fn with_pending_auto_mode(mut self) -> Self {
+        self.active_session_mut().meta.mode_selection = ModeSelection::PendingAuto;
         self
     }
 
@@ -385,48 +464,52 @@ impl App {
     }
 
     #[must_use]
-    pub const fn with_permission_classifier(mut self, available: bool) -> Self {
-        self.session.has_permission_classifier = available;
+    pub fn with_permission_classifier(mut self, available: bool) -> Self {
+        self.active_session_mut().meta.has_permission_classifier = available;
         self
     }
 
     #[must_use]
-    pub const fn has_permission_classifier(&self) -> bool {
-        self.session.has_permission_classifier
+    pub fn has_permission_classifier(&self) -> bool {
+        self.active_session().meta.has_permission_classifier
     }
 
-    pub const fn set_permission_classifier(&mut self, available: bool) {
-        self.session.has_permission_classifier = available;
+    pub fn set_permission_classifier(&mut self, available: bool) {
+        self.active_session_mut().meta.has_permission_classifier = available;
     }
 
     #[must_use]
-    pub const fn user_selected_session_mode(&self) -> bool {
-        matches!(self.session.mode_selection, ModeSelection::Selected)
+    pub fn user_selected_session_mode(&self) -> bool {
+        matches!(
+            self.active_session().meta.mode_selection,
+            ModeSelection::Selected
+        )
     }
 
-    pub(crate) const fn take_pending_auto_mode(&mut self) -> bool {
-        if matches!(self.session.mode_selection, ModeSelection::PendingAuto) {
-            self.session.mode_selection = ModeSelection::Default;
+    pub(crate) fn take_pending_auto_mode(&mut self) -> bool {
+        let meta = &mut self.active_session_mut().meta;
+        if matches!(meta.mode_selection, ModeSelection::PendingAuto) {
+            meta.mode_selection = ModeSelection::Default;
             true
         } else {
             false
         }
     }
 
-    pub(super) const fn mark_user_selected_session_mode(&mut self) {
-        self.session.mode_selection = ModeSelection::Selected;
+    pub(super) fn mark_user_selected_session_mode(&mut self) {
+        self.active_session_mut().meta.mode_selection = ModeSelection::Selected;
     }
 
     #[must_use]
-    pub const fn session_mode(&self) -> SessionMode {
-        self.session.session_mode
+    pub fn session_mode(&self) -> SessionMode {
+        self.active_session().meta.session_mode
     }
 
     /// Returns the mode to display in header/composer badges, suppressing the transient default
     /// `Manual` state during initial startup plugin loading unless the user explicitly selected it.
     #[must_use]
-    pub(crate) const fn visible_session_mode(&self) -> Option<SessionMode> {
-        let mode = self.session.session_mode;
+    pub(crate) fn visible_session_mode(&self) -> Option<SessionMode> {
+        let mode = self.active_session().meta.session_mode;
         if matches!(mode, SessionMode::Manual)
             && matches!(self.plugins.load_kind, Some(PluginLoadKind::Startup))
             && !self.user_selected_session_mode()
@@ -439,7 +522,7 @@ impl App {
 
     /// Updates the active [`SessionMode`] without emitting a session-only switch notice.
     pub fn set_session_mode_silent(&mut self, mode: SessionMode) {
-        self.session.session_mode = mode;
+        self.active_session_mut().meta.session_mode = mode;
         if mode != SessionMode::Yolo {
             self.remove_notice(YOLO_MODE_NOTICE_KEY);
         }
@@ -460,7 +543,7 @@ impl App {
 
     /// Updates the active [`SessionMode`] and queues a session-only mode-switch notice.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
-        self.session.session_mode = mode;
+        self.active_session_mut().meta.session_mode = mode;
         let prefix = self.command_prefix();
         let hint = self
             .keymap
@@ -518,7 +601,7 @@ impl App {
 
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
-        self.session.session_store = Some(store);
+        self.env.session_store = Some(store);
         self.refresh_recent_sessions();
         self
     }
@@ -526,13 +609,13 @@ impl App {
     #[must_use]
     pub fn with_hint_store(mut self, store: HintStore) -> Self {
         self.hint_engine.load_from_store(&store);
-        self.session.hint_store = Some(store);
+        self.env.hint_store = Some(store);
         self
     }
 
     #[must_use]
     pub fn with_history_store(mut self, store: HistoryStore) -> Self {
-        self.session.history_store = Some(store);
+        self.env.history_store = Some(store);
         self.reload_prompt_history();
         self
     }
@@ -566,14 +649,14 @@ impl App {
 
     #[cfg(test)]
     #[must_use]
-    pub(crate) const fn pending_compact(&self) -> Option<&PendingCompact> {
-        self.pending_compact.as_ref()
+    pub(crate) fn pending_compact(&self) -> Option<&PendingCompact> {
+        self.active_session().pending_compact.as_ref()
     }
 
     pub(crate) fn queue_pending_compact(&mut self, focus: Option<String>) {
-        let already_queued = self.pending_compact.is_some();
+        let already_queued = self.active_session().pending_compact.is_some();
         let prefix = self.command_prefix();
-        self.pending_compact = Some(PendingCompact { focus });
+        self.active_session_mut().pending_compact = Some(PendingCompact { focus });
         let message = if already_queued {
             format!("Updated queued {prefix}compact for after the current turn.")
         } else {
@@ -586,7 +669,7 @@ impl App {
     }
 
     pub(crate) fn take_pending_compact(&mut self) -> Option<PendingCompact> {
-        let pending = self.pending_compact.take()?;
+        let pending = self.active_session_mut().pending_compact.take()?;
         self.remove_notice(COMPACT_QUEUED_NOTICE_KEY);
         Some(pending)
     }
@@ -599,8 +682,8 @@ impl App {
         _ = self.take_pending_compact();
     }
 
-    pub(crate) const fn reset_usage_context(&mut self) {
-        self.usage.reset_context();
+    pub(crate) fn reset_usage_context(&mut self) {
+        self.active_session_mut().usage.reset_context();
     }
 
     #[must_use]
@@ -611,12 +694,15 @@ impl App {
 
     #[must_use]
     pub fn with_permission_cache(mut self, cache: Arc<SessionPermissionCache>) -> Self {
-        self.permissions.cache = cache;
+        self.sessions
+            .get_mut(&SessionTarget::Root)
+            .expect("root session exists")
+            .permission_cache = cache;
         self
     }
 
     pub fn clear_permission_cache(&self) {
-        self.permissions.cache.clear();
+        self.active_session().permission_cache.clear();
     }
 
     #[must_use]
@@ -679,7 +765,7 @@ impl App {
     #[must_use]
     pub fn with_skills(mut self, skills: &Arc<SkillRegistry>) -> Self {
         self.commands.register_skills(skills);
-        self.session.skills = Some(Arc::clone(skills));
+        self.env.skills = Some(Arc::clone(skills));
         self
     }
 
@@ -734,7 +820,10 @@ impl App {
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
         let transcript_view = tui_config.transcript_view;
         self.apply_tui_config(tui_config);
-        self.transcript.expand.set_view(transcript_view);
+        self.active_session_mut()
+            .transcript
+            .expand
+            .set_view(transcript_view);
         self.reload_prompt_history();
         self
     }
@@ -754,26 +843,26 @@ impl App {
     }
 
     #[must_use]
-    pub const fn with_context_window(mut self, window: u64) -> Self {
-        self.usage.context_window = Some(window);
+    pub fn with_context_window(mut self, window: u64) -> Self {
+        self.active_session_mut().usage.context_window = Some(window);
         self
     }
 
     #[must_use]
-    pub const fn with_model_pricing(mut self, pricing: ModelPricing) -> Self {
-        self.usage.model_pricing = Some(pricing);
+    pub fn with_model_pricing(mut self, pricing: ModelPricing) -> Self {
+        self.active_session_mut().usage.model_pricing = Some(pricing);
         self
     }
 
     #[must_use]
-    pub const fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
-        self.session.reasoning_effort = Some(effort);
+    pub fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.active_session_mut().meta.reasoning_effort = Some(effort);
         self
     }
 
     pub fn set_context_metadata(&mut self, metadata: AgentContextMetadata) {
-        if self.usage.context_metadata != metadata {
-            self.usage.context_metadata = metadata;
+        if self.active_session().usage.context_metadata != metadata {
+            self.active_session_mut().usage.context_metadata = metadata;
             self.sync_live_overlay();
         }
     }
@@ -785,14 +874,14 @@ impl App {
     }
 
     #[must_use]
-    pub const fn with_attachment_max_bytes(mut self, max_bytes: usize) -> Self {
-        self.composer.attachment_max_bytes = max_bytes;
+    pub fn with_attachment_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.active_session_mut().composer.attachment_max_bytes = max_bytes;
         self
     }
 
     #[must_use]
-    pub const fn with_clear_keep_turns(mut self, turns: usize) -> Self {
-        self.transcript.clear_keep_turns = turns;
+    pub fn with_clear_keep_turns(mut self, turns: usize) -> Self {
+        self.active_session_mut().transcript.clear_keep_turns = turns;
         self
     }
 
@@ -805,28 +894,26 @@ impl App {
 
 impl App {
     pub fn model(&self) -> &str {
-        &self.session.model
+        &self.active_session().meta.model
     }
 
     /// Returns the display name if set, falling back to [`Self::model`].
     pub fn model_display_name(&self) -> &str {
-        self.session
-            .model_display_name
-            .as_deref()
-            .unwrap_or(&self.session.model)
+        let meta = &self.active_session().meta;
+        meta.model_display_name.as_deref().unwrap_or(&meta.model)
     }
 
     pub fn provider(&self) -> Option<&str> {
-        self.session.provider.as_deref()
+        self.active_session().meta.provider.as_deref()
     }
 
-    pub const fn reasoning_effort(&self) -> Option<ReasoningEffort> {
-        self.session.reasoning_effort
+    pub fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        self.active_session().meta.reasoning_effort
     }
 
     #[must_use]
     pub fn active_model_key(&self) -> Option<&str> {
-        self.session.active_model_key.as_deref()
+        self.active_session().meta.active_model_key.as_deref()
     }
 
     #[must_use]
@@ -847,45 +934,47 @@ impl App {
         target: &ResolvedModelTarget,
         active_model_key: Option<String>,
     ) {
-        self.session.model.clone_from(&target.model);
-        self.session.active_model_key = active_model_key;
-        self.session
+        let session = self.active_session_mut();
+        session.meta.model.clone_from(&target.model);
+        session.meta.active_model_key = active_model_key;
+        session
+            .meta
             .model_display_name
             .clone_from(&target.display_name);
-        self.session.provider.clone_from(&target.provider);
-        self.session.reasoning_effort = target.reasoning_effort;
-        self.usage.context_window = target.context_window;
-        self.usage.model_pricing = target.pricing;
+        session.meta.provider.clone_from(&target.provider);
+        session.meta.reasoning_effort = target.reasoning_effort;
+        session.usage.context_window = target.context_window;
+        session.usage.model_pricing = target.pricing;
         self.sync_live_overlay();
     }
 
     pub fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
-        self.session.reasoning_effort = effort;
+        self.active_session_mut().meta.reasoning_effort = effort;
         self.sync_live_overlay();
     }
 
     pub fn session_id(&self) -> Option<&str> {
-        self.session.session_id.as_deref()
+        self.active_session().meta.session_id.as_deref()
     }
 
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
-        self.session.session_id = Some(session_id.into());
+        self.active_session_mut().meta.session_id = Some(session_id.into());
     }
 
     pub fn clear_session_id(&mut self) {
-        self.session.session_id = None;
+        self.active_session_mut().meta.session_id = None;
     }
 
     pub fn cwd(&self) -> Option<&str> {
-        self.session.cwd.as_deref()
+        self.active_session().meta.cwd.as_deref()
     }
 
     pub fn session_store(&self) -> Option<&Arc<Mutex<SessionStore>>> {
-        self.session.session_store.as_ref()
+        self.env.session_store.as_ref()
     }
 
     pub fn set_session_store(&mut self, store: Arc<Mutex<SessionStore>>) {
-        self.session.session_store = Some(store);
+        self.env.session_store = Some(store);
         self.refresh_recent_sessions();
     }
 
@@ -896,23 +985,23 @@ impl App {
 
 impl App {
     pub fn entries(&self) -> &[TranscriptEntry] {
-        &self.transcript.entries
+        &self.active_session().transcript.entries
     }
 
     pub fn visible_entries(&self) -> &[TranscriptEntry] {
-        self.transcript.visible_entries()
+        self.active_session().transcript.visible_entries()
     }
 
-    pub const fn hidden_turns(&self) -> usize {
-        self.transcript.hidden_turns()
+    pub fn hidden_turns(&self) -> usize {
+        self.active_session().transcript.hidden_turns()
     }
 
-    pub const fn clear_keep_turns(&self) -> usize {
-        self.transcript.clear_keep_turns
+    pub fn clear_keep_turns(&self) -> usize {
+        self.active_session().transcript.clear_keep_turns
     }
 
     pub fn messages(&self) -> &[Message] {
-        &self.transcript.messages
+        &self.active_session().transcript.messages
     }
 
     #[must_use]
@@ -967,33 +1056,36 @@ impl App {
 
     /// Scroll offset in lines from the bottom (`0` = bottom).
     pub fn scroll(&self) -> u16 {
-        self.transcript.scroll.offset()
+        self.active_session().transcript.scroll.offset()
     }
 
     /// Inner height in lines of the last rendered transcript viewport, or `0` before the first
     /// frame.
     pub fn viewport_height(&self) -> u16 {
-        self.transcript.scroll.viewport_height()
+        self.active_session().transcript.scroll.viewport_height()
     }
 
     pub(crate) fn set_viewport_height(&self, height: u16) {
-        self.transcript.scroll.set_viewport_height(height);
+        self.active_session()
+            .transcript
+            .scroll
+            .set_viewport_height(height);
     }
 
-    pub(crate) const fn scroll_state(&self) -> &ScrollState {
-        &self.transcript.scroll
+    pub(crate) fn scroll_state(&self) -> &ScrollState {
+        &self.active_session().transcript.scroll
     }
 
     pub(crate) fn page_scroll_step(&self) -> u16 {
-        self.transcript.page_scroll_step()
+        self.active_session().transcript.page_scroll_step()
     }
 
-    pub const fn transcript_view(&self) -> TranscriptViewMode {
-        self.transcript.expand.view()
+    pub fn transcript_view(&self) -> TranscriptViewMode {
+        self.active_session().transcript.expand.view()
     }
 
     pub fn set_transcript_view(&mut self, view: TranscriptViewMode) {
-        self.transcript.expand.set_view(view);
+        self.active_session_mut().transcript.expand.set_view(view);
         if let Some(side) = self.side_chat.as_mut() {
             side.clear_expand_overrides();
         }
@@ -1009,13 +1101,14 @@ impl App {
     }
 
     pub(crate) fn toggle_focus_group(&mut self, anchor: usize) {
-        if anchor < self.transcript.entries.len() {
-            self.transcript.expand.toggle_group(anchor);
+        let transcript = &mut self.active_session_mut().transcript;
+        if anchor < transcript.entries.len() {
+            transcript.expand.toggle_group(anchor);
         }
     }
 
-    pub const fn expanded(&self) -> bool {
-        self.transcript.expand.default_expanded()
+    pub fn expanded(&self) -> bool {
+        self.active_session().transcript.expand.default_expanded()
     }
 
     pub fn set_expanded(&mut self, expanded: bool) {
@@ -1029,29 +1122,33 @@ impl App {
 
     #[cfg(test)]
     pub(crate) fn is_entry_expanded(&self, entry_idx: usize) -> bool {
-        self.transcript.expand.is_expanded(entry_idx)
+        self.active_session()
+            .transcript
+            .expand
+            .is_expanded(entry_idx)
     }
 
     pub(crate) fn toggle_entry_expanded(&mut self, entry_idx: usize) {
-        if entry_idx < self.transcript.entries.len() {
-            self.transcript.expand.toggle_entry(entry_idx);
+        let transcript = &mut self.active_session_mut().transcript;
+        if entry_idx < transcript.entries.len() {
+            transcript.expand.toggle_entry(entry_idx);
         }
     }
 
-    pub(crate) const fn expand_overrides(&self) -> &ExpandOverrides {
-        self.transcript.expand.overrides()
+    pub(crate) fn expand_overrides(&self) -> &ExpandOverrides {
+        self.active_session().transcript.expand.overrides()
     }
 
-    pub(crate) const fn tracked_entries(&self) -> &TrackedEntries {
-        &self.transcript.entries
+    pub(crate) fn tracked_entries(&self) -> &TrackedEntries {
+        &self.active_session().transcript.entries
     }
 
-    pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
-        &self.transcript.markdown_caches
+    pub(crate) fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
+        &self.active_session().transcript.markdown_caches
     }
 
-    pub(crate) const fn transcript_render_cache(&self) -> &RefCell<TranscriptRenderCache> {
-        &self.transcript.render_cache
+    pub(crate) fn transcript_render_cache(&self) -> &RefCell<TranscriptRenderCache> {
+        &self.active_session().transcript.render_cache
     }
 
     pub(crate) fn take_hit_map(&self) -> HitMap {
@@ -1091,28 +1188,28 @@ impl App {
         self.mouse_gesture = MouseGesture::Idle;
     }
 
-    pub const fn usage(&self) -> Usage {
-        self.usage.usage
+    pub fn usage(&self) -> Usage {
+        self.active_session().usage.usage
     }
 
-    pub const fn latest_context_tokens(&self) -> u64 {
-        self.usage.latest_context_tokens
+    pub fn latest_context_tokens(&self) -> u64 {
+        self.active_session().usage.latest_context_tokens
     }
 
-    pub const fn context_window(&self) -> Option<u64> {
-        self.usage.context_window
+    pub fn context_window(&self) -> Option<u64> {
+        self.active_session().usage.context_window
     }
 
-    pub const fn model_pricing(&self) -> Option<ModelPricing> {
-        self.usage.model_pricing
+    pub fn model_pricing(&self) -> Option<ModelPricing> {
+        self.active_session().usage.model_pricing
     }
 
-    pub const fn session_cost_micros(&self) -> Option<i64> {
-        self.usage.session_cost_micros
+    pub fn session_cost_micros(&self) -> Option<i64> {
+        self.active_session().usage.session_cost_micros
     }
 
-    pub const fn set_session_cost_micros(&mut self, cost_micros: Option<i64>) {
-        self.usage.session_cost_micros = cost_micros;
+    pub fn set_session_cost_micros(&mut self, cost_micros: Option<i64>) {
+        self.active_session_mut().usage.session_cost_micros = cost_micros;
     }
 
     #[expect(
@@ -1120,91 +1217,102 @@ impl App {
         reason = "display-only USD conversion from accumulated micro-dollars"
     )]
     pub fn session_cost_usd(&self) -> Option<f64> {
-        self.usage
+        self.active_session()
+            .usage
             .session_cost_micros
             .map(|micros| (micros as f64) / 1_000_000.0)
     }
 
-    pub const fn today_cost_usd(&self) -> Option<f64> {
-        self.usage.today_cost_usd
+    pub fn today_cost_usd(&self) -> Option<f64> {
+        self.active_session().usage.today_cost_usd
     }
 
-    pub const fn set_today_cost_usd(&mut self, cost_usd: Option<f64>) {
-        self.usage.today_cost_usd = cost_usd;
+    pub fn set_today_cost_usd(&mut self, cost_usd: Option<f64>) {
+        self.active_session_mut().usage.today_cost_usd = cost_usd;
     }
 
-    pub const fn output_tokens_per_sec(&self) -> Option<f64> {
-        self.usage.last_output_tokens_per_sec
+    pub fn output_tokens_per_sec(&self) -> Option<f64> {
+        self.active_session().usage.last_output_tokens_per_sec
     }
 
     pub fn record_turn_throughput(&mut self, output_tokens: u64, duration_ms: Option<i64>) {
-        self.usage.record_throughput(output_tokens, duration_ms);
+        self.active_session_mut()
+            .usage
+            .record_throughput(output_tokens, duration_ms);
     }
 }
 
 impl App {
     pub fn input(&self) -> &str {
-        self.composer.input.as_str()
+        self.active_session().composer.input.as_str()
     }
 
     /// Cursor byte offset within [`Self::input`].
-    pub const fn cursor(&self) -> usize {
-        self.composer.input.cursor()
+    pub fn cursor(&self) -> usize {
+        self.active_session().composer.input.cursor()
     }
 
     pub fn history(&self) -> &[String] {
-        self.composer.history.entries()
+        self.active_session().composer.history.entries()
     }
 
     pub(super) fn normalized_cwd(&self) -> Option<String> {
-        self.session
+        self.active_session()
+            .meta
             .cwd
             .as_deref()
             .map(SessionStore::normalize_working_dir)
     }
 
     pub(super) fn reload_prompt_history(&mut self) {
-        let Some(store) = self.session.history_store.as_ref() else {
+        let Some(store) = self.env.history_store.as_ref() else {
             return;
         };
         let cfg = self.tui_config.input.history;
         if !cfg.enabled || cfg.max_entries == 0 {
-            self.composer.history.clear();
+            self.sessions.active_mut().composer.history.clear();
             return;
         }
         let Some(cwd) = self.normalized_cwd() else {
             return;
         };
         let loaded = store.load_project(&cwd, cfg.max_entries);
-        self.composer.history.replace_entries(loaded);
+        self.sessions
+            .active_mut()
+            .composer
+            .history
+            .replace_entries(loaded);
     }
 
     /// Replaces the input buffer, moves the cursor to the end, clears history browsing and
     /// active triggers, and prunes unreferenced inline token entries.
     pub fn set_input(&mut self, text: String) {
-        self.composer.set_input(text);
+        self.active_session_mut().composer.set_input(text);
     }
 
     pub(crate) fn load_composer_blocks(&mut self, blocks: Vec<ContentBlock>) {
-        self.composer.load_blocks(blocks, &self.tui_config.glyphs);
+        self.sessions
+            .active_mut()
+            .composer
+            .load_blocks(blocks, &self.tui_config.glyphs);
     }
 
     pub(crate) fn inline_token_spans(&self) -> Vec<InlineTokenSpan> {
-        self.composer.inline_token_spans()
+        self.active_session().composer.inline_token_spans()
     }
 
     #[must_use]
-    pub const fn attachment_max_bytes(&self) -> usize {
-        self.composer.attachment_max_bytes
+    pub fn attachment_max_bytes(&self) -> usize {
+        self.active_session().composer.attachment_max_bytes
     }
 
     #[must_use]
-    pub const fn active_trigger(&self) -> Option<&ActiveTrigger> {
-        self.composer.active_trigger.as_ref()
+    pub fn active_trigger(&self) -> Option<&ActiveTrigger> {
+        self.active_session().composer.active_trigger.as_ref()
     }
 
     pub fn set_active_trigger(&mut self, trigger: Option<ActiveTrigger>) {
-        self.composer.active_trigger = trigger;
+        self.active_session_mut().composer.active_trigger = trigger;
     }
 }
 
@@ -1225,8 +1333,8 @@ impl App {
         self.pending_actions.pop_front()
     }
 
-    pub const fn status(&self) -> &AppStatus {
-        self.activity.status()
+    pub fn status(&self) -> &AppStatus {
+        self.active_session().activity.status()
     }
 
     pub const fn should_quit(&self) -> bool {
@@ -1252,17 +1360,19 @@ impl App {
         previous
     }
 
-    pub const fn is_busy(&self) -> bool {
-        self.activity.is_busy()
+    pub fn is_busy(&self) -> bool {
+        self.active_session().activity.is_busy()
     }
 
     pub fn set_active_steering(&mut self, steering: Option<SteeringSender>) {
-        self.activity.set_active_steering(steering);
+        self.active_session_mut()
+            .activity
+            .set_active_steering(steering);
     }
 
     pub fn set_active_detach(&mut self, detach: Option<DetachHandle>) {
-        self.active_detach = detach;
-        if self.active_detach.is_none() {
+        self.active_session_mut().active_detach = detach;
+        if self.active_session().active_detach.is_none() {
             if let Some(pending) = &mut self.pending_chord {
                 pending.is_detach_confirm = false;
             }
@@ -1273,7 +1383,8 @@ impl App {
 
     #[must_use]
     pub fn can_detach_running_task(&self) -> bool {
-        self.active_detach
+        self.active_session()
+            .active_detach
             .as_ref()
             .is_some_and(DetachHandle::can_detach)
     }
@@ -1287,7 +1398,7 @@ impl App {
 
     #[must_use]
     pub fn pending_steering(&self) -> Vec<SteeringMessage> {
-        self.activity.pending_steering()
+        self.active_session().activity.pending_steering()
     }
 
     #[must_use]
@@ -1331,17 +1442,17 @@ impl App {
             || (self.diff_pane.visible && self.diff_pane.loading)
     }
 
-    pub const fn turn_started_at(&self) -> Option<Instant> {
-        self.activity.turn_started_at()
+    pub fn turn_started_at(&self) -> Option<Instant> {
+        self.active_session().activity.turn_started_at()
     }
 
     #[must_use]
-    pub const fn last_activity_at(&self) -> Instant {
-        self.activity.last_activity_at()
+    pub fn last_activity_at(&self) -> Instant {
+        self.active_session().activity.last_activity_at()
     }
 
-    pub const fn record_activity(&mut self, now: Instant) {
-        self.activity.record_activity(now);
+    pub fn record_activity(&mut self, now: Instant) {
+        self.active_session_mut().activity.record_activity(now);
     }
 
     pub(crate) fn idle_compaction_deadline(
@@ -1356,76 +1467,89 @@ impl App {
                 .fullscreen
                 .as_ref()
                 .is_some_and(FullscreenMode::is_rewind_active)
-            || ox_core::compaction::find_cut_point(&self.transcript.messages, keep_recent_tokens)
-                .is_none()
+            || ox_core::compaction::find_cut_point(
+                &self.active_session().transcript.messages,
+                keep_recent_tokens,
+            )
+            .is_none()
         {
             return None;
         }
-        self.activity.idle_compaction_deadline(timeout)
+        self.active_session()
+            .activity
+            .idle_compaction_deadline(timeout)
     }
 
-    pub(crate) const fn mark_idle_compacted(&mut self) {
-        self.activity.mark_idle_compacted();
+    pub(crate) fn mark_idle_compacted(&mut self) {
+        self.active_session_mut().activity.mark_idle_compacted();
     }
 
     pub(crate) fn is_return_recap_due(&self, now: Instant) -> bool {
         let Some(threshold) = self.tui_config.recap.effective_idle_duration() else {
             return false;
         };
-        !self.is_busy()
-            && !self.transcript.messages.is_empty()
-            && self.activity.is_return_recap_due(now, threshold)
+        let session = self.active_session();
+        !session.activity.is_busy()
+            && !session.transcript.messages.is_empty()
+            && session.activity.is_return_recap_due(now, threshold)
     }
 
-    pub(crate) const fn mark_recapped_this_window(&mut self) {
-        self.activity.mark_recapped();
+    pub(crate) fn mark_recapped_this_window(&mut self) {
+        self.active_session_mut().activity.mark_recapped();
     }
 
     pub fn push_recap_card(&mut self, content: impl Into<String>) {
-        self.transcript.push_recap_card(content);
+        self.active_session_mut()
+            .transcript
+            .push_recap_card(content);
     }
 
     #[must_use]
     pub fn elapsed_turn_secs(&self) -> Option<u64> {
-        self.activity.elapsed_turn_secs()
+        let now = self.task_clock_now();
+        self.active_session().activity.elapsed_turn_secs(now)
     }
 
     #[doc(hidden)]
-    pub const fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {
-        self.activity.set_elapsed_turn_secs_override(secs);
+    pub fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {
+        self.active_session_mut()
+            .activity
+            .set_elapsed_turn_secs_override(secs);
     }
 
     #[must_use]
     pub fn task_clock_now(&self) -> Instant {
-        self.activity.task_clock_now()
+        self.env.task_clock_now()
     }
 
     #[doc(hidden)]
     pub const fn set_task_clock_override(&mut self, now: Option<Instant>) {
-        self.activity.set_task_clock_override(now);
+        self.env.set_task_clock_override(now);
     }
 
     #[must_use]
     pub(crate) fn wall_clock_now_ms(&self) -> i64 {
-        self.activity.wall_clock_now_ms()
+        self.env.wall_clock_now_ms()
     }
 
     #[doc(hidden)]
     pub const fn set_wall_clock_ms_override(&mut self, now_ms: Option<i64>) {
-        self.activity.set_wall_clock_ms_override(now_ms);
+        self.env.set_wall_clock_ms_override(now_ms);
     }
 
-    pub const fn spinner_tick(&self) -> usize {
-        self.activity.spinner_tick()
+    pub fn spinner_tick(&self) -> usize {
+        self.active_session().activity.spinner_tick()
     }
 
-    pub const fn tick_spinner(&mut self) {
-        self.activity.tick_spinner();
+    pub fn tick_spinner(&mut self) {
+        self.active_session_mut().activity.tick_spinner();
     }
 
     #[cfg(test)]
-    pub(crate) const fn set_turn_started_at(&mut self, started_at: Option<Instant>) {
-        self.activity.set_turn_started_at(started_at);
+    pub(crate) fn set_turn_started_at(&mut self, started_at: Option<Instant>) {
+        self.active_session_mut()
+            .activity
+            .set_turn_started_at(started_at);
     }
 
     pub const fn fullscreen(&self) -> Option<&FullscreenMode> {

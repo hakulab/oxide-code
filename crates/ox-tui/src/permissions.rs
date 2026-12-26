@@ -12,8 +12,11 @@ use ox_core::permissions::{
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::app::SessionTarget;
+
 #[derive(Debug)]
 pub struct PendingPermissionRequest {
+    pub target: SessionTarget,
     pub tool_name: String,
     pub arguments: Value,
     pub reason: Option<String>,
@@ -33,12 +36,19 @@ impl PendingPermissionRequest {
         let cache_target =
             classify_permission_target(&PermissionRequest::new(&tool_name, &arguments));
         Self {
+            target: SessionTarget::Root,
             tool_name,
             arguments,
             reason,
             cache_target,
             reply_tx,
         }
+    }
+
+    #[must_use]
+    pub fn with_target(mut self, target: SessionTarget) -> Self {
+        self.target = target;
+        self
     }
 
     pub(crate) fn as_permission_request(&self) -> PermissionRequest<'_> {
@@ -88,6 +98,7 @@ impl PermissionHandler for TuiPermissionHandler {
         let cache_target = classify_permission_target(request);
         let (reply_tx, reply_rx) = oneshot::channel();
         let pending = PendingPermissionRequest {
+            target: SessionTarget::Root,
             tool_name: request.tool_name.to_owned(),
             arguments: request.arguments.clone(),
             reason: request.reason.map(str::to_owned),

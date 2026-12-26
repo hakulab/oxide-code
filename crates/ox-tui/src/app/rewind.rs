@@ -111,8 +111,12 @@ impl App {
             );
             return;
         }
-        let has_summary = self.transcript.has_leading_compaction_summary;
+        let has_summary = self
+            .active_session()
+            .transcript
+            .has_leading_compaction_summary;
         let turn_count = self
+            .active_session()
             .transcript
             .messages
             .iter()
@@ -126,7 +130,7 @@ impl App {
 
         let (mut per_turn_file_counts, mut cumulative_file_counts) = match (
             self.session_store().cloned(),
-            self.session.session_id.as_deref(),
+            self.active_session().meta.session_id.as_deref(),
         ) {
             (Some(store), Some(session_id)) => {
                 match with_session_store(&store, |s| s.active_turn_file_change_counts(session_id)) {
@@ -154,11 +158,12 @@ impl App {
         self.mark_hint_feature_used(HINT_ID_TOOL_ERROR);
         self.clear_overlay();
         self.last_click = None;
-        self.composer.clear_trigger();
+        self.active_session_mut().composer.clear_trigger();
+        let expand = self.active_session().transcript.expand.clone();
         self.set_fullscreen(FullscreenMode::Rewind(RewindState::new(
             turn_count,
             prefill,
-            self.transcript.expand.clone(),
+            expand,
             per_turn_file_counts,
             cumulative_file_counts,
         )));
@@ -174,7 +179,7 @@ impl App {
             .iter()
             .map(|(_, label)| (*label).to_owned())
             .collect();
-        let cwd = self.session.cwd.as_deref().map(Path::new);
+        let cwd = self.active_session().meta.cwd.as_deref().map(Path::new);
         let details = format_rewind_plan_details(&plan, cwd);
         let file_count = plan.entries.len();
         let file_word = crate::pluralize(file_count, "file", "files");
@@ -229,7 +234,7 @@ impl App {
             skip_label,
             "Force-restore conflicting files (overwrite or delete)".to_owned(),
         ];
-        let cwd = self.session.cwd.as_deref().map(Path::new);
+        let cwd = self.active_session().meta.cwd.as_deref().map(Path::new);
         let details = format_rewind_conflict_details(plan, cwd);
         let file_word = crate::pluralize(conflict_count, "file", "files");
         let title = format!("External edits detected ({conflict_count} {file_word})");
@@ -308,9 +313,13 @@ impl App {
             return None;
         };
         self.last_click = None;
-        let has_summary = self.transcript.has_leading_compaction_summary;
+        let has_summary = self
+            .active_session()
+            .transcript
+            .has_leading_compaction_summary;
         let prefill = if state.prefill {
-            self.transcript
+            self.active_session()
+                .transcript
                 .messages
                 .iter()
                 .enumerate()

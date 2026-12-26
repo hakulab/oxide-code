@@ -18,7 +18,7 @@ use ox_core::compaction::render_compaction_summary;
 use ox_core::config::AttachmentsConfig;
 use ox_core::context::AgentContextMetadata;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::permissions::{SessionMode, SessionPermissionCache};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::session::{SessionRecord, SessionStore};
 use ox_core::skills::SkillRegistry;
@@ -342,6 +342,59 @@ pub(super) enum ModeSelection {
 }
 
 #[derive(Debug)]
+pub(super) struct AppEnvironment {
+    pub(super) workspace_trusted: Option<bool>,
+    pub(super) sandbox_enabled: bool,
+    pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
+    pub(super) hint_store: Option<HintStore>,
+    pub(super) history_store: Option<HistoryStore>,
+    pub(super) plugins: Vec<Arc<PluginClient>>,
+    pub(super) skills: Option<Arc<SkillRegistry>>,
+    pub(super) recent_sessions: Vec<SessionRecord>,
+    pub(super) app_version: Cow<'static, str>,
+    pub(super) plugin_count_override: Option<usize>,
+    task_clock_override: Option<Instant>,
+    wall_clock_ms_override: Option<i64>,
+}
+
+impl Default for AppEnvironment {
+    fn default() -> Self {
+        Self {
+            workspace_trusted: None,
+            sandbox_enabled: false,
+            session_store: None,
+            hint_store: None,
+            history_store: None,
+            plugins: Vec::new(),
+            skills: None,
+            recent_sessions: Vec::new(),
+            app_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
+            plugin_count_override: None,
+            task_clock_override: None,
+            wall_clock_ms_override: None,
+        }
+    }
+}
+
+impl AppEnvironment {
+    pub(super) fn task_clock_now(&self) -> Instant {
+        self.task_clock_override.unwrap_or_else(Instant::now)
+    }
+
+    pub(super) const fn set_task_clock_override(&mut self, now: Option<Instant>) {
+        self.task_clock_override = now;
+    }
+
+    pub(super) fn wall_clock_now_ms(&self) -> i64 {
+        self.wall_clock_ms_override.unwrap_or_else(now_millis)
+    }
+
+    pub(super) const fn set_wall_clock_ms_override(&mut self, now_ms: Option<i64>) {
+        self.wall_clock_ms_override = now_ms;
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct SessionMeta {
     pub(super) model: String,
     pub(super) active_model_key: Option<String>,
@@ -350,19 +403,9 @@ pub(super) struct SessionMeta {
     pub(super) reasoning_effort: Option<ReasoningEffort>,
     pub(super) session_id: Option<String>,
     pub(super) cwd: Option<String>,
-    pub(super) workspace_trusted: Option<bool>,
-    pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
-    pub(super) hint_store: Option<HintStore>,
-    pub(super) history_store: Option<HistoryStore>,
-    pub(super) plugins: Vec<Arc<PluginClient>>,
-    pub(super) skills: Option<Arc<SkillRegistry>>,
     pub(super) session_mode: SessionMode,
     pub(super) has_permission_classifier: bool,
     pub(super) mode_selection: ModeSelection,
-    pub(super) sandbox_enabled: bool,
-    pub(super) recent_sessions: Vec<SessionRecord>,
-    pub(super) app_version: Cow<'static, str>,
-    pub(super) plugin_count_override: Option<usize>,
 }
 
 impl SessionMeta {
@@ -375,19 +418,9 @@ impl SessionMeta {
             reasoning_effort: None,
             session_id: None,
             cwd: None,
-            workspace_trusted: None,
-            session_store: None,
-            hint_store: None,
-            history_store: None,
-            plugins: Vec::new(),
-            skills: None,
             session_mode: SessionMode::default(),
             has_permission_classifier: false,
             mode_selection: ModeSelection::Default,
-            sandbox_enabled: false,
-            recent_sessions: Vec::new(),
-            app_version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
-            plugin_count_override: None,
         }
     }
 }
@@ -1414,8 +1447,6 @@ pub(super) struct ActivityState {
     status: AppStatus,
     turn_started_at: Option<Instant>,
     elapsed_turn_secs_override: Option<u64>,
-    task_clock_override: Option<Instant>,
-    wall_clock_ms_override: Option<i64>,
     spinner_tick: usize,
     active_steering: Option<SteeringSender>,
     last_activity_at: Instant,
@@ -1430,8 +1461,6 @@ impl Default for ActivityState {
             status: AppStatus::Idle,
             turn_started_at: None,
             elapsed_turn_secs_override: None,
-            task_clock_override: None,
-            wall_clock_ms_override: None,
             spinner_tick: 0,
             active_steering: None,
             last_activity_at: Instant::now(),
@@ -1443,17 +1472,17 @@ impl Default for ActivityState {
 }
 
 impl ActivityState {
-    pub(super) fn start_turn(&mut self) {
+    pub(super) fn start_turn(&mut self, now: Instant) {
         self.status = AppStatus::Thinking;
-        self.turn_started_at = Some(self.task_clock_now());
+        self.turn_started_at = Some(now);
         self.spinner_tick = 0;
         self.active_steering = None;
     }
 
-    pub(super) fn set_busy(&mut self, status: AppStatus) {
+    pub(super) fn set_busy(&mut self, status: AppStatus, now: Instant) {
         debug_assert!(!matches!(status, AppStatus::Idle));
         if self.turn_started_at.is_none() {
-            self.turn_started_at = Some(self.task_clock_now());
+            self.turn_started_at = Some(now);
             self.spinner_tick = 0;
         }
         self.status = status;
@@ -1551,33 +1580,16 @@ impl ActivityState {
         self.recapped_this_window = true;
     }
 
-    pub(super) fn elapsed_turn_secs(&self) -> Option<u64> {
+    pub(super) fn elapsed_turn_secs(&self, now: Instant) -> Option<u64> {
         if let Some(secs) = self.elapsed_turn_secs_override {
             return Some(secs);
         }
-        let now = self.task_clock_now();
         self.turn_started_at
             .map(|started| now.saturating_duration_since(started).as_secs())
     }
 
     pub(super) const fn set_elapsed_turn_secs_override(&mut self, secs: Option<u64>) {
         self.elapsed_turn_secs_override = secs;
-    }
-
-    pub(super) fn task_clock_now(&self) -> Instant {
-        self.task_clock_override.unwrap_or_else(Instant::now)
-    }
-
-    pub(super) const fn set_task_clock_override(&mut self, now: Option<Instant>) {
-        self.task_clock_override = now;
-    }
-
-    pub(super) fn wall_clock_now_ms(&self) -> i64 {
-        self.wall_clock_ms_override.unwrap_or_else(now_millis)
-    }
-
-    pub(super) const fn set_wall_clock_ms_override(&mut self, now_ms: Option<i64>) {
-        self.wall_clock_ms_override = now_ms;
     }
 
     pub(super) const fn spinner_tick(&self) -> usize {
@@ -1640,7 +1652,6 @@ pub(super) struct PluginRuntimeState {
 #[derive(Debug)]
 pub(super) struct PermissionQueue {
     pub(super) rx: Option<PermissionRequestReceiver>,
-    pub(super) cache: Arc<SessionPermissionCache>,
     pub(super) active: Option<(u64, PendingPermissionRequest)>,
     pub(super) queued: VecDeque<PendingPermissionRequest>,
     pub(super) next_id: u64,
@@ -1650,7 +1661,6 @@ impl Default for PermissionQueue {
     fn default() -> Self {
         Self {
             rx: None,
-            cache: Arc::new(SessionPermissionCache::new()),
             active: None,
             queued: VecDeque::new(),
             next_id: 1,

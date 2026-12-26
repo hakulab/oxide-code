@@ -96,8 +96,8 @@ impl App {
     }
 
     #[must_use]
-    pub const fn pending_submit(&self) -> Option<&PendingSubmit> {
-        self.pending_submit.as_ref()
+    pub fn pending_submit(&self) -> Option<&PendingSubmit> {
+        self.active_session().pending_submit.as_ref()
     }
 
     pub(crate) fn begin_plugin_load(&mut self, kind: PluginLoadKind) {
@@ -111,7 +111,7 @@ impl App {
         self.sync_plugin_loading_notice();
         self.sync_plugin_inspector();
         (!self.is_busy())
-            .then(|| self.pending_submit.take())
+            .then(|| self.active_session_mut().pending_submit.take())
             .flatten()
     }
 
@@ -121,7 +121,7 @@ impl App {
         loaded_skills: Vec<String>,
         display_content: Option<Vec<ContentBlock>>,
     ) {
-        if let Some(existing) = self.pending_submit.as_mut() {
+        if let Some(existing) = self.active_session_mut().pending_submit.as_mut() {
             if existing.display_content.is_some() || display_content.is_some() {
                 let mut existing_display = existing
                     .display_content
@@ -138,7 +138,7 @@ impl App {
                 }
             }
         } else {
-            self.pending_submit = Some(PendingSubmit {
+            self.active_session_mut().pending_submit = Some(PendingSubmit {
                 content,
                 loaded_skills,
                 display_content,
@@ -148,14 +148,11 @@ impl App {
     }
 
     pub(crate) fn cancel_pending_submit(&mut self) -> bool {
-        let Some(queued) = self.pending_submit.take() else {
+        let Some(queued) = self.active_session_mut().pending_submit.take() else {
             return false;
         };
-        if self.composer.is_empty() {
-            self.composer.load_blocks(
-                queued.display_content.unwrap_or(queued.content),
-                &self.tui_config.glyphs,
-            );
+        if self.active_session().composer.is_empty() {
+            self.load_composer_blocks(queued.display_content.unwrap_or(queued.content));
         }
         self.sync_plugin_loading_notice();
         true
@@ -171,7 +168,7 @@ impl App {
             PluginLoadKind::Reload => "Reloading plugins",
         };
         let prefix = self.command_prefix();
-        let notice = if self.pending_submit.is_some() {
+        let notice = if self.active_session().pending_submit.is_some() {
             Notice::new(
                 PLUGINS_LOADING_NOTICE_KEY,
                 NoticeSeverity::Info,
@@ -194,7 +191,7 @@ impl App {
     }
 
     pub fn plugins(&self) -> &[Arc<PluginClient>] {
-        &self.session.plugins
+        &self.env.plugins
     }
 
     pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) {
@@ -208,7 +205,7 @@ impl App {
             .map(|client| (client.manifest().name.clone(), None))
             .collect();
         self.reregister_plugin_commands_and_hints(&plugins);
-        self.session.plugins = plugins;
+        self.env.plugins = plugins;
         self.sync_unavailable_plugins_notice();
         self.sync_plugin_service_notices();
         self.sync_plugin_inspector();
@@ -311,19 +308,19 @@ impl App {
 
         if let Some(new_client) = client {
             let new_name = new_client.manifest().name.clone();
-            if let Some(slot) = self.session.plugins.iter_mut().find(|existing| {
+            if let Some(slot) = self.env.plugins.iter_mut().find(|existing| {
                 let existing_name = existing.manifest().name.clone();
                 existing_name == target || existing_name == new_name
             }) {
                 *slot = new_client;
             } else {
-                self.session.plugins.push(new_client);
+                self.env.plugins.push(new_client);
             }
             _ = self.plugins.reloading.remove(&new_name);
             _ = self.plugins.unavailable.remove(target);
             _ = self.plugins.unavailable.remove(&new_name);
         } else if error.is_some() && !retain_existing_on_error {
-            self.session
+            self.env
                 .plugins
                 .retain(|existing| existing.manifest().name != target);
         }
@@ -332,7 +329,7 @@ impl App {
             self.mark_plugin_unavailable_with_reason(target.to_owned(), err);
         }
 
-        let plugins = self.session.plugins.clone();
+        let plugins = self.env.plugins.clone();
         self.reregister_plugin_commands_and_hints(&plugins);
         self.sync_unavailable_plugins_notice();
         self.sync_plugin_service_notices();
@@ -345,7 +342,7 @@ impl App {
         self.plugins
             .restarting_services
             .retain(|(p, s)| !(p == plugin && s == service));
-        let plugins = self.session.plugins.clone();
+        let plugins = self.env.plugins.clone();
         self.reregister_plugin_commands_and_hints(&plugins);
         self.sync_plugin_service_notices();
         self.sync_plugin_inspector();
@@ -485,7 +482,9 @@ impl App {
                     .is_none();
                 if was_new {
                     let prefix = self.command_prefix();
-                    self.transcript.push_system_message(format!(
+                    self.active_session_mut()
+                        .transcript
+                        .push_system_message(format!(
                         "Plugin `{plugin}` is unavailable ({summary}). Run `{prefix}plugin reload` to restart it, check `ox.log`, run `{prefix}doctor`, or use `{prefix}feedback` to report a bug."
                     ));
                 }
@@ -519,7 +518,7 @@ impl App {
         self.remove_notice_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
         let prefix = self.command_prefix();
         let mut pending = Vec::new();
-        for client in &self.session.plugins {
+        for client in &self.env.plugins {
             if self.is_client_unavailable(client) {
                 continue;
             }
@@ -566,7 +565,7 @@ impl App {
 
     #[must_use]
     pub fn plugin_by_name(&self, name: &str) -> Option<Arc<PluginClient>> {
-        self.session
+        self.env
             .plugins
             .iter()
             .find(|client| client.manifest().name == name)
@@ -575,21 +574,22 @@ impl App {
 
     #[must_use]
     pub fn session_context_snapshot(&self) -> SessionContextSnapshot {
+        let session = self.active_session();
         let mut snapshot = SessionContextSnapshot {
-            model: self.session.model.clone(),
-            model_display_name: self.session.model_display_name.clone(),
-            provider: self.session.provider.clone(),
-            session_id: self.session.session_id.clone(),
-            context_window: self.usage.context_window,
-            latest_context_tokens: self.usage.latest_context_tokens,
-            session_input_tokens: self.usage.usage.input_tokens,
-            session_cache_read_tokens: self.usage.usage.cache_read_tokens,
-            session_cache_write_tokens: self.usage.usage.cache_write_tokens,
-            ..self.usage.context_metadata.into()
+            model: session.meta.model.clone(),
+            model_display_name: session.meta.model_display_name.clone(),
+            provider: session.meta.provider.clone(),
+            session_id: session.meta.session_id.clone(),
+            context_window: session.usage.context_window,
+            latest_context_tokens: session.usage.latest_context_tokens,
+            session_input_tokens: session.usage.usage.input_tokens,
+            session_cache_read_tokens: session.usage.usage.cache_read_tokens,
+            session_cache_write_tokens: session.usage.usage.cache_write_tokens,
+            ..session.usage.context_metadata.into()
         };
         accumulate_messages_into_snapshot(
-            &self.transcript.messages,
-            self.transcript.has_leading_compaction_summary,
+            &session.transcript.messages,
+            session.transcript.has_leading_compaction_summary,
             &mut snapshot,
         );
         snapshot
@@ -606,11 +606,12 @@ impl App {
             ))
             .ok()
         });
+        let session = self.active_session();
         PluginCommandContext {
-            session_id: self.session.session_id.clone(),
-            cwd: self.session.cwd.as_deref().map(PathBuf::from),
-            model: Some(self.session.model.clone()),
-            provider: self.session.provider.clone(),
+            session_id: session.meta.session_id.clone(),
+            cwd: session.meta.cwd.as_deref().map(PathBuf::from),
+            model: Some(session.meta.model.clone()),
+            provider: session.meta.provider.clone(),
             session_context: Some(self.session_context_snapshot()),
             render,
         }

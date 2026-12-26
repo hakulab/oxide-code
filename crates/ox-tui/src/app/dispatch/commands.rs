@@ -33,11 +33,12 @@ impl App {
 
     pub(super) fn command_context(&self) -> CommandContext<'_> {
         let now_secs = u64::try_from(self.wall_clock_now_ms() / 1_000).unwrap_or(0);
+        let session = self.active_session();
         CommandContext {
-            entries: &self.transcript.entries,
+            entries: &session.transcript.entries,
             model: self.model_display_name(),
-            session_id: self.session.session_id.as_deref(),
-            cwd: self.session.cwd.as_deref().map(Path::new),
+            session_id: session.meta.session_id.as_deref(),
+            cwd: session.meta.cwd.as_deref().map(Path::new),
             now_secs,
             command_prefix: self.command_prefix(),
         }
@@ -169,7 +170,11 @@ impl App {
         }
         let (Some(store), Some(session_id)) = (
             self.session_store().cloned(),
-            self.session.session_id.as_deref().map(str::to_owned),
+            self.active_session()
+                .meta
+                .session_id
+                .as_deref()
+                .map(str::to_owned),
         ) else {
             self.push_notice(
                 SESSION_ARCHIVE_NOTICE_KEY,
@@ -237,18 +242,17 @@ impl App {
                 }
             }
             HistoryCmd::ClearProject => {
-                self.composer.history.clear();
                 let cwd = self.normalized_cwd();
-                if let (Some(store), Some(cwd)) =
-                    (self.session.history_store.as_mut(), cwd.as_deref())
+                self.sessions.active_mut().composer.history.clear();
+                if let (Some(store), Some(cwd)) = (self.env.history_store.as_mut(), cwd.as_deref())
                 {
                     store.clear_project(cwd);
                 }
                 self.push_system_message("Cleared prompt history for this project.");
             }
             HistoryCmd::ClearAll => {
-                self.composer.history.clear();
-                if let Some(store) = self.session.history_store.as_mut() {
+                self.sessions.active_mut().composer.history.clear();
+                if let Some(store) = self.env.history_store.as_mut() {
                     store.clear_all();
                 }
                 self.push_system_message("Cleared prompt history for all projects.");
@@ -288,10 +292,11 @@ impl App {
 
     pub(crate) fn clear_transcript(&mut self) {
         self.clear_pending_compact();
-        self.transcript.clear();
+        let session = self.active_session_mut();
+        session.transcript.clear();
+        session.usage.reset_context();
+        session.usage.session_cost_micros = None;
         self.clear_copied_code_block_for(CodeBlockSurface::Transcript);
-        self.usage.reset_context();
-        self.usage.session_cost_micros = None;
     }
 
     fn apply_resume_command(&mut self, session_id: Option<String>) -> Option<AppAction> {
@@ -385,7 +390,7 @@ impl App {
     }
 
     fn apply_recap_command(&mut self) -> Option<AppAction> {
-        if self.transcript.messages.is_empty() {
+        if self.active_session().transcript.messages.is_empty() {
             self.push_system_message("Nothing to recap yet.");
             None
         } else {
@@ -418,8 +423,9 @@ impl App {
             return;
         }
 
-        let active_key = self.session.active_model_key.as_deref();
-        let active_wire_model = self.session.model.as_str();
+        let meta = &self.active_session().meta;
+        let active_key = meta.active_model_key.as_deref();
+        let active_wire_model = meta.model.as_str();
         let mut items = Vec::with_capacity(models.len());
         let mut model_keys = Vec::with_capacity(models.len());
         let mut selected = 0;
@@ -464,7 +470,7 @@ impl App {
             return;
         };
 
-        let current = self.session.reasoning_effort;
+        let current = self.active_session().meta.reasoning_effort;
         let selected = current
             .and_then(|effort| levels.iter().position(|&item| item == effort))
             .unwrap_or(0);
@@ -487,7 +493,7 @@ impl App {
 
     pub(super) fn cycle_reasoning_effort(&mut self) -> Option<AppAction> {
         let levels = self.supported_efforts_or_warn()?;
-        let next = match self.session.reasoning_effort {
+        let next = match self.active_session().meta.reasoning_effort {
             Some(current) => match levels.iter().position(|&level| level == current) {
                 Some(idx) => levels[(idx + 1) % levels.len()],
                 None => levels[0],
@@ -498,12 +504,12 @@ impl App {
     }
 
     fn supported_efforts_or_warn(&mut self) -> Option<Vec<ReasoningEffort>> {
+        let meta = &self.active_session().meta;
         let entry = match &self.model_resolver {
-            Some(slot) => slot.0.catalog_model_for(
-                self.session.active_model_key.as_deref(),
-                &self.session.model,
-            ),
-            None => self.model_catalog().get(&self.session.model),
+            Some(slot) => slot
+                .0
+                .catalog_model_for(meta.active_model_key.as_deref(), &meta.model),
+            None => self.model_catalog().get(&meta.model),
         };
         let levels = match entry {
             Some(model) => model.effective_supported_efforts(),
@@ -527,7 +533,7 @@ impl App {
     }
 
     pub(super) fn request_session_mode(&mut self, mode: SessionMode) -> Option<AppAction> {
-        if mode == SessionMode::Auto && !self.session.has_permission_classifier {
+        if mode == SessionMode::Auto && !self.active_session().meta.has_permission_classifier {
             self.notify_auto_mode_requires_classifier();
             return None;
         }

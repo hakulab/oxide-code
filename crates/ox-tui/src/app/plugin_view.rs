@@ -142,8 +142,9 @@ impl App {
         viewport: (u16, u16),
     ) {
         if view.tabs.is_empty()
-            || self.permissions.active.is_some()
-            || !self.permissions.queued.is_empty()
+            || self
+                .pending_permission_for(self.sessions.focused())
+                .is_some()
         {
             return;
         }
@@ -163,7 +164,7 @@ impl App {
         }
         self.clear_overlay();
         self.last_click = None;
-        self.composer.clear_trigger();
+        self.active_session_mut().composer.clear_trigger();
         self.set_fullscreen(FullscreenMode::PluginView(PluginViewState::new(
             plugin_name,
             command_name,

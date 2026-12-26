@@ -20,77 +20,93 @@ impl App {
     pub(super) fn execute_input_command_at(&mut self, command: CommandId, now: Instant) {
         match command {
             CommandId::Backspace => {
-                self.composer.backspace_at_cursor();
-                self.composer.reset_history_browsing();
-                self.activity.record_typing(now);
+                let session = self.active_session_mut();
+                session.composer.backspace_at_cursor();
+                session.composer.reset_history_browsing();
+                session.activity.record_typing(now);
             }
             CommandId::Delete => {
-                self.composer.delete_at_cursor();
-                self.composer.reset_history_browsing();
-                self.activity.record_typing(now);
+                let session = self.active_session_mut();
+                session.composer.delete_at_cursor();
+                session.composer.reset_history_browsing();
+                session.activity.record_typing(now);
             }
             CommandId::MoveCursorLeft => {
-                self.composer.move_left();
+                self.active_session_mut().composer.move_left();
                 self.clamp_cursor_to_shell_body();
             }
-            CommandId::MoveCursorRight => self.composer.move_right(),
+            CommandId::MoveCursorRight => self.active_session_mut().composer.move_right(),
             CommandId::MoveWordLeft => {
-                self.composer.move_word_left();
+                self.active_session_mut().composer.move_word_left();
                 self.clamp_cursor_to_shell_body();
             }
-            CommandId::MoveWordRight => self.composer.move_word_right(),
+            CommandId::MoveWordRight => self.active_session_mut().composer.move_word_right(),
             CommandId::KillWordLeft => {
-                self.composer.kill_word_left();
-                self.composer.reset_history_browsing();
-                self.activity.record_typing(now);
+                let session = self.active_session_mut();
+                session.composer.kill_word_left();
+                session.composer.reset_history_browsing();
+                session.activity.record_typing(now);
             }
             CommandId::KillWordRight => {
-                self.composer.kill_word_right();
-                self.composer.reset_history_browsing();
-                self.activity.record_typing(now);
+                let session = self.active_session_mut();
+                session.composer.kill_word_right();
+                session.composer.reset_history_browsing();
+                session.activity.record_typing(now);
             }
             CommandId::ClearInput => {
                 self.mark_hint_feature_used(HINT_ID_CLEAR_INPUT);
-                if !self.composer.is_empty() {
-                    self.composer.clear_all();
-                    self.activity.record_typing(now);
+                let session = self.active_session_mut();
+                if !session.composer.is_empty() {
+                    session.composer.clear_all();
+                    session.activity.record_typing(now);
                 }
             }
             CommandId::KillToLineStart | CommandId::KillToLineEnd => {
-                let was_multiline = self.composer.input.as_str().contains('\n');
-                let before_len = self.composer.input.as_str().len();
-                if apply_text_input_command(&mut self.composer.input, command) {
-                    self.composer.reset_history_browsing();
-                    self.activity.record_typing(now);
-                }
-                if was_multiline
-                    && self.composer.input.as_str().len() < before_len
-                    && !self.composer.is_empty()
-                {
+                let should_trigger_hint = {
+                    let session = self.active_session_mut();
+                    let was_multiline = session.composer.input.as_str().contains('\n');
+                    let before_len = session.composer.input.as_str().len();
+                    if apply_text_input_command(&mut session.composer.input, command) {
+                        session.composer.reset_history_browsing();
+                        session.activity.record_typing(now);
+                    }
+                    was_multiline
+                        && session.composer.input.as_str().len() < before_len
+                        && !session.composer.is_empty()
+                };
+                if should_trigger_hint {
                     self.trigger_partial_line_kill_hint();
                 }
             }
             CommandId::HistoryPrev => {
-                if self.composer.is_empty() && self.recall_pending_steering() {
+                if self.active_session().composer.is_empty() && self.recall_pending_steering() {
                     return;
                 }
-                if self.composer.move_up() {
+                if self.active_session_mut().composer.move_up() {
                     self.clamp_cursor_to_shell_body();
                 } else {
-                    self.composer.history_prev();
+                    self.active_session_mut().composer.history_prev();
                 }
             }
             CommandId::HistoryNext => {
-                if !self.composer.move_down() && !self.composer.history_next() {
+                let composer = &mut self.active_session_mut().composer;
+                if !composer.move_down() && !composer.history_next() {
                     _ = self.focus_task_strip();
                 }
             }
             CommandId::ReverseSearch => self.open_reverse_search(),
             other => {
-                if apply_text_input_command(&mut self.composer.input, other) {
-                    self.composer.reset_history_browsing();
-                    self.activity.record_typing(now);
-                } else if matches!(other, CommandId::MoveCursorHome | CommandId::MoveLineStart) {
+                let mutated = {
+                    let session = self.active_session_mut();
+                    let mutated = apply_text_input_command(&mut session.composer.input, other);
+                    if mutated {
+                        session.composer.reset_history_browsing();
+                        session.activity.record_typing(now);
+                    }
+                    mutated
+                };
+                if !mutated && matches!(other, CommandId::MoveCursorHome | CommandId::MoveLineStart)
+                {
                     self.clamp_cursor_to_shell_body();
                 }
             }
@@ -98,22 +114,25 @@ impl App {
     }
 
     fn clamp_cursor_to_shell_body(&mut self) {
-        if let Some(prefix) =
-            parse_shell_prefix(self.composer.input.as_str(), self.tui_config.input.triggers)
-            && self.composer.input.cursor() < prefix.body_offset
+        let triggers = self.tui_config.input.triggers;
+        let composer = &mut self.active_session_mut().composer;
+        if let Some(prefix) = parse_shell_prefix(composer.input.as_str(), triggers)
+            && composer.input.cursor() < prefix.body_offset
         {
-            self.composer.input.set_cursor(prefix.body_offset);
+            composer.input.set_cursor(prefix.body_offset);
         }
     }
 
     fn recall_pending_steering(&mut self) -> bool {
-        let Some(sender) = self.activity.active_steering() else {
+        let session = self.sessions.active_mut();
+        let Some(sender) = session.activity.active_steering() else {
             return false;
         };
         let Some((msg, _mode)) = sender.pop_last_user() else {
             return false;
         };
-        self.composer
+        session
+            .composer
             .load_blocks(msg.into_display_content(), &self.tui_config.glyphs);
         true
     }
@@ -182,7 +201,8 @@ impl App {
     }
 
     fn project_history_newest_first(&self) -> Vec<String> {
-        self.composer
+        self.active_session()
+            .composer
             .history
             .entries()
             .iter()
@@ -196,7 +216,7 @@ impl App {
         if !cfg.enabled || cfg.max_entries == 0 {
             return None;
         }
-        let store = self.session.history_store.as_ref()?;
+        let store = self.env.history_store.as_ref()?;
         let mut entries = store.load_all(cfg.max_entries);
         entries.reverse();
         Some(entries)
@@ -214,11 +234,13 @@ impl App {
         if trimmed.is_empty() || trimmed.len() > cfg.max_entry_bytes {
             return;
         }
-        self.composer
+        let cwd = self.normalized_cwd();
+        self.sessions
+            .active_mut()
+            .composer
             .history
             .push(trimmed.to_owned(), cfg.max_entries);
-        let cwd = self.normalized_cwd();
-        if let (Some(store), Some(cwd)) = (self.session.history_store.as_mut(), cwd.as_deref()) {
+        if let (Some(store), Some(cwd)) = (self.env.history_store.as_mut(), cwd.as_deref()) {
             store.append(cwd, trimmed, &cfg);
         }
     }
