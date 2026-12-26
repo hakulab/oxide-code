@@ -1440,6 +1440,9 @@ async fn session_cancel_cancels_spawned_commands_and_prevents_prompt_enqueue() {
                 user_message: Message::user("must-not-run"),
             },
             cancel: raced_cancel,
+            steer_if_busy: false,
+            wake_if_idle: true,
+            delivery_tx: None,
         })
         .expect("send raced EnqueuePrompt");
     let raced_resp = recv_json(&mut out_rx, "raced EnqueuePrompt must reply cancelled").await;

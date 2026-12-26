@@ -22,6 +22,7 @@ use ox_core::session::{
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, ParsedFrame, Response as RpcResponse, RpcError,
 };
+use ox_protocol::plugin::EnqueueDelivery;
 use ox_protocol::session::{
     SESSION_BTW_METHOD, SESSION_COMPACT_METHOD, SESSION_CONTEXT_METADATA_METHOD,
     SESSION_DETACH_TASK_METHOD, SESSION_FORK_METHOD, SESSION_REWIND_METHOD, SessionBtwParams,
@@ -32,7 +33,7 @@ use ox_sys::sync::lock_unpoisoned;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::capability_router::{CapabilityRouter, DynamicToolsMask};
@@ -369,6 +370,63 @@ impl SessionHost {
         for hosted in guard.sessions.values() {
             _ = hosted.handle.cmd_tx.send(SessionCommand::RefreshCommands);
         }
+    }
+
+    /// Enqueues a prompt onto a live hosted session from a plugin callback.
+    ///
+    /// Starts a new turn (broadcasting `session/update` notifications to attached clients) when
+    /// the session is idle and `wake_if_idle` is `true`, queues mid-turn steering when a turn is
+    /// already active, or returns [`EnqueueDelivery::SessionNotFound`] when `session_id` is
+    /// unknown or unavailable.
+    pub async fn enqueue_prompt(
+        &self,
+        session_id: &str,
+        prompt: String,
+        source: Option<String>,
+        wake_if_idle: bool,
+    ) -> Result<EnqueueDelivery> {
+        let cmd_tx = {
+            let guard = lock_unpoisoned(&self.state);
+            guard
+                .sessions
+                .get(session_id)
+                .map(|hosted| hosted.handle.cmd_tx.clone())
+        };
+        let Some(cmd_tx) = cmd_tx else {
+            return Ok(EnqueueDelivery::SessionNotFound);
+        };
+
+        tracing::debug!(
+            session_id,
+            source = source.as_deref().unwrap_or("plugin"),
+            wake_if_idle,
+            "enqueuing plugin prompt"
+        );
+
+        let (delivery_tx, delivery_rx) = oneshot::channel();
+        let (reply_to, _rx, _closed) = OutboundWriter::channel_with_capacity(1);
+        let queued = QueuedPrompt {
+            client_id: 0,
+            id: None,
+            reply_to,
+            user_message: Message::user(prompt),
+        };
+        if cmd_tx
+            .send(SessionCommand::EnqueuePrompt {
+                queued,
+                cancel: CancellationToken::new(),
+                steer_if_busy: true,
+                wake_if_idle,
+                delivery_tx: Some(delivery_tx),
+            })
+            .is_err()
+        {
+            return Ok(EnqueueDelivery::SessionNotFound);
+        }
+
+        Ok(delivery_rx
+            .await
+            .unwrap_or(EnqueueDelivery::SessionNotFound))
     }
 
     fn notify_plugin_restarted(&self, plugin_name: &str) {
@@ -2501,6 +2559,7 @@ mod tests {
 
     use anyhow::Result;
     use async_trait::async_trait;
+    use futures_util::StreamExt as _;
     use ox_core::agent::AgentConfig;
     use ox_core::catalog::ModelPricing;
     use ox_core::client::{ResponseEvent, StopReason, Usage, Wire};
@@ -3372,5 +3431,190 @@ mod tests {
         let n = reader.read_line(&mut buf).await.expect("read");
         assert!(n > 0, "unexpected EOF");
         serde_json::from_str(&buf).expect("parse")
+    }
+
+    struct EnqueueGatedWire {
+        calls: AtomicUsize,
+        first_entered: Arc<Notify>,
+        first_release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Wire for EnqueueGatedWire {
+        async fn stream(
+            &self,
+            _req: ox_core::client::Request,
+        ) -> std::result::Result<ox_core::client::EventStream, ox_core::client::ClientError>
+        {
+            let call = self.calls.fetch_add(1, Ordering::AcqRel);
+            let entered = Arc::clone(&self.first_entered);
+            let release = Arc::clone(&self.first_release);
+            let text = if call == 0 {
+                "woke-turn"
+            } else {
+                "steered-turn"
+            };
+            let first = futures_util::stream::once(async move {
+                if call == 0 {
+                    entered.notify_one();
+                    release.notified().await;
+                }
+                Ok(ResponseEvent::TextDelta(text.to_owned()))
+            });
+            let done =
+                futures_util::stream::iter(vec![Ok(ResponseEvent::Done(StopReason::EndTurn))]);
+            Ok(Box::pin(first.chain(done)))
+        }
+    }
+
+    struct EnqueueTestFactory {
+        workdir: PathBuf,
+        first_entered: Arc<Notify>,
+        first_release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl SessionFactory for EnqueueTestFactory {
+        async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+            let cwd = req.cwd.unwrap_or_else(|| self.workdir.clone());
+            let wire: Arc<dyn Wire> = Arc::new(EnqueueGatedWire {
+                calls: AtomicUsize::new(0),
+                first_entered: Arc::clone(&self.first_entered),
+                first_release: Arc::clone(&self.first_release),
+            });
+            let agent = AgentTestBuilder::new(cwd)
+                .wire(wire)
+                .build()
+                .with_permission_handler(req.permission_handler);
+            Ok(AcpSession::new(agent))
+        }
+    }
+
+    #[tokio::test]
+    async fn session_host_enqueue_prompt_wakes_idle_steers_busy_and_handles_missing() {
+        let dir = TempDir::new().expect("tempdir");
+        let first_entered = Arc::new(Notify::new());
+        let first_release = Arc::new(Notify::new());
+
+        let host = SessionHost::new(
+            SessionHostConfig::daemon(1024 * 1024),
+            Arc::new(EnqueueTestFactory {
+                workdir: dir.path().to_path_buf(),
+                first_entered: Arc::clone(&first_entered),
+                first_release: Arc::clone(&first_release),
+            }),
+        );
+
+        assert_eq!(
+            host.enqueue_prompt("missing-session", "hi".to_owned(), None, true)
+                .await
+                .expect("missing enqueue"),
+            ox_protocol::plugin::EnqueueDelivery::SessionNotFound
+        );
+
+        let (mut writer, mut reader, host_task) = spawn_test_connection(&host, None);
+        _ = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": 1 }
+            }),
+        )
+        .await;
+        let created = send_test_rpc(
+            &mut writer,
+            &mut reader,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/new",
+                "params": { "cwd": dir.path().display().to_string() }
+            }),
+        )
+        .await;
+        let session_id = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        // Idle with wake_if_idle = false does not start a turn.
+        assert_eq!(
+            host.enqueue_prompt(
+                &session_id,
+                "skip".to_owned(),
+                Some("schedule".to_owned()),
+                false
+            )
+            .await
+            .expect("idle no-wake"),
+            ox_protocol::plugin::EnqueueDelivery::SessionNotFound
+        );
+
+        // Idle with wake_if_idle = true starts a turn.
+        let entered_wait = first_entered.notified();
+        tokio::pin!(entered_wait);
+        entered_wait.as_mut().enable();
+
+        assert_eq!(
+            host.enqueue_prompt(
+                &session_id,
+                "scheduled task".to_owned(),
+                Some("schedule".to_owned()),
+                true,
+            )
+            .await
+            .expect("wake idle"),
+            ox_protocol::plugin::EnqueueDelivery::StartedTurn
+        );
+        entered_wait.await;
+
+        // While the turn is active, enqueue_prompt queues steering.
+        assert_eq!(
+            host.enqueue_prompt(
+                &session_id,
+                "follow-up steering".to_owned(),
+                Some("schedule".to_owned()),
+                true,
+            )
+            .await
+            .expect("steer busy"),
+            ox_protocol::plugin::EnqueueDelivery::QueuedSteering
+        );
+
+        first_release.notify_one();
+        wait_for_broadcast_texts(&mut reader, &["woke-turn", "steered-turn"]).await;
+
+        drop(writer);
+        drop(reader);
+        host.shutdown_all().await;
+        _ = host_task.await;
+    }
+
+    async fn wait_for_broadcast_texts(
+        reader: &mut BufReader<tokio::io::DuplexStream>,
+        expected: &[&str],
+    ) {
+        let mut seen = vec![false; expected.len()];
+        let deadline = tokio::time::sleep(Duration::from_secs(5));
+        tokio::pin!(deadline);
+        while !seen.iter().all(|flag| *flag) {
+            tokio::select! {
+                frame = read_test_frame(reader) => {
+                    if let Some(text) = frame["params"]["update"]["content"]["text"].as_str() {
+                        for (idx, needle) in expected.iter().enumerate() {
+                            if text.contains(needle) {
+                                seen[idx] = true;
+                            }
+                        }
+                    }
+                }
+                () = &mut deadline => {
+                    panic!("timed out waiting for broadcast turn updates (expected={expected:?}, seen={seen:?})");
+                }
+            }
+        }
     }
 }

@@ -12,11 +12,11 @@ use clap::Args;
 use ox_core::catalog::InputModality;
 use ox_core::hooks::{HookEvent, HookInput, PermissionDecision, PromptWaitKind};
 use ox_core::plugin::{
-    AttachmentConvertParams, CANCEL_REQUEST_METHOD, CompactionRpcParams, HostAskPermissionResult,
-    HostCallback, HostCompleteResult, HostInvokeToolResult, HostListPeersResult, HostRequest,
-    HostSendMessageResult, PluginClient, PluginConfig, PluginError, PromptSectionsParams,
-    RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND, RpcError, ToolCallOptions, WireContentBlock,
-    WireMessage, WireRole, resolve_plugin_binary,
+    AttachmentConvertParams, CANCEL_REQUEST_METHOD, CompactionRpcParams, EnqueueDelivery,
+    HostAskPermissionResult, HostCallback, HostCompleteResult, HostEnqueuePromptResult,
+    HostInvokeToolResult, HostListPeersResult, HostRequest, HostSendMessageResult, PluginClient,
+    PluginConfig, PluginError, PromptSectionsParams, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
+    RpcError, ToolCallOptions, WireContentBlock, WireMessage, WireRole, resolve_plugin_binary,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -120,7 +120,16 @@ impl HostCallback for ConformanceHostCallback {
             return Err(RpcError::method_not_found(method));
         };
         let reply = match req {
-            HostRequest::Log(_) | HostRequest::EmitHint(_) => json!({}),
+            HostRequest::Log(_)
+            | HostRequest::EmitHint(_)
+            | HostRequest::StandingState(_)
+            | HostRequest::Notice(_) => json!({}),
+
+            HostRequest::EnqueuePrompt(_) => serde_json::to_value(HostEnqueuePromptResult {
+                accepted: true,
+                delivery: EnqueueDelivery::StartedTurn,
+            })
+            .map_err(|err| RpcError::internal_error(err.to_string()))?,
 
             HostRequest::AskPermission(_) => serde_json::to_value(HostAskPermissionResult {
                 decision: PermissionDecision::Allow,

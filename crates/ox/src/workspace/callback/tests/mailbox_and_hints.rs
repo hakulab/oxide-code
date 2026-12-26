@@ -407,3 +407,158 @@ async fn workspace_host_callback_rejects_unknown_methods() {
         .expect_err("unknown method should return method not found");
     assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
 }
+
+#[tokio::test]
+async fn workspace_host_callback_standing_state_accumulates_and_resets_on_disconnect() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    let workspace_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let daemon_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let notify = Arc::new(tokio::sync::Notify::new());
+
+    callback.attach_workspace_standing_hooks(Arc::clone(&workspace_counter));
+    callback.attach_shared_standing_hooks(Arc::clone(&daemon_counter), Arc::clone(&notify));
+
+    let goal_cb = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+    let schedule_cb = ScopedHostCallback::new("schedule".to_owned(), Arc::clone(&callback));
+
+    let notified = notify.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+
+    goal_cb
+        .handle_notification(
+            ox_core::plugin::HOST_METHOD_STANDING_STATE,
+            json!({ "active_count": 2 }),
+        )
+        .await;
+    notified.await;
+
+    assert_eq!(callback.active_standing_hooks(), 2);
+    assert_eq!(
+        workspace_counter.load(std::sync::atomic::Ordering::Acquire),
+        2
+    );
+    assert_eq!(daemon_counter.load(std::sync::atomic::Ordering::Acquire), 2);
+
+    schedule_cb
+        .handle_notification(
+            ox_core::plugin::HOST_METHOD_STANDING_STATE,
+            json!({ "active_count": 3 }),
+        )
+        .await;
+    assert_eq!(callback.active_standing_hooks(), 5);
+    assert_eq!(
+        workspace_counter.load(std::sync::atomic::Ordering::Acquire),
+        5
+    );
+    assert_eq!(daemon_counter.load(std::sync::atomic::Ordering::Acquire), 5);
+
+    goal_cb.handle_disconnect().await;
+    assert_eq!(callback.active_standing_hooks(), 3);
+    assert_eq!(
+        workspace_counter.load(std::sync::atomic::Ordering::Acquire),
+        3
+    );
+    assert_eq!(daemon_counter.load(std::sync::atomic::Ordering::Acquire), 3);
+
+    schedule_cb
+        .handle_notification(
+            ox_core::plugin::HOST_METHOD_STANDING_STATE,
+            json!({ "active_count": 0 }),
+        )
+        .await;
+    assert_eq!(callback.active_standing_hooks(), 0);
+    assert_eq!(
+        workspace_counter.load(std::sync::atomic::Ordering::Acquire),
+        0
+    );
+    assert_eq!(daemon_counter.load(std::sync::atomic::Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn workspace_host_callback_notice_and_enqueue_prompt() {
+    let dir = TempDir::new().expect("create temp dir");
+    let callback = Arc::new(test_callback(dir.path()));
+    let scoped = ScopedHostCallback::new("goal".to_owned(), Arc::clone(&callback));
+
+    // Notice is a no-op when no listener is attached.
+    scoped
+        .handle_notification(
+            ox_core::plugin::HOST_METHOD_NOTICE,
+            json!({ "key": "goal", "message": "Checking..." }),
+        )
+        .await;
+
+    // Notice forwards once a listener is attached.
+    let (notice_tx, mut notice_rx) = tokio::sync::mpsc::unbounded_channel();
+    callback.set_notice_sender(Some(notice_tx));
+    scoped
+        .handle_notification(
+            ox_core::plugin::HOST_METHOD_NOTICE,
+            json!({
+                "key": "goal",
+                "message": "Evaluating criteria",
+                "started_at_ms": 1234,
+                "severity": "accent"
+            }),
+        )
+        .await;
+    let notice = notice_rx.try_recv().expect("notice event");
+    assert_eq!(notice.plugin_name, "goal");
+    assert_eq!(notice.params.key, "goal");
+    assert_eq!(
+        notice.params.message.as_deref(),
+        Some("Evaluating criteria")
+    );
+    assert_eq!(notice.params.started_at_ms, Some(1234));
+    assert_eq!(
+        notice.params.severity,
+        ox_core::plugin::PluginNoticeSeverity::Accent
+    );
+
+    // Enqueue prompt returns SessionNotFound when no handler is attached.
+    let detached_val = scoped
+        .handle_request(
+            ox_core::plugin::HOST_METHOD_ENQUEUE_PROMPT,
+            json!({ "prompt": "Run checks" }),
+        )
+        .await
+        .expect("detached enqueue_prompt should succeed");
+    let detached: ox_core::plugin::HostEnqueuePromptResult =
+        serde_json::from_value(detached_val).expect("deserialize detached result");
+    assert!(!detached.accepted);
+    assert_eq!(
+        detached.delivery,
+        ox_core::plugin::EnqueueDelivery::SessionNotFound
+    );
+
+    // Standalone sender accepts and forwards the prompt.
+    let (prompt_tx, mut prompt_rx) = tokio::sync::mpsc::unbounded_channel();
+    callback.set_standalone_enqueue_sender(Some(prompt_tx));
+    let queued_val = scoped
+        .handle_request(
+            ox_core::plugin::HOST_METHOD_ENQUEUE_PROMPT,
+            json!({ "prompt": "Run checks" }),
+        )
+        .await
+        .expect("standalone enqueue_prompt should succeed");
+    let queued: ox_core::plugin::HostEnqueuePromptResult =
+        serde_json::from_value(queued_val).expect("deserialize standalone result");
+    assert!(queued.accepted);
+    assert_eq!(
+        queued.delivery,
+        ox_core::plugin::EnqueueDelivery::StartedTurn
+    );
+    assert_eq!(prompt_rx.try_recv().ok().as_deref(), Some("Run checks"));
+
+    // Blank prompt is rejected with invalid params.
+    let err = scoped
+        .handle_request(
+            ox_core::plugin::HOST_METHOD_ENQUEUE_PROMPT,
+            json!({ "prompt": "   " }),
+        )
+        .await
+        .expect_err("blank prompt should fail");
+    assert_eq!(err.code, RPC_INVALID_PARAMS);
+}

@@ -16,6 +16,9 @@ Plugins can send standardized `host/*` JSON-RPC requests or notifications back t
 | [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI hint bar                   |
 | [`host/send_message`][host-send-message]     | Deliver a direct or broadcast message through the active agent mailbox |
 | [`host/list_peers`][host-list-peers]         | List registered peer identifiers and live cross-process `ox` sessions  |
+| [`host/standing_state`][host-standing-state] | Report the count of active standing hooks to keep the host alive       |
+| [`host/notice`][host-notice]                 | Update or clear a keyed plugin status notice                           |
+| [`host/enqueue_prompt`][host-enqueue-prompt] | Enqueue a prompt into a live session (waking idle or steering busy)    |
 | [`task/started`][task-started]               | Notify the host that a plugin background task has started              |
 | [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task       |
 | [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated           |
@@ -282,6 +285,76 @@ Response:
 }
 ```
 
+## `host/standing_state`
+
+Reports the number of currently active standing hooks or schedules owned by the plugin. May be sent as a notification (without `id`) or as a request (replying `{}`). The host tracks counts per plugin, resets a plugin's count to `0` on disconnect, and keeps pooled workspaces and auto-started daemons alive while the total active count is greater than `0`.
+
+Notification:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "host/standing_state",
+  "params": {
+    "active_count": 1
+  }
+}
+```
+
+## `host/notice`
+
+Updates or clears a keyed plugin status notice. May be sent as a notification (without `id`) or as a request (replying `{}`). Omitting `message` or setting it to `null` clears the notice identified by `key`. Non-UI hosts ignore `host/notice` cleanly.
+
+Notification:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "method": "host/notice",
+  "params": {
+    "key": "goal-check",
+    // Optional (omitting or setting null clears the notice)
+    "message": "Evaluating goal criteria...",
+    "started_at_ms": 1776038400000,
+    "severity": "info" // "info" (default), "warn", "error", or "accent"
+  }
+}
+```
+
+## `host/enqueue_prompt`
+
+Enqueues a prompt onto a live session. When the target session is idle and `wake_if_idle` is `true` (default), the host starts a new turn and broadcasts updates to attached clients (`delivery: "started_turn"`). When a turn is already active, the host queues the prompt as mid-turn steering (`delivery: "queued_steering"`). When no matching live session or enqueue handler is available (or the session is idle with `wake_if_idle: false`), the host returns `accepted: false` with `delivery: "session_not_found"`.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 108,
+  "method": "host/enqueue_prompt",
+  "params": {
+    "prompt": "Run the scheduled health check.",
+    // Optional (omitted when unset)
+    "session_id": "session-1",
+    "source": "schedule",
+    "wake_if_idle": true // defaults to true
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 108,
+  "result": {
+    "accepted": true,
+    "delivery": "started_turn" // "started_turn", "queued_steering", or "session_not_found"
+  }
+}
+```
+
 ## `task/started`
 
 Notification emitted by a plugin (without `id`) when a background task starts. The host attributes the task to the sending plugin, tracks it until `task/finished` or plugin disconnect, and surfaces it in the interactive [TUI background task strip][TUI Tasks].
@@ -351,10 +424,13 @@ Notification:
 [host-ask-permission]: #hostask_permission
 [host-complete]: #hostcomplete
 [host-emit-hint]: #hostemit_hint
+[host-enqueue-prompt]: #hostenqueue_prompt
 [host-invoke-tool]: #hostinvoke_tool
 [host-list-peers]: #hostlist_peers
 [host-log]: #hostlog
+[host-notice]: #hostnotice
 [host-send-message]: #hostsend_message
+[host-standing-state]: #hoststanding_state
 [Permissions]: ../core/permissions.md
 [Plugin Methods]: methods.md
 [Plugin Protocol]: protocol.md#plugin-to-host-callbacks

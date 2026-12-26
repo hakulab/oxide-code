@@ -6,8 +6,10 @@ use std::time::Instant;
 use ox_core::mailbox::{AgentMailbox, MailboxError, ROOT_PEER_ID, peer_name_from_agent_id};
 use ox_core::message::{BackgroundNotification, BackgroundTaskNotification};
 use ox_core::plugin::{
-    HOST_METHOD_LOG, HostLogParams, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
-    PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskStartedParams,
+    HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_STANDING_STATE, HostLogParams,
+    HostNoticeParams, HostStandingStateParams, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT,
+    METHOD_TASK_STARTED, PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskStartedParams,
 };
 use serde_json::Value;
 
@@ -57,6 +59,30 @@ impl WorkspaceHostCallback {
                     emit_plugin_log(&log_params);
                 }
             }
+
+            HOST_METHOD_STANDING_STATE => {
+                match serde_json::from_value::<HostStandingStateParams>(params) {
+                    Ok(state) => self.update_standing_state(plugin_name, state.active_count),
+                    Err(err) => {
+                        tracing::debug!(
+                            plugin = plugin_name,
+                            error = %err,
+                            "ignoring malformed host/standing_state notification"
+                        );
+                    }
+                }
+            }
+
+            HOST_METHOD_NOTICE => match serde_json::from_value::<HostNoticeParams>(params) {
+                Ok(notice) => self.emit_notice(plugin_name, notice),
+                Err(err) => {
+                    tracing::debug!(
+                        plugin = plugin_name,
+                        error = %err,
+                        "ignoring malformed host/notice notification"
+                    );
+                }
+            },
 
             METHOD_TASK_STARTED => match serde_json::from_value::<TaskStartedParams>(params) {
                 Ok(started) => self.handle_task_started(plugin_name, started),

@@ -29,6 +29,15 @@ pub const HOST_METHOD_SEND_MESSAGE: &str = "host/send_message";
 /// Standardized host callback method for listing registered peers in the active mailbox.
 pub const HOST_METHOD_LIST_PEERS: &str = "host/list_peers";
 
+/// Standardized host callback notification for reporting active standing hook count.
+pub const HOST_METHOD_STANDING_STATE: &str = "host/standing_state";
+
+/// Standardized host callback notification for updating or clearing a plugin status notice.
+pub const HOST_METHOD_NOTICE: &str = "host/notice";
+
+/// Standardized host callback request for enqueuing a prompt into a live session.
+pub const HOST_METHOD_ENQUEUE_PROMPT: &str = "host/enqueue_prompt";
+
 /// Log severity for standardized `host/log` callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -237,6 +246,91 @@ pub struct HostListPeersResult {
     pub sessions: Vec<PeerSessionInfo>,
 }
 
+/// Parameters for the standardized `host/standing_state` notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostStandingStateParams {
+    /// Number of currently active standing hooks owned by the calling plugin.
+    pub active_count: usize,
+}
+
+/// Severity level for standardized `host/notice` notifications.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PluginNoticeSeverity {
+    /// Neutral informational notice (default).
+    #[default]
+    Info,
+    /// Warning notice.
+    Warn,
+    /// Error notice.
+    Error,
+    /// Highlighted accent notice.
+    Accent,
+}
+
+/// Parameters for the standardized `host/notice` notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostNoticeParams {
+    /// Stable notice identifier used to update or clear an existing notice from the same plugin.
+    pub key: String,
+    /// Optional human-readable notice text. Omitting or setting `null` clears the notice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Optional Unix epoch millisecond timestamp when the noticed activity started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    /// Visual severity level (defaults to [`PluginNoticeSeverity::Info`]).
+    #[serde(default)]
+    pub severity: PluginNoticeSeverity,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Parameters for the standardized `host/enqueue_prompt` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostEnqueuePromptParams {
+    /// Prompt text to deliver to the target session.
+    pub prompt: String,
+    /// Optional session identifier for routing in multi-session hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Optional label identifying the plugin or trigger that enqueued the prompt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Whether to start a new turn when the target session is idle (defaults to `true`).
+    #[serde(default = "default_true")]
+    pub wake_if_idle: bool,
+}
+
+/// Delivery disposition returned by the host for a `host/enqueue_prompt` callback request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EnqueueDelivery {
+    /// Target session was idle and started a new turn.
+    StartedTurn,
+    /// Target session was busy and queued the prompt as mid-turn steering.
+    QueuedSteering,
+    /// No matching live session or enqueue handler was available.
+    SessionNotFound,
+}
+
+/// Result returned by the host for a `host/enqueue_prompt` callback request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostEnqueuePromptResult {
+    /// Whether the prompt was accepted for delivery.
+    pub accepted: bool,
+    /// Delivery disposition reported by the host.
+    pub delivery: EnqueueDelivery,
+}
+
 /// Parsed standardized plugin-to-host callback request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostRequest {
@@ -254,6 +348,12 @@ pub enum HostRequest {
     SendMessage(HostSendMessageParams),
     /// Registered mailbox peer discovery (`host/list_peers`).
     ListPeers(HostListPeersParams),
+    /// Active standing hook count update (`host/standing_state`).
+    StandingState(HostStandingStateParams),
+    /// Plugin status notice update or clear (`host/notice`).
+    Notice(HostNoticeParams),
+    /// Session prompt enqueue (`host/enqueue_prompt`).
+    EnqueuePrompt(HostEnqueuePromptParams),
 }
 
 impl HostRequest {
@@ -274,6 +374,13 @@ impl HostRequest {
             HOST_METHOD_LIST_PEERS => Ok(Some(Self::ListPeers(parse_optional_params(
                 method, params,
             )?))),
+            HOST_METHOD_STANDING_STATE => {
+                Ok(Some(Self::StandingState(parse_params(method, params)?)))
+            }
+            HOST_METHOD_NOTICE => Ok(Some(Self::Notice(parse_params(method, params)?))),
+            HOST_METHOD_ENQUEUE_PROMPT => {
+                Ok(Some(Self::EnqueuePrompt(parse_params(method, params)?)))
+            }
             _ => Ok(None),
         }
     }

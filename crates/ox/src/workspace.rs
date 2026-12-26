@@ -31,7 +31,9 @@ use ox_sys::sync::write_unpoisoned;
 use tokio::sync::mpsc;
 
 use self::callback::ReloadedRuntimeUpdate;
-pub(crate) use self::callback::{SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback};
+pub(crate) use self::callback::{
+    EnqueuePromptHandler, SessionCallbackSet, SessionContextUpdate, WorkspaceHostCallback,
+};
 pub(crate) use self::plugins::{
     PluginDiscoveryContext, PluginSpawnInputs, SessionToolOverlay, SubagentWiring,
     build_attachment_resolver, build_tool_registry_with_overlay,

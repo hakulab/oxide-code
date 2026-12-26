@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -64,6 +65,7 @@ pub fn hash_serializable<T: Serialize>(value: &T) -> Result<String> {
 struct PoolEntry<V> {
     value: Arc<V>,
     ref_count: usize,
+    standing_hooks: Arc<AtomicUsize>,
     idle_since: Option<Instant>,
 }
 
@@ -104,10 +106,28 @@ impl<V> WorkspacePool<V> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<V>>,
     {
-        if let Some(value) = self.try_checkout(&key) {
+        self.acquire_with_standing_hooks(key, |_| builder()).await
+    }
+
+    /// Acquires a reference-counted [`WorkspaceLease`] for `key`, passing the entry's
+    /// standing-hooks liveness counter to `builder` when creating a new entry.
+    ///
+    /// Entries whose standing-hooks counter is greater than zero are retained by
+    /// [`Self::drain_idle`] even after all active leases drop.
+    pub async fn acquire_with_standing_hooks<F, Fut>(
+        &self,
+        key: WorkspacePoolKey,
+        builder: F,
+    ) -> Result<WorkspaceLease<V>>
+    where
+        F: FnOnce(Arc<AtomicUsize>) -> Fut,
+        Fut: Future<Output = Result<V>>,
+    {
+        if let Some((value, standing_hooks)) = self.try_checkout(&key) {
             return Ok(WorkspaceLease {
                 key,
                 value,
+                standing_hooks,
                 entries: Arc::clone(&self.entries),
             });
         }
@@ -122,15 +142,17 @@ impl<V> WorkspacePool<V> {
         };
         let _guard = key_lock.lock().await;
 
-        if let Some(value) = self.try_checkout(&key) {
+        if let Some((value, standing_hooks)) = self.try_checkout(&key) {
             return Ok(WorkspaceLease {
                 key,
                 value,
+                standing_hooks,
                 entries: Arc::clone(&self.entries),
             });
         }
 
-        let created = Arc::new(builder().await?);
+        let standing_hooks = Arc::new(AtomicUsize::new(0));
+        let created = Arc::new(builder(Arc::clone(&standing_hooks)).await?);
         {
             let mut entries = lock_unpoisoned(&self.entries);
             entries.insert(
@@ -138,6 +160,7 @@ impl<V> WorkspacePool<V> {
                 PoolEntry {
                     value: Arc::clone(&created),
                     ref_count: 1,
+                    standing_hooks: Arc::clone(&standing_hooks),
                     idle_since: None,
                 },
             );
@@ -146,16 +169,17 @@ impl<V> WorkspacePool<V> {
         Ok(WorkspaceLease {
             key,
             value: created,
+            standing_hooks,
             entries: Arc::clone(&self.entries),
         })
     }
 
-    fn try_checkout(&self, key: &WorkspacePoolKey) -> Option<Arc<V>> {
+    fn try_checkout(&self, key: &WorkspacePoolKey) -> Option<(Arc<V>, Arc<AtomicUsize>)> {
         let mut entries = lock_unpoisoned(&self.entries);
         let entry = entries.get_mut(key)?;
         entry.ref_count = entry.ref_count.saturating_add(1);
         entry.idle_since = None;
-        Some(Arc::clone(&entry.value))
+        Some((Arc::clone(&entry.value), Arc::clone(&entry.standing_hooks)))
     }
 
     /// Returns the number of entries currently held in the pool (active + idle).
@@ -168,8 +192,9 @@ impl<V> WorkspacePool<V> {
         self.len() == 0
     }
 
-    /// Evicts entries whose reference count has been zero for at least `max_idle` and returns them
-    /// so the caller can perform asynchronous shutdown outside the pool lock.
+    /// Evicts entries whose reference count and active standing-hooks count are both zero for at
+    /// least `max_idle`, returning them so the caller can perform asynchronous shutdown outside
+    /// the pool lock.
     pub fn drain_idle(&self, max_idle: Duration) -> Vec<Arc<V>> {
         let now = Instant::now();
         let mut entries = lock_unpoisoned(&self.entries);
@@ -177,6 +202,7 @@ impl<V> WorkspacePool<V> {
             .iter()
             .filter(|(_, entry)| {
                 entry.ref_count == 0
+                    && entry.standing_hooks.load(Ordering::Acquire) == 0
                     && entry
                         .idle_since
                         .is_some_and(|since| now.saturating_duration_since(since) >= max_idle)
@@ -214,6 +240,7 @@ impl<V> WorkspacePool<V> {
 pub struct WorkspaceLease<V> {
     key: WorkspacePoolKey,
     value: Arc<V>,
+    standing_hooks: Arc<AtomicUsize>,
     entries: Arc<Mutex<HashMap<WorkspacePoolKey, PoolEntry<V>>>>,
 }
 
@@ -226,6 +253,11 @@ impl<V> WorkspaceLease<V> {
     /// Returns a cloned [`Arc`] to the leased workspace resource.
     pub fn arc(&self) -> Arc<V> {
         Arc::clone(&self.value)
+    }
+
+    /// Returns the standing-hooks liveness counter associated with this pooled workspace entry.
+    pub fn standing_hooks(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.standing_hooks)
     }
 }
 
@@ -464,6 +496,43 @@ mod tests {
         let evicted = pool.drain_idle(Duration::from_secs(60));
         assert_eq!(evicted.len(), 1);
         assert_eq!(*evicted[0], 2);
+        assert!(pool.is_empty());
+    }
+
+    #[tokio::test]
+    async fn workspace_pool_drain_idle_retains_entries_with_active_standing_hooks() {
+        let pool: WorkspacePool<usize> = WorkspacePool::new();
+        let key = WorkspacePoolKey::new(
+            PathBuf::from("/workspace/standing"),
+            TrustDecision::Allowed,
+            &"s",
+            &"p",
+            &"h",
+        )
+        .expect("key");
+
+        let lease = pool
+            .acquire_with_standing_hooks(key, |counter| async move {
+                counter.store(1, Ordering::Release);
+                Ok(42)
+            })
+            .await
+            .expect("acquire");
+        let standing_counter = lease.standing_hooks();
+        assert_eq!(standing_counter.load(Ordering::Acquire), 1);
+
+        drop(lease);
+        assert_eq!(
+            pool.drain_idle(Duration::ZERO).len(),
+            0,
+            "workspace with active standing hooks must not be evicted"
+        );
+        assert_eq!(pool.len(), 1);
+
+        standing_counter.store(0, Ordering::Release);
+        let evicted = pool.drain_idle(Duration::ZERO);
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(*evicted[0], 42);
         assert!(pool.is_empty());
     }
 }

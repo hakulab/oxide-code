@@ -28,12 +28,14 @@ pub use self::hooks::{
     PluginHookResult, PluginHookSubscription,
 };
 pub use self::host::{
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
+    EnqueueDelivery, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE,
     HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostCompleteResult,
-    HostEmitHintResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
-    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    HostSendMessageResult, PeerSessionInfo,
+    HostEmitHintResult, HostEnqueuePromptParams, HostEnqueuePromptResult, HostInvokeToolParams,
+    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
+    HostNoticeParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
+    HostStandingStateParams, PeerSessionInfo, PluginNoticeSeverity,
 };
 pub use self::manifest::{
     DEFAULT_PLUGIN_TIMEOUT_MS, HostCapabilities, InitializeParams, METHOD_SERVICE_RESTART,

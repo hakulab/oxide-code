@@ -143,6 +143,7 @@ const SUPPORTED_FIELDS: &[&str] = &[
     "is_error",
     "is_subagent",
     "agent_profile",
+    "recent_messages",
 ];
 
 /// Renders `template` by replacing `{{field}}` placeholders with values from `hook_input`.
@@ -343,6 +344,12 @@ mod tests {
             is_error: Some(false),
             is_subagent: Some(true),
             agent_profile: Some("reviewer".to_owned()),
+            recent_messages: vec![ox_protocol::plugin::WireMessage {
+                role: ox_protocol::plugin::WireRole::User,
+                content: vec![ox_protocol::plugin::WireContentBlock::Text {
+                    text: "run tests".to_owned(),
+                }],
+            }],
         };
 
         let encoded = serde_json::to_value(&full_input).expect("serialize HookInput");

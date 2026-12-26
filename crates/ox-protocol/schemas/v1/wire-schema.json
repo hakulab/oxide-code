@@ -1286,6 +1286,28 @@
     "title": "DisplayField",
     "type": "object"
   },
+  "EnqueueDelivery": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Delivery disposition returned by the host for a `host/enqueue_prompt` callback request.",
+    "oneOf": [
+      {
+        "const": "started_turn",
+        "description": "Target session was idle and started a new turn.",
+        "type": "string"
+      },
+      {
+        "const": "queued_steering",
+        "description": "Target session was busy and queued the prompt as mid-turn steering.",
+        "type": "string"
+      },
+      {
+        "const": "session_not_found",
+        "description": "No matching live session or enqueue handler was available.",
+        "type": "string"
+      }
+    ],
+    "title": "EnqueueDelivery"
+  },
   "FileChangeSnapshot": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Pre-edit file snapshot metadata returned by a mutating tool in [`ToolCallResult`].",
@@ -1611,6 +1633,232 @@
             "type": "string"
           }
         ]
+      },
+      "WireAttachmentSource": {
+        "description": "Storage representation for a [`WireContentBlock::Attachment`] payload on the plugin wire.",
+        "oneOf": [
+          {
+            "description": "Inline base64-encoded payload.",
+            "properties": {
+              "data": {
+                "description": "Standard base64-encoded bytes.",
+                "type": "string"
+              },
+              "kind": {
+                "const": "base64",
+                "type": "string"
+              }
+            },
+            "required": ["kind", "data"],
+            "type": "object"
+          },
+          {
+            "description": "Content-addressed reference to a blob stored in the host session store.",
+            "properties": {
+              "kind": {
+                "const": "blob_ref",
+                "type": "string"
+              },
+              "sha256": {
+                "description": "Lowercase hex SHA-256 digest of the raw bytes.",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Raw payload size in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["kind", "sha256", "size_bytes"],
+            "type": "object"
+          },
+          {
+            "description": "Metadata-only placeholder emitted when inline attachment bytes are omitted from a wire\npayload (for example during `compaction/compact`).",
+            "properties": {
+              "kind": {
+                "const": "omitted",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "Optional raw payload size in bytes, when known.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              }
+            },
+            "required": ["kind"],
+            "type": "object"
+          }
+        ]
+      },
+      "WireContentBlock": {
+        "description": "A single structured content block exchanged over the plugin wire.",
+        "oneOf": [
+          {
+            "description": "Plain text content.",
+            "properties": {
+              "text": {
+                "description": "Text body.",
+                "type": "string"
+              },
+              "type": {
+                "const": "text",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Binary or document attachment supplied in a message.",
+            "properties": {
+              "filename": {
+                "description": "Optional original filename.",
+                "type": ["string", "null"]
+              },
+              "media_type": {
+                "description": "MIME media type (for example `image/png` or `application/pdf`).",
+                "type": "string"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/WireAttachmentSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Inline, content-addressed, or omitted payload source."
+              },
+              "type": {
+                "const": "attachment",
+                "type": "string"
+              }
+            },
+            "required": ["type", "media_type"],
+            "type": "object"
+          },
+          {
+            "description": "Model reasoning text with an optional provider-specific replay signature.",
+            "properties": {
+              "signature": {
+                "description": "Optional opaque signature required to replay reasoning on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "text": {
+                "description": "Human-readable reasoning text.",
+                "type": "string"
+              },
+              "type": {
+                "const": "reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "text"],
+            "type": "object"
+          },
+          {
+            "description": "Opaque or redacted reasoning payload preserved verbatim for multi-turn replay.",
+            "properties": {
+              "data": {
+                "description": "Provider-specific opaque payload.",
+                "type": "string"
+              },
+              "type": {
+                "const": "redacted_reasoning",
+                "type": "string"
+              }
+            },
+            "required": ["type", "data"],
+            "type": "object"
+          },
+          {
+            "description": "A tool invocation requested by the model.",
+            "properties": {
+              "arguments": {
+                "description": "JSON arguments passed to the tool."
+              },
+              "id": {
+                "default": "",
+                "description": "Unique identifier for correlating the matching [`WireContentBlock::ToolResult`].",
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the tool to invoke.",
+                "type": "string"
+              },
+              "thought_signature": {
+                "description": "Optional opaque signature required to replay the tool call on subsequent turns.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "tool_call",
+                "type": "string"
+              }
+            },
+            "required": ["type", "name", "arguments"],
+            "type": "object"
+          },
+          {
+            "description": "The result of executing a [`WireContentBlock::ToolCall`].",
+            "properties": {
+              "call_id": {
+                "description": "Identifier of the originating [`WireContentBlock::ToolCall`].",
+                "type": "string"
+              },
+              "content": {
+                "description": "Serialized textual output from the tool.",
+                "type": "string"
+              },
+              "is_error": {
+                "description": "Whether the tool execution failed.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "tool_result",
+                "type": "string"
+              }
+            },
+            "required": ["type", "call_id", "content"],
+            "type": "object"
+          }
+        ]
+      },
+      "WireMessage": {
+        "description": "A single serialized conversation turn exchanged over the plugin wire.",
+        "properties": {
+          "content": {
+            "default": [],
+            "description": "Ordered content blocks comprising the message.",
+            "items": {
+              "$ref": "#/$defs/WireContentBlock"
+            },
+            "type": "array"
+          },
+          "role": {
+            "$ref": "#/$defs/WireRole",
+            "description": "Speaker of this message."
+          }
+        },
+        "required": ["role"],
+        "type": "object"
+      },
+      "WireRole": {
+        "description": "Participant role in a serialized conversation message.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "End-user turn or tool result carrier.",
+            "type": "string"
+          },
+          {
+            "const": "assistant",
+            "description": "Model-generated turn.",
+            "type": "string"
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1666,7 +1914,7 @@
         "description": "Active evaluation stage when firing [`HookEvent::PermissionRequest`]."
       },
       "prompt": {
-        "description": "User prompt text, when firing [`HookEvent::UserPromptSubmit`].",
+        "description": "User prompt text, when firing [`HookEvent::UserPromptSubmit`] or [`HookEvent::Stop`].",
         "type": ["string", "null"]
       },
       "provider": {
@@ -1676,6 +1924,13 @@
       "reason": {
         "description": "Optional reason or context attached to [`HookEvent::PermissionRequest`] or\n[`HookEvent::PromptWait`].",
         "type": ["string", "null"]
+      },
+      "recent_messages": {
+        "description": "Bounded recent conversation messages, when firing [`HookEvent::Stop`].",
+        "items": {
+          "$ref": "#/$defs/WireMessage"
+        },
+        "type": "array"
       },
       "session_id": {
         "description": "Active session identifier, when available.",
@@ -2069,6 +2324,71 @@
     "title": "HostEmitHintResult",
     "type": "object"
   },
+  "HostEnqueuePromptParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/enqueue_prompt` callback request.",
+    "properties": {
+      "prompt": {
+        "description": "Prompt text to deliver to the target session.",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "Optional session identifier for routing in multi-session hosts.",
+        "type": ["string", "null"]
+      },
+      "source": {
+        "description": "Optional label identifying the plugin or trigger that enqueued the prompt.",
+        "type": ["string", "null"]
+      },
+      "wake_if_idle": {
+        "default": true,
+        "description": "Whether to start a new turn when the target session is idle (defaults to `true`).",
+        "type": "boolean"
+      }
+    },
+    "required": ["prompt"],
+    "title": "HostEnqueuePromptParams",
+    "type": "object"
+  },
+  "HostEnqueuePromptResult": {
+    "$defs": {
+      "EnqueueDelivery": {
+        "description": "Delivery disposition returned by the host for a `host/enqueue_prompt` callback request.",
+        "oneOf": [
+          {
+            "const": "started_turn",
+            "description": "Target session was idle and started a new turn.",
+            "type": "string"
+          },
+          {
+            "const": "queued_steering",
+            "description": "Target session was busy and queued the prompt as mid-turn steering.",
+            "type": "string"
+          },
+          {
+            "const": "session_not_found",
+            "description": "No matching live session or enqueue handler was available.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/enqueue_prompt` callback request.",
+    "properties": {
+      "accepted": {
+        "description": "Whether the prompt was accepted for delivery.",
+        "type": "boolean"
+      },
+      "delivery": {
+        "$ref": "#/$defs/EnqueueDelivery",
+        "description": "Delivery disposition reported by the host."
+      }
+    },
+    "required": ["accepted", "delivery"],
+    "title": "HostEnqueuePromptResult",
+    "type": "object"
+  },
   "HostInvokeToolParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the standardized `host/invoke_tool` callback request.",
@@ -2261,6 +2581,60 @@
     "title": "HostLogParams",
     "type": "object"
   },
+  "HostNoticeParams": {
+    "$defs": {
+      "PluginNoticeSeverity": {
+        "description": "Severity level for standardized `host/notice` notifications.",
+        "oneOf": [
+          {
+            "const": "info",
+            "description": "Neutral informational notice (default).",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Warning notice.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "Error notice.",
+            "type": "string"
+          },
+          {
+            "const": "accent",
+            "description": "Highlighted accent notice.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/notice` notification.",
+    "properties": {
+      "key": {
+        "description": "Stable notice identifier used to update or clear an existing notice from the same plugin.",
+        "type": "string"
+      },
+      "message": {
+        "description": "Optional human-readable notice text. Omitting or setting `null` clears the notice.",
+        "type": ["string", "null"]
+      },
+      "severity": {
+        "$ref": "#/$defs/PluginNoticeSeverity",
+        "default": "info",
+        "description": "Visual severity level (defaults to [`PluginNoticeSeverity::Info`])."
+      },
+      "started_at_ms": {
+        "description": "Optional Unix epoch millisecond timestamp when the noticed activity started.",
+        "format": "int64",
+        "type": ["integer", "null"]
+      }
+    },
+    "required": ["key"],
+    "title": "HostNoticeParams",
+    "type": "object"
+  },
   "HostSendMessageParams": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters for the standardized `host/send_message` callback request.",
@@ -2300,6 +2674,21 @@
     },
     "required": ["delivered_to"],
     "title": "HostSendMessageResult",
+    "type": "object"
+  },
+  "HostStandingStateParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/standing_state` notification.",
+    "properties": {
+      "active_count": {
+        "description": "Number of currently active standing hooks owned by the calling plugin.",
+        "format": "uint",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": ["active_count"],
+    "title": "HostStandingStateParams",
     "type": "object"
   },
   "InitializeParams": {
@@ -2524,6 +2913,10 @@
       },
       "service_restart": {
         "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
+        "type": "boolean"
+      },
+      "standing_hooks": {
+        "description": "Whether the plugin maintains standing hooks that may emit `host/standing_state`.",
         "type": "boolean"
       },
       "stats_summary": {
@@ -2963,6 +3356,10 @@
           },
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
+            "type": "boolean"
+          },
+          "standing_hooks": {
+            "description": "Whether the plugin maintains standing hooks that may emit `host/standing_state`.",
             "type": "boolean"
           },
           "stats_summary": {
@@ -3748,6 +4145,10 @@
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
           },
+          "standing_hooks": {
+            "description": "Whether the plugin maintains standing hooks that may emit `host/standing_state`.",
+            "type": "boolean"
+          },
           "stats_summary": {
             "description": "Whether the plugin implements `stats/summary` queries for aggregated usage and spend.",
             "type": "boolean"
@@ -4055,6 +4456,33 @@
     "required": ["name", "version"],
     "title": "PluginManifest",
     "type": "object"
+  },
+  "PluginNoticeSeverity": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Severity level for standardized `host/notice` notifications.",
+    "oneOf": [
+      {
+        "const": "info",
+        "description": "Neutral informational notice (default).",
+        "type": "string"
+      },
+      {
+        "const": "warn",
+        "description": "Warning notice.",
+        "type": "string"
+      },
+      {
+        "const": "error",
+        "description": "Error notice.",
+        "type": "string"
+      },
+      {
+        "const": "accent",
+        "description": "Highlighted accent notice.",
+        "type": "string"
+      }
+    ],
+    "title": "PluginNoticeSeverity"
   },
   "PluginServiceState": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4948,6 +5376,10 @@
           },
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
+            "type": "boolean"
+          },
+          "standing_hooks": {
+            "description": "Whether the plugin maintains standing hooks that may emit `host/standing_state`.",
             "type": "boolean"
           },
           "stats_summary": {

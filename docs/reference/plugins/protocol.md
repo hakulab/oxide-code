@@ -79,10 +79,13 @@ Request:
         "host/ask_permission",
         "host/complete",
         "host/emit_hint",
+        "host/enqueue_prompt",
         "host/invoke_tool",
         "host/list_peers",
         "host/log",
-        "host/send_message"
+        "host/notice",
+        "host/send_message",
+        "host/standing_state"
       ]
     },
     "config": { "mode": "strict" } // defaults to {}
@@ -110,7 +113,8 @@ Response:
       "task_detach": false,
       "service_restart": false,
       "permission_classifier": false,
-      "stats_summary": false
+      "stats_summary": false,
+      "standing_hooks": false
     },
     "tools": [
       {
@@ -213,6 +217,7 @@ On version mismatch, `ox` terminates the child process and reports an incompatib
 | `service_restart`         | Supports restarting individual sub-services via `service/restart`                         |
 | `permission_classifier`   | Acts as a permission classifier and unlocks [`Auto` session mode][Permissions]            |
 | `stats_summary`           | Supports querying aggregated usage and spend via `stats/summary`                          |
+| `standing_hooks`          | Maintains standing hooks and reports liveness via `host/standing_state`                   |
 
 ### `shutdown`
 
@@ -276,18 +281,21 @@ The host writes each callback response (`result` or `error`) to plugin stdin whi
 
 Standardized `host/*` callback methods (see [Plugin Callbacks] for full request and response schemas):
 
-| Method                                   | Purpose                                                               |
-| ---------------------------------------- | --------------------------------------------------------------------- |
-| [`host/log`][host-log]                   | Emit structured diagnostic logs to the host log stream                |
-| [`host/ask_permission`][host-ask-perm]   | Prompt the host permission gate before sensitive tool operations      |
-| [`host/invoke_tool`][host-invoke-tool]   | Invoke another registered tool through the host tool registry         |
-| [`host/complete`][host-complete]         | Request a one-shot LLM completion using host profiles or models       |
-| [`host/emit_hint`][host-emit-hint]       | Queue a dynamic contextual hint for the TUI hint bar                  |
-| [`host/send_message`][host-send-message] | Deliver a direct or broadcast message through the agent mailbox       |
-| [`host/list_peers`][host-list-peers]     | List registered peer identifiers and live cross-process `ox` sessions |
-| [`task/started`][task-started]           | Notify the host that a plugin background task has started             |
-| [`task/output`][task-output]             | Stream incremental stdout or stderr chunks for a background task      |
-| [`task/finished`][task-finished]         | Notify the host that a plugin background task has terminated          |
+| Method                                       | Purpose                                                                |
+| -------------------------------------------- | ---------------------------------------------------------------------- |
+| [`host/log`][host-log]                       | Emit structured diagnostic logs to the host log stream                 |
+| [`host/ask_permission`][host-ask-perm]       | Prompt the host permission gate before sensitive tool operations       |
+| [`host/invoke_tool`][host-invoke-tool]       | Invoke another registered tool through the host tool registry          |
+| [`host/complete`][host-complete]             | Request a one-shot LLM completion using host profiles or models        |
+| [`host/emit_hint`][host-emit-hint]           | Queue a dynamic contextual hint for the TUI hint bar                   |
+| [`host/send_message`][host-send-message]     | Deliver a direct or broadcast message through the agent mailbox        |
+| [`host/list_peers`][host-list-peers]         | List registered peer identifiers and live cross-process `ox` sessions  |
+| [`host/standing_state`][host-standing-state] | Report active standing hook count to keep daemons and workspaces alive |
+| [`host/notice`][host-notice]                 | Update or clear a keyed plugin status notice                           |
+| [`host/enqueue_prompt`][host-enqueue-prompt] | Enqueue a prompt into a live session (waking idle or steering busy)    |
+| [`task/started`][task-started]               | Notify the host that a plugin background task has started              |
+| [`task/output`][task-output]                 | Stream incremental stdout or stderr chunks for a background task       |
+| [`task/finished`][task-finished]             | Notify the host that a plugin background task has terminated           |
 
 ## Concurrency and Cancellation (`$/cancelRequest`)
 
@@ -345,10 +353,13 @@ The harness stubs `host/*` callbacks offline (no network or LLM calls) and check
 [host-ask-perm]: callbacks.md#hostask_permission
 [host-complete]: callbacks.md#hostcomplete
 [host-emit-hint]: callbacks.md#hostemit_hint
+[host-enqueue-prompt]: callbacks.md#hostenqueue_prompt
 [host-invoke-tool]: callbacks.md#hostinvoke_tool
 [host-list-peers]: callbacks.md#hostlist_peers
 [host-log]: callbacks.md#hostlog
+[host-notice]: callbacks.md#hostnotice
 [host-send-message]: callbacks.md#hostsend_message
+[host-standing-state]: callbacks.md#hoststanding_state
 [Permissions]: ../core/permissions.md#session-modes
 [Plugin Callbacks]: callbacks.md
 [Plugin Methods]: methods.md

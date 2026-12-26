@@ -1717,3 +1717,134 @@ async fn exit_plan_mode_handles_decline_auto_classifier_and_non_plan_rejection()
         );
     }
 }
+
+struct HugeOutputTool;
+
+#[async_trait]
+impl Tool for HugeOutputTool {
+    fn spec(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "huge_out".to_owned(),
+            description: "Returns a large output".to_owned(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            backgroundable: false,
+            subagent_only: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _input: Value,
+    ) -> Result<ToolOutput, crate::tools::ToolError> {
+        Ok(ToolOutput::ok("x".repeat(20_000)))
+    }
+}
+
+#[tokio::test]
+async fn stop_hook_populates_prompt_and_bounded_recent_messages() {
+    let dir = tempdir().expect("create tempdir");
+    let captured_input: Arc<Mutex<Option<HookInput>>> = Arc::new(Mutex::new(None));
+    let capture_clone = Arc::clone(&captured_input);
+
+    let mut manifest = test_manifest("stop-inspector");
+    manifest.hooks = vec![PluginHookSubscription {
+        event: HookEvent::Stop,
+        matchers: Vec::new(),
+        on_error: HookErrorPolicy::Allow,
+        stage: None,
+    }];
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                let input: HookInput = serde_json::from_value(params).expect("parse HookInput");
+                *capture_clone.lock().expect("lock captured input") = Some(input);
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .expect("connect scripted stop plugin"),
+    );
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(HugeOutputTool));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_huge", "huge_out", json!({})),
+        text_turn("Final summary."),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(tools)
+        .session_mode(SessionMode::Yolo)
+        .build()
+        .with_hooks(HookRunner::default().with_plugins(vec![Arc::clone(&plugin)]));
+
+    let mut history = Vec::new();
+    for idx in 0..5 {
+        history.push(Message::user(format!("older user {idx}")));
+        history.push(Message::assistant(format!("older assistant {idx}")));
+    }
+    history.push(Message::user_with_attachments(
+        "latest user goal",
+        vec![ContentBlock::Attachment {
+            media_type: "image/png".to_owned(),
+            filename: Some("diagram.png".to_owned()),
+            source: crate::message::AttachmentSource::Base64 {
+                data: "aGVsbG8=".to_owned(),
+            },
+        }],
+    ));
+
+    let _events: Vec<AgentEvent> = agent.run(history, RunOptions::default()).collect().await;
+
+    let stop_input = captured_input
+        .lock()
+        .expect("lock captured input")
+        .clone()
+        .expect("Stop hook should have been invoked");
+
+    assert_eq!(stop_input.event, HookEvent::Stop);
+    assert_eq!(stop_input.prompt.as_deref(), Some("latest user goal"));
+    assert_eq!(
+        stop_input.last_assistant_message.as_deref(),
+        Some("Final summary.")
+    );
+    assert_eq!(stop_input.recent_messages.len(), 6);
+
+    let has_omitted_attachment = stop_input.recent_messages.iter().any(|msg| {
+        msg.content.iter().any(|block| {
+            matches!(
+                block,
+                crate::plugin::WireContentBlock::Attachment {
+                    media_type,
+                    source: Some(crate::plugin::WireAttachmentSource::Omitted { size_bytes: Some(5) }),
+                    ..
+                } if media_type == "image/png"
+            )
+        })
+    });
+    assert!(has_omitted_attachment, "{:?}", stop_input.recent_messages);
+
+    let tool_output = stop_input
+        .recent_messages
+        .iter()
+        .flat_map(|msg| &msg.content)
+        .find_map(|block| match block {
+            crate::plugin::WireContentBlock::ToolResult { content, .. } => Some(content),
+            _ => None,
+        })
+        .expect("expected tool result in recent_messages");
+    assert!(tool_output.ends_with("... [truncated]"));
+    assert!(tool_output.len() <= 2 * 1024);
+
+    let serialized_bytes =
+        serde_json::to_vec(&stop_input.recent_messages).expect("serialize recent_messages");
+    assert!(serialized_bytes.len() <= 10 * 1024);
+
+    _ = plugin.shutdown().await;
+}

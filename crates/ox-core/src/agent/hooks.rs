@@ -8,7 +8,13 @@ use tokio_util::sync::CancellationToken;
 use super::{AgentEvent, AgentRuntime, RunContext, SteeringOrigin};
 use crate::cancelled_or_pending;
 use crate::hooks::{HookEvent, HookInput, HookOutcome, HookUsage};
-use crate::message::{ContentBlock, Message, MessageDisplay, Role};
+use crate::message::{AttachmentSource, ContentBlock, Message, MessageDisplay, Role};
+use crate::plugin::{WireAttachmentSource, WireContentBlock, WireMessage, WireRole};
+
+const STOP_HOOK_RECENT_MESSAGES_LIMIT: usize = 6;
+const STOP_HOOK_RECENT_MESSAGES_MAX_BYTES: usize = 8 * 1024;
+const STOP_HOOK_TOOL_OUTPUT_MAX_BYTES: usize = 2 * 1024;
+const STOP_HOOK_TRUNCATED_SUFFIX: &str = "... [truncated]";
 
 pub(super) struct TurnEndTelemetry<'a> {
     pub(super) turn: usize,
@@ -196,7 +202,9 @@ pub(super) async fn run_stop_hook(
     let input = HookInput::stop(&ctx.runtime.tool_ctx.cwd)
         .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id())
+        .with_prompt(last_role_text(messages, Role::User))
         .with_last_assistant_message(last_role_text(messages, Role::Assistant))
+        .with_recent_messages(build_stop_hook_recent_messages(messages))
         .with_stop_block_count(stop_block_count);
     ctx.runtime.hooks.run(&input).await
 }
@@ -236,6 +244,118 @@ pub(super) fn message_text(msg: &Message) -> Option<String> {
 }
 
 pub(super) fn last_role_text(messages: &[Message], role: Role) -> Option<String> {
-    let msg = messages.iter().rev().find(|m| m.role == role)?;
-    message_text(msg)
+    messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == role)
+        .find_map(message_text)
+}
+
+pub(super) fn build_stop_hook_recent_messages(messages: &[Message]) -> Vec<WireMessage> {
+    let start = messages
+        .len()
+        .saturating_sub(STOP_HOOK_RECENT_MESSAGES_LIMIT);
+    let mut remaining_budget = STOP_HOOK_RECENT_MESSAGES_MAX_BYTES;
+    let mut recent = Vec::with_capacity(messages.len() - start);
+
+    for message in messages[start..].iter().rev() {
+        let role = match message.role {
+            Role::User => WireRole::User,
+            Role::Assistant => WireRole::Assistant,
+        };
+        let content = message
+            .content
+            .iter()
+            .map(|block| project_stop_hook_block(block, &mut remaining_budget))
+            .collect();
+        recent.push(WireMessage { role, content });
+    }
+
+    recent.reverse();
+    recent
+}
+
+fn project_stop_hook_block(block: &ContentBlock, remaining_budget: &mut usize) -> WireContentBlock {
+    match block {
+        ContentBlock::Text { text } => WireContentBlock::Text {
+            text: take_budgeted_text(text, *remaining_budget, remaining_budget),
+        },
+
+        ContentBlock::Attachment {
+            media_type,
+            filename,
+            source,
+        } => {
+            let size_bytes = match source {
+                AttachmentSource::Base64 { data } => {
+                    Some(u64::try_from(approx_decoded_base64_len(data)).unwrap_or(u64::MAX))
+                }
+                AttachmentSource::BlobRef { size_bytes, .. } => Some(*size_bytes),
+            };
+            WireContentBlock::Attachment {
+                media_type: media_type.clone(),
+                filename: filename.clone(),
+                source: Some(WireAttachmentSource::Omitted { size_bytes }),
+            }
+        }
+
+        ContentBlock::Reasoning { text, signature } => WireContentBlock::Reasoning {
+            text: take_budgeted_text(text, *remaining_budget, remaining_budget),
+            signature: signature.clone(),
+        },
+
+        ContentBlock::RedactedReasoning { data } => WireContentBlock::RedactedReasoning {
+            data: take_budgeted_text(data, *remaining_budget, remaining_budget),
+        },
+
+        ContentBlock::ToolCall {
+            id,
+            name,
+            arguments,
+            thought_signature,
+        } => WireContentBlock::ToolCall {
+            id: id.clone(),
+            name: name.clone(),
+            arguments: arguments.clone(),
+            thought_signature: thought_signature.clone(),
+        },
+
+        ContentBlock::ToolResult {
+            call_id,
+            content,
+            is_error,
+        } => {
+            let cap = (*remaining_budget).min(STOP_HOOK_TOOL_OUTPUT_MAX_BYTES);
+            WireContentBlock::ToolResult {
+                call_id: call_id.clone(),
+                content: take_budgeted_text(content, cap, remaining_budget),
+                is_error: *is_error,
+            }
+        }
+    }
+}
+
+fn take_budgeted_text(text: &str, max_bytes: usize, remaining_budget: &mut usize) -> String {
+    let out = truncate_utf8_with_suffix(text, max_bytes);
+    *remaining_budget = remaining_budget.saturating_sub(out.len());
+    out
+}
+
+fn truncate_utf8_with_suffix(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    if max_bytes <= STOP_HOOK_TRUNCATED_SUFFIX.len() {
+        return text[..text.floor_char_boundary(max_bytes)].to_owned();
+    }
+    let head_end = text.floor_char_boundary(max_bytes - STOP_HOOK_TRUNCATED_SUFFIX.len());
+    format!("{}{STOP_HOOK_TRUNCATED_SUFFIX}", &text[..head_end])
+}
+
+fn approx_decoded_base64_len(data: &str) -> usize {
+    let trimmed = data.trim();
+    let padding = trimmed.bytes().rev().take(2).filter(|&b| b == b'=').count();
+    (trimmed.len() / 4)
+        .saturating_mul(3)
+        .saturating_sub(padding)
 }
