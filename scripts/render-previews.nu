@@ -45,18 +45,6 @@ def render-static-one [
   )
 }
 
-def render-animated-frame [
-  svg: path
-  png_dir: path
-  font_dir: path
-  zoom: string
-]: nothing -> nothing {
-  let base = ($svg | path parse | get stem)
-  let png = ($png_dir | path join $"($base).png")
-
-  render-svg $svg $png $font_dir $zoom
-}
-
 def render-animated-one [
   entry: record<rel_stem: string, zoom: string>
   animated_svg_dir: path
@@ -76,7 +64,9 @@ def render-animated-one [
   (
     $svg_files
     | par-each {|svg|
-      render-animated-frame $svg $png_dir $font_dir $entry.zoom
+      let base = ($svg | path parse | get stem)
+      let png = ($png_dir | path join $"($base).png")
+      render-svg $svg $png $font_dir $entry.zoom
     }
     | ignore
   )
@@ -84,7 +74,7 @@ def render-animated-one [
   let frame_args = (
     open --raw ($svg_dir | path join "manifest.txt")
     | lines
-    | where { ($in | str trim | is-not-empty) }
+    | where { $in | str trim | is-not-empty }
     | each {|line|
       let parts = ($line | split row --regex '\s+')
       let base = ($parts.0 | path parse | get stem)
@@ -127,7 +117,7 @@ def render-with-tools [
   let animated_entries = (
     open --raw ($paths.animated_dir | path join "index.txt")
     | lines
-    | where { ($in | str trim | is-not-empty) }
+    | where { $in | str trim | is-not-empty }
     | each {|line|
       let parts = ($line | split row --regex '\s+')
       {
@@ -149,7 +139,7 @@ def parse-sha256-lines [path: path]: nothing -> table<path: string, line: string
 
   open --raw $path
   | lines
-  | where { ($in | str trim | is-not-empty) }
+  | where { $in | str trim | is-not-empty }
   | each {|line|
     let parts = ($line | split row --number 2 "  ")
     {

@@ -189,7 +189,7 @@ def version-string [binary: path]: nothing -> string {
   $raw
   | lines
   | each { $in | str trim }
-  | where { ($in | is-not-empty) }
+  | where { $in | is-not-empty }
   | get --optional 0
   | default "unknown"
 }
