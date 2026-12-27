@@ -30,9 +30,8 @@ use crate::workspace::{
 pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result<()> {
     if let Some(target) =
         crate::daemon::resolve_daemon_client_target(crate::daemon::DaemonClientTargetRequest {
-            daemon_flag: args.daemon,
-            no_daemon_flag: args.no_daemon,
-            socket: args.socket.as_deref(),
+            flags: &args.daemon,
+            detach: args.detach,
             workspace: &args.workspace,
             storage: &args.session.storage,
             config_from_cli,
@@ -49,7 +48,10 @@ pub(crate) async fn run_headless(args: RunArgs, config_from_cli: bool) -> Result
         .await;
     }
     if args.detach {
-        bail!("--detach requires --daemon or [daemon].enabled = true");
+        bail!(
+            "--detach requires `ox daemon`, which is disabled by --no-daemon or OX_NO_DAEMON \
+             (pass --daemon to override)"
+        );
     }
 
     let ws = WorkspaceRuntime::resolve(

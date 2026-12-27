@@ -18,7 +18,7 @@ pub use client::{
     wait_for_daemon_stream,
 };
 pub use config::{
-    DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig,
+    DEFAULT_DETACHED_PERMISSION_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DaemonConfig, DaemonMode,
     DetachedPermissionPolicyConfig,
 };
 pub use protocol::{

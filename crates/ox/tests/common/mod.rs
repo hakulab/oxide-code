@@ -19,16 +19,24 @@ pub fn ox_bin() -> &'static str {
 
 /// Environment overrides cleared when isolating an `ox` child process.
 pub const ISOLATED_ENV_REMOVALS: &[&str] = &[
+    "BUILDKITE",
+    "CI",
+    "CIRCLECI",
+    "GITHUB_ACTIONS",
+    "GITLAB_CI",
+    "JENKINS_URL",
     "OX_CONFIG",
     "OX_DAEMON_SOCKET",
     "OX_LOG",
     "OX_LOG_STDERR",
     "OX_MCP_SOCK",
+    "OX_NO_DAEMON",
     "OX_SCHEDULE_STORE",
     "OX_STATS_DB",
     "OX_STATS_REPORT_DIR",
     "OX_STATUSLINE_SOCK",
     "RUST_LOG",
+    "TF_BUILD",
     "XDG_DATA_DIRS",
 ];
 

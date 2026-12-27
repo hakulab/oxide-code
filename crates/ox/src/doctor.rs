@@ -1,6 +1,7 @@
 //! Offline read-only diagnostics (`ox doctor`).
 
 mod config;
+mod daemon;
 mod network;
 mod policy;
 mod sandbox;
@@ -21,6 +22,7 @@ use ox_core::trust::TrustDecision;
 use serde::Serialize;
 
 use self::config::{check_config_with_bundled, check_models_catalog, check_packages};
+use self::daemon::check_daemon;
 use self::network::check_tls_proxy;
 use self::policy::{check_guard_policy, check_hooks};
 use self::sandbox::check_sandbox;
@@ -270,6 +272,7 @@ pub(super) async fn collect_report_with_env(
 
     checks.push(check_tls_proxy(effective_config));
     checks.push(check_sandbox(effective_config, &workdir));
+    checks.push(check_daemon(effective_config, doctor_env).await);
 
     let summary = summarize_checks(&checks);
     Ok(DoctorReport { checks, summary })

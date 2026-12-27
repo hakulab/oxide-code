@@ -16,7 +16,7 @@ ox acp --session-db /path/to/sessions.db
 ox acp --no-session
 ```
 
-`ox acp` accepts the [Provider] and [Workspace] flags, plus `--no-session` and `--session-db <path>` from the [Session] flags. By default, `ox acp` opens the shared SQLite session database (`sessions.db`, see [Sessions]), advertises session loading, listing, resuming, forking, and closing capabilities, and persists sessions so they survive reconnects and interoperate with `ox` TUI (`/resume`, `ox --session <id>`, `/export`), `ox sessions`, and `ox run`. Pass `--no-session` to run ephemerally in memory, advertising only `session/close` and rejecting persistence-backed session methods with `-32601`.
+`ox acp` accepts the [Provider] and [Workspace] flags, plus `--no-session` and `--session-db <path>` from the [Session] flags. Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match a 1:1 editor stdio lifecycle, and `--daemon` opts into bridging stdio to the shared `ox daemon` Unix socket. By default, `ox acp` opens the shared SQLite session database (`sessions.db`, see [Sessions]), advertises session loading, listing, resuming, forking, and closing capabilities, and persists sessions so they survive reconnects and interoperate with `ox` TUI (`/resume`, `ox --session <id>`, `/export`), `ox sessions`, and `ox run`. Pass `--no-session` to run ephemerally in memory, advertising only `session/close` and rejecting persistence-backed session methods with `-32601`.
 
 ## Editor Configuration
 

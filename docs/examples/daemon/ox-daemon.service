@@ -1,0 +1,16 @@
+# Copy to ~/.config/systemd/user/ox-daemon.service and run:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ox-daemon.service
+
+[Unit]
+Description=oxide-code local session host daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ox daemon start --foreground
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

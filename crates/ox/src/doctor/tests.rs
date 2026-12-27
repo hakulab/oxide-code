@@ -11,6 +11,7 @@ use ox_core::plugin::{PluginConfig, PluginHookSubscription};
 use ox_core::sqlite::SqliteInspection;
 use ox_core::test_support::TEST_MODEL;
 use ox_core::trust::TrustDecision;
+use ox_jsonrpc::unix::bind_private_unix_listener;
 use ox_plugin_guard::{
     AutoClassifierConfig, FileEditsConfig, GuardConfig, GuardErrorPolicy, GuardKind, GuardRule,
     RuleOrigin,
@@ -21,6 +22,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use super::config::{check_config_with_bundled, check_models_catalog, check_packages};
+use super::daemon::check_daemon_with;
 use super::network::{check_tls_proxy, check_tls_proxy_with_env, redact_proxy_url};
 use super::policy::{
     GuardRuleKind, PolicyEntryStatus, PolicySource, check_guard_policy, check_hooks,
@@ -2123,6 +2125,54 @@ fn check_tls_proxy_with_env_reports_ca_certs_key_files_and_proxy_redaction() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn check_daemon_with_reports_stopped_listening_env_and_invalid_config() {
+    let dir = TempDir::new().expect("tempdir");
+    let sock = dir.path().join("daemon.sock");
+
+    let stopped = check_daemon_with(
+        None,
+        Some(sock.as_os_str()),
+        Some(dir.path()),
+        Some(dir.path()),
+        |var| (var == "CI").then(|| "true".to_owned()),
+    )
+    .await;
+    assert_eq!(stopped.name, "daemon");
+    assert_eq!(stopped.status, CheckStatus::Pass);
+    assert_eq!(stopped.summary, "daemon mode auto (stopped)");
+    let joined = stopped.details.join("\n");
+    assert!(joined.contains("mode: auto"), "{joined}");
+    assert!(joined.contains("CI detected"), "{joined}");
+    assert!(joined.contains("status: stopped"), "{joined}");
+
+    let (_listener, _guard) = bind_private_unix_listener(&sock).expect("bind mock daemon socket");
+    let running = check_daemon_with(
+        None,
+        Some(sock.as_os_str()),
+        Some(dir.path()),
+        Some(dir.path()),
+        |_| None,
+    )
+    .await;
+    assert_eq!(running.status, CheckStatus::Pass);
+    assert_eq!(running.summary, "daemon mode auto (running)");
+
+    let invalid_path = dir.path().join("invalid-daemon.toml");
+    std::fs::write(&invalid_path, "[daemon]\nenabled = \"invalid\"\n").expect("write invalid cfg");
+    let invalid_loaded = Config::load_from_file(&invalid_path).expect("load raw table");
+    let failed = check_daemon_with(
+        Some(&invalid_loaded),
+        Some(sock.as_os_str()),
+        Some(dir.path()),
+        Some(dir.path()),
+        |_| None,
+    )
+    .await;
+    assert_eq!(failed.status, CheckStatus::Fail);
+    assert!(failed.summary.contains("invalid [daemon]"));
 }
 
 fn check_config(

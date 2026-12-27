@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copy to ~/Library/LaunchAgents/com.oxide-code.ox-daemon.plist, adjust ProgramArguments if `ox`
+     is installed elsewhere, and run:
+       launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/com.oxide-code.ox-daemon.plist -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.oxide-code.ox-daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/ox</string>
+    <string>daemon</string>
+    <string>start</string>
+    <string>--foreground</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+</dict>
+</plist>
