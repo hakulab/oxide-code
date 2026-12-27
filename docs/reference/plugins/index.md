@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` ships with official plugins for provider authentication, core file and shell tools, [conversation compaction][Compaction], configurable goal loops and completeness gates, declarative [guard hooks][Hooks], MCP server bridging, scheduled timers and cron wakeups, usage statistics, and [TUI statuslines][Statusline], alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory. Each plugin runs as a standalone out-of-process executable over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline).
+`oxide-code` ships with official out-of-process plugins running over the [Plugin Protocol] (or a shared Unix-socket daemon for the TUI statusline), alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin for persistent memory:
 
 | Plugin                                           | Capabilities                                                                                                   |
 | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
@@ -39,20 +39,20 @@ At runtime, `ox` looks for each official plugin binary beside the `ox` executabl
 
 Config-gated plugins check [trusted][Project Trust] `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when their top-level table (`[guard]` / `[mcp]`) or inline `[[plugins]]` config is set:
 
-| Name          | Binary                  | Host | Auto-enable policy                                                                        |
-| ------------- | ----------------------- | ---- | ----------------------------------------------------------------------------------------- |
-| `compaction`  | `ox-plugin-compaction`  | Core | Always enabled when installed                                                             |
-| `memory`      | `ox-plugin-memory`      | Core | Always enabled when installed                                                             |
-| `schedule`    | `ox-plugin-schedule`    | Core | Always enabled when installed                                                             |
-| `stats`       | `ox-plugin-stats`       | Core | Always enabled when installed                                                             |
-| `tools`       | `ox-plugin-tools`       | Core | Always enabled when installed                                                             |
-| `auth-openai` | `ox-plugin-auth-openai` | Core | Enabled when any provider sets `auth_plugin = "auth-openai"` or `[[plugins]]` declares it |
-| `goal`        | `ox-plugin-goal`        | Core | Enabled when `goal.toml` or inline `[[plugins]]` config is present                        |
-| `guard`       | `ox-plugin-guard`       | Core | Enabled when `guard.toml`, `[guard]`, or inline `[[plugins]]` config is present           |
-| `mcp`         | `ox-plugin-mcp`         | Core | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is present  |
-| `statusline`  | `ox-plugin-statusline`  | TUI  | Launched by the TUI unless `[statusline].enabled = false` or `command` is set             |
+| Name          | Binary                  | Host | Default timeout                            | Auto-enable policy                                                                        |
+| ------------- | ----------------------- | ---- | ------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `compaction`  | `ox-plugin-compaction`  | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
+| `memory`      | `ox-plugin-memory`      | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
+| `schedule`    | `ox-plugin-schedule`    | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
+| `stats`       | `ox-plugin-stats`       | Core | Host default (`30000`)                     | Always enabled when installed                                                             |
+| `tools`       | `ox-plugin-tools`       | Core | `timeout_ms = 0`                           | Always enabled when installed                                                             |
+| `auth-openai` | `ox-plugin-auth-openai` | Core | Host default (`30000`)                     | Enabled when any provider sets `auth_plugin = "auth-openai"` or `[[plugins]]` declares it |
+| `goal`        | `ox-plugin-goal`        | Core | `timeout_ms = 0`                           | Enabled when `goal.toml` or inline `[[plugins]]` config is present                        |
+| `guard`       | `ox-plugin-guard`       | Core | `timeout_ms = 0`                           | Enabled when `guard.toml`, `[guard]`, or inline `[[plugins]]` config is present           |
+| `mcp`         | `ox-plugin-mcp`         | Core | `timeout_ms = 0`, `startup_timeout_ms = 0` | Enabled when `mcp.toml` / `mcp.json`, `[mcp]`, or inline `[[plugins]]` config is present  |
+| `statusline`  | `ox-plugin-statusline`  | TUI  | N/A                                        | Launched by the TUI unless `[statusline].enabled = false` or `command` is set             |
 
-When auto-enabled, `compaction`, `tools`, `goal`, `guard`, and `mcp` default to `timeout_ms = 0` so long-running completions, goal cooldowns, shell commands, and MCP requests are not cut off by the 30-second RPC default. `mcp` also defaults to `startup_timeout_ms = 0` so `ox-plugin-mcp`'s own per-server `startup_timeout_ms` governs server startup and error isolation. Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
+Unbounded (`0`) defaults keep long-running completions, goal cooldowns, shell commands, and MCP server startups governed by their own timeouts. Missing official plugin binaries are skipped silently, and non-official binaries are never auto-discovered.
 
 To opt out of a core official plugin, set `enabled = false` under `[[plugins]]` (no `command` needed):
 
@@ -77,10 +77,8 @@ Supplying an explicit `command` overrides auto-discovery for that plugin verbati
 To build your own plugin in any language, see the [Building Plugins] guide and the [Plugin Protocol] reference.
 
 [Building Plugins]: ../../guides/building-plugins.md
-[Compaction]: ../core/compaction.md
 [Configuration]: ../core/configuration.md
 [Getting Started]: ../../guides/getting-started.md
-[Hooks]: ../extensions/hooks.md
 [Nix]: ../../guides/nix.md
 [ox-plugin-auth-openai]: ../../../plugins/ox-plugin-auth-openai/README.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
@@ -94,4 +92,3 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 [ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md
 [Plugin Protocol]: protocol.md
 [Project Trust]: ../core/trust.md
-[Statusline]: ../tui/statusline.md

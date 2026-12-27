@@ -177,9 +177,12 @@ Secret files and `auth_command` are resolved when connecting to the server, and 
 | `scopes`               | `string[]` | `[]`    | Optional OAuth scopes requested during authorization                                                              |
 | `authorization_server` | `string`   | Unset   | Optional authorization server issuer URL override (skips RFC 9728 Protected Resource Metadata discovery when set) |
 
-OAuth-enabled HTTP servers never block startup or launch a browser during `initialize`. When no valid or silently refreshable token exists in `$XDG_STATE_HOME/ox/mcp-tokens.json` (`0600` file inside a `0700` directory, synchronized across processes via a sibling `.lock` file), the server immediately reports `auth_required` with instructions to run `/mcp auth <server>` or `ox mcp auth <server>`.
+Interactive login and token lifecycle:
 
-Interactive login discovers Protected Resource Metadata (RFC 9728) and Authorization Server Metadata (RFC 8414 / OIDC, validating `issuer` against the queried issuer URL), performs Dynamic Client Registration (RFC 7591) when `client_id` is omitted, binds a loopback `127.0.0.1:0` callback server with PKCE `S256` and constant-time `state` validation, exchanges the code for tokens, and reconnects the server. OAuth endpoints require `https://`, except loopback `http://` endpoints (`localhost`, `127.0.0.1`, `[::1]`) are permitted when the explicit `authorization_server` (or the configured server URL when `authorization_server` is unset) is itself loopback `http://`. Silent token refresh runs under the cross-process file lock (bounded by `startup_timeout_ms` on connect) and purges stale tokens on `invalid_grant`.
+- **Non-blocking startup**: OAuth-enabled HTTP servers never block startup or launch a browser during `initialize`. When no valid or silently refreshable token exists in `$XDG_STATE_HOME/ox/mcp-tokens.json` (`0600` file inside a `0700` directory, coordinated via a sibling `.lock`), the server reports `auth_required` with instructions to run `/mcp auth <server>` or `ox mcp auth <server>`.
+- **Discovery and callback**: Interactive login discovers Protected Resource Metadata (RFC 9728) and Authorization Server Metadata (RFC 8414 / OIDC, validating `issuer` against the queried URL), runs Dynamic Client Registration (RFC 7591) when `client_id` is omitted, binds a loopback `127.0.0.1:0` callback with PKCE `S256` and constant-time `state` checks, exchanges the code for tokens, and reconnects the server.
+- **Endpoint transport policy**: OAuth endpoints require `https://`, except loopback `http://` endpoints (`localhost`, `127.0.0.1`, `[::1]`) are allowed when the explicit `authorization_server` (or configured server URL when unset) is itself loopback `http://`.
+- **Silent refresh**: Runs under the cross-process file lock (bounded by `startup_timeout_ms` on connect) and purges stale tokens on `invalid_grant`.
 
 ## CLI Flags
 
@@ -208,9 +211,17 @@ Subcommand: `ox-plugin-mcp auth <server>` runs the interactive OAuth 2.1 + PKCE 
 | `shutdown`        | Closes stdio MCP child processes cleanly, removes the Unix socket if `--listen` was set, and exits                                                                                                                        |
 
 - **Error isolation**: Only invalid configuration fails `initialize`. Per-server connection, discovery, or timeout failures log a warning and mark only that server `failed` in `services`.
+
 - **Pagination guards**: `tools/list` and `prompts/list` follow `nextCursor` up to `max_list_pages` (default `64`) and fail immediately if a server returns a repeated cursor.
-- **Reconnection and diagnostics**: Streamable HTTP startup retries transient transport failures (`429`, `502`, `503`, `504`, timeouts, and transient socket errors) with bounded exponential backoff (up to 3 attempts, 250ms initial delay, 5s max delay, honoring numeric `Retry-After` within the startup timeout) while failing fast on TLS, auth (`401` / `403`), and endpoint (`400` / `404`) errors with actionable hints. Mid-session transient HTTP failures reconnect automatically (retrying prompt listing and retrieval once without replaying tool calls). Run `/mcp reconnect` to reconnect all configured servers or `/mcp reconnect <server>` to reconnect one server on demand.
+
+- **Reconnection and diagnostics**:
+
+  - Streamable HTTP startup retries transient transport failures (`429`, `502`, `503`, `504`, timeouts, and transient socket errors) with bounded exponential backoff (up to 3 attempts, 250ms initial delay, 5s max delay, honoring numeric `Retry-After` within `startup_timeout_ms`).
+  - TLS, auth (`401` / `403`), and endpoint (`400` / `404`) errors fail fast with actionable hints.
+  - Mid-session transient HTTP failures reconnect automatically (retrying prompt listing and retrieval once without replaying tool calls). Run `/mcp reconnect [server]` to reconnect on demand.
+
 - **Unix socket (`--listen` / `OX_MCP_SOCK`)**: Creates missing parent directories with `0o700` permissions, removes any stale socket (failing on a live socket or non-socket file), binds with `0o600` permissions to serve concurrent clients, and unlinks on shutdown. Clients connected over the Unix socket receive `-32600` (`Invalid Request`) for `initialize` and `shutdown`.
+
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses. The plugin follows only HTTP 307 and 308 redirects that keep the same scheme, host, and port.
 
 [^mcp-optional]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, or omit `capabilities.prompts`, are treated as having no tools or prompts respectively.

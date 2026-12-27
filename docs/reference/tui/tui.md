@@ -53,7 +53,11 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 
 In `"focus"` mode, contiguous completed tool calls and thinking blocks collapse into clickable summary rows while running tools, failed tools, and prose remain visible. Toggle focus mode interactively with `Ctrl+Shift+O` or `Alt+O` (`toggle-focus`).
 
-When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane. Wide terminals center a bounded-width container optically while keeping rows left-aligned, and narrow or short terminals switch to a compact top-left view. Clicking the model name, reasoning effort, sandbox badge, plugin count, skill count, unavailable plugin links, quick entry points (`/help`, `/resume`, `/model`, `Shift+Tab`, and `!cmd`), or recent root sessions dispatches the matching overlay, mode cycle, shell prefill, or session resume directly. The welcome screen disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
+When the transcript is empty and `show_welcome` is enabled, `ox` renders an ephemeral welcome screen inside the transcript pane:
+
+- **Adaptive layout**: Wide terminals center a bounded-width container optically with left-aligned rows, while narrow or short terminals switch to a compact top-left view.
+- **Clickable controls**: Clicking status metadata, quick entry points, or recent root sessions dispatches the matching overlay, mode cycle, shell prefill, or session resume directly (see [Mouse][keybindings-mouse]).
+- **Lifecycle**: The welcome screen disappears on the first transcript entry (staying hidden after `/clear-screen`), reappears after `/clear`, and never mutates conversation history.
 
 ![Ephemeral startup welcome screen](../../assets/tui/welcome.webp)
 
@@ -180,9 +184,10 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips shown in the `hints` slot (taking 0 rows when no tip is active) or a transient row above the input box when `hints` is omitted from `layout.slots`, including dynamic tips from plugins via [`host/emit_hint`][Plugin Callbacks].
+Controls contextual, rate-limited tips shown in the `hints` slot (taking 0 rows when inactive) or a transient row above the input box when `hints` is omitted from `layout.slots`, including dynamic plugin tips via [`host/emit_hint`][Plugin Callbacks]:
 
-Press `Esc` to dismiss the current tip permanently whenever no higher-priority overlay, popup, focused pane, fullscreen view, pending detach confirmation, manual compaction, queued submission or compaction, empty focused subagent composer, or empty shell prefix handles it (including while the agent is busy). Built-in tips also retire automatically once you use the underlying feature. Display counts, dismissals, and demonstrated-feature retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
+- **Dismissal**: Press `Esc` when no higher-priority overlay, popup, focused pane, or pending cancellation handles it (including while the agent is busy) to dismiss the current tip permanently.
+- **Auto-retirement and state**: Built-in tips retire automatically once you use the underlying feature. Display counts, dismissals, and retirements persist in `$XDG_STATE_HOME/ox/tui-hints.json`.
 
 | Field                | Type      | Default | Description                                                                                                    |
 | -------------------- | --------- | ------- | -------------------------------------------------------------------------------------------------------------- |
@@ -234,10 +239,10 @@ profile = "fast"
 
 Attachments and large bracketed text pastes insert inline at the cursor position in the composer as single-line placeholder tokens, keeping surrounding text editable in place:
 
-- **Attachment tokens**: Pasting or dropping media files, clipboard images, image data URIs, or text exceeding [`[tui.input.paste]`][tui-input-paste] thresholds (outside `!` shell mode) inserts a numbered token such as `[◫ Image #1: shot.png]`, `[◫ PDF #2: spec.pdf]`, or `[◫ File #3: pasted-1.txt]`. Tokens use the `message.user_prefix` foreground combined with the `markdown.inline_code` background (when set), and include the resolved `[tui.glyphs]` attachment icon (empty in the `ascii` preset). Pasting or dropping multiple files inserts all attachment tokens separated by spaces in a single undo step.
+- **Attachment tokens**: Pasting or dropping media files, clipboard images, image data URIs, or text exceeding [`[tui.input.paste]`][tui-input-paste] thresholds (outside `!` shell mode) inserts a numbered token such as `[◫ Image #1: shot.png]` or `[◫ File #3: pasted-1.txt]`. Tokens render with the resolved `[tui.glyphs]` attachment icon (empty in the `ascii` preset), and multi-file drops insert all tokens separated by spaces in a single undo step.
 - **Atomic editing**: Cursor movement, word navigation, word kills, `Backspace`, and `Delete` treat inline attachment tokens as atomic units.
-- **History and round-trips**: Undo, Redo, Yank (`Ctrl+Y`), and external editor (`Ctrl+G`) round-trips preserve attachment payloads whose tokens remain referenced while pruning unreferenced ones. Prompt-history browsing (`Up` / `Down`) preserves attachment payloads when returning to an unsent draft, while submitted prompt history strips attachment tokens so large pasted `.txt` attachments stay out of persisted history.
-- **Ordered submission**: Submitting the composer preserves the inline order of interleaved text and attachments. Text attachments (`text/*`, `application/json`, `application/xml`) decode to text blocks on the wire, including on uncataloged models.
+- **History and round-trips**: Undo, Redo, Yank (`Ctrl+Y`), external editor (`Ctrl+G`), and unsent draft history browsing (`Up` / `Down`) preserve referenced attachment payloads while pruning unreferenced ones. Submitted prompt history strips attachment tokens so large pasted `.txt` attachments stay out of persisted history.
+- **Ordered submission**: Submitting the composer preserves the inline order of interleaved text and attachments. Text attachments decode to text blocks on the wire, including on uncataloged models.
 
 ## Mouse Interaction
 
@@ -245,7 +250,7 @@ Attachments and large bracketed text pastes insert inline at the cursor position
 
 ## Notices and Startup
 
-A permanent 1-row system status row sits above the input box (with a 1-row breathing gap above it in `"normal"` density when the transcript is non-empty and no transient contextual hint is active), holding the activity indicator and right-aligned notice bar on wide terminals (stacking into 2 rows when narrow) and rendering blank when idle so transcript layout never shifts.
+A permanent 1-row system status row sits above the input box, holding the activity indicator and right-aligned notice bar on wide terminals (stacking into 2 rows when narrow) and rendering blank when idle so transcript layout never shifts. In `"normal"` density, a 1-row breathing gap sits above it when the transcript is non-empty and no transient hint is active.
 
 ![Right-aligned notice bar co-located with the activity indicator cycling through queued toasts](../../assets/tui/notice-bar.webp)
 

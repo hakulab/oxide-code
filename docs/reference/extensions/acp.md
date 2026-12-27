@@ -16,7 +16,9 @@ ox acp --session-db /path/to/sessions.db
 ox acp --no-session
 ```
 
-`ox acp` accepts the [Provider] and [Workspace] flags, plus `--no-session` and `--session-db <path>` from the [Session] flags. Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match a 1:1 editor stdio lifecycle, and `--daemon` opts into bridging stdio to the shared `ox daemon` Unix socket. By default, `ox acp` opens the shared SQLite session database (`sessions.db`, see [Sessions]), advertises session loading, listing, resuming, forking, and closing capabilities, and persists sessions so they survive reconnects and interoperate with `ox` TUI (`/resume`, `ox --session <id>`, `/export`), `ox sessions`, and `ox run`. Pass `--no-session` to run ephemerally in memory, advertising only `session/close` and rejecting persistence-backed session methods with `-32601`.
+`ox acp` accepts the [Provider] and [Workspace] flags, plus `--no-session` and `--session-db <path>` from the [Session] flags. Under `[daemon].enabled = "auto"`, `ox acp` runs standalone by default to match a 1:1 editor stdio lifecycle, while `--daemon` bridges stdio to `ox daemon` (see [Daemon]).
+
+By default, `ox acp` persists sessions in the shared SQLite database (`sessions.db`, see [Sessions]) so they survive reconnects and interoperate with `ox` TUI, `ox sessions`, and `ox run`. Pass `--no-session` to run ephemerally in memory, advertising only `session/close` and rejecting persistence-backed session methods with `-32601`.
 
 ## Editor Configuration
 
@@ -95,10 +97,19 @@ Each live ACP session runs on its own background worker task, and outbound frame
 
 In addition to `steering`, `initialize` advertises `rewind`, `compact`, `btw`, `detachTask`, and `contextMetadata` under `agentCapabilities._meta`:
 
-- **`_session/rewind`**: Rewinds an idle session before zero-based active user turn `turnIndex`. By default it restores pre-edit file snapshots while skipping externally modified files. Pass `restoreFiles: false` for a chat-only rewind, `filesOnly: true` to restore files without rewinding conversation history (requires persistence and cannot be combined with `restoreFiles: false`), or `forceOverwrite: true` to overwrite conflicting files. When persistence is enabled and `filesOnly` is `false`, the rewind is persisted to SQLite. The server emits a `session_rewound` update and resolves with `{ turnIndex, messageCount, messages, restoredFiles, bashCommands }`. Calling `_session/rewind` while a prompt turn is active returns `-32600`.
+- **`_session/rewind`**: Rewinds an idle session before zero-based active user turn `turnIndex`, emits `session_rewound`, and resolves with `{ turnIndex, messageCount, messages, restoredFiles, bashCommands }` (returns `-32600` while a prompt turn is active):
+
+  - **Default**: Restores pre-edit file snapshots while skipping externally modified files, and persists the rewind to SQLite when persistence is enabled.
+  - **`restoreFiles: false`**: Rewinds conversation history without restoring files.
+  - **`filesOnly: true`**: Restores files without rewinding conversation history (requires persistence and cannot be combined with `restoreFiles: false`).
+  - **`forceOverwrite: true`**: Overwrites externally modified files on conflict.
+
 - **`_session/compact`**: Queues manual compaction with optional `focus`, streams `compaction_update` frames via `session/update`, and resolves with `{ compacted: true, beforeMessages, afterMessages, summaryChars }` once committed or `{ compacted: false, reason }` when there is nothing to compact or the request is cancelled.
+
 - **`_session/btw`**: Runs a single-turn, tool-free, read-only ephemeral fork over the session's current history without writing to SQLite. Streamed `session/update` notifications carry `params._meta.btwId` matching the request's `btwId`, and the request resolves with `{ ok, btwId, stopReason }` plus optional `usage`.
+
 - **`_session/detach_task`**: Signals the active turn to promote any armed backgroundable foreground tool call to the background. Accepts either a JSON-RPC request (resolving with `{ detached }`) or a fire-and-forget notification.
+
 - **`_session/context_metadata`**: Returns static context metadata for `sessionId`, including `promptBreakdown`, `toolSchemaTokens`, `toolCount`, `deferredToolsLoaded`, and optional compaction thresholds. Read-only observers can call this method without mutation access.
 
 ## Session Modes and Configuration Options
@@ -125,34 +136,41 @@ When `session/prompt` begins with a cataloged slash command:
 
 ## Permissions
 
-When a tool call is not resolved by a `PermissionRequest` hook or the session cache, `ox acp` sends `session/request_permission` with `locations` attached when the tool targets a file path. Cacheable requests offer four options (`allow_once`, `allow_always`, `reject_once`, `reject_always`), while uncacheable requests offer only `allow_once` and `reject_once` (see [Interactive Approval] for caching rules). When `bash` routes through `clientCapabilities.terminal`, it bypasses the session permission cache and offers only `allow_once` and `reject_once` so host-sandboxed approvals are not reused on an unsandboxed client terminal. Any error, cancellation, unknown option, or closed channel denies the tool call, and cached decisions stay in memory for the active session only (never persisted across reconnects, `session/load`, `session/resume`, `session/fork`, or `session/close`).
+When a tool call is not resolved by a `PermissionRequest` hook or the session cache, `ox acp` sends `session/request_permission` (attaching `locations` when the tool targets a file path):
 
-In `plan` mode, when the agent invokes `exit_plan_mode` to request leaving planning posture, `ox acp` bridges the confirmation through `session/request_permission` with `kind = "switch_mode"` and two options (`allow_once` and `reject_once`). Selecting `allow_once` exits `plan` mode to `auto` (when a permission classifier is active) or `manual` and emits both `current_mode_update` and `config_option_update` notifications. Any other response keeps the session in `plan` mode.
+- **Options offered**: Cacheable requests offer `allow_once`, `allow_always`, `reject_once`, and `reject_always`, while uncacheable requests offer only `allow_once` and `reject_once` (see [Interactive Approval] for caching rules).
+- **Proxied `bash` terminals**: When `bash` routes through `clientCapabilities.terminal`, it bypasses the session permission cache and offers only `allow_once` and `reject_once` so host-sandboxed approvals are not reused on an unsandboxed client terminal.
+- **Fail-closed and ephemeral cache**: Any error, cancellation, unknown option, or closed channel denies the tool call. Cached decisions stay in memory for the active session only and never persist across reconnects, `session/load`, `session/resume`, `session/fork`, or `session/close`.
+
+In `plan` mode, when the agent invokes `exit_plan_mode`, `ox acp` sends `session/request_permission` with `kind = "switch_mode"` offering `allow_once` and `reject_once`. Selecting `allow_once` switches to `auto` (when a permission classifier is active) or `manual` and emits both `current_mode_update` and `config_option_update`. Any other response keeps the session in `plan` mode.
 
 ## Streaming Updates
 
 During `session/prompt` and `session/load` history replay, `ox acp` emits `session/update` notifications:
 
-- `user_message_chunk`: replayed user text, image, audio, and resource attachment blocks during `session/load`.
-- `agent_message_chunk`: incremental assistant text (`content.type = "text"`).
-- `agent_thought_chunk`: incremental reasoning text (`content.type = "text"`).
-- `tool_call`: tool invocation start with `toolCallId`, `kind`, `title`, `name`, `status = "in_progress"`, `rawInput`, and `locations` when the arguments reference a file path.
-- `tool_call_update`: in-flight progress and completion updates identified by `toolCallId`. Tool calls reporting live progress, such as foreground `invoke_subagent` runs, emit `status = "in_progress"` updates with `title` formatted as `<base title> (<detail>)`. The final update restores the base `title` with `status = "completed"` or `"failed"`, `locations` (enriched with the diff's `start_line` when available), and `rawOutput`. Its `content` field carries structured `diff` entries for file edits and writes (with `oldText: null` for newly created files) or a plain text fallback.
-- `usage_update`: context window usage (`used` and `size`) and optional cumulative USD `cost` emitted after each model turn that reports token usage.
-- `current_mode_update`: active session mode change with `currentModeId`, emitted on `session/set_mode`, `session/set_config_option` (`mode`), `/mode`, agent-initiated `exit_plan_mode` transitions, and `auto` → `manual` downgrades when a permission-classifier plugin becomes unavailable.
-- `config_option_update`: refreshed `configOptions` array emitted when `mode`, `model`, or `thought_level` changes.
-- `available_commands_update`: deterministically ordered `availableCommands` array emitted after `session/new`, `session/load`, `session/resume`, `session/fork`, and plugin restarts.
-- `steering_injected`: emitted when a mid-turn `_session/steering` message is injected into the conversation, carrying `mode` (`"queue"` or `"interrupt"`) and the encoded `content` block array. If a [`UserPromptSubmit` hook][Hooks] blocks a user steering message, the server skips injection and persistence and emits a warning `notice` (or an `agent_thought_chunk` fallback when `clientCapabilities.session.notices` is not advertised).
-- `session_rewound`: emitted when `_session/rewind` completes, carrying `turnIndex`, `messageCount`, `restoredFiles`, and `filesOnly`.
-- `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `agent_thought_chunk` fallback updates for compaction events (`[compaction]` prefixed) and warning notices. Keyed plugin `host/notice` updates (which carry optional `key`, `startedAtMs`, `level: "accent"`, and omit `message` to clear) are omitted without fallback when `clientCapabilities.session.notices` is not advertised.
-- `team_update`: emitted when the client advertises `clientCapabilities.session.team` during `initialize` and a session spawns background subagents or teammates. Structured payloads cover `spawned`, `state_changed`, and incremental `agent_event` updates for streaming text, tool execution, errors, and rejected prompts. Clients that do not advertise `clientCapabilities.session.team` receive `[team]`-prefixed `agent_thought_chunk` summaries only for `spawned` and `state_changed` lifecycle transitions and omit incremental subagent execution events.
+| Update type                 | Payload and behavior                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `user_message_chunk`        | Replayed user text, image, audio, and resource attachment blocks during `session/load`                                                                                                     |
+| `agent_message_chunk`       | Incremental assistant text (`content.type = "text"`)                                                                                                                                       |
+| `agent_thought_chunk`       | Incremental reasoning text (`content.type = "text"`)                                                                                                                                       |
+| `tool_call`                 | Invocation start with `toolCallId`, `kind`, `title`, `name`, `status = "in_progress"`, `rawInput`, and file `locations` when referenced                                                    |
+| `tool_call_update`          | In-flight progress (`title` formatted as `<base title> (<detail>)`) and completion (`"completed"` / `"failed"`, `locations` with `start_line`, `rawOutput`, and structured `diff` or text) |
+| `usage_update`              | Context window usage (`used`, `size`) and optional cumulative USD `cost` after turns reporting usage                                                                                       |
+| `current_mode_update`       | Active mode (`currentModeId`) on mode changes, `exit_plan_mode`, or `auto` → `manual` classifier fallback                                                                                  |
+| `config_option_update`      | Refreshed `configOptions` array when `mode`, `model`, or `thought_level` changes                                                                                                           |
+| `available_commands_update` | Deterministically sorted `availableCommands` after session open or plugin restart                                                                                                          |
+| `steering_injected`         | Injected mid-turn `_session/steering` (`mode` and `content`), skipping injection and emitting a warning `notice` when blocked by a [`UserPromptSubmit` hook][Hooks]                        |
+| `session_rewound`           | Rewind completion (`turnIndex`, `messageCount`, `restoredFiles`, `filesOnly`)                                                                                                              |
+| `compaction_update`         | Compaction progress when `clientCapabilities.session.compaction` is advertised (`[compaction]`-prefixed `agent_thought_chunk` fallback otherwise)                                          |
+| `notice`                    | Session notices when `clientCapabilities.session.notices` is advertised (warning `agent_thought_chunk` fallback otherwise, while keyed plugin `host/notice` updates omit fallback)         |
+| `team_update`               | `spawned`, `state_changed`, and `agent_event` subagent updates when `clientCapabilities.session.team` is advertised (`[team]`-prefixed `agent_thought_chunk` lifecycle fallback otherwise) |
 
 ## Background Subagents
 
 Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbox (`root` plus any spawned background subagents or persistent teammates):
 
 - **Peer mail delivery**: Completion notifications and peer messages sent to `root` are replayed into the next root `session/prompt` turn via steering and pruned from the inbox once injected.
-- **Subagent-safe permission scoping**: Tool approval requests originating from background subagents are session-scoped rather than tied to the active root prompt turn. Completing or cancelling a single root prompt does not deny pending subagent permission prompts.
+- **Subagent-safe permission scoping**: Tool approval requests originating from background subagents are session-scoped, so completing or cancelling a single root prompt does not deny pending subagent permission prompts.
 - **Clean teardown**: `session/close`, `shutdown`, and stdio disconnect deny pending session-scoped permissions while draining new permission requests, cancel and await all background subagents, and unregister the session mailbox before running `SessionEnd` hooks or acknowledging `session/close`.
 
 ## Stop Reasons and Usage
@@ -167,6 +185,7 @@ Each live ACP session owns an isolated [Subagent] team and in-memory peer mailbo
 [ACP Configuration]: ../core/configuration.md#acp
 [Compaction]: ../core/compaction.md
 [Configuration]: ../core/configuration.md#modelsname
+[Daemon]: ../core/daemon.md
 [Hooks]: hooks.md
 [Interactive Approval]: ../core/permissions.md#interactive-approval
 [Mid-Stream Steering]: ../core/steering.md

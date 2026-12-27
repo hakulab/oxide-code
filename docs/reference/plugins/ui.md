@@ -150,7 +150,7 @@ Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected
 
 ### Debounced Resize Refresh
 
-Terminal resizes are debounced by `60ms`. On resize, the TUI re-invokes `command/invoke` with updated `context.render` dimensions. The TUI keeps the selected tab's position, falling back to the last tab if necessary. It preserves the scroll position within the bounds of the refreshed view.
+Terminal resizes are debounced by `60ms`. On resize, the TUI re-invokes `command/invoke` with updated `context.render` dimensions while keeping the selected tab and preserving the scroll position within the bounds of the refreshed view.
 
 The TUI ignores resize responses after the view closes or a newer resize refresh starts.
 

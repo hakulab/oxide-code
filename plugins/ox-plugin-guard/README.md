@@ -121,11 +121,11 @@ Enable `[file_edits]` in `guard.toml`, `[guard.file_edits]` in `config.toml`, or
 enabled = true
 ```
 
-The guard resolves relative `edit` and `write` paths against `cwd`, follows symlinks (including dangling links), and resolves `..` segments before matching. In tool arguments, `~/notes` means `<cwd>/~/notes`.
+Path matching and precedence rules:
 
-In `allow_paths`, `ask_paths`, and `deny_paths` (and their `*_append` variants), `$WORKSPACE` and `$WORKSPACE/...` expand to the canonicalized session working directory (`cwd`), `~` and `~/...` expand to `HOME`, relative paths resolve against `cwd`, leading `**/` patterns remain unanchored (use `$WORKSPACE/**/notes` for workspace-only matching), and `"*"` matches all paths.
-
-Evaluation uses tri-state precedence: `deny_paths` (returns `deny`, hard-rejecting the edit and skipping `ask_paths`, `allow_paths`, and `[auto_classifier]`) → `ask_paths` (returns `ask`, requiring explicit confirmation in interactive sessions and failing closed without an interactive handler, skipping `allow_paths` and `[auto_classifier]`) → `allow_paths` (returns `allow`) → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
+- **Target normalization**: Relative `edit` and `write` paths resolve against `cwd`, following symlinks (including dangling links) and resolving `..` segments before matching. In tool arguments, `~/notes` means `<cwd>/~/notes`.
+- **Pattern syntax**: In `allow_paths`, `ask_paths`, and `deny_paths` (and their `*_append` variants), `$WORKSPACE` and `$WORKSPACE/...` expand to canonicalized `cwd`, `~` and `~/...` expand to `HOME`, relative paths resolve against `cwd`, leading `**/` patterns remain unanchored (use `$WORKSPACE/**/notes` for workspace-only matching), and `"*"` matches all paths.
+- **Evaluation precedence**: `deny_paths` (`deny`, hard-rejecting immediately) → `ask_paths` (`ask`, requiring interactive confirmation or failing closed) → `allow_paths` (`allow`) → custom `[[rules]]` → `[auto_classifier]` → fallback `ask`.
 
 | Field                | Type       | Default                                          | Description                                                                                                    |
 | -------------------- | ---------- | ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
@@ -141,8 +141,14 @@ Evaluation uses tri-state precedence: `deny_paths` (returns `deny`, hard-rejecti
 Configuration composes across these layers:
 
 1. **Layer 0 (built-in `default.toml`)**: Ships the default `[file_edits]` values shown above using the same TOML schema as `guard.toml`.
+
 2. **Layer 1 (global `$XDG_CONFIG_HOME/ox/guard.toml` or `[guard]` in `config.toml`)**: Explicit `allow_paths`, `ask_paths`, and `deny_paths` replace Layer 0 defaults (for example, `ask_paths = []` clears the built-in ask list), while `*_append` fields extend them.
-3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Composes `ask_paths_append`, `deny_paths_append`, `[[rules]]`, and workspace-scoped `allow_paths_append` onto the global baseline and inherits global `enabled` when omitted. Layer 2 ignores `allow_paths`, rejects out-of-workspace `allow_paths_append` entries (starting with `/`, `~`, `*`, containing `..` path segments, or resolving outside the workspace via symlinks), is non-weakening on `enabled`, `session_modes`, `ask_paths`, and `deny_paths`, and ignores `[auto_classifier]` so global configuration remains authoritative. Project `PermissionRequest` rules can tighten policy (`deny` or `ask`) while any `allow` verdict is ignored and project rules never unlock `Auto` mode.
+
+3. **Layer 2 (trusted project `<workdir>/.ox/guard.toml`)**: Non-weakening overlay on top of global policy:
+
+   - Composes `ask_paths_append`, `deny_paths_append`, `[[rules]]`, and workspace-scoped `allow_paths_append`, inheriting global `enabled` when omitted.
+   - Ignores `allow_paths` and `[auto_classifier]`, rejects out-of-workspace `allow_paths_append` entries (absolute paths, `~`, `*`, `..` segments, or symlinks escaping the workspace), and cannot weaken `enabled`, `session_modes`, `ask_paths`, or `deny_paths`.
+   - Project `PermissionRequest` rules can tighten policy (`deny` or `ask`), while any `allow` verdict is ignored and project rules never unlock `Auto` mode.
 
 ### Auto-Mode Classifier Preset (`[auto_classifier]`)
 
@@ -248,7 +254,11 @@ Final response:
   - **Capabilities**: Advertises `capabilities.cancellation = true` and sets `capabilities.permission_classifier = true` whenever `[file_edits]` is enabled for `auto` mode, `[auto_classifier]` is enabled, or any global `PermissionRequest` rule covers `auto` mode.
   - **Subscriptions**: Returns a plugin manifest named `"ox-plugin-guard"` with a `policy`-stage `PermissionRequest` subscription (`["edit", "write"]`) when `[file_edits]` is enabled, a separate `classifier`-stage `PermissionRequest` subscription for `PermissionRequest` `[[rules]]` and `[auto_classifier]`, and at most one aggregated subscription per other lifecycle event.
 
-- **`hook/invoke`**: Dispatches concurrently over bidirectional NDJSON multiplexing with per-request `$/cancelRequest` cancellation (returning `-32800` without tripping the circuit breaker). On `PermissionRequest` events, `permission_stage = "policy"` evaluates only `[file_edits]`, `permission_stage = "classifier"` evaluates only `[[rules]]` and `[auto_classifier]`, and an omitted stage evaluates both in order. It short-circuits on the first block or decisive permission decision (`allow` / `deny` / `ask`), except that `allow` verdicts from Layer 2 project overlay rules are logged via `host/log` and ignored so remaining global rules and `[auto_classifier]` still run. It delegates `prompt` rules to `host/complete`, `agent` rules to `host/invoke_tool` (`invoke_subagent`, where read-only `allowed_tools` or a read-only `profile` runs without prompting across `Plan`, `Manual`, `Auto`, and headless modes), and error warnings to `host/log`, returning a [hook result][Plugin Methods].
+- **`hook/invoke`**: Dispatches concurrently over bidirectional NDJSON multiplexing with per-request `$/cancelRequest` cancellation (returning `-32800` without tripping the circuit breaker):
+
+  - **Stage routing**: On `PermissionRequest`, `permission_stage = "policy"` evaluates only `[file_edits]`, `"classifier"` evaluates only `[[rules]]` and `[auto_classifier]`, and an omitted stage evaluates both in order.
+  - **Short-circuiting**: Stops on the first block or decisive permission verdict (`allow`, `deny`, or `ask`). `allow` verdicts from Layer 2 project overlay rules are logged via `host/log` and ignored so remaining global rules and `[auto_classifier]` still run.
+  - **Evaluator callbacks**: Delegates `prompt` rules to `host/complete`, `agent` rules to `host/invoke_tool` (`invoke_subagent`, where read-only `allowed_tools` or a read-only `profile` runs without prompting across `Plan`, `Manual`, `Auto`, and headless modes), and warnings to `host/log`, returning a [hook result][Plugin Methods].
 
 - **`shutdown`**: Cancels and drains in-flight `hook/invoke` tasks, replies `{}`, and exits cleanly.
 

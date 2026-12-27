@@ -61,7 +61,7 @@ mode = "session" # "session" | "today" | "session_and_today"
 show_hint = true
 ```
 
-Top-level `left` and `right` provide a single-row shorthand and are mutually exclusive with `[[statusline.rows]]`. To show turn status in the statusline instead of the inline spinner, add `"status"` to a row's `left` or `right` list (for example `right = ["status", "expanded"]`) and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
+Top-level `left` and `right` provide a single-row shorthand and are mutually exclusive with `[[statusline.rows]]`. To move turn status into the statusline, add `"status"` to a row's `left` or `right` list (for example `right = ["status", "expanded"]`) and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
 
 ### Layout Styles (`statusline.style`)
 
@@ -91,7 +91,13 @@ Each entry in `left` or `right` (at top level or inside `[[statusline.rows]]`) i
 
 The `git` segment skips non-repositories without spawning a subprocess, resolves linked worktrees and relative `gitdir:` files directly, and caches `git status --porcelain=v2 --branch` with a 2-second fresh TTL, 30-second stale-while-revalidate window, and immediate invalidation when `HEAD` or `index` modification times change.
 
-The `cost` segment supports `[statusline.cost].mode` values `"session"` (default, renders `$0.42` and hides values under `$0.005`), `"today"` (renders `Today: $0.00` when zero and hides when `today_cost_usd` is unavailable), and `"session_and_today"` (renders `$0.42 · Today: $1.28` in Unicode or `$0.42 | Today: $1.28` in ASCII, falling back to whichever side is available and hiding only when both are absent). Clicking `cost` always opens `/stats`.
+The `cost` segment supports these `[statusline.cost].mode` values (clicking `cost` always opens `/stats`):
+
+| `mode`                | Rendered output                                           | When hidden                                   |
+| --------------------- | --------------------------------------------------------- | --------------------------------------------- |
+| `"session"` (default) | `$0.42`                                                   | Session cost is under `$0.005`                |
+| `"today"`             | `Today: $1.28` (renders `Today: $0.00` when zero)         | `today_cost_usd` is unavailable               |
+| `"session_and_today"` | `$0.42 · Today: $1.28` (`$0.42 \| Today: $1.28` in ASCII) | Both session and today values are unavailable |
 
 ### Segment Colors and Styling
 
@@ -107,13 +113,17 @@ The `git` segment renders multi-span colors across `pill`, `plain`, and `powerli
 
 ### Narrow-Terminal Priority
 
-When a row overflows the available width, whole segments drop from lowest to highest `priority` (breaking ties by dropping `right` before `left`, rightmost first). If only one segment remains and still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model` with an ellipsis, a `session_and_today` `cost` segment degrades to the compact session amount (`$0.42`) before truncating with an ellipsis, and any remaining segment is truncated with an ellipsis or hidden if its chrome does not fit.
+When a row overflows the available width:
+
+- Whole segments drop from lowest to highest `priority`, breaking ties by dropping `right` before `left` (rightmost first).
+- If a single segment still overflows, a composite `model` + `effort` pill drops its secondary `effort` chip before truncating `model`, and a `session_and_today` `cost` segment degrades to the compact session amount (`$0.42`) before truncating.
+- Any remaining segment truncates with an ellipsis or hides if its chrome does not fit.
 
 ## Shared Daemon Architecture
 
 The `ox` TUI connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket across all terminals:
 
-- **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache (and 500-millisecond per-command timeout) for command segments.
+- **One process across sessions**: All concurrent `ox` TUIs share a single `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache (and 500-millisecond per-command timeout) for command segments.
 
 - **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients, unlinking the socket file on exit.
 

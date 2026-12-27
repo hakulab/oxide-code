@@ -330,9 +330,12 @@ When mouse capture is enabled (the default), scrolling, left-button drag-to-sele
 | Plugin view                                    | Click tabs, filters, footer, or wheel                                           | Switch tabs, cycle filters, scroll the view body, or copy, refresh, and close via footer actions                                                                    |
 | Entry viewer                                   | Scroll wheel or click footer actions                                            | Scroll the entry body, copy full raw content (`c copy`), or close the viewer (`Esc/q close`)                                                                        |
 
-For one-off native terminal text selection while capture is enabled, hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app). To toggle or set capture for the current session without modifying `config.toml`, run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Single-chord bindings work globally across overlays, completion popups, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
+Mouse capture overrides and native selection:
 
-Running `/mouse` with no argument toggles capture, while `/mouse on` and `/mouse off` set capture and resynchronize terminal state even when it already matches. While mouse capture is disabled, native terminal text selection works normally and TUI mouse clicks and scrolling are ignored until capture is re-enabled. To start sessions with mouse capture disabled, set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml`.
+- **One-off native selection**: Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) while capture is enabled.
+- **Session toggle**: Run `/mouse [on | off | toggle]` (see [Commands]), select `toggle-mouse-capture` from `/palette`, or bind it under [`[keybindings]`][keybindings-config]. Bare `/mouse` toggles capture, while `/mouse on` and `/mouse off` set capture and resynchronize terminal state even when it already matches.
+- **Startup default**: Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to start sessions with mouse capture disabled (allowing native terminal text selection while ignoring TUI mouse clicks and scrolling).
+- **Binding scope**: Single-chord `toggle-mouse-capture` bindings work globally across overlays, completion popups, side panes, and fullscreen modes without closing them, while multi-chord bindings trigger from the main composer.
 
 ## Customizing Keybindings
 
@@ -346,7 +349,11 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-Separate multi-chord sequences with spaces. Modifier names are case-insensitive: `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, popup, and fullscreen bindings are built in. Configured single-chord global bindings still apply to `quit`, `interrupt`, `suspend`, and `toggle-mouse-capture` across those surfaces, as well as to rewind-mode transcript scrolling and `toggle-expand` in both rewind mode and task preview.
+Chord syntax and surface scope:
+
+- **Multi-chord sequences**: Separate chords with spaces.
+- **Case-insensitive modifiers**: `Ctrl` / `Control`, `Alt` / `Opt` / `Option` / `Meta`, `Shift`, and `Cmd` / `Super` / `Command` / `Win`.
+- **Built-in overlay and fullscreen bindings**: Overlay, popup, and fullscreen bindings are built in, while configured single-chord global bindings still apply to `quit`, `interrupt`, `suspend`, and `toggle-mouse-capture` across those surfaces, as well as to rewind-mode transcript scrolling and `toggle-expand` in rewind mode and task preview.
 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings

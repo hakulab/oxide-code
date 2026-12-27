@@ -24,7 +24,20 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 
 ## Trusting and Revoking a Workspace
 
-- **Interactive prompt**: When `ox chat` opens an untrusted workspace on an interactive terminal and detects any of the built-in workspace files listed above, excluding external plugin resources and relative `[compaction].prompt_file` paths outside `.ox/prompts/`, both standalone and daemon-backed sessions display a TUI trust confirmation modal before starting the session. Choosing `Trust this workspace` saves the root to `$XDG_STATE_HOME/ox/trusted.toml`, choosing `Continue untrusted` (the default selection) opens the session with project-local resources disabled and prompts again on the next launch, and choosing `Quit` exits without starting a session. A daemon started explicitly with `ox daemon start --trust` trusts all sessions globally regardless of `trusted.toml`.
+### Interactive Prompt
+
+When `ox chat` opens an untrusted workspace on an interactive terminal and detects any built-in workspace file listed above (excluding external plugin resources and relative `[compaction].prompt_file` paths outside `.ox/prompts/`), both standalone and daemon-backed sessions display a TUI trust confirmation modal before starting the session:
+
+| Choice                         | Effect                                                                                       |
+| ------------------------------ | -------------------------------------------------------------------------------------------- |
+| `Trust this workspace`         | Saves the canonicalized root to `$XDG_STATE_HOME/ox/trusted.toml` and loads workspace files  |
+| `Continue untrusted` (default) | Opens the session with project-local resources disabled and prompts again on the next launch |
+| `Quit`                         | Exits without starting a session                                                             |
+
+A daemon started explicitly with `ox daemon start --trust` trusts all sessions globally regardless of `trusted.toml` (see [Daemon]).
+
+### Non-Interactive Default and Revocation
+
 - **Non-interactive fail-closed default**: Non-interactive commands (`ox run`, `ox acp`, `ox doctor`), `ox daemon start` / `ox daemon restart` sessions, and non-TTY sessions never prompt and treat untrusted workspaces as untrusted unless `--trust` is passed or the root is already listed in `trusted.toml`.
 - **Revoking trust**: Remove the repository's path from `trusted_roots` in `$XDG_STATE_HOME/ox/trusted.toml`.
 
@@ -52,12 +65,22 @@ trusted_roots = [
 - **Canonicalization**: When checking, approving, or revoking a workspace, `ox` resolves symlinks and relative segments to canonical absolute paths. Revoking a directory that has already been deleted falls back to matching the provided path verbatim so stale entries can still be removed.
 - **Atomic writes**: Updates create missing parent directories, write the serialized TOML to a sibling temporary file, and atomically rename it into place.
 - **Extension gating**: Project-local loaders check trust status before reading workspace files and skip them whenever a workspace is untrusted.
-- **CLI override**: Passing `--trust` to `ox chat`, `ox run`, or `ox doctor` trusts the current workspace for that standalone invocation without modifying `trusted.toml` (under `[daemon].enabled = "auto"`, `--trust` automatically runs standalone). Passing `--trust` to standalone `ox acp` (which runs standalone by default under `[daemon].enabled = "auto"`), `ox daemon start`, or `ox daemon restart` trusts all working directories for sessions created by that server without modifying `trusted.toml`. Forced daemon client mode (`--daemon`, `--detach`, or `[daemon].enabled = true` without `--no-daemon`) rejects `--trust` so a single client cannot widen trust across the shared daemon. See [CLI].
 - **Tool execution permissions**: Workspace trust gates project-local configuration discovery, while the unified permission gate handles per-call tool authorization separately (see [Permissions]).
+
+### CLI `--trust` Override
+
+`--trust` never modifies `trusted.toml`. Its effect depends on the invocation mode (see [CLI] and [Daemon]):
+
+| Invocation mode                                                                                             | Effect of `--trust`                                                     |
+| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Standalone `ox chat`, `ox run`, or `ox doctor` (falls back to standalone under `[daemon].enabled = "auto"`) | Trusts the current workspace for that invocation only                   |
+| Standalone `ox acp`, `ox daemon start`, or `ox daemon restart`                                              | Trusts all working directories for sessions created by that server      |
+| Forced daemon client (`--daemon`, `--detach`, or `enabled = true`)                                          | Rejected so a single client cannot widen trust across the shared daemon |
 
 [CLI]: cli.md
 [Compaction]: compaction.md
 [Configuration]: configuration.md#profiles
+[Daemon]: daemon.md
 [Goal Plugin]: ../../../plugins/ox-plugin-goal/README.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
