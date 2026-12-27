@@ -8,6 +8,21 @@ use serde::{Deserialize, Serialize};
 /// JSON-RPC application error code indicating interactive provider authentication is required.
 pub const AUTH_REQUIRED_ERROR_CODE: i64 = -32010;
 
+/// Host request method sent to resolve provider credentials and transport overrides.
+pub const METHOD_AUTH_RESOLVE: &str = "auth/resolve";
+
+/// Host request method sent to start interactive provider authentication.
+pub const METHOD_AUTH_LOGIN: &str = "auth/login";
+
+/// Host request method sent to inspect stored provider authentication status.
+pub const METHOD_AUTH_STATUS: &str = "auth/status";
+
+/// Host request method sent to clear stored provider credentials.
+pub const METHOD_AUTH_LOGOUT: &str = "auth/logout";
+
+/// Plugin notification method emitted for interactive provider authentication challenges.
+pub const METHOD_AUTH_CHALLENGE: &str = "auth/challenge";
+
 /// Parameters for the `auth/resolve` host request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -57,18 +72,6 @@ pub struct AuthResolveResult {
     pub wire_hints: Option<ProviderWireHints>,
 }
 
-struct RedactedHeaders<'a>(&'a BTreeMap<String, String>);
-
-impl fmt::Debug for RedactedHeaders<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut map = f.debug_map();
-        for key in self.0.keys() {
-            _ = map.entry(key, &"<redacted>");
-        }
-        map.finish()
-    }
-}
-
 impl fmt::Debug for AuthResolveResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let token = self.token.as_ref().map(|_| "<redacted>");
@@ -78,6 +81,16 @@ impl fmt::Debug for AuthResolveResult {
             .field("base_url", &self.base_url)
             .field("expires_at", &self.expires_at)
             .field("wire_hints", &self.wire_hints)
+            .finish()
+    }
+}
+
+struct RedactedHeaders<'a>(&'a BTreeMap<String, String>);
+
+impl fmt::Debug for RedactedHeaders<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entries(self.0.keys().map(|k| (k, &"<redacted>")))
             .finish()
     }
 }

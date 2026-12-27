@@ -38,9 +38,6 @@ pub const HOST_METHOD_NOTICE: &str = "host/notice";
 /// Standardized host callback request for enqueuing a prompt into a live session.
 pub const HOST_METHOD_ENQUEUE_PROMPT: &str = "host/enqueue_prompt";
 
-/// Standardized host callback notification for interactive provider authentication challenges.
-pub const HOST_METHOD_AUTH_CHALLENGE: &str = "auth/challenge";
-
 /// Log severity for standardized `host/log` callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

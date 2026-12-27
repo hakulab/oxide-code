@@ -19,6 +19,42 @@ use super::{
 };
 
 #[test]
+fn auth_resolve_result_debug_redacts_token_and_header_values() {
+    let mut headers = BTreeMap::new();
+    _ = headers.insert("X-Account-Id".into(), "acct-secret-value".into());
+    _ = headers.insert("X-Session-Secret".into(), "hdr-secret-value".into());
+
+    let result = AuthResolveResult {
+        token: Some("tok-secret-value".into()),
+        headers,
+        base_url: Some("https://api.example.com/v1".into()),
+        expires_at: Some(1_800_000_000),
+        wire_hints: Some(ProviderWireHints {
+            omit_max_output_tokens: true,
+            require_instructions: false,
+        }),
+    };
+
+    let formatted = format!("{result:?}");
+
+    assert!(!formatted.contains("tok-secret-value"));
+    assert!(!formatted.contains("acct-secret-value"));
+    assert!(!formatted.contains("hdr-secret-value"));
+    assert!(formatted.contains("token: Some(\"<redacted>\")"));
+    assert!(formatted.contains("\"X-Account-Id\": \"<redacted>\""));
+    assert!(formatted.contains("\"X-Session-Secret\": \"<redacted>\""));
+    assert!(formatted.contains("https://api.example.com/v1"));
+    assert!(formatted.contains("1800000000"));
+    assert!(formatted.contains("omit_max_output_tokens: true"));
+    assert!(formatted.contains("require_instructions: false"));
+
+    let empty = AuthResolveResult::default();
+    let empty_formatted = format!("{empty:?}");
+    assert!(empty_formatted.contains("token: None"));
+    assert!(empty_formatted.contains("headers: {}"));
+}
+
+#[test]
 fn host_request_parse_handles_mailbox_methods_and_invalid_params() {
     let send_parsed = HostRequest::parse(
         HOST_METHOD_SEND_MESSAGE,
@@ -225,42 +261,6 @@ fn plugin_capabilities_is_empty_tracks_every_flag() {
     ] {
         assert!(!caps.is_empty(), "{caps:?} should not be empty");
     }
-}
-
-#[test]
-fn auth_resolve_result_debug_redacts_token_and_header_values() {
-    let mut headers = BTreeMap::new();
-    _ = headers.insert("X-Account-Id".into(), "acct-secret-value".into());
-    _ = headers.insert("X-Session-Secret".into(), "hdr-secret-value".into());
-
-    let result = AuthResolveResult {
-        token: Some("tok-secret-value".into()),
-        headers,
-        base_url: Some("https://api.example.com/v1".into()),
-        expires_at: Some(1_800_000_000),
-        wire_hints: Some(ProviderWireHints {
-            omit_max_output_tokens: true,
-            require_instructions: false,
-        }),
-    };
-
-    let formatted = format!("{result:?}");
-
-    assert!(!formatted.contains("tok-secret-value"));
-    assert!(!formatted.contains("acct-secret-value"));
-    assert!(!formatted.contains("hdr-secret-value"));
-    assert!(formatted.contains("token: Some(\"<redacted>\")"));
-    assert!(formatted.contains("\"X-Account-Id\": \"<redacted>\""));
-    assert!(formatted.contains("\"X-Session-Secret\": \"<redacted>\""));
-    assert!(formatted.contains("https://api.example.com/v1"));
-    assert!(formatted.contains("1800000000"));
-    assert!(formatted.contains("omit_max_output_tokens: true"));
-    assert!(formatted.contains("require_instructions: false"));
-
-    let empty = AuthResolveResult::default();
-    let empty_formatted = format!("{empty:?}");
-    assert!(empty_formatted.contains("token: None"));
-    assert!(empty_formatted.contains("headers: {}"));
 }
 
 #[test]

@@ -8,11 +8,10 @@ use serde_json::Value;
 #[cfg(doc)]
 use super::SessionMode;
 use super::{
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_AUTH_CHALLENGE, HOST_METHOD_COMPLETE,
-    HOST_METHOD_EMIT_HINT, HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL,
-    HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE,
-    HOST_METHOD_STANDING_STATE, PluginCommand, PluginHint, PluginHookSubscription, PromptSection,
-    ToolDefinition,
+    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_ENQUEUE_PROMPT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+    HOST_METHOD_NOTICE, HOST_METHOD_SEND_MESSAGE, HOST_METHOD_STANDING_STATE, PluginCommand,
+    PluginHint, PluginHookSubscription, PromptSection, ToolDefinition,
 };
 
 /// Plugin protocol version negotiated during `initialize`.
@@ -23,18 +22,6 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[PROTOCOL_VERSION];
 
 /// Default RPC request timeout for a plugin process (30 seconds).
 pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
-
-/// Host request method sent to resolve provider credentials and transport overrides.
-pub const METHOD_AUTH_RESOLVE: &str = "auth/resolve";
-
-/// Host request method sent to start interactive provider authentication.
-pub const METHOD_AUTH_LOGIN: &str = "auth/login";
-
-/// Host request method sent to inspect stored provider authentication status.
-pub const METHOD_AUTH_STATUS: &str = "auth/status";
-
-/// Host request method sent to clear stored provider credentials.
-pub const METHOD_AUTH_LOGOUT: &str = "auth/logout";
 
 /// Host request method sent to restart a single named sub-service managed by a plugin.
 pub const METHOD_SERVICE_RESTART: &str = "service/restart";
@@ -61,7 +48,6 @@ impl HostCapabilities {
             cancellation: true,
             host_callbacks: vec![
                 HOST_METHOD_ASK_PERMISSION.to_owned(),
-                HOST_METHOD_AUTH_CHALLENGE.to_owned(),
                 HOST_METHOD_COMPLETE.to_owned(),
                 HOST_METHOD_EMIT_HINT.to_owned(),
                 HOST_METHOD_ENQUEUE_PROMPT.to_owned(),
